@@ -99,8 +99,27 @@ struct Add {
     said: gtk::Label,
 }
 
+/// First-time setup, in steps.
+struct Setup {
+    steps: gtk::Stack,
+    name: gtk::Entry,
+    begin: gtk::Button,
+    add_device: gtk::Button,
+    words: gtk::Grid,
+    written: gtk::Button,
+    first_asks: gtk::Label,
+    first: gtk::Entry,
+    second_asks: gtk::Label,
+    second: gtk::Entry,
+    finish: gtk::Button,
+    said: gtk::Label,
+    code: gtk::Label,
+    joining: gtk::Label,
+}
+
 struct Ui {
     window: gtk::ApplicationWindow,
+    side: gtk::Box,
     search: gtk::SearchEntry,
     people: gtk::ListBox,
     places: gtk::ListBox,
@@ -111,6 +130,7 @@ struct Ui {
     files: Files,
     devices: Devices,
     add: Add,
+    setup: Setup,
     note: gtk::Revealer,
     note_text: gtk::Label,
     note_undo: gtk::Button,
@@ -499,6 +519,104 @@ fn build_add() -> (gtk::ScrolledWindow, Add) {
     (s, Add { hosts_only, address, make, made, code, copy, accept, connect, said })
 }
 
+fn build_setup() -> (gtk::ScrolledWindow, Setup) {
+    let steps = gtk::Stack::new();
+    steps.set_valign(gtk::Align::Center);
+    steps.set_halign(gtk::Align::Center);
+    steps.set_hhomogeneous(false);
+    steps.set_vhomogeneous(false);
+
+    let start = column(14);
+    start.set_size_request(460, -1);
+    start.append(&label("Welcome to Cardinal", &["title-2"]));
+    start.append(&label(
+        "There is no account. Your name and your files stay on your own devices.",
+        &["dim-label"],
+    ));
+    start.append(&label("What should your devices call you?", &["heading"]));
+    let name = gtk::Entry::new();
+    name.update_property(&[Property::Label("Your name")]);
+    start.append(&name);
+    let begin = gtk::Button::with_label("This is my first device");
+    begin.add_css_class("suggested-action");
+    start.append(&begin);
+    let add_device = gtk::Button::with_label("I already use Cardinal on another device");
+    start.append(&add_device);
+    steps.add_named(&start, Some("start"));
+
+    let words_page = column(14);
+    words_page.set_size_request(520, -1);
+    words_page.append(&label("Write these 24 words down", &["title-2"]));
+    words_page.append(&label(
+        "They are the only way back in if you lose all your devices, and anyone who has \
+         them can become you. They will not be shown again.",
+        &[],
+    ));
+    let words = gtk::Grid::new();
+    words.set_column_spacing(28);
+    words.set_row_spacing(6);
+    words.set_column_homogeneous(true);
+    words_page.append(&words);
+    let written = gtk::Button::with_label("I have written them down");
+    written.add_css_class("suggested-action");
+    words_page.append(&written);
+    steps.add_named(&words_page, Some("words"));
+
+    let check = column(10);
+    check.set_size_request(460, -1);
+    check.append(&label("Check your words", &["title-2"]));
+    let first_asks = label("", &[]);
+    let first = gtk::Entry::new();
+    let second_asks = label("", &[]);
+    let second = gtk::Entry::new();
+    let finish = gtk::Button::with_label("Finish");
+    finish.add_css_class("suggested-action");
+    let said = label("", &["dim-label"]);
+    check.append(&first_asks);
+    check.append(&first);
+    check.append(&second_asks);
+    check.append(&second);
+    check.append(&finish);
+    check.append(&said);
+    steps.add_named(&check, Some("check"));
+
+    let pairing = column(14);
+    pairing.set_size_request(460, -1);
+    pairing.append(&label("Add this device", &["title-2"]));
+    pairing.append(&label(
+        "On a device you already use, go to Your devices and type this code.",
+        &[],
+    ));
+    let code = label("", &["title-3", "mono"]);
+    code.set_selectable(true);
+    pairing.append(&code);
+    let joining = label("", &["dim-label"]);
+    pairing.append(&joining);
+    steps.add_named(&pairing, Some("pairing"));
+
+    let s = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .child(&steps)
+        .build();
+    let setup = Setup {
+        steps,
+        name,
+        begin,
+        add_device,
+        words,
+        written,
+        first_asks,
+        first,
+        second_asks,
+        second,
+        finish,
+        said,
+        code,
+        joining,
+    };
+    (s, setup)
+}
+
 fn load_css() {
     let css = gtk::CssProvider::new();
     css.load_from_string(include_str!("style.css"));
@@ -562,6 +680,7 @@ pub fn open(app: &gtk::Application) {
     let (files_page, files) = build_files();
     let (devices_page, devices) = build_devices();
     let (add_page, add) = build_add();
+    let (setup_page, setup) = build_setup();
 
     let nobody = label("Pick someone to talk to, or add someone.", &["dim-label"]);
     nobody.set_halign(gtk::Align::Center);
@@ -580,6 +699,7 @@ pub fn open(app: &gtk::Application) {
     stack.add_named(&devices_page, Some("devices"));
     stack.add_named(&add_page, Some("add"));
     stack.add_named(&away, Some("away"));
+    stack.add_named(&setup_page, Some("setup"));
 
     let note_text = gtk::Label::new(None);
     let note_undo = gtk::Button::with_label("Undo");
@@ -618,6 +738,7 @@ pub fn open(app: &gtk::Application) {
 
     let ui = Rc::new(Ui {
         window,
+        side,
         search,
         people,
         places,
@@ -628,6 +749,7 @@ pub fn open(app: &gtk::Application) {
         files,
         devices,
         add,
+        setup,
         note,
         note_text,
         note_undo,
@@ -836,14 +958,15 @@ async fn load(ui: &Rc<Ui>) {
         return;
     };
     if status["identity"].is_null() {
-        ui.away.set_text("This computer is not set up yet. Run `cardinal init` to begin.");
-        ui.stack.set_visible_child_name("away");
+        ui.stack.set_visible_child_name("setup");
+        ui.side.set_visible(false);
         return;
     }
+    ui.side.set_visible(true);
     ui.sync.set_text(&model::sync_line(&status));
     let view = ui.state.borrow().view.clone();
     let shown = ui.stack.visible_child_name();
-    if shown.as_deref() == Some("away") {
+    if matches!(shown.as_deref(), Some("away" | "setup")) {
         show_current(ui, &view);
     }
     if let Ok(v) = ask(json!({"cmd": "conversations"})).await {
@@ -1160,6 +1283,91 @@ fn use_invitation(ui: &Rc<Ui>) {
     });
 }
 
+fn begin_setup(ui: &Rc<Ui>) {
+    let ui = ui.clone();
+    glib::spawn_future_local(async move {
+        let begun = match ask(json!({"cmd": "setup-begin"})).await {
+            Ok(v) => v,
+            Err(e) => {
+                say(&ui, &e, None);
+                return;
+            }
+        };
+        let words: Vec<String> = serde_json::from_value(begun["words"].clone()).unwrap_or_default();
+        let at: Vec<usize> = serde_json::from_value(begun["ask"].clone()).unwrap_or_default();
+        let s = &ui.setup;
+        while let Some(c) = s.words.first_child() {
+            s.words.remove(&c);
+        }
+        for (i, w) in words.iter().enumerate() {
+            let cell = label(&format!("{}. {w}", i + 1), &["mono"]);
+            s.words.attach(&cell, (i / 8) as i32, (i % 8) as i32, 1, 1);
+        }
+        if let [a, b] = at[..] {
+            s.first_asks.set_text(&format!("Word number {}", a + 1));
+            s.first.update_property(&[Property::Label(&format!("Word number {}", a + 1))]);
+            s.second_asks.set_text(&format!("Word number {}", b + 1));
+            s.second.update_property(&[Property::Label(&format!("Word number {}", b + 1))]);
+        }
+        s.steps.set_visible_child_name("words");
+    });
+}
+
+fn finish_setup(ui: &Rc<Ui>) {
+    let s = &ui.setup;
+    let answers = [s.first.text().to_string(), s.second.text().to_string()];
+    let name = s.name.text().to_string();
+    let ui = ui.clone();
+    glib::spawn_future_local(async move {
+        let req = json!({"cmd": "setup-finish", "name": name, "answers": answers});
+        match ask(req).await {
+            Ok(_) => {
+                ui.setup.first.set_text("");
+                ui.setup.second.set_text("");
+                refresh(&ui);
+            }
+            Err(e) => ui.setup.said.set_text(&e),
+        }
+    });
+}
+
+/// Shows a code to type on a device already in use, and waits for it.
+fn join_devices(ui: &Rc<Ui>) {
+    let ui = ui.clone();
+    glib::spawn_future_local(async move {
+        let shown = match ask(json!({"cmd": "pair-show"})).await {
+            Ok(v) => v,
+            Err(e) => {
+                say(&ui, &e, None);
+                return;
+            }
+        };
+        ui.setup.code.set_text(shown["code"].as_str().unwrap_or_default());
+        ui.setup.steps.set_visible_child_name("pairing");
+        loop {
+            glib::timeout_future_seconds(1).await;
+            let Ok(v) = ask(json!({"cmd": "pair-status"})).await else {
+                return;
+            };
+            match v["state"].as_str() {
+                Some("joining") => {
+                    let from = v["admin"].as_str().unwrap_or("your other device");
+                    ui.setup.joining.set_text(&format!("Waiting for {from}"));
+                }
+                Some("joined") => {
+                    refresh(&ui);
+                    return;
+                }
+                Some("failed") => {
+                    ui.setup.joining.set_text(v["error"].as_str().unwrap_or("That did not work."));
+                    return;
+                }
+                _ => {}
+            }
+        }
+    });
+}
+
 fn add_device(ui: &Rc<Ui>) {
     let code = ui.devices.code.text().trim().to_owned();
     if code.is_empty() {
@@ -1181,6 +1389,23 @@ fn add_device(ui: &Rc<Ui>) {
 }
 
 fn connect(ui: &Rc<Ui>) {
+    let u = ui.clone();
+    ui.setup.begin.connect_clicked(move |_| begin_setup(&u));
+    let u = ui.clone();
+    ui.setup.written.connect_clicked(move |_| {
+        // Off the screen before they are asked for.
+        while let Some(c) = u.setup.words.first_child() {
+            u.setup.words.remove(&c);
+        }
+        u.setup.steps.set_visible_child_name("check");
+    });
+    let u = ui.clone();
+    ui.setup.finish.connect_clicked(move |_| finish_setup(&u));
+    let u = ui.clone();
+    ui.setup.second.connect_activate(move |_| finish_setup(&u));
+    let u = ui.clone();
+    ui.setup.add_device.connect_clicked(move |_| join_devices(&u));
+
     let u = ui.clone();
     ui.people.connect_row_activated(move |_, r| {
         show(&u, View::Chat(r.widget_name().to_string()));

@@ -32,6 +32,11 @@ RADIO_HOSTS = (805, 189)
 REFUSE = (947, 354)
 REFUSE_YES = (870, 415)
 UNDO = (815, 616)
+NAME_FIELD = (560, 390)
+FIRST_DEVICE = (560, 438)
+WRITTEN_DOWN = (560, 516)
+FIRST_WORD = (560, 343)
+SECOND_WORD = (560, 416)
 
 
 def xdo(*args):
@@ -57,6 +62,57 @@ def key(name):
 
 
 results = []
+
+
+def first_run(root, out, env):
+    """A person with no command line sets up in the window."""
+    fresh = Person(root, "Fresh")
+    client = subprocess.Popen([CLIENT], env={**env, "CARDINAL_SOCKET": str(fresh.sock)},
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        time.sleep(2)
+        win = xdo("search", "--name", "^Cardinal$").split()
+        if win:
+            xdo("windowfocus", win[0])
+        shot(out / "first-run-1.png")
+        check("a device with no owner opens on setup", fresh.ask({"cmd": "status"})["identity"] is None)
+        click(NAME_FIELD)
+        type_text("Maria")
+        click(FIRST_DEVICE)
+        time.sleep(0.8)
+        shot(out / "first-run-2.png")
+        check("nothing is saved before the words are proved", fresh.ask({"cmd": "status"})["identity"] is None)
+        click(WRITTEN_DOWN)
+        time.sleep(0.6)
+        shot(out / "first-run-3.png")
+        # The words on screen are for the person. A second `setup-begin` gives
+        # this script a set of its own, which the service then holds the window
+        # to, so what it types can be checked.
+        again = fresh.ask({"cmd": "setup-begin"})
+        click(FIRST_WORD)
+        type_text("wrongword")
+        click(SECOND_WORD)
+        type_text("wrongword")
+        key("Return")
+        time.sleep(0.8)
+        shot(out / "first-run-4.png")
+        check("wrong words save nothing", fresh.ask({"cmd": "status"})["identity"] is None)
+        click(FIRST_WORD)
+        key("ctrl+a")
+        type_text(again["words"][again["ask"][0]])
+        click(SECOND_WORD)
+        key("ctrl+a")
+        type_text(again["words"][again["ask"][1]])
+        key("Return")
+        until(lambda: fresh.ask({"cmd": "status"})["identity"] is not None, "setup finishes", 10)
+        check("the right words finish setup", True)
+        check("the name typed is the device's name", fresh.ask({"cmd": "status"})["name"] == "Maria")
+        time.sleep(1)
+        shot(out / "first-run-5.png")
+    finally:
+        client.terminate()
+        client.wait(5)
+        fresh.stop()
 
 
 def check(what, ok):
@@ -100,6 +156,7 @@ def main():
                "CARDINAL_SOCKET": str(ana.sock), "NO_AT_BRIDGE": "1", "GTK_THEME": "Yaru",
                "CARDINAL_UI_ALWAYS_ACTIVE": "1"}
         env.pop("WAYLAND_DISPLAY", None)
+        first_run(root, out, env)
         client = subprocess.Popen([CLIENT], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
         time.sleep(2)
         win = xdo("search", "--name", "^Cardinal$").split()
