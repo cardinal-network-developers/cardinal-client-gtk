@@ -96,7 +96,7 @@ pub fn when(ms: u64, now: &glib::DateTime) -> String {
         return String::new();
     };
     let f = |pattern: &str| t.format(pattern).map(|s| s.trim().to_owned());
-    let clock = f("%l:%M %p").unwrap_or_default();
+    let clock = f("%-l:%M %p").unwrap_or_default();
     let days = match t.year() == now.year() {
         true => now.day_of_year() - t.day_of_year(),
         false => i32::MAX,
@@ -105,7 +105,7 @@ pub fn when(ms: u64, now: &glib::DateTime) -> String {
         0 => clock,
         1 => format!("Yesterday {clock}"),
         2..=6 => format!("{} {clock}", f("%A").unwrap_or_default()),
-        _ => format!("{} {clock}", f("%b %e").unwrap_or_default()),
+        _ => format!("{} {clock}", f("%b %-e").unwrap_or_default()),
     }
 }
 
@@ -167,8 +167,8 @@ mod tests {
         assert_eq!(when(ms(&at(2026, 11, 5, 9, 3)), &now), "9:03 AM");
         assert_eq!(when(ms(&at(2026, 11, 4, 18, 12)), &now), "Yesterday 6:12 PM");
         assert_eq!(when(ms(&at(2026, 11, 2, 8, 5)), &now), "Monday 8:05 AM");
-        assert_eq!(when(ms(&at(2026, 10, 1, 8, 5)), &now), "Oct  1 8:05 AM");
-        assert_eq!(when(ms(&at(2025, 11, 5, 8, 5)), &now), "Nov  5 8:05 AM");
+        assert_eq!(when(ms(&at(2026, 10, 1, 8, 5)), &now), "Oct 1 8:05 AM");
+        assert_eq!(when(ms(&at(2025, 11, 5, 8, 5)), &now), "Nov 5 8:05 AM");
     }
 
     #[test]

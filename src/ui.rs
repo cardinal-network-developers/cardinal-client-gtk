@@ -252,7 +252,7 @@ fn message_widget(m: &Message, name: &str, now: &glib::DateTime) -> gtk::Box {
     b
 }
 
-fn build_chat() -> (gtk::Overlay, Chat) {
+fn build_chat() -> (gtk::Box, Chat) {
     let head = row(6);
     margins(&head, 8, 12);
     let words = column(0);
@@ -305,7 +305,7 @@ fn build_chat() -> (gtk::Overlay, Chat) {
 
     let side = column(14);
     margins(&side, 14, 18);
-    side.set_size_request(320, -1);
+    side.set_size_request(300, -1);
     let panel_title = label("", &["title-3"]);
     side.append(&panel_title);
     let how = label("How your devices reach them", &["heading"]);
@@ -346,12 +346,13 @@ fn build_chat() -> (gtk::Overlay, Chat) {
     let panel = gtk::Revealer::new();
     panel.set_transition_type(gtk::RevealerTransitionType::SlideLeft);
     panel.set_child(Some(&side_scroll));
-    panel.set_halign(gtk::Align::End);
-    panel.set_valign(gtk::Align::Fill);
 
-    let over = gtk::Overlay::new();
-    over.set_child(Some(&body));
-    over.add_overlay(&panel);
+    // Beside the conversation, not over it: what this person wrote sits on
+    // the right, and they should not lose sight of it.
+    body.set_hexpand(true);
+    let beside = row(0);
+    beside.append(&body);
+    beside.append(&panel);
 
     let chat = Chat {
         title,
@@ -376,7 +377,7 @@ fn build_chat() -> (gtk::Overlay, Chat) {
         pinned: Cell::new(true),
         shown: RefCell::new(Vec::new()),
     };
-    (over, chat)
+    (beside, chat)
 }
 
 fn build_files() -> (gtk::ScrolledWindow, Files) {
@@ -710,6 +711,7 @@ fn listen(ui: Rc<Ui>) {
             match n {
                 News::Changed => refresh(&ui),
                 News::Gone => {
+                    ui.sync.set_text("");
                     ui.away.set_text(
                         "Cardinal is not running on this computer.\n\
                          Start it, and this window will pick up by itself.",

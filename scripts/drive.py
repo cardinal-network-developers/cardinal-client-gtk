@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+"""The window, driven by real clicks and keys, and judged by the daemon.
+
+What the person did is checked against what the service holds, never against
+what the window shows, so a window that only looks right fails. Uses xdotool
+from ../.tools (unpacked, not installed). Same isolation as scene.py.
+"""
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+sys.argv = sys.argv[:1]
+import scene
+from scene import CLIENT, Person, until
+
+TOOLS = scene.HERE.parent / ".tools/root"
+DISPLAY = ":98"
+# Where things are in a 1120x720 window with the default theme.
+ADD_SOMEONE = (97, 654)
+FILES = (69, 572)
+ACCEPT_FIELD = (664, 392)
+CONNECT = (1048, 392)
+FIRST_ROW = (150, 140)
+ABOUT = (1085, 79)
+RADIO_DIRECT = (805, 146)
+RADIO_HOSTS = (805, 189)
+REFUSE = (947, 354)
+REFUSE_YES = (870, 415)
+UNDO = (815, 616)
+
+
+def xdo(*args):
+    env = {**os.environ, "DISPLAY": DISPLAY, "LD_LIBRARY_PATH": str(TOOLS / "usr/lib/x86_64-linux-gnu")}
+    r = subprocess.run([str(TOOLS / "usr/bin/xdotool"), *map(str, args)], env=env,
+                       capture_output=True, text=True, timeout=10)
+    return r.stdout.strip()
+
+
+def click(at):
+    xdo("mousemove", at[0], at[1], "click", 1)
+    time.sleep(0.35)
+
+
+def type_text(text):
+    xdo("type", "--delay", "6", text)
+    time.sleep(0.2)
+
+
+def key(name):
+    xdo("key", name)
+    time.sleep(0.2)
+
+
+results = []
+
+
+def check(what, ok):
+    results.append((what, bool(ok)))
+    print(("PASS  " if ok else "FAIL  ") + what, flush=True)
+
+
+def contact(p, name):
+    v = p.ask({"cmd": "contacts", "all": True})["contacts"]
+    return next((c for c in v if c["name"] == name), {})
+
+
+def shot(out):
+    subprocess.run(["import", "-display", DISPLAY, "-window", "root", str(out)], timeout=20)
+
+
+def main():
+    root = tempfile.mkdtemp(prefix="cd", dir="/tmp")
+    people, xvfb, client = [], None, None
+    out = Path(os.environ.get("DRIVE_SHOTS", scene.HERE / "shots"))
+    out.mkdir(parents=True, exist_ok=True)
+    try:
+        ana, ben, sam, zoe = (Person(root, n) for n in ("Ana", "Ben", "Sam", "Zoe"))
+        people = [ana, ben, sam, zoe]
+        for p in people:
+            p.cli("init", "--yes", "--name", p.name)
+            until(lambda: p.ask({"cmd": "status"}).get("mounted"), f"{p.name} mounts")
+        for other in (sam, ben):
+            code = ana.ask({"cmd": "invite", "address": f"127.0.0.1:{ana.port}", "name": "Ana"})["code"]
+            other.cli("accept", code, "--name", "Ana")
+        until(lambda: len(ana.ask({"cmd": "conversations"})["conversations"]) == 2, "contacts")
+        sam.cli("say", "Ana", "first")
+        time.sleep(0.4)
+        ben.cli("say", "Ana", "second")
+        until(lambda: sum(c["unread"] for c in ana.ask({"cmd": "conversations"})["conversations"]) == 2, "unread")
+
+        xvfb = subprocess.Popen(["Xvfb", DISPLAY, "-screen", "0", "1120x720x24", "-nolisten", "tcp"],
+                                stderr=subprocess.DEVNULL)
+        time.sleep(0.6)
+        env = {**os.environ, "DISPLAY": DISPLAY, "GDK_BACKEND": "x11", "GSK_RENDERER": "cairo",
+               "CARDINAL_SOCKET": str(ana.sock), "NO_AT_BRIDGE": "1", "GTK_THEME": "Yaru",
+               "CARDINAL_UI_ALWAYS_ACTIVE": "1"}
+        env.pop("WAYLAND_DISPLAY", None)
+        client = subprocess.Popen([CLIENT], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        time.sleep(2)
+        win = xdo("search", "--name", "^Cardinal$").split()
+        check("the window opens", win)
+        if win:
+            xdo("windowfocus", win[0])
+        time.sleep(0.3)
+
+        # The newest conversation is first: Ben said something last.
+        first = ana.ask({"cmd": "conversations"})["conversations"][0]["name"]
+        check("the most recent conversation is first", first == "Ben")
+        click(FIRST_ROW)
+        time.sleep(0.8)
+        names = {c["name"]: c["unread"] for c in ana.ask({"cmd": "conversations"})["conversations"]}
+        check("opening a conversation marks only it read", names["Ben"] == 0 and names["Sam"] == 1)
+        until(lambda: sam and ben.ask({"cmd": "messages", "who": "Ana"})["messages"][0]["state"] == "read",
+              "ben sees read", 10)
+        check("the other person sees it was read", True)
+
+        type_text("hello from the window")
+        key("Return")
+        until(lambda: any(m["text"] == "hello from the window"
+                          for m in ben.ask({"cmd": "messages", "who": "Ana"})["messages"]),
+              "the typed message arrives", 10)
+        check("a typed message reaches the other person", True)
+
+        click(ABOUT)
+        time.sleep(0.6)
+        shot(out / "drive-about.png")
+        click(RADIO_HOSTS)
+        until(lambda: contact(ana, "Ben").get("trusted") is False, "regard changes", 5)
+        check("choosing always-on devices only is kept by the service", True)
+        click(RADIO_DIRECT)
+        until(lambda: contact(ana, "Ben").get("trusted") is True, "regard changes back", 5)
+        check("choosing directly is kept by the service", True)
+
+        click(REFUSE)
+        time.sleep(0.4)
+        shot(out / "drive-refuse.png")
+        check("refusing asks first", contact(ana, "Ben").get("refused") is False)
+        click(REFUSE_YES)
+        until(lambda: contact(ana, "Ben").get("refused") is True, "refusal", 5)
+        check("refusing is kept by the service", True)
+        time.sleep(0.6)
+        shot(out / "drive-refused.png")
+        names = [c["name"] for c in ana.ask({"cmd": "conversations"})["conversations"]]
+        check("a refused person leaves the list", names == ["Sam"])
+        click(UNDO)
+        until(lambda: contact(ana, "Ben").get("refused") is False, "undo", 5)
+        check("undo brings them back", True)
+        ana.cli("contact", "Ben", "refuse")
+        time.sleep(0.3)
+
+        code = zoe.ask({"cmd": "invite", "address": f"127.0.0.1:{zoe.port}", "name": "Zoe"})["code"]
+        click(ADD_SOMEONE)
+        time.sleep(0.5)
+        click(ACCEPT_FIELD)
+        type_text(code)
+        click(CONNECT)
+        until(lambda: any(c["name"] == "Zoe" for c in ana.ask({"cmd": "conversations"})["conversations"]),
+              "invitation used in the window", 15)
+        check("an invitation pasted in the window connects two people", True)
+
+        code_before = len(ana.ask({"cmd": "conversations"})["conversations"])
+        check("the list holds the new person", code_before == 2)
+        click(FILES)
+        time.sleep(0.6)
+        shot(out / "drive-files.png")
+
+        sam.cli("say", "Ana", "are you there?")
+        time.sleep(1)
+        shot(out / "drive-news.png")
+        check("news arrives with nobody asking", ana.ask({"cmd": "conversations"})["conversations"][0]["name"] == "Sam")
+
+        ana.proc.terminate()
+        ana.proc.wait(10)
+        time.sleep(2.5)
+        shot(out / "drive-service-gone.png")
+        check("the window survives the service going away", client.poll() is None)
+    finally:
+        if client:
+            client.terminate()
+            try:
+                _, err = client.communicate(timeout=5)
+                for line in err.splitlines():
+                    if "panicked" in line or "CRITICAL" in line:
+                        print("client:", line)
+                        results.append((line, False))
+            except subprocess.TimeoutExpired:
+                client.kill()
+        if xvfb:
+            xvfb.terminate()
+        for p in people:
+            p.stop()
+        time.sleep(0.3)
+        shutil.rmtree(root, ignore_errors=True)
+    failed = [w for w, ok in results if not ok]
+    print(f"{len(results) - len(failed)} passed, {len(failed)} failed")
+    return 1 if failed or not results else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
