@@ -2,6 +2,7 @@
 //! what the service says and sends what the person asks for, and it decides
 //! nothing about what any of it means.
 
+mod call;
 mod model;
 mod service;
 mod ui;

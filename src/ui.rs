@@ -10,6 +10,7 @@ use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 use serde_json::{json, Value};
 
+use crate::call::CallAudio;
 use crate::model::{self, Conversation, FileEntry, Message};
 use crate::service::{self, ask, News};
 
@@ -45,7 +46,20 @@ struct State {
     opening: Option<(String, bool)>,
 }
 
+/// The page a call takes over.
+struct CallPage {
+    picture: gtk::Label,
+    name: gtk::Label,
+    standing: gtk::Label,
+    answer: gtk::Button,
+    mute: gtk::ToggleButton,
+    end: gtk::Button,
+    /// The sound, while the call is live.
+    sound: RefCell<Option<CallAudio>>,
+}
+
 struct Chat {
+    call: gtk::Button,
     title: gtk::Label,
     standing: gtk::Label,
     empty: gtk::Label,
@@ -131,6 +145,7 @@ struct Ui {
     devices: Devices,
     add: Add,
     setup: Setup,
+    calling: CallPage,
     note: gtk::Revealer,
     note_text: gtk::Label,
     note_undo: gtk::Button,
@@ -282,6 +297,8 @@ fn build_chat() -> (gtk::Box, Chat) {
     words.append(&title);
     words.append(&standing);
     head.append(&words);
+    let call = icon_button("call-start-symbolic", "Call");
+    head.append(&call);
     let about = gtk::ToggleButton::new();
     about.set_icon_name("dialog-information-symbolic");
     about.set_tooltip_text(Some("About this person"));
@@ -375,6 +392,7 @@ fn build_chat() -> (gtk::Box, Chat) {
     beside.append(&panel);
 
     let chat = Chat {
+        call,
         title,
         standing,
         empty,
@@ -398,6 +416,45 @@ fn build_chat() -> (gtk::Box, Chat) {
         shown: RefCell::new(Vec::new()),
     };
     (beside, chat)
+}
+
+fn build_call() -> (gtk::Box, CallPage) {
+    let page = column(18);
+    page.set_valign(gtk::Align::Center);
+    page.set_halign(gtk::Align::Center);
+    let picture = avatar("", 112);
+    picture.add_css_class("large");
+    let name = gtk::Label::new(None);
+    name.add_css_class("title-2");
+    let standing = gtk::Label::new(None);
+    standing.add_css_class("dim-label");
+    let buttons = row(12);
+    buttons.set_halign(gtk::Align::Center);
+    let answer = gtk::Button::with_label("Answer");
+    answer.add_css_class("suggested-action");
+    answer.set_size_request(120, 44);
+    let mute = gtk::ToggleButton::with_label("Mute");
+    mute.set_size_request(120, 44);
+    let end = gtk::Button::with_label("End call");
+    end.add_css_class("destructive-action");
+    end.set_size_request(120, 44);
+    buttons.append(&answer);
+    buttons.append(&mute);
+    buttons.append(&end);
+    page.append(&picture);
+    page.append(&name);
+    page.append(&standing);
+    page.append(&buttons);
+    let call = CallPage {
+        picture,
+        name,
+        standing,
+        answer,
+        mute,
+        end,
+        sound: RefCell::new(None),
+    };
+    (page, call)
 }
 
 fn build_files() -> (gtk::ScrolledWindow, Files) {
@@ -681,6 +738,7 @@ pub fn open(app: &gtk::Application) {
     let (devices_page, devices) = build_devices();
     let (add_page, add) = build_add();
     let (setup_page, setup) = build_setup();
+    let (call_page, calling) = build_call();
 
     let nobody = label("Pick someone to talk to, or add someone.", &["dim-label"]);
     nobody.set_halign(gtk::Align::Center);
@@ -700,6 +758,7 @@ pub fn open(app: &gtk::Application) {
     stack.add_named(&add_page, Some("add"));
     stack.add_named(&away, Some("away"));
     stack.add_named(&setup_page, Some("setup"));
+    stack.add_named(&call_page, Some("call"));
 
     let note_text = gtk::Label::new(None);
     let note_undo = gtk::Button::with_label("Undo");
@@ -750,6 +809,7 @@ pub fn open(app: &gtk::Application) {
         devices,
         add,
         setup,
+        calling,
         note,
         note_text,
         note_undo,
@@ -969,6 +1029,9 @@ async fn load(ui: &Rc<Ui>) {
     if matches!(shown.as_deref(), Some("away" | "setup")) {
         show_current(ui, &view);
     }
+    if let Ok(v) = ask(json!({"cmd": "call"})).await {
+        draw_call(ui, &v["call"], &view);
+    }
     if let Ok(v) = ask(json!({"cmd": "conversations"})).await {
         let list: Vec<Conversation> =
             serde_json::from_value(v["conversations"].clone()).unwrap_or_default();
@@ -981,6 +1044,67 @@ async fn load(ui: &Rc<Ui>) {
         View::Devices => draw_devices(ui, &status),
         View::Add => {}
     }
+}
+
+/// Shows the call under way, or takes the page away when there is none.
+fn draw_call(ui: &Rc<Ui>, call: &Value, view: &View) {
+    let c = &ui.calling;
+    let Some(name) = call["name"].as_str() else {
+        c.sound.borrow_mut().take();
+        c.mute.set_active(false);
+        if ui.stack.visible_child_name().as_deref() == Some("call") {
+            show_current(ui, view);
+        }
+        return;
+    };
+    c.picture.set_text(&name.chars().next().unwrap_or('?').to_uppercase().to_string());
+    c.name.set_text(name);
+    let state = call["state"].as_str().unwrap_or_default();
+    let seconds = call["seconds"].as_u64().unwrap_or(0);
+    c.standing.set_text(&model::call_line(state, seconds));
+    c.answer.set_visible(state == "ringing");
+    c.mute.set_visible(state == "live");
+    c.end.set_label(if state == "ringing" { "Decline" } else { "End call" });
+    ui.stack.set_visible_child_name("call");
+    if state == "live" {
+        if c.sound.borrow().is_none() {
+            *c.sound.borrow_mut() = Some(CallAudio::start());
+        }
+        // The clock on the page has no news to wake it.
+        let ui = ui.clone();
+        glib::timeout_add_seconds_local_once(1, move || refresh(&ui));
+    }
+}
+
+fn start_call(ui: &Rc<Ui>) {
+    let Some(id) = who(ui) else { return };
+    let Some(c) = person(ui, &id) else { return };
+    if !c.trusted {
+        let says = format!(
+            "You reach {0} through always-on devices only, so calls are off. You can change \
+             that in About {0}.",
+            c.name
+        );
+        say(ui, &says, None);
+        return;
+    }
+    let ui = ui.clone();
+    glib::spawn_future_local(async move {
+        if let Err(e) = ask(json!({"cmd": "call-start", "who": id})).await {
+            say(&ui, &e, None);
+        }
+        refresh(&ui);
+    });
+}
+
+fn call_command(ui: &Rc<Ui>, cmd: &'static str) {
+    let ui = ui.clone();
+    glib::spawn_future_local(async move {
+        if let Err(e) = ask(json!({"cmd": cmd})).await {
+            say(&ui, &e, None);
+        }
+        refresh(&ui);
+    });
 }
 
 fn show_current(ui: &Ui, view: &View) {
@@ -1422,7 +1546,21 @@ fn connect(ui: &Rc<Ui>) {
     let u = ui.clone();
     ui.search.connect_search_changed(move |_| u.people.invalidate_filter());
 
+    let u = ui.clone();
+    ui.calling.answer.connect_clicked(move |_| call_command(&u, "call-answer"));
+    let u = ui.clone();
+    ui.calling.end.connect_clicked(move |_| call_command(&u, "call-end"));
+    let u = ui.clone();
+    ui.calling.mute.connect_toggled(move |b| {
+        b.set_label(if b.is_active() { "Unmute" } else { "Mute" });
+        if let Some(s) = u.calling.sound.borrow().as_ref() {
+            s.set_muted(b.is_active());
+        }
+    });
+
     let chat = &ui.chat;
+    let u = ui.clone();
+    chat.call.connect_clicked(move |_| start_call(&u));
     let u = ui.clone();
     chat.entry.connect_activate(move |_| send(&u));
     let u = ui.clone();

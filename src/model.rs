@@ -124,6 +124,15 @@ pub fn size(bytes: u64) -> String {
     format!("{v:.1} {}", UNITS[unit])
 }
 
+/// The line under a name during a call.
+pub fn call_line(state: &str, seconds: u64) -> String {
+    match state {
+        "calling" => "Ringing".to_owned(),
+        "ringing" => "Is calling you".to_owned(),
+        _ => format!("{}:{:02}", seconds / 60, seconds % 60),
+    }
+}
+
 /// What the service is doing, for the foot of the list of people.
 pub fn sync_line(status: &serde_json::Value) -> String {
     let files = status["progress"]["files_pending"].as_u64().unwrap_or(0);
@@ -198,6 +207,13 @@ mod tests {
                 assert!(!state_word(s, "Ana").to_lowercase().contains(word));
             }
         }
+    }
+
+    #[test]
+    fn a_call_says_where_it_stands() {
+        assert_eq!(call_line("calling", 0), "Ringing");
+        assert_eq!(call_line("ringing", 0), "Is calling you");
+        assert_eq!(call_line("live", 75), "1:15");
     }
 
     #[test]
