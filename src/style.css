@@ -1,0 +1,49 @@
+/* Only what a theme cannot say. Colors come from the theme in use, so this
+   looks at home on any desktop. */
+.side { background-color: alpha(currentColor, 0.04); }
+.avatar {
+  border-radius: 9999px;
+  background-color: alpha(currentColor, 0.12);
+  font-weight: bold;
+}
+.avatar.large { font-size: 40px; }
+.badge {
+  border-radius: 9999px;
+  min-width: 22px;
+  min-height: 22px;
+  padding: 0 4px;
+  font-size: 12px;
+  font-weight: bold;
+  background-color: @theme_selected_bg_color;
+  color: @theme_selected_fg_color;
+}
+.bubble {
+  border-radius: 10px;
+  padding: 8px 13px;
+  background-color: alpha(currentColor, 0.08);
+}
+.bubble.mine {
+  background-color: @theme_selected_bg_color;
+  color: @theme_selected_fg_color;
+}
+.small { font-size: 0.85em; }
+.title-2 { font-size: 1.5em; font-weight: bold; }
+.title-3 { font-size: 1.2em; font-weight: bold; }
+.heading { font-weight: bold; }
+.mono { font-family: monospace; }
+.rule { border-bottom: 1px solid alpha(currentColor, 0.15); }
+.banner {
+  padding: 9px 18px;
+  background-color: alpha(@theme_selected_bg_color, 0.15);
+}
+.toast {
+  border-radius: 10px;
+  padding: 6px 8px 6px 16px;
+  background-color: @theme_fg_color;
+  color: @theme_bg_color;
+}
+.toast button { color: @theme_bg_color; }
+.panel {
+  border-left: 1px solid alpha(currentColor, 0.15);
+  box-shadow: -4px 0 12px alpha(black, 0.08);
+}

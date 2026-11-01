@@ -1,0 +1,1323 @@
+//! The window: layout A of the design, people on the left and a conversation
+//! beside them. Everything here draws what the service said; `refresh` asks
+//! again whenever the service says something changed.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use gtk::accessible::Property;
+use gtk::prelude::*;
+use gtk::{gdk, gio, glib};
+use serde_json::{json, Value};
+
+use crate::model::{self, Conversation, FileEntry, Message};
+use crate::service::{self, ask, News};
+
+/// How long a note stays up.
+const NOTE_FOR: u64 = 7;
+
+#[derive(Clone, Debug, PartialEq)]
+enum View {
+    /// Nothing chosen yet.
+    Nobody,
+    /// A conversation, by the person's id.
+    Chat(String),
+    Files,
+    Devices,
+    Add,
+}
+
+struct State {
+    view: View,
+    conversations: Vec<Conversation>,
+    /// The folder being shown.
+    path: String,
+    /// Who a refusal could be undone for.
+    undo: Option<String>,
+    refreshing: bool,
+    /// Something changed during a refresh.
+    stale: bool,
+    /// Controls are being set to what the service says, not by the person.
+    drawing: bool,
+    invitation: Option<String>,
+    /// Who to open once the list of people has arrived, and whether to open
+    /// what is known of them too.
+    opening: Option<(String, bool)>,
+}
+
+struct Chat {
+    title: gtk::Label,
+    standing: gtk::Label,
+    empty: gtk::Label,
+    scroller: gtk::ScrolledWindow,
+    messages: gtk::Box,
+    entry: gtk::Entry,
+    send: gtk::Button,
+    about: gtk::ToggleButton,
+    panel: gtk::Revealer,
+    panel_title: gtk::Label,
+    direct: gtk::CheckButton,
+    hosts_only: gtk::CheckButton,
+    no_introductions: gtk::CheckButton,
+    told_nothing: gtk::Label,
+    refuse: gtk::Button,
+    refuse_asks: gtk::Box,
+    refuse_says: gtk::Label,
+    refuse_yes: gtk::Button,
+    refuse_no: gtk::Button,
+    /// The view follows the newest message.
+    pinned: Cell<bool>,
+    shown: RefCell<Vec<Message>>,
+}
+
+struct Files {
+    title: gtk::Label,
+    note: gtk::Label,
+    up: gtk::Button,
+    open: gtk::Button,
+    list: gtk::ListBox,
+    two: gtk::Label,
+}
+
+struct Devices {
+    copies: gtk::Label,
+    list: gtk::Box,
+    code: gtk::Entry,
+    add: gtk::Button,
+    said: gtk::Label,
+}
+
+struct Add {
+    hosts_only: gtk::CheckButton,
+    address: gtk::Entry,
+    make: gtk::Button,
+    made: gtk::Box,
+    code: gtk::Label,
+    copy: gtk::Button,
+    accept: gtk::Entry,
+    connect: gtk::Button,
+    said: gtk::Label,
+}
+
+struct Ui {
+    window: gtk::ApplicationWindow,
+    search: gtk::SearchEntry,
+    people: gtk::ListBox,
+    places: gtk::ListBox,
+    sync: gtk::Label,
+    stack: gtk::Stack,
+    away: gtk::Label,
+    chat: Chat,
+    files: Files,
+    devices: Devices,
+    add: Add,
+    note: gtk::Revealer,
+    note_text: gtk::Label,
+    note_undo: gtk::Button,
+    note_gen: Cell<u64>,
+    state: RefCell<State>,
+}
+
+fn label(text: &str, classes: &[&str]) -> gtk::Label {
+    let l = gtk::Label::new(Some(text));
+    l.set_xalign(0.0);
+    l.set_wrap(true);
+    l.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    for c in classes {
+        l.add_css_class(c);
+    }
+    l
+}
+
+fn one_line(text: &str, classes: &[&str]) -> gtk::Label {
+    let l = label(text, classes);
+    l.set_wrap(false);
+    l.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    l
+}
+
+fn column(spacing: i32) -> gtk::Box {
+    gtk::Box::new(gtk::Orientation::Vertical, spacing)
+}
+
+fn row(spacing: i32) -> gtk::Box {
+    gtk::Box::new(gtk::Orientation::Horizontal, spacing)
+}
+
+fn margins(w: &impl IsA<gtk::Widget>, top: i32, side: i32) {
+    w.set_margin_top(top);
+    w.set_margin_bottom(top);
+    w.set_margin_start(side);
+    w.set_margin_end(side);
+}
+
+fn icon_button(icon: &str, name: &str) -> gtk::Button {
+    let b = gtk::Button::from_icon_name(icon);
+    b.set_tooltip_text(Some(name));
+    b.update_property(&[Property::Label(name)]);
+    b.add_css_class("flat");
+    b
+}
+
+/// The label of a choice, wrapped.
+fn choice(text: &str) -> gtk::CheckButton {
+    let b = gtk::CheckButton::new();
+    let l = label(text, &[]);
+    b.set_child(Some(&l));
+    b
+}
+
+fn page() -> (gtk::ScrolledWindow, gtk::Box) {
+    let inner = column(18);
+    margins(&inner, 18, 24);
+    let s = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vexpand(true)
+        .hexpand(true)
+        .child(&inner)
+        .build();
+    (s, inner)
+}
+
+fn avatar(text: &str, size: i32) -> gtk::Label {
+    let a = gtk::Label::new(Some(text));
+    a.set_size_request(size, size);
+    a.set_halign(gtk::Align::Center);
+    a.set_valign(gtk::Align::Center);
+    a.add_css_class("avatar");
+    a
+}
+
+fn clear(b: &gtk::Box) {
+    while let Some(c) = b.first_child() {
+        b.remove(&c);
+    }
+}
+
+fn person_row(c: &Conversation) -> gtk::ListBoxRow {
+    let line = row(10);
+    margins(&line, 6, 8);
+    line.append(&avatar(&c.initial(), 40));
+    let words = column(0);
+    words.set_hexpand(true);
+    words.set_valign(gtk::Align::Center);
+    words.append(&one_line(&c.name, &["heading"]));
+    words.append(&one_line(&c.preview(), &["dim-label", "small"]));
+    line.append(&words);
+    let mut says = c.name.clone();
+    if c.unread > 0 {
+        let badge = gtk::Label::new(Some(&c.unread.to_string()));
+        badge.add_css_class("badge");
+        badge.set_valign(gtk::Align::Center);
+        line.append(&badge);
+        says = format!("{says}, {} new", c.unread);
+    }
+    let r = gtk::ListBoxRow::new();
+    r.set_widget_name(&c.id);
+    r.set_child(Some(&line));
+    r.update_property(&[Property::Label(&says)]);
+    r
+}
+
+fn place_row(name: &str, icon: &str, id: &str) -> gtk::ListBoxRow {
+    let line = row(10);
+    margins(&line, 10, 10);
+    line.append(&gtk::Image::from_icon_name(icon));
+    line.append(&one_line(name, &[]));
+    let r = gtk::ListBoxRow::new();
+    r.set_widget_name(id);
+    r.set_child(Some(&line));
+    r
+}
+
+fn message_widget(m: &Message, name: &str, now: &glib::DateTime) -> gtk::Box {
+    let b = column(3);
+    let side = if m.mine {
+        gtk::Align::End
+    } else {
+        gtk::Align::Start
+    };
+    b.set_halign(side);
+    let text = label(&m.text, &["bubble"]);
+    text.set_halign(side);
+    text.set_max_width_chars(58);
+    text.set_selectable(true);
+    if m.mine {
+        text.add_css_class("mine");
+    }
+    b.append(&text);
+    let line = one_line(&model::message_line(m, name, now), &["dim-label", "small"]);
+    line.set_halign(side);
+    b.append(&line);
+    b
+}
+
+fn build_chat() -> (gtk::Overlay, Chat) {
+    let head = row(6);
+    margins(&head, 8, 12);
+    let words = column(0);
+    words.set_hexpand(true);
+    let title = one_line("", &["title-3"]);
+    let standing = one_line("", &["dim-label", "small"]);
+    words.append(&title);
+    words.append(&standing);
+    head.append(&words);
+    let about = gtk::ToggleButton::new();
+    about.set_icon_name("dialog-information-symbolic");
+    about.set_tooltip_text(Some("About this person"));
+    about.update_property(&[Property::Label("About this person")]);
+    about.add_css_class("flat");
+    head.append(&about);
+
+    let messages = column(12);
+    margins(&messages, 18, 18);
+    messages.set_valign(gtk::Align::End);
+    let empty = label("No messages yet", &["dim-label"]);
+    empty.set_halign(gtk::Align::Center);
+    empty.set_valign(gtk::Align::Center);
+    empty.set_vexpand(true);
+    messages.set_vexpand(true);
+    let clamp = column(0);
+    clamp.append(&empty);
+    clamp.append(&messages);
+    let scroller = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vexpand(true)
+        .child(&clamp)
+        .build();
+
+    let foot = row(8);
+    margins(&foot, 10, 14);
+    let entry = gtk::Entry::new();
+    entry.set_hexpand(true);
+    entry.update_property(&[Property::Label("Your message")]);
+    let send = gtk::Button::with_label("Send");
+    send.add_css_class("suggested-action");
+    foot.append(&entry);
+    foot.append(&send);
+
+    let body = column(0);
+    body.append(&head);
+    body.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    body.append(&scroller);
+    body.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    body.append(&foot);
+
+    let side = column(14);
+    margins(&side, 14, 18);
+    side.set_size_request(320, -1);
+    let panel_title = label("", &["title-3"]);
+    side.append(&panel_title);
+    let how = label("How your devices reach them", &["heading"]);
+    side.append(&how);
+    let direct = choice("Directly, if they trust you too");
+    let hosts_only = choice("Through always-on devices only. They do not learn where your devices are.");
+    hosts_only.set_group(Some(&direct));
+    side.append(&direct);
+    side.append(&hosts_only);
+    let no_introductions = choice("Let nothing reach you through them. You still see what they write.");
+    side.append(&no_introductions);
+    let told_nothing = label("", &["dim-label", "small"]);
+    side.append(&told_nothing);
+    side.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    let refuse = gtk::Button::with_label("Refuse");
+    side.append(&refuse);
+    let refuse_asks = column(8);
+    let refuse_says = label("", &[]);
+    let answers = row(8);
+    answers.set_homogeneous(true);
+    let refuse_yes = gtk::Button::with_label("Refuse");
+    refuse_yes.add_css_class("destructive-action");
+    let refuse_no = gtk::Button::with_label("Cancel");
+    answers.append(&refuse_yes);
+    answers.append(&refuse_no);
+    refuse_asks.append(&refuse_says);
+    refuse_asks.append(&answers);
+    refuse_asks.set_visible(false);
+    side.append(&refuse_asks);
+
+    let side_scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vexpand(true)
+        .child(&side)
+        .build();
+    side_scroll.add_css_class("background");
+    side_scroll.add_css_class("panel");
+    let panel = gtk::Revealer::new();
+    panel.set_transition_type(gtk::RevealerTransitionType::SlideLeft);
+    panel.set_child(Some(&side_scroll));
+    panel.set_halign(gtk::Align::End);
+    panel.set_valign(gtk::Align::Fill);
+
+    let over = gtk::Overlay::new();
+    over.set_child(Some(&body));
+    over.add_overlay(&panel);
+
+    let chat = Chat {
+        title,
+        standing,
+        empty,
+        scroller,
+        messages,
+        entry,
+        send,
+        about,
+        panel,
+        panel_title,
+        direct,
+        hosts_only,
+        no_introductions,
+        told_nothing,
+        refuse,
+        refuse_asks,
+        refuse_says,
+        refuse_yes,
+        refuse_no,
+        pinned: Cell::new(true),
+        shown: RefCell::new(Vec::new()),
+    };
+    (over, chat)
+}
+
+fn build_files() -> (gtk::ScrolledWindow, Files) {
+    let (s, inner) = page();
+    let head = row(8);
+    let words = column(0);
+    words.set_hexpand(true);
+    let title = label("Files", &["title-2"]);
+    let note = label("Your Cardinal folder, the same on every device you own", &["dim-label"]);
+    words.append(&title);
+    words.append(&note);
+    head.append(&words);
+    let up = icon_button("go-up-symbolic", "Up one folder");
+    up.set_valign(gtk::Align::Center);
+    let open = gtk::Button::with_label("Open folder");
+    open.set_valign(gtk::Align::Center);
+    head.append(&up);
+    head.append(&open);
+    inner.append(&head);
+    let two = label("", &["banner"]);
+    two.set_visible(false);
+    inner.append(&two);
+    let list = gtk::ListBox::new();
+    list.set_selection_mode(gtk::SelectionMode::None);
+    list.add_css_class("boxed-list");
+    inner.append(&list);
+    (s, Files { title, note, up, open, list, two })
+}
+
+fn build_devices() -> (gtk::ScrolledWindow, Devices) {
+    let (s, inner) = page();
+    let words = column(0);
+    words.append(&label("Your devices", &["title-2"]));
+    let copies = label("", &["dim-label"]);
+    words.append(&copies);
+    inner.append(&words);
+    let list = column(0);
+    inner.append(&list);
+    let adding = column(8);
+    adding.append(&label("Add a device", &["heading"]));
+    adding.append(&label("Type the code shown on the new device", &["dim-label"]));
+    let line = row(8);
+    let code = gtk::Entry::new();
+    code.set_hexpand(true);
+    code.set_placeholder_text(Some("4-amber-harbor-quiet"));
+    code.update_property(&[Property::Label("The code shown on the new device")]);
+    let add = gtk::Button::with_label("Add");
+    add.add_css_class("suggested-action");
+    line.append(&code);
+    line.append(&add);
+    adding.append(&line);
+    let said = label("", &["dim-label"]);
+    adding.append(&said);
+    inner.append(&adding);
+    (s, Devices { copies, list, code, add, said })
+}
+
+fn build_add() -> (gtk::ScrolledWindow, Add) {
+    let (s, inner) = page();
+    let words = column(0);
+    words.append(&label("Add someone", &["title-2"]));
+    words.append(&label(
+        "There are no usernames here. You meet by passing an invitation.",
+        &["dim-label"],
+    ));
+    inner.append(&words);
+
+    let invite = column(10);
+    invite.append(&label("Invite someone", &["heading"]));
+    let hosts_only = choice("Reach them through always-on devices only");
+    invite.append(&hosts_only);
+    invite.append(&label(
+        "Where they can reach this device, if they are not on this network",
+        &["dim-label"],
+    ));
+    let address = gtk::Entry::new();
+    address.set_placeholder_text(Some("203.0.113.9:7171"));
+    address.update_property(&[Property::Label("Where they can reach this device")]);
+    invite.append(&address);
+    let make = gtk::Button::with_label("Make an invitation");
+    make.add_css_class("suggested-action");
+    make.set_halign(gtk::Align::Start);
+    invite.append(&make);
+    let made = column(8);
+    let code = label("", &["mono"]);
+    code.set_selectable(true);
+    made.append(&code);
+    made.append(&label(
+        "Send it the way you would send a house key: whoever uses it becomes your contact.",
+        &[],
+    ));
+    made.append(&label(
+        "It stops working if this device restarts.",
+        &["dim-label", "small"],
+    ));
+    let copy = gtk::Button::with_label("Copy");
+    copy.set_halign(gtk::Align::Start);
+    made.append(&copy);
+    made.set_visible(false);
+    invite.append(&made);
+    inner.append(&invite);
+
+    let using = column(8);
+    using.append(&label("Use an invitation", &["heading"]));
+    using.append(&label("Paste what they sent you", &["dim-label"]));
+    let line = row(8);
+    let accept = gtk::Entry::new();
+    accept.set_hexpand(true);
+    accept.set_placeholder_text(Some("cardinal:"));
+    accept.update_property(&[Property::Label("The invitation they sent you")]);
+    let connect = gtk::Button::with_label("Connect");
+    connect.add_css_class("suggested-action");
+    line.append(&accept);
+    line.append(&connect);
+    using.append(&line);
+    let said = label("", &["dim-label"]);
+    using.append(&said);
+    inner.append(&using);
+    (s, Add { hosts_only, address, make, made, code, copy, accept, connect, said })
+}
+
+fn load_css() {
+    let css = gtk::CssProvider::new();
+    css.load_from_string(include_str!("style.css"));
+    if let Some(display) = gdk::Display::default() {
+        gtk::style_context_add_provider_for_display(
+            &display,
+            &css,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+    }
+}
+
+/// Opens the window.
+pub fn open(app: &gtk::Application) {
+    load_css();
+    follow_dark_preference();
+
+    let side = column(0);
+    side.add_css_class("side");
+    side.set_size_request(280, -1);
+    let search = gtk::SearchEntry::new();
+    search.set_placeholder_text(Some("Search people"));
+    search.update_property(&[Property::Label("Search people")]);
+    margins(&search, 12, 12);
+    side.append(&search);
+    let people = gtk::ListBox::new();
+    people.set_selection_mode(gtk::SelectionMode::Single);
+    people.add_css_class("navigation-sidebar");
+    people.set_filter_func(glib::clone!(
+        #[weak]
+        search,
+        #[upgrade_or]
+        true,
+        move |r| {
+            let says = r
+                .accessible_name_for_filter()
+                .unwrap_or_default()
+                .to_lowercase();
+            says.contains(&search.text().to_lowercase())
+        }
+    ));
+    let list = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vexpand(true)
+        .child(&people)
+        .build();
+    side.append(&list);
+    side.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    let places = gtk::ListBox::new();
+    places.set_selection_mode(gtk::SelectionMode::Single);
+    places.add_css_class("navigation-sidebar");
+    places.append(&place_row("Files", "folder-symbolic", "files"));
+    places.append(&place_row("Your devices", "computer-symbolic", "devices"));
+    places.append(&place_row("Add someone", "list-add-symbolic", "add"));
+    side.append(&places);
+    let sync = one_line("", &["dim-label", "small"]);
+    margins(&sync, 8, 18);
+    side.append(&sync);
+
+    let (chat_page, chat) = build_chat();
+    let (files_page, files) = build_files();
+    let (devices_page, devices) = build_devices();
+    let (add_page, add) = build_add();
+
+    let nobody = label("Pick someone to talk to, or add someone.", &["dim-label"]);
+    nobody.set_halign(gtk::Align::Center);
+    nobody.set_valign(gtk::Align::Center);
+    let away = label("", &[]);
+    away.set_halign(gtk::Align::Center);
+    away.set_valign(gtk::Align::Center);
+    away.set_justify(gtk::Justification::Center);
+    away.set_max_width_chars(50);
+
+    let stack = gtk::Stack::new();
+    stack.set_hexpand(true);
+    stack.add_named(&nobody, Some("nobody"));
+    stack.add_named(&chat_page, Some("chat"));
+    stack.add_named(&files_page, Some("files"));
+    stack.add_named(&devices_page, Some("devices"));
+    stack.add_named(&add_page, Some("add"));
+    stack.add_named(&away, Some("away"));
+
+    let note_text = gtk::Label::new(None);
+    let note_undo = gtk::Button::with_label("Undo");
+    note_undo.add_css_class("flat");
+    let note_box = row(14);
+    note_box.add_css_class("toast");
+    note_box.append(&note_text);
+    note_box.append(&note_undo);
+    let note = gtk::Revealer::new();
+    note.set_child(Some(&note_box));
+    note.set_halign(gtk::Align::Center);
+    note.set_valign(gtk::Align::End);
+    note.set_margin_bottom(76);
+    note.set_can_target(true);
+
+    let content = gtk::Overlay::new();
+    content.set_child(Some(&stack));
+    content.add_overlay(&note);
+
+    let split = gtk::Paned::new(gtk::Orientation::Horizontal);
+    split.set_start_child(Some(&side));
+    split.set_end_child(Some(&content));
+    split.set_position(300);
+    split.set_resize_start_child(false);
+    split.set_shrink_start_child(false);
+    split.set_shrink_end_child(false);
+
+    let window = gtk::ApplicationWindow::builder()
+        .application(app)
+        .title("Cardinal")
+        .default_width(1120)
+        .default_height(720)
+        .child(&split)
+        .build();
+    window.set_titlebar(Some(&gtk::HeaderBar::new()));
+
+    let ui = Rc::new(Ui {
+        window,
+        search,
+        people,
+        places,
+        sync,
+        stack,
+        away,
+        chat,
+        files,
+        devices,
+        add,
+        note,
+        note_text,
+        note_undo,
+        note_gen: Cell::new(0),
+        state: RefCell::new(State {
+            view: View::Nobody,
+            conversations: Vec::new(),
+            path: String::new(),
+            undo: None,
+            refreshing: false,
+            stale: false,
+            drawing: false,
+            invitation: None,
+            opening: None,
+        }),
+    });
+    connect(&ui);
+    opening_view(&ui);
+    ui.window.present();
+    // Otherwise the search box takes the keyboard, and looks asked for.
+    gtk::prelude::GtkWindowExt::set_focus(&ui.window, None::<&gtk::Widget>);
+    listen(ui);
+}
+
+/// A test, or a link, may ask to start on a page.
+fn opening_view(ui: &Rc<Ui>) {
+    let open = std::env::var("CARDINAL_UI_OPEN").unwrap_or_default();
+    match open.as_str() {
+        "files" => show(ui, View::Files),
+        "devices" => show(ui, View::Devices),
+        "add" => show(ui, View::Add),
+        _ => {
+            let about = open.strip_prefix("about:").map(|n| (n, true));
+            let person = open.strip_prefix("person:").map(|n| (n, false));
+            let found = about.or(person).map(|(n, a)| (n.to_owned(), a));
+            ui.state.borrow_mut().opening = found;
+        }
+    }
+}
+
+/// `prefer-dark` has no general answer in plain GTK, so ask the desktop's
+/// portal, which every desktop that has a dark mode answers.
+fn follow_dark_preference() {
+    let apply = |dark: bool| {
+        if let Some(s) = gtk::Settings::default() {
+            s.set_gtk_application_prefer_dark_theme(dark);
+        }
+    };
+    if std::env::var("CARDINAL_UI_DARK").is_ok_and(|v| v == "1") {
+        apply(true);
+        return;
+    }
+    glib::spawn_future_local(async move {
+        let Ok(bus) = gio::bus_get_future(gio::BusType::Session).await else {
+            return;
+        };
+        let scheme = bus
+            .call_future(
+                Some("org.freedesktop.portal.Desktop"),
+                "/org/freedesktop/portal/desktop",
+                "org.freedesktop.portal.Settings",
+                "ReadOne",
+                Some(&("org.freedesktop.appearance", "color-scheme").to_variant()),
+                None,
+                gio::DBusCallFlags::NONE,
+                2000,
+            )
+            .await;
+        if let Ok(reply) = scheme {
+            // A (v) holding a uint: 1 is dark.
+            let value = reply.child_value(0).as_variant().and_then(|v| v.get::<u32>());
+            apply(value == Some(1));
+        }
+    });
+}
+
+fn listen(ui: Rc<Ui>) {
+    let news = service::listen();
+    glib::spawn_future_local(async move {
+        while let Ok(n) = news.recv().await {
+            match n {
+                News::Changed => refresh(&ui),
+                News::Gone => {
+                    ui.away.set_text(
+                        "Cardinal is not running on this computer.\n\
+                         Start it, and this window will pick up by itself.",
+                    );
+                    ui.stack.set_visible_child_name("away");
+                }
+            }
+        }
+    });
+}
+
+fn who(ui: &Ui) -> Option<String> {
+    match &ui.state.borrow().view {
+        View::Chat(id) => Some(id.clone()),
+        _ => None,
+    }
+}
+
+fn person(ui: &Ui, id: &str) -> Option<Conversation> {
+    let s = ui.state.borrow();
+    s.conversations.iter().find(|c| c.id == id).cloned()
+}
+
+/// Shows a page.
+fn show(ui: &Rc<Ui>, view: View) {
+    {
+        let mut s = ui.state.borrow_mut();
+        if let (View::Chat(_), View::Chat(_)) = (&s.view, &view) {
+        } else if view == View::Files {
+            s.path.clear();
+        }
+        s.view = view.clone();
+    }
+    let name = match view {
+        View::Nobody => "nobody",
+        View::Chat(_) => "chat",
+        View::Files => "files",
+        View::Devices => "devices",
+        View::Add => "add",
+    };
+    ui.stack.set_visible_child_name(name);
+    if name == "chat" {
+        ui.chat.entry.grab_focus();
+    }
+    select_place(ui, &view);
+    ui.chat.about.set_active(false);
+    ui.chat.pinned.set(true);
+    ui.chat.shown.borrow_mut().clear();
+    if !matches!(view, View::Chat(_)) {
+        ui.people.unselect_all();
+    }
+    refresh(ui);
+}
+
+/// Marks the place on show in the list, whichever way it was reached.
+fn select_place(ui: &Ui, view: &View) {
+    let at = match view {
+        View::Files => 0,
+        View::Devices => 1,
+        View::Add => 2,
+        _ => {
+            ui.places.unselect_all();
+            return;
+        }
+    };
+    ui.places.select_row(ui.places.row_at_index(at).as_ref());
+}
+
+/// Shows a note for a moment, with a way back if there is one.
+fn say(ui: &Rc<Ui>, text: &str, undo: Option<String>) {
+    ui.note_text.set_text(text);
+    ui.note_undo.set_visible(undo.is_some());
+    ui.state.borrow_mut().undo = undo;
+    ui.note.set_reveal_child(true);
+    let gen = ui.note_gen.get() + 1;
+    ui.note_gen.set(gen);
+    let ui = ui.clone();
+    glib::timeout_add_seconds_local_once(NOTE_FOR as u32, move || {
+        if ui.note_gen.get() == gen {
+            ui.note.set_reveal_child(false);
+        }
+    });
+}
+
+/// Asks again for everything on show.
+fn refresh(ui: &Rc<Ui>) {
+    {
+        let mut s = ui.state.borrow_mut();
+        if s.refreshing {
+            s.stale = true;
+            return;
+        }
+        s.refreshing = true;
+    }
+    let ui = ui.clone();
+    glib::spawn_future_local(async move {
+        loop {
+            load(&ui).await;
+            let mut s = ui.state.borrow_mut();
+            if s.stale {
+                s.stale = false;
+            } else {
+                s.refreshing = false;
+                return;
+            }
+        }
+    });
+}
+
+async fn load(ui: &Rc<Ui>) {
+    let hello = ask(json!({"cmd": "hello"})).await;
+    let fits = hello.as_ref().is_ok_and(|h| h["api"] == service::API);
+    if !fits {
+        ui.away.set_text(match hello {
+            Err(_) => "Cardinal is not running on this computer.",
+            Ok(_) => "Cardinal on this computer is a different version. Update it with `cardinal update`.",
+        });
+        ui.stack.set_visible_child_name("away");
+        return;
+    }
+    let Ok(status) = ask(json!({"cmd": "status"})).await else {
+        return;
+    };
+    if status["identity"].is_null() {
+        ui.away.set_text("This computer is not set up yet. Run `cardinal init` to begin.");
+        ui.stack.set_visible_child_name("away");
+        return;
+    }
+    ui.sync.set_text(&model::sync_line(&status));
+    let view = ui.state.borrow().view.clone();
+    let shown = ui.stack.visible_child_name();
+    if shown.as_deref() == Some("away") {
+        show_current(ui, &view);
+    }
+    if let Ok(v) = ask(json!({"cmd": "conversations"})).await {
+        let list: Vec<Conversation> =
+            serde_json::from_value(v["conversations"].clone()).unwrap_or_default();
+        draw_people(ui, list);
+    }
+    match view {
+        View::Nobody => {}
+        View::Chat(id) => load_chat(ui, &id).await,
+        View::Files => load_files(ui, &status).await,
+        View::Devices => draw_devices(ui, &status),
+        View::Add => {}
+    }
+}
+
+fn show_current(ui: &Ui, view: &View) {
+    ui.stack.set_visible_child_name(match view {
+        View::Nobody => "nobody",
+        View::Chat(_) => "chat",
+        View::Files => "files",
+        View::Devices => "devices",
+        View::Add => "add",
+    });
+}
+
+fn draw_people(ui: &Rc<Ui>, list: Vec<Conversation>) {
+    if ui.state.borrow().conversations == list && ui.people.row_at_index(0).is_some() {
+        return;
+    }
+    ui.people.remove_all();
+    let active = who(ui);
+    for c in &list {
+        let r = person_row(c);
+        ui.people.append(&r);
+        if active.as_deref() == Some(c.id.as_str()) {
+            ui.people.select_row(Some(&r));
+        }
+    }
+    ui.state.borrow_mut().conversations = list;
+    // A person may have gone, or come back.
+    if let Some(id) = active {
+        if person(ui, &id).is_none() {
+            show(ui, View::Nobody);
+        }
+    }
+    let opening = ui.state.borrow_mut().opening.take();
+    if let Some((name, about)) = opening {
+        let found = ui.state.borrow().conversations.iter().find(|c| c.name == name).cloned();
+        if let Some(c) = found {
+            show(ui, View::Chat(c.id.clone()));
+            ui.chat.about.set_active(about);
+        }
+    }
+}
+
+async fn load_chat(ui: &Rc<Ui>, id: &str) {
+    let Some(c) = person(ui, id) else {
+        return;
+    };
+    let Ok(v) = ask(json!({"cmd": "messages", "who": id})).await else {
+        return;
+    };
+    let said: Vec<Message> = serde_json::from_value(v["messages"].clone()).unwrap_or_default();
+    if who(ui).as_deref() != Some(id) {
+        return;
+    }
+    draw_chat(ui, &c, said);
+    let looking = ui.window.is_active() || std::env::var_os("CARDINAL_UI_ALWAYS_ACTIVE").is_some();
+    if c.unread > 0 && looking {
+        let _ = ask(json!({"cmd": "mark-read", "who": id})).await;
+    }
+}
+
+fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
+    let chat = &ui.chat;
+    chat.title.set_text(&c.name);
+    chat.standing.set_text(c.standing());
+    chat.entry.set_placeholder_text(Some(&format!("Message {}", c.name)));
+    chat.panel_title.set_text(&format!("About {}", c.name));
+    chat.told_nothing.set_text(&format!(
+        "These choices stay on your own devices. {} is told nothing.",
+        c.name
+    ));
+    chat.refuse.set_label(&format!("Refuse {}", c.name));
+    chat.refuse_says.set_text(&format!(
+        "This ends everything with {} and hides them. They are not told. What you \
+         already shared stays shared.",
+        c.name
+    ));
+    ui.state.borrow_mut().drawing = true;
+    chat.direct.set_active(c.trusted);
+    chat.hosts_only.set_active(!c.trusted);
+    chat.no_introductions.set_active(!c.introductions);
+    ui.state.borrow_mut().drawing = false;
+
+    chat.empty.set_visible(said.is_empty());
+    if *chat.shown.borrow() != said {
+        clear(&chat.messages);
+        let now = glib::DateTime::now_local().expect("the time");
+        for m in &said {
+            chat.messages.append(&message_widget(m, &c.name, &now));
+        }
+        *chat.shown.borrow_mut() = said;
+    }
+}
+
+async fn load_files(ui: &Rc<Ui>, status: &Value) {
+    let path = ui.state.borrow().path.clone();
+    let listing = ask(json!({"cmd": "files", "path": path})).await;
+    let mounted = status["mounted"].as_str().map(str::to_owned);
+    ui.files.open.set_visible(mounted.is_some());
+    ui.files.up.set_visible(!path.is_empty());
+    let (title, note) = match path.rsplit('/').next() {
+        Some(last) if !last.is_empty() => (last.to_owned(), path.clone()),
+        _ => (
+            "Files".to_owned(),
+            "Your Cardinal folder, the same on every device you own".to_owned(),
+        ),
+    };
+    ui.files.title.set_text(&title);
+    ui.files.note.set_text(&note);
+    ui.files.list.remove_all();
+    let Ok(v) = listing else {
+        ui.files.note.set_text("Your files have not arrived on this device yet.");
+        return;
+    };
+    let entries: Vec<FileEntry> = serde_json::from_value(v["files"].clone()).unwrap_or_default();
+    let now = glib::DateTime::now_local().expect("the time");
+    for e in &entries {
+        let line = row(12);
+        margins(&line, 10, 12);
+        let icon = if e.folder { "folder-symbolic" } else { "text-x-generic-symbolic" };
+        line.append(&gtk::Image::from_icon_name(icon));
+        let name = one_line(&e.name, &["heading"]);
+        name.set_hexpand(true);
+        line.append(&name);
+        let mut facts = Vec::new();
+        if let Some(s) = e.size.filter(|_| !e.folder) {
+            facts.push(model::size(s));
+        }
+        if let Some(t) = e.time.filter(|_| !e.folder) {
+            facts.push(model::when(t, &now));
+        }
+        line.append(&one_line(&facts.join(" · "), &["dim-label", "small"]));
+        let r = gtk::ListBoxRow::new();
+        r.set_child(Some(&line));
+        r.set_activatable(e.folder);
+        r.set_widget_name(&e.name);
+        ui.files.list.append(&r);
+    }
+    if entries.is_empty() {
+        let r = gtk::ListBoxRow::new();
+        let l = label("Nothing here yet", &["dim-label"]);
+        margins(&l, 12, 12);
+        r.set_child(Some(&l));
+        r.set_activatable(false);
+        ui.files.list.append(&r);
+    }
+    let conflicts = ask(json!({"cmd": "conflicts"})).await;
+    let many = conflicts
+        .ok()
+        .and_then(|c| c["conflicts"].as_array().map(Vec::len))
+        .unwrap_or(0);
+    ui.files.two.set_visible(many > 0);
+    ui.files.two.set_text(&match many {
+        1 => "One file has two versions. Both are in the folder, under two names.".to_owned(),
+        n => format!("{n} files have two versions. Both are in the folder, under two names."),
+    });
+}
+
+fn draw_devices(ui: &Rc<Ui>, status: &Value) {
+    ui.devices.copies.set_text(&model::copies_line(status));
+    clear(&ui.devices.list);
+    let empty = Vec::new();
+    for d in status["devices"].as_array().unwrap_or(&empty) {
+        let line = row(12);
+        line.add_css_class("rule");
+        line.set_margin_bottom(4);
+        let inner = row(12);
+        margins(&inner, 10, 0);
+        inner.set_hexpand(true);
+        inner.append(&gtk::Image::from_icon_name("computer-symbolic"));
+        let words = column(0);
+        words.set_hexpand(true);
+        words.append(&one_line(d["name"].as_str().unwrap_or("?"), &["heading"]));
+        let note = if d["this"] == true {
+            "This device"
+        } else {
+            match d["power"].as_str() {
+                Some("admin") | Some("root") => "Manages your other devices",
+                _ => "One of your devices",
+            }
+        };
+        words.append(&one_line(note, &["dim-label", "small"]));
+        inner.append(&words);
+        let seen = if d["this"] == true || d["online"] == true {
+            "Online"
+        } else {
+            "Offline"
+        };
+        inner.append(&one_line(seen, &["dim-label", "small"]));
+        line.append(&inner);
+        ui.devices.list.append(&line);
+    }
+}
+
+fn send(ui: &Rc<Ui>) {
+    let Some(id) = who(ui) else { return };
+    let text = ui.chat.entry.text().trim().to_owned();
+    if text.is_empty() {
+        return;
+    }
+    ui.chat.entry.set_text("");
+    ui.chat.pinned.set(true);
+    let ui = ui.clone();
+    glib::spawn_future_local(async move {
+        if let Err(e) = ask(json!({"cmd": "say", "who": id, "text": text})).await {
+            ui.chat.entry.set_text(&text);
+            say(&ui, &e, None);
+        }
+        refresh(&ui);
+    });
+}
+
+/// Sends how this person regards the one on show.
+fn regard(ui: &Rc<Ui>, setting: &'static str) {
+    if ui.state.borrow().drawing {
+        return;
+    }
+    let Some(id) = who(ui) else { return };
+    let ui = ui.clone();
+    glib::spawn_future_local(async move {
+        if let Err(e) = ask(json!({"cmd": "contact", "who": id, "setting": setting})).await {
+            say(&ui, &e, None);
+        }
+        refresh(&ui);
+    });
+}
+
+fn refuse(ui: &Rc<Ui>) {
+    let Some(id) = who(ui) else { return };
+    let name = person(ui, &id).map(|c| c.name).unwrap_or_default();
+    let ui = ui.clone();
+    glib::spawn_future_local(async move {
+        match ask(json!({"cmd": "contact", "who": id, "setting": "refuse"})).await {
+            Ok(_) => {
+                ask_again_later(&ui);
+                show(&ui, View::Nobody);
+                say(&ui, &format!("{name} refused. They are not told."), Some(id));
+            }
+            Err(e) => say(&ui, &e, None),
+        }
+    });
+}
+
+fn ask_again_later(ui: &Rc<Ui>) {
+    ui.chat.refuse_asks.set_visible(false);
+    ui.chat.refuse.set_visible(true);
+}
+
+fn undo_refusal(ui: &Rc<Ui>) {
+    let Some(id) = ui.state.borrow_mut().undo.take() else {
+        return;
+    };
+    ui.note.set_reveal_child(false);
+    let ui = ui.clone();
+    glib::spawn_future_local(async move {
+        if let Err(e) = ask(json!({"cmd": "contact", "who": id, "setting": "unrefuse"})).await {
+            say(&ui, &e, None);
+        }
+        refresh(&ui);
+    });
+}
+
+fn make_invitation(ui: &Rc<Ui>) {
+    let hosts_only = ui.add.hosts_only.is_active();
+    let address = ui.add.address.text().trim().to_owned();
+    let mut req = json!({"cmd": "invite", "hosts_only": hosts_only});
+    if !address.is_empty() {
+        req["address"] = json!(address);
+    }
+    let ui = ui.clone();
+    glib::spawn_future_local(async move {
+        match ask(req).await {
+            Ok(v) => {
+                let code = v["code"].as_str().unwrap_or_default().to_owned();
+                ui.add.code.set_text(&code);
+                ui.add.made.set_visible(true);
+                ui.add.copy.set_label("Copy");
+                ui.state.borrow_mut().invitation = Some(code);
+            }
+            Err(e) => say(&ui, &e, None),
+        }
+    });
+}
+
+fn use_invitation(ui: &Rc<Ui>) {
+    let code = ui.add.accept.text().trim().to_owned();
+    if code.is_empty() {
+        return;
+    }
+    ui.add.said.set_text("Connecting");
+    let ui = ui.clone();
+    glib::spawn_future_local(async move {
+        match ask(json!({"cmd": "accept", "code": code})).await {
+            Ok(_) => {
+                ui.add.accept.set_text("");
+                ui.add.said.set_text("Connected.");
+                refresh(&ui);
+            }
+            Err(e) => ui.add.said.set_text(&e),
+        }
+    });
+}
+
+fn add_device(ui: &Rc<Ui>) {
+    let code = ui.devices.code.text().trim().to_owned();
+    if code.is_empty() {
+        return;
+    }
+    ui.devices.said.set_text("Adding");
+    let ui = ui.clone();
+    glib::spawn_future_local(async move {
+        match ask(json!({"cmd": "pair-type", "code": code})).await {
+            Ok(v) => {
+                ui.devices.code.set_text("");
+                let name = v["name"].as_str().unwrap_or("The device");
+                ui.devices.said.set_text(&format!("{name} is added."));
+                refresh(&ui);
+            }
+            Err(e) => ui.devices.said.set_text(&e),
+        }
+    });
+}
+
+fn connect(ui: &Rc<Ui>) {
+    let u = ui.clone();
+    ui.people.connect_row_activated(move |_, r| {
+        show(&u, View::Chat(r.widget_name().to_string()));
+    });
+    let u = ui.clone();
+    ui.places.connect_row_activated(move |_, r| {
+        let view = match r.widget_name().as_str() {
+            "files" => View::Files,
+            "devices" => View::Devices,
+            _ => View::Add,
+        };
+        show(&u, view);
+    });
+    let u = ui.clone();
+    ui.search.connect_search_changed(move |_| u.people.invalidate_filter());
+
+    let chat = &ui.chat;
+    let u = ui.clone();
+    chat.entry.connect_activate(move |_| send(&u));
+    let u = ui.clone();
+    chat.send.connect_clicked(move |_| send(&u));
+    let u = ui.clone();
+    chat.about.connect_toggled(move |b| {
+        u.chat.panel.set_reveal_child(b.is_active());
+        u.chat.refuse_asks.set_visible(false);
+        u.chat.refuse.set_visible(true);
+    });
+    let u = ui.clone();
+    chat.direct.connect_toggled(move |b| {
+        if b.is_active() {
+            regard(&u, "trust");
+        }
+    });
+    let u = ui.clone();
+    chat.hosts_only.connect_toggled(move |b| {
+        if b.is_active() {
+            regard(&u, "hosts-only");
+        }
+    });
+    let u = ui.clone();
+    chat.no_introductions.connect_toggled(move |b| {
+        regard(&u, if b.is_active() { "no-introductions" } else { "introductions" });
+    });
+    let u = ui.clone();
+    chat.refuse.connect_clicked(move |b| {
+        b.set_visible(false);
+        u.chat.refuse_asks.set_visible(true);
+    });
+    let u = ui.clone();
+    chat.refuse_no.connect_clicked(move |_| ask_again_later(&u));
+    let u = ui.clone();
+    chat.refuse_yes.connect_clicked(move |_| refuse(&u));
+
+    // Follow the newest message, unless the person has scrolled back.
+    let adj = chat.scroller.vadjustment();
+    let u = ui.clone();
+    adj.connect_value_changed(move |a| {
+        let bottom = a.upper() - a.page_size();
+        u.chat.pinned.set(a.value() >= bottom - 24.0);
+    });
+    let u = ui.clone();
+    adj.connect_upper_notify(move |a| {
+        if u.chat.pinned.get() {
+            a.set_value(a.upper() - a.page_size());
+        }
+    });
+
+    let u = ui.clone();
+    ui.note_undo.connect_clicked(move |_| undo_refusal(&u));
+
+    let u = ui.clone();
+    ui.files.list.connect_row_activated(move |_, r| {
+        let name = r.widget_name();
+        {
+            let mut s = u.state.borrow_mut();
+            s.path = match s.path.is_empty() {
+                true => name.to_string(),
+                false => format!("{}/{name}", s.path),
+            };
+        }
+        refresh(&u);
+    });
+    let u = ui.clone();
+    ui.files.up.connect_clicked(move |_| {
+        {
+            let mut s = u.state.borrow_mut();
+            s.path = s.path.rsplit_once('/').map(|(a, _)| a.to_owned()).unwrap_or_default();
+        }
+        refresh(&u);
+    });
+    let u = ui.clone();
+    ui.files.open.connect_clicked(move |_| {
+        let u = u.clone();
+        glib::spawn_future_local(async move {
+            let Ok(status) = ask(json!({"cmd": "status"})).await else {
+                return;
+            };
+            let Some(mounted) = status["mounted"].as_str() else {
+                return;
+            };
+            let path = u.state.borrow().path.clone();
+            let folder = gio::File::for_path(std::path::Path::new(mounted).join(path));
+            let none = None::<&gio::AppLaunchContext>;
+            if let Err(e) = gio::AppInfo::launch_default_for_uri(&folder.uri(), none) {
+                say(&u, &e.to_string(), None);
+            }
+        });
+    });
+
+    let u = ui.clone();
+    ui.devices.add.connect_clicked(move |_| add_device(&u));
+    let u = ui.clone();
+    ui.devices.code.connect_activate(move |_| add_device(&u));
+
+    let u = ui.clone();
+    ui.add.make.connect_clicked(move |_| make_invitation(&u));
+    let u = ui.clone();
+    ui.add.copy.connect_clicked(move |b| {
+        if let Some(code) = u.state.borrow().invitation.as_deref() {
+            u.window.clipboard().set_text(code);
+            b.set_label("Copied");
+        }
+    });
+    let u = ui.clone();
+    ui.add.connect.connect_clicked(move |_| use_invitation(&u));
+    let u = ui.clone();
+    ui.add.accept.connect_activate(move |_| use_invitation(&u));
+}
+
+/// A row's name for the search box.
+trait ForFilter {
+    fn accessible_name_for_filter(&self) -> Option<String>;
+}
+
+impl ForFilter for gtk::ListBoxRow {
+    fn accessible_name_for_filter(&self) -> Option<String> {
+        let line = self.child()?.downcast::<gtk::Box>().ok()?;
+        let words = line.first_child()?.next_sibling()?.downcast::<gtk::Box>().ok()?;
+        let name = words.first_child()?.downcast::<gtk::Label>().ok()?;
+        Some(name.text().to_string())
+    }
+}

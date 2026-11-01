@@ -1,0 +1,225 @@
+//! What the service says, and the words for it. Words a person sees are kept
+//! to `experience.md`: nothing here says host, key or session.
+
+use gtk::glib;
+use serde::Deserialize;
+
+/// The last message in a conversation.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct Last {
+    pub mine: bool,
+    pub text: String,
+    pub time: Option<u64>,
+}
+
+/// One person this person talks to.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct Conversation {
+    pub name: String,
+    pub id: String,
+    pub trusted: bool,
+    pub introductions: bool,
+    pub connected: bool,
+    pub unread: u64,
+    pub last: Option<Last>,
+}
+
+impl Conversation {
+    /// What a person's picture shows until they have one.
+    pub fn initial(&self) -> String {
+        let first = self.name.chars().next().unwrap_or('?');
+        first.to_uppercase().collect()
+    }
+
+    /// The line under a name.
+    pub fn standing(&self) -> &'static str {
+        if self.trusted {
+            "Trusted"
+        } else {
+            "Through always-on devices only"
+        }
+    }
+
+    /// The last line, for the list of people.
+    pub fn preview(&self) -> String {
+        match &self.last {
+            Some(l) if l.mine => format!("You: {}", l.text),
+            Some(l) => l.text.clone(),
+            None => "No messages yet".to_owned(),
+        }
+    }
+}
+
+/// One message.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct Message {
+    pub id: String,
+    pub mine: bool,
+    pub text: String,
+    pub time: Option<u64>,
+    pub state: Option<String>,
+}
+
+/// One name in a folder.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct FileEntry {
+    pub name: String,
+    pub folder: bool,
+    pub size: Option<u64>,
+    pub time: Option<u64>,
+}
+
+/// What a message's state is called, with the person's name where it helps.
+pub fn state_word(state: &str, name: &str) -> String {
+    match state {
+        "waiting" => format!("Waiting for {name}"),
+        "read" => "Read".to_owned(),
+        _ => "Sent".to_owned(),
+    }
+}
+
+/// The line under a message.
+pub fn message_line(m: &Message, name: &str, now: &glib::DateTime) -> String {
+    let when = m.time.map(|t| when(t, now));
+    let state = m.state.as_deref().map(|s| state_word(s, name));
+    match (when, state) {
+        (Some(w), Some(s)) => format!("{w} · {s}"),
+        (Some(w), None) => w,
+        (None, Some(s)) => s,
+        (None, None) => String::new(),
+    }
+}
+
+/// When something happened, as a person says it.
+pub fn when(ms: u64, now: &glib::DateTime) -> String {
+    let Ok(t) = glib::DateTime::from_unix_local((ms / 1000) as i64) else {
+        return String::new();
+    };
+    let f = |pattern: &str| t.format(pattern).map(|s| s.trim().to_owned());
+    let clock = f("%l:%M %p").unwrap_or_default();
+    let days = match t.year() == now.year() {
+        true => now.day_of_year() - t.day_of_year(),
+        false => i32::MAX,
+    };
+    match days {
+        0 => clock,
+        1 => format!("Yesterday {clock}"),
+        2..=6 => format!("{} {clock}", f("%A").unwrap_or_default()),
+        _ => format!("{} {clock}", f("%b %e").unwrap_or_default()),
+    }
+}
+
+/// A size, as a person says it.
+pub fn size(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["kB", "MB", "GB", "TB"];
+    if bytes < 1000 {
+        return format!("{bytes} bytes");
+    }
+    let mut v = bytes as f64 / 1000.0;
+    let mut unit = 0;
+    while v >= 1000.0 && unit < UNITS.len() - 1 {
+        v /= 1000.0;
+        unit += 1;
+    }
+    format!("{v:.1} {}", UNITS[unit])
+}
+
+/// What the service is doing, for the foot of the list of people.
+pub fn sync_line(status: &serde_json::Value) -> String {
+    let files = status["progress"]["files_pending"].as_u64().unwrap_or(0);
+    if files == 1 {
+        "Fetching 1 file".to_owned()
+    } else if files > 1 {
+        format!("Fetching {files} files")
+    } else if status["pending_changes"] == true {
+        "Saving your changes".to_owned()
+    } else {
+        "Up to date".to_owned()
+    }
+}
+
+/// What can be said of the copies of a person's files.
+pub fn copies_line(status: &serde_json::Value) -> String {
+    let c = &status["copies"];
+    match c["count"].as_u64() {
+        Some(0) | None => "No copies of your files have been checked yet".to_owned(),
+        Some(1) => "Your files older than an hour are on one device".to_owned(),
+        Some(n) => format!("Your files older than an hour are on {n} devices"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn at(y: i32, mo: i32, d: i32, h: i32, mi: i32) -> glib::DateTime {
+        glib::DateTime::from_local(y, mo, d, h, mi, 0.0).unwrap()
+    }
+
+    fn ms(t: &glib::DateTime) -> u64 {
+        t.to_unix() as u64 * 1000
+    }
+
+    #[test]
+    fn times_read_as_a_person_says_them() {
+        let now = at(2026, 11, 5, 12, 0);
+        assert_eq!(when(ms(&at(2026, 11, 5, 9, 3)), &now), "9:03 AM");
+        assert_eq!(when(ms(&at(2026, 11, 4, 18, 12)), &now), "Yesterday 6:12 PM");
+        assert_eq!(when(ms(&at(2026, 11, 2, 8, 5)), &now), "Monday 8:05 AM");
+        assert_eq!(when(ms(&at(2026, 10, 1, 8, 5)), &now), "Oct  1 8:05 AM");
+        assert_eq!(when(ms(&at(2025, 11, 5, 8, 5)), &now), "Nov  5 8:05 AM");
+    }
+
+    #[test]
+    fn a_message_says_what_is_known_of_it() {
+        let now = at(2026, 11, 5, 12, 0);
+        let m = Message {
+            mine: true,
+            time: Some(ms(&at(2026, 11, 5, 9, 3))),
+            state: Some("waiting".into()),
+            ..Message::default()
+        };
+        assert_eq!(message_line(&m, "Ben", &now), "9:03 AM · Waiting for Ben");
+        let theirs = Message {
+            time: Some(ms(&at(2026, 11, 5, 9, 3))),
+            ..Message::default()
+        };
+        assert_eq!(message_line(&theirs, "Ben", &now), "9:03 AM");
+    }
+
+    #[test]
+    fn nobody_is_told_a_technical_word() {
+        let c = Conversation::default();
+        assert_eq!(c.standing(), "Through always-on devices only");
+        for word in ["host", "key", "session", "token", "identity"] {
+            assert!(!c.standing().to_lowercase().contains(word));
+            for s in ["waiting", "sent", "read"] {
+                assert!(!state_word(s, "Ana").to_lowercase().contains(word));
+            }
+        }
+    }
+
+    #[test]
+    fn sizes() {
+        assert_eq!(size(12), "12 bytes");
+        assert_eq!(size(2_400_000), "2.4 MB");
+        assert_eq!(size(6_203_355_136), "6.2 GB");
+    }
+
+    #[test]
+    fn sync_says_what_is_going_on() {
+        assert_eq!(sync_line(&json!({})), "Up to date");
+        assert_eq!(sync_line(&json!({"pending_changes": true})), "Saving your changes");
+        let fetching = json!({"progress": {"files_pending": 3}});
+        assert_eq!(sync_line(&fetching), "Fetching 3 files");
+    }
+
+    #[test]
+    fn a_name_gives_a_picture() {
+        let c = |name: &str| Conversation { name: name.into(), ..Conversation::default() };
+        assert_eq!(c("ana").initial(), "A");
+        assert_eq!(c("").initial(), "?");
+        assert_eq!(c("Élodie").initial(), "É");
+    }
+}
