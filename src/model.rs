@@ -20,6 +20,8 @@ pub struct Conversation {
     pub trusted: bool,
     pub introductions: bool,
     pub connected: bool,
+    #[serde(default)]
+    pub relayed: bool,
     pub unread: u64,
     pub last: Option<Last>,
 }
@@ -37,6 +39,15 @@ impl Conversation {
             "Trusted"
         } else {
             "Through always-on devices only"
+        }
+    }
+
+    /// How this device is in touch with them right now.
+    pub fn connection(&self) -> &'static str {
+        match (self.connected, self.relayed) {
+            (true, false) => "Connected directly",
+            (true, true) => "Connected through an always-on device",
+            (false, _) => "Not connected right now",
         }
     }
 
@@ -236,6 +247,19 @@ mod tests {
             message_line(&changed, "Ben", &now),
             "9:03 AM · Edited · Read"
         );
+    }
+
+    #[test]
+    fn a_person_says_how_they_are_reached() {
+        let mut c = Conversation::default();
+        assert_eq!(c.connection(), "Not connected right now");
+        c.connected = true;
+        assert_eq!(c.connection(), "Connected directly");
+        c.relayed = true;
+        assert_eq!(c.connection(), "Connected through an always-on device");
+        for word in ["host", "relay", "session"] {
+            assert!(!c.connection().to_lowercase().contains(word));
+        }
     }
 
     #[test]

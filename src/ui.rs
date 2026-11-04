@@ -443,6 +443,9 @@ fn stop_doing(ui: &Ui) {
 
 fn react(ui: &Rc<Ui>, id: &str, text: &str) {
     let Some(who) = who(ui) else { return };
+    // The button pressed goes when the message is drawn again: focus would
+    // land on the message and select its text.
+    ui.chat.entry.grab_focus_without_selecting();
     let req = json!({"cmd": "react", "who": who, "id": id, "text": text});
     let ui = ui.clone();
     glib::spawn_future_local(async move {
@@ -455,6 +458,7 @@ fn react(ui: &Rc<Ui>, id: &str, text: &str) {
 
 fn take_back(ui: &Rc<Ui>, id: &str) {
     let Some(who) = who(ui) else { return };
+    ui.chat.entry.grab_focus_without_selecting();
     let req = json!({"cmd": "delete-message", "who": who, "id": id});
     let ui = ui.clone();
     glib::spawn_future_local(async move {
@@ -1442,7 +1446,8 @@ async fn load_chat(ui: &Rc<Ui>, id: &str) {
 fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
     let chat = &ui.chat;
     chat.title.set_text(&c.name);
-    chat.standing.set_text(c.standing());
+    chat.standing
+        .set_text(&format!("{} · {}", c.standing(), c.connection()));
     chat.entry
         .set_placeholder_text(Some(&format!("Message {}", c.name)));
     chat.panel_title.set_text(&format!("About {}", c.name));
