@@ -95,6 +95,12 @@ struct Chat {
     replying: RefCell<Option<String>>,
     /// The message of this person's being changed.
     editing: RefCell<Option<String>>,
+    attach: gtk::Button,
+    /// Above the field: the files that go with the next message.
+    attached: gtk::Box,
+    attached_says: gtk::Label,
+    attached_stop: gtk::Button,
+    attaching: RefCell<Vec<String>>,
 }
 
 struct Files {
@@ -299,6 +305,7 @@ fn message_widget(
         b.append(&quote);
     }
     let text = label(&m.text, &["bubble"]);
+    text.set_visible(!m.text.is_empty() || m.attachments.is_empty());
     text.set_halign(side);
     text.set_max_width_chars(58);
     text.set_selectable(true);
@@ -321,6 +328,18 @@ fn message_widget(
     press.connect_pressed(move |_, _, _| act_on(&u, &at, &msg));
     text.add_controller(press);
     b.append(&text);
+    for (i, a) in m.attachments.iter().enumerate() {
+        let file = row(8);
+        file.set_halign(side);
+        file.append(&gtk::Image::from_icon_name("mail-attachment-symbolic"));
+        file.append(&one_line(&a.line(), &[]));
+        let save = gtk::Button::with_label("Save");
+        save.update_property(&[Property::Label(&format!("Save {}", a.name))]);
+        let (u, id, name) = (ui.clone(), m.id.clone(), a.name.clone());
+        save.connect_clicked(move |_| save_file(&u, &id, i, &name));
+        file.append(&save);
+        b.append(&file);
+    }
     if !m.reactions.is_empty() {
         let shown = row(4);
         shown.set_halign(side);
@@ -412,6 +431,75 @@ fn act_on(ui: &Rc<Ui>, at: &gtk::Label, m: &Message) {
         glib::idle_add_local_once(move || p.unparent());
     });
     pop.popup();
+}
+
+/// Picks a file to go with the next message. `CARDINAL_UI_PICK` names one
+/// instead, for tests that cannot work a file dialog.
+fn pick_file(ui: &Rc<Ui>) {
+    if let Some(path) = std::env::var_os("CARDINAL_UI_PICK") {
+        add_file(ui, &path.to_string_lossy());
+        return;
+    }
+    let u = ui.clone();
+    gtk::FileDialog::new().open(Some(&ui.window), gio::Cancellable::NONE, move |picked| {
+        if let Some(path) = picked.ok().and_then(|f| f.path()) {
+            add_file(&u, &path.to_string_lossy());
+        }
+    });
+}
+
+fn add_file(ui: &Rc<Ui>, path: &str) {
+    let chat = &ui.chat;
+    chat.attaching.borrow_mut().push(path.to_owned());
+    let names: Vec<String> = chat
+        .attaching
+        .borrow()
+        .iter()
+        .map(|p| p.rsplit('/').next().unwrap_or(p).to_owned())
+        .collect();
+    chat.attached_says
+        .set_text(&format!("Sending with your message: {}", names.join(", ")));
+    chat.attached.set_visible(true);
+    chat.entry.grab_focus_without_selecting();
+}
+
+fn send_no_files(ui: &Ui) {
+    ui.chat.attaching.borrow_mut().clear();
+    ui.chat.attached.set_visible(false);
+}
+
+/// Saves a file that came with a message, where the person chooses.
+/// `CARDINAL_UI_SAVE_DIR` names a folder instead, for tests.
+fn save_file(ui: &Rc<Ui>, message: &str, index: usize, name: &str) {
+    let (u, message, name) = (ui.clone(), message.to_owned(), name.to_owned());
+    if let Some(dir) = std::env::var_os("CARDINAL_UI_SAVE_DIR") {
+        let to = std::path::Path::new(&dir).join(&name);
+        save_to(&u, &message, index, to);
+        return;
+    }
+    let dialog = gtk::FileDialog::new();
+    dialog.set_initial_name(Some(&name));
+    dialog.save(Some(&ui.window), gio::Cancellable::NONE, move |chosen| {
+        if let Some(to) = chosen.ok().and_then(|f| f.path()) {
+            save_to(&u, &message, index, to);
+        }
+    });
+}
+
+fn save_to(ui: &Rc<Ui>, message: &str, index: usize, to: std::path::PathBuf) {
+    let Some(who) = who(ui) else { return };
+    let req =
+        json!({"cmd": "save-attachment", "who": who, "id": message, "index": index, "to": to});
+    let ui = ui.clone();
+    glib::spawn_future_local(async move {
+        match ask(req).await {
+            Ok(_) => {
+                let name = to.file_name().map(|n| n.to_string_lossy().into_owned());
+                say(&ui, &format!("Saved {}", name.unwrap_or_default()), None);
+            }
+            Err(e) => say(&ui, &e, None),
+        }
+    });
 }
 
 /// Shows above the field that a message is being answered or changed.
@@ -512,8 +600,18 @@ fn build_chat() -> (gtk::Box, Chat) {
     entry.update_property(&[Property::Label("Your message")]);
     let send = gtk::Button::with_label("Send");
     send.add_css_class("suggested-action");
+    let attach = icon_button("mail-attachment-symbolic", "Attach a file");
+    foot.append(&attach);
     foot.append(&entry);
     foot.append(&send);
+    let attached = row(8);
+    margins(&attached, 6, 14);
+    let attached_says = one_line("", &["dim-label", "small"]);
+    attached_says.set_hexpand(true);
+    let attached_stop = icon_button("window-close-symbolic", "Send no files");
+    attached.append(&attached_says);
+    attached.append(&attached_stop);
+    attached.set_visible(false);
     let doing = row(8);
     margins(&doing, 6, 14);
     let doing_says = one_line("", &["dim-label", "small"]);
@@ -524,6 +622,7 @@ fn build_chat() -> (gtk::Box, Chat) {
     doing.set_visible(false);
     let compose = column(0);
     compose.append(&doing);
+    compose.append(&attached);
     compose.append(&foot);
 
     let body = column(0);
@@ -628,6 +727,11 @@ fn build_chat() -> (gtk::Box, Chat) {
         doing_stop,
         replying: RefCell::new(None),
         editing: RefCell::new(None),
+        attach,
+        attached,
+        attached_says,
+        attached_stop,
+        attaching: RefCell::new(Vec::new()),
     };
     (beside, chat)
 }
@@ -1198,8 +1302,9 @@ fn show(ui: &Rc<Ui>, view: View) {
     ui.chat.about.set_active(false);
     ui.chat.pinned.set(true);
     ui.chat.shown.borrow_mut().clear();
-    // An answer or a change was for the person left behind.
+    // An answer, a change or files were for the person left behind.
     stop_doing(ui);
+    send_no_files(ui);
     if !matches!(view, View::Chat(_)) {
         ui.people.unselect_all();
     }
@@ -1593,16 +1698,21 @@ fn draw_devices(ui: &Rc<Ui>, status: &Value) {
 fn send(ui: &Rc<Ui>) {
     let Some(id) = who(ui) else { return };
     let text = ui.chat.entry.text().trim().to_owned();
-    if text.is_empty() {
+    let files = ui.chat.attaching.borrow().clone();
+    if text.is_empty() && files.is_empty() {
         return;
     }
     let editing = ui.chat.editing.borrow_mut().take();
     let replying = ui.chat.replying.borrow_mut().take();
     let req = match &editing {
         Some(m) => json!({"cmd": "edit-message", "who": id, "id": m, "text": text}),
-        None => json!({"cmd": "say", "who": id, "text": text, "reply_to": replying}),
+        None => {
+            let attach = files.clone();
+            json!({"cmd": "say", "who": id, "text": text, "reply_to": replying, "attach": attach})
+        }
     };
     ui.chat.doing.set_visible(false);
+    send_no_files(ui);
     ui.chat.entry.set_text("");
     ui.chat.pinned.set(true);
     let ui = ui.clone();
@@ -1611,6 +1721,9 @@ fn send(ui: &Rc<Ui>) {
             ui.chat.entry.set_text(&text);
             *ui.chat.editing.borrow_mut() = editing;
             *ui.chat.replying.borrow_mut() = replying;
+            for f in &files {
+                add_file(&ui, f);
+            }
             say(&ui, &e, None);
         }
         refresh(&ui);
@@ -1897,6 +2010,11 @@ fn connect(ui: &Rc<Ui>) {
     chat.send.connect_clicked(move |_| send(&u));
     let u = ui.clone();
     chat.doing_stop.connect_clicked(move |_| stop_doing(&u));
+    let u = ui.clone();
+    chat.attach.connect_clicked(move |_| pick_file(&u));
+    let u = ui.clone();
+    chat.attached_stop
+        .connect_clicked(move |_| send_no_files(&u));
     let u = ui.clone();
     chat.about.connect_toggled(move |b| {
         u.chat.panel.set_reveal_child(b.is_active());

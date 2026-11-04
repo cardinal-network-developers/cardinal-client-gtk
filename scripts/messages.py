@@ -30,6 +30,8 @@ MENU_EDIT = (817, 505)     # her own message's menu, held in by the window's edg
 MENU_DELETE = (875, 543)
 MINE_EDITED = (1080, 604)  # "yes, at noon"
 OWN_REACTION = (349, 605)  # her 👍 under "lunch?", once her message is gone
+SAVE = (500, 604)          # Save, by the file Ben sends
+ATTACH = (338, 688)        # the paperclip beside the field
 results = []
 
 
@@ -81,7 +83,9 @@ def main():
         time.sleep(0.6)
         env = {**os.environ, "DISPLAY": DISPLAY, "GDK_BACKEND": "x11", "GSK_RENDERER": "cairo",
                "CARDINAL_SOCKET": str(ana.sock), "NO_AT_BRIDGE": "1", "GTK_THEME": "Yaru",
-               "CARDINAL_UI_ALWAYS_ACTIVE": "1", "CARDINAL_UI_OPEN": "person:Ben"}
+               "CARDINAL_UI_ALWAYS_ACTIVE": "1", "CARDINAL_UI_OPEN": "person:Ben",
+               "CARDINAL_UI_PICK": str(Path(root) / "plans.pdf"),
+               "CARDINAL_UI_SAVE_DIR": str(Path(root) / "saved")}
         env.pop("WAYLAND_DISPLAY", None)
         client = subprocess.Popen([CLIENT], env=env, stdout=subprocess.DEVNULL,
                                   stderr=subprocess.PIPE, text=True)
@@ -128,6 +132,32 @@ def main():
         check("clicking one's own reaction takes it back", True)
         time.sleep(0.8)
         shot("messages-6-after.png")
+
+        # Files, each way.
+        notes = Path(root) / "notes.txt"
+        notes.write_bytes(b"what we said\n" * 5000)
+        (Path(root) / "saved").mkdir()
+        ben.ask({"cmd": "say", "who": "Ana", "text": "the notes", "attach": [str(notes)]})
+        until(lambda: len(ana.ask({"cmd": "messages", "who": "Ben"})["messages"]) == 2, "the file", 10)
+        time.sleep(1)
+        shot("messages-7-file.png")
+        click(SAVE)
+        saved = Path(root) / "saved" / "notes.txt"
+        until(lambda: saved.exists(), "the file saved", 15)
+        check("saving a file from the window gives it whole", saved.read_bytes() == notes.read_bytes())
+
+        plans = Path(root) / "plans.pdf"
+        plans.write_bytes(bytes(range(256)) * 2000)
+        click(ATTACH)
+        xdo("type", "--delay", "6", "the plans")
+        xdo("key", "Return")
+        sent = lambda: [m for m in said() if m["text"] == "the plans" and m["attachments"]]
+        until(sent, "the plans", 15)
+        got = Path(root) / "got.pdf"
+        ben.ask({"cmd": "save-attachment", "who": "Ana", "id": sent()[0]["id"], "index": 0, "to": str(got)})
+        check("a file attached in the window reaches the other person", got.read_bytes() == plans.read_bytes())
+        time.sleep(0.8)
+        shot("messages-8-sent-file.png")
     except TimeoutError as e:
         check(f"timed out: {e}", False)
     finally:

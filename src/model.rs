@@ -75,6 +75,25 @@ pub struct Message {
     pub edited: bool,
     #[serde(default)]
     pub reactions: Vec<Reactions>,
+    #[serde(default)]
+    pub attachments: Vec<Attached>,
+}
+
+/// A file that came with a message.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct Attached {
+    pub name: String,
+    pub size: Option<u64>,
+}
+
+impl Attached {
+    /// Its name, and how big it is when that is known.
+    pub fn line(&self) -> String {
+        match self.size {
+            Some(n) => format!("{} · {}", self.name, size(n)),
+            None => self.name.clone(),
+        }
+    }
 }
 
 /// One reaction to a message, with how many gave it.
