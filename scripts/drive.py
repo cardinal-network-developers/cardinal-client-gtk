@@ -23,8 +23,8 @@ DISPLAY = ":98"
 # Where things are in a 1120x720 window with the default theme.
 ADD_SOMEONE = (97, 654)
 FILES = (69, 572)
-ACCEPT_FIELD = (664, 392)
-CONNECT = (1048, 392)
+ACCEPT_FIELD = (664, 419)
+CONNECT = (1048, 419)
 FIRST_ROW = (150, 140)
 ABOUT = (1085, 79)
 CALL_THEM = (900, 154)

@@ -545,14 +545,15 @@ fn build_add() -> (gtk::ScrolledWindow, Add) {
     invite.append(&label("Invite someone", &["heading"]));
     let hosts_only = choice("Reach them through always-on devices only");
     invite.append(&hosts_only);
-    invite.append(&label(
-        "Where they can reach this device, if they are not on this network",
-        &["dim-label"],
-    ));
+    invite.append(&label("Where they can reach this device", &["dim-label"]));
     let address = gtk::Entry::new();
     address.set_placeholder_text(Some("203.0.113.9:7171"));
     address.update_property(&[Property::Label("Where they can reach this device")]);
     invite.append(&address);
+    invite.append(&label(
+        "Left empty, your always-on device answers, or this one on this network if you have none.",
+        &["dim-label", "small"],
+    ));
     let make = gtk::Button::with_label("Make an invitation");
     make.add_css_class("suggested-action");
     make.set_halign(gtk::Align::Start);
