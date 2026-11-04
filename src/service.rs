@@ -29,6 +29,11 @@ pub fn socket() -> PathBuf {
     PathBuf::from(home).join(".local/share/cardinal/control.sock")
 }
 
+/// Whether anything is listening there at all, whatever it then answers.
+pub fn running() -> bool {
+    UnixStream::connect(socket()).is_ok()
+}
+
 fn call(req: &Value) -> Result<Value, String> {
     let gone = |e: std::io::Error| e.to_string();
     let mut s = UnixStream::connect(socket()).map_err(gone)?;

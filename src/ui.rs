@@ -70,6 +70,11 @@ struct Chat {
     about: gtk::ToggleButton,
     panel: gtk::Revealer,
     panel_title: gtk::Label,
+    name: gtk::Entry,
+    rename: gtk::Button,
+    /// Whose name the field was last given, and what it was, so a person's
+    /// typing is not undone by news.
+    named: RefCell<(String, String)>,
     direct: gtk::CheckButton,
     hosts_only: gtk::CheckButton,
     no_introductions: gtk::CheckButton,
@@ -345,6 +350,17 @@ fn build_chat() -> (gtk::Box, Chat) {
     side.set_size_request(300, -1);
     let panel_title = label("", &["title-3"]);
     side.append(&panel_title);
+    side.append(&label("What you call them", &["heading"]));
+    let naming = row(8);
+    // The field fills the panel, and the panel stays as wide as it was.
+    naming.set_hexpand(false);
+    let name = gtk::Entry::new();
+    name.set_hexpand(true);
+    name.update_property(&[Property::Label("What you call them")]);
+    let rename = gtk::Button::with_label("Rename");
+    naming.append(&name);
+    naming.append(&rename);
+    side.append(&naming);
     let how = label("How your devices reach them", &["heading"]);
     side.append(&how);
     let direct = choice("Directly, if they trust you too");
@@ -403,6 +419,9 @@ fn build_chat() -> (gtk::Box, Chat) {
         about,
         panel,
         panel_title,
+        name,
+        rename,
+        named: RefCell::new((String::new(), String::new())),
         direct,
         hosts_only,
         no_introductions,
@@ -1007,9 +1026,12 @@ async fn load(ui: &Rc<Ui>) {
     let hello = ask(json!({"cmd": "hello"})).await;
     let fits = hello.as_ref().is_ok_and(|h| h["api"] == service::API);
     if !fits {
-        ui.away.set_text(match hello {
-            Err(_) => "Cardinal is not running on this computer.",
-            Ok(_) => "Cardinal on this computer is a different version. Update it with `cardinal update`.",
+        // A service too old to know `hello` answers, and that is not the same
+        // as nothing being there.
+        ui.away.set_text(if service::running() {
+            "Cardinal on this computer is a different version. Update it with `cardinal update`."
+        } else {
+            "Cardinal is not running on this computer."
         });
         ui.stack.set_visible_child_name("away");
         return;
@@ -1171,6 +1193,11 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
     chat.standing.set_text(c.standing());
     chat.entry.set_placeholder_text(Some(&format!("Message {}", c.name)));
     chat.panel_title.set_text(&format!("About {}", c.name));
+    let (id, was) = chat.named.borrow().clone();
+    if id != c.id || chat.name.text() == was {
+        chat.name.set_text(&c.name);
+    }
+    *chat.named.borrow_mut() = (c.id.clone(), c.name.clone());
     chat.told_nothing.set_text(&format!(
         "These choices stay on your own devices. {} is told nothing.",
         c.name
@@ -1325,6 +1352,18 @@ fn regard(ui: &Rc<Ui>, setting: &'static str) {
     let ui = ui.clone();
     glib::spawn_future_local(async move {
         if let Err(e) = ask(json!({"cmd": "contact", "who": id, "setting": setting})).await {
+            say(&ui, &e, None);
+        }
+        refresh(&ui);
+    });
+}
+
+fn rename(ui: &Rc<Ui>) {
+    let Some(id) = who(ui) else { return };
+    let name = ui.chat.name.text().to_string();
+    let ui = ui.clone();
+    glib::spawn_future_local(async move {
+        if let Err(e) = ask(json!({"cmd": "contact", "who": id, "name": name})).await {
             say(&ui, &e, None);
         }
         refresh(&ui);
@@ -1571,6 +1610,10 @@ fn connect(ui: &Rc<Ui>) {
         u.chat.refuse_asks.set_visible(false);
         u.chat.refuse.set_visible(true);
     });
+    let u = ui.clone();
+    chat.name.connect_activate(move |_| rename(&u));
+    let u = ui.clone();
+    chat.rename.connect_clicked(move |_| rename(&u));
     let u = ui.clone();
     chat.direct.connect_toggled(move |b| {
         if b.is_active() {
