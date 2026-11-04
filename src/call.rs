@@ -151,7 +151,12 @@ fn open_input(to: Samples) -> Result<cpal::Stream, String> {
             ignore,
             None,
         ),
-        _ => device.build_input_stream(&config.config(), move |d: &[f32], _: &_| take(d), ignore, None),
+        _ => device.build_input_stream(
+            &config.config(),
+            move |d: &[f32], _: &_| take(d),
+            ignore,
+            None,
+        ),
     };
     let stream = stream.map_err(|e| e.to_string())?;
     stream.play().map_err(|e| e.to_string())?;
@@ -202,7 +207,12 @@ fn open_output(from: Samples) -> Result<cpal::Stream, String> {
             ignore,
             None,
         ),
-        _ => device.build_output_stream(&config.config(), move |d: &mut [f32], _: &_| give(d), ignore, None),
+        _ => device.build_output_stream(
+            &config.config(),
+            move |d: &mut [f32], _: &_| give(d),
+            ignore,
+            None,
+        ),
     };
     let stream = stream.map_err(|e| e.to_string())?;
     stream.play().map_err(|e| e.to_string())?;
@@ -221,7 +231,9 @@ fn run(stop: &Arc<AtomicBool>, muted: &AtomicBool) -> Result<(), String> {
     let mut link = UnixStream::connect(service::socket()).map_err(gone)?;
     writeln!(link, "{}", json!({"cmd": "call-media"})).map_err(gone)?;
     let incoming = link.try_clone().map_err(gone)?;
-    incoming.set_read_timeout(Some(Duration::from_millis(200))).map_err(gone)?;
+    incoming
+        .set_read_timeout(Some(Duration::from_millis(200)))
+        .map_err(gone)?;
 
     let mic: Samples = Arc::default();
     let speakers: Samples = Arc::default();
@@ -230,13 +242,17 @@ fn run(stop: &Arc<AtomicBool>, muted: &AtomicBool) -> Result<(), String> {
 
     // Keep these alive for the length of the call.
     let (_input, _output) = if test.is_none() {
-        (open_input(mic.clone()).ok(), Some(open_output(speakers.clone())?))
+        (
+            open_input(mic.clone()).ok(),
+            Some(open_output(speakers.clone())?),
+        )
     } else {
         (None, None)
     };
 
     let listening = {
-        let (stop, speakers, heard, kept) = (stop.clone(), speakers.clone(), heard.clone(), kept.clone());
+        let (stop, speakers, heard, kept) =
+            (stop.clone(), speakers.clone(), heard.clone(), kept.clone());
         let testing = test.is_some();
         std::thread::spawn(move || {
             let mut decoder = match opus::Decoder::new(RATE, opus::Channels::Mono) {
@@ -257,7 +273,9 @@ fn run(stop: &Arc<AtomicBool>, muted: &AtomicBool) -> Result<(), String> {
                     Ok(_) => {}
                     Err(_) => continue,
                 }
-                let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
+                let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else {
+                    continue;
+                };
                 let Some(frame) = v["audio"].as_str().and_then(|h| hex::decode(h).ok()) else {
                     continue;
                 };
@@ -276,7 +294,9 @@ fn run(stop: &Arc<AtomicBool>, muted: &AtomicBool) -> Result<(), String> {
                     let Ok(n) = decoded else { continue };
                     heard.frames.fetch_add(1, Ordering::Relaxed);
                     if testing {
-                        kept.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(&pcm[..n]);
+                        kept.lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .extend_from_slice(&pcm[..n]);
                     } else {
                         let mut to = speakers.lock().unwrap_or_else(|e| e.into_inner());
                         to.extend(pcm[..n].iter().copied());
@@ -288,7 +308,9 @@ fn run(stop: &Arc<AtomicBool>, muted: &AtomicBool) -> Result<(), String> {
 
     let mut encoder = opus::Encoder::new(RATE, opus::Channels::Mono, opus::Application::Voip)
         .map_err(|e| e.to_string())?;
-    encoder.set_bitrate(opus::Bitrate::Bits(32_000)).map_err(|e| e.to_string())?;
+    encoder
+        .set_bitrate(opus::Bitrate::Bits(32_000))
+        .map_err(|e| e.to_string())?;
     let mut seq = 0u32;
     let mut phase = 0f32;
     let mut out = [0u8; 400];
@@ -322,7 +344,9 @@ fn run(stop: &Arc<AtomicBool>, muted: &AtomicBool) -> Result<(), String> {
         if muted.load(Ordering::Relaxed) {
             pcm.fill(0.0);
         }
-        let n = encoder.encode_float(&pcm, &mut out).map_err(|e| e.to_string())?;
+        let n = encoder
+            .encode_float(&pcm, &mut out)
+            .map_err(|e| e.to_string())?;
         let mut frame = (seq - 1).to_be_bytes().to_vec();
         frame.extend_from_slice(&out[..n]);
         let line = json!({"audio": hex::encode(&frame)});
@@ -394,7 +418,9 @@ mod tests {
 
     #[test]
     fn a_tone_can_be_told_from_another() {
-        let sound: Vec<f32> = (0..9600).map(|n| (2.0 * PI * 440.0 * n as f32 / RATE as f32).sin()).collect();
+        let sound: Vec<f32> = (0..9600)
+            .map(|n| (2.0 * PI * 440.0 * n as f32 / RATE as f32).sin())
+            .collect();
         assert!(strength(&sound, 440.0) > 10.0 * strength(&sound, 880.0));
     }
 }

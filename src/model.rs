@@ -58,6 +58,38 @@ pub struct Message {
     pub text: String,
     pub time: Option<u64>,
     pub state: Option<String>,
+    #[serde(default)]
+    pub reply_to: Option<String>,
+    #[serde(default)]
+    pub edited: bool,
+    #[serde(default)]
+    pub reactions: Vec<Reactions>,
+}
+
+/// One reaction to a message, with how many gave it.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct Reactions {
+    pub text: String,
+    pub count: u64,
+    pub mine: bool,
+}
+
+/// The reactions a window offers.
+pub const REACTIONS: [&str; 6] = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
+
+/// What a reply says of the message it answers.
+pub fn replying_to(original: Option<&Message>, name: &str) -> String {
+    match original {
+        Some(m) => {
+            let who = if m.mine { "you" } else { name };
+            let mut text: String = m.text.chars().take(60).collect();
+            if m.text.chars().count() > 60 {
+                text.push('…');
+            }
+            format!("Replying to {who}: {text}")
+        }
+        None => "Replying to a message that was deleted".to_owned(),
+    }
 }
 
 /// One name in a folder.
@@ -81,13 +113,10 @@ pub fn state_word(state: &str, name: &str) -> String {
 /// The line under a message.
 pub fn message_line(m: &Message, name: &str, now: &glib::DateTime) -> String {
     let when = m.time.map(|t| when(t, now));
+    let edited = m.edited.then(|| "Edited".to_owned());
     let state = m.state.as_deref().map(|s| state_word(s, name));
-    match (when, state) {
-        (Some(w), Some(s)) => format!("{w} · {s}"),
-        (Some(w), None) => w,
-        (None, Some(s)) => s,
-        (None, None) => String::new(),
-    }
+    let parts: Vec<String> = [when, edited, state].into_iter().flatten().collect();
+    parts.join(" · ")
 }
 
 /// When something happened, as a person says it.
@@ -174,7 +203,10 @@ mod tests {
     fn times_read_as_a_person_says_them() {
         let now = at(2026, 11, 5, 12, 0);
         assert_eq!(when(ms(&at(2026, 11, 5, 9, 3)), &now), "9:03 AM");
-        assert_eq!(when(ms(&at(2026, 11, 4, 18, 12)), &now), "Yesterday 6:12 PM");
+        assert_eq!(
+            when(ms(&at(2026, 11, 4, 18, 12)), &now),
+            "Yesterday 6:12 PM"
+        );
         assert_eq!(when(ms(&at(2026, 11, 2, 8, 5)), &now), "Monday 8:05 AM");
         assert_eq!(when(ms(&at(2026, 10, 1, 8, 5)), &now), "Oct 1 8:05 AM");
         assert_eq!(when(ms(&at(2025, 11, 5, 8, 5)), &now), "Nov 5 8:05 AM");
@@ -195,6 +227,37 @@ mod tests {
             ..Message::default()
         };
         assert_eq!(message_line(&theirs, "Ben", &now), "9:03 AM");
+        let changed = Message {
+            edited: true,
+            state: Some("read".into()),
+            ..m
+        };
+        assert_eq!(
+            message_line(&changed, "Ben", &now),
+            "9:03 AM · Edited · Read"
+        );
+    }
+
+    #[test]
+    fn a_reply_says_what_it_answers() {
+        let long = Message {
+            text: "x".repeat(70),
+            ..Message::default()
+        };
+        assert_eq!(
+            replying_to(Some(&long), "Ben"),
+            format!("Replying to Ben: {}…", "x".repeat(60))
+        );
+        let mine = Message {
+            mine: true,
+            text: "lunch?".into(),
+            ..Message::default()
+        };
+        assert_eq!(replying_to(Some(&mine), "Ben"), "Replying to you: lunch?");
+        assert_eq!(
+            replying_to(None, "Ben"),
+            "Replying to a message that was deleted"
+        );
     }
 
     #[test]
@@ -226,14 +289,20 @@ mod tests {
     #[test]
     fn sync_says_what_is_going_on() {
         assert_eq!(sync_line(&json!({})), "Up to date");
-        assert_eq!(sync_line(&json!({"pending_changes": true})), "Saving your changes");
+        assert_eq!(
+            sync_line(&json!({"pending_changes": true})),
+            "Saving your changes"
+        );
         let fetching = json!({"progress": {"files_pending": 3}});
         assert_eq!(sync_line(&fetching), "Fetching 3 files");
     }
 
     #[test]
     fn a_name_gives_a_picture() {
-        let c = |name: &str| Conversation { name: name.into(), ..Conversation::default() };
+        let c = |name: &str| Conversation {
+            name: name.into(),
+            ..Conversation::default()
+        };
         assert_eq!(c("ana").initial(), "A");
         assert_eq!(c("").initial(), "?");
         assert_eq!(c("Élodie").initial(), "É");

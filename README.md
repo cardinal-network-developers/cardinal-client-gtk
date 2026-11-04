@@ -17,7 +17,9 @@ The service must be running, and must be new enough to answer `hello`.
     cargo test             # the words a person sees
     scripts/scene.py       # real daemons, screenshots in every theme
     scripts/drive.py       # real clicks and keys, judged by the daemon's state
+    scripts/call.py        # a call between two windows, with a tone each way
+    scripts/messages.py    # react, reply, edit and take back, by real clicks
 
-Both scripts run their own daemons in a temporary directory and never touch a
-person's own Cardinal. `CARDINAL_BIN` picks the daemon binary. `drive.py` needs
-xdotool, unpacked under `../.tools/root`, and Xvfb.
+The scripts run their own daemons in a temporary directory and never touch a
+person's own Cardinal. `CARDINAL_BIN` picks the daemon binary. The ones that
+click need xdotool, unpacked under `../.tools/root`, and Xvfb.

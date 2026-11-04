@@ -87,6 +87,14 @@ struct Chat {
     /// The view follows the newest message.
     pinned: Cell<bool>,
     shown: RefCell<Vec<Message>>,
+    /// Above the field: what is being answered or changed.
+    doing: gtk::Box,
+    doing_says: gtk::Label,
+    doing_stop: gtk::Button,
+    /// The message being answered.
+    replying: RefCell<Option<String>>,
+    /// The message of this person's being changed.
+    editing: RefCell<Option<String>>,
 }
 
 struct Files {
@@ -270,7 +278,13 @@ fn place_row(name: &str, icon: &str, id: &str) -> gtk::ListBoxRow {
     r
 }
 
-fn message_widget(m: &Message, name: &str, now: &glib::DateTime) -> gtk::Box {
+fn message_widget(
+    ui: &Rc<Ui>,
+    m: &Message,
+    all: &[Message],
+    name: &str,
+    now: &glib::DateTime,
+) -> gtk::Box {
     let b = column(3);
     let side = if m.mine {
         gtk::Align::End
@@ -278,6 +292,12 @@ fn message_widget(m: &Message, name: &str, now: &glib::DateTime) -> gtk::Box {
         gtk::Align::Start
     };
     b.set_halign(side);
+    if let Some(to) = &m.reply_to {
+        let original = all.iter().find(|o| &o.id == to);
+        let quote = one_line(&model::replying_to(original, name), &["dim-label", "small"]);
+        quote.set_halign(side);
+        b.append(&quote);
+    }
     let text = label(&m.text, &["bubble"]);
     text.set_halign(side);
     text.set_max_width_chars(58);
@@ -285,11 +305,164 @@ fn message_widget(m: &Message, name: &str, now: &glib::DateTime) -> gtk::Box {
     if m.mine {
         text.add_css_class("mine");
     }
+    // A right click or a long press on a message is for doing something
+    // with it. Selecting and copying its text still work by keyboard.
+    let click = gtk::GestureClick::new();
+    click.set_button(3);
+    click.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let (u, at, msg) = (ui.clone(), text.clone(), m.clone());
+    click.connect_pressed(move |g, _, _, _| {
+        g.set_state(gtk::EventSequenceState::Claimed);
+        act_on(&u, &at, &msg);
+    });
+    text.add_controller(click);
+    let press = gtk::GestureLongPress::new();
+    let (u, at, msg) = (ui.clone(), text.clone(), m.clone());
+    press.connect_pressed(move |_, _, _| act_on(&u, &at, &msg));
+    text.add_controller(press);
     b.append(&text);
+    if !m.reactions.is_empty() {
+        let shown = row(4);
+        shown.set_halign(side);
+        for r in &m.reactions {
+            let words = if r.count > 1 {
+                format!("{} {}", r.text, r.count)
+            } else {
+                r.text.clone()
+            };
+            let one = gtk::ToggleButton::with_label(&words);
+            one.set_active(r.mine);
+            one.add_css_class("flat");
+            one.add_css_class("small");
+            // Taking one's own back, or giving the same.
+            let (u, id, text, mine) = (ui.clone(), m.id.clone(), r.text.clone(), r.mine);
+            one.connect_clicked(move |_| react(&u, &id, if mine { "" } else { &text }));
+            shown.append(&one);
+        }
+        b.append(&shown);
+    }
     let line = one_line(&model::message_line(m, name, now), &["dim-label", "small"]);
     line.set_halign(side);
     b.append(&line);
     b
+}
+
+/// What can be done with a message: answer it, react, copy it, and change or
+/// take back one's own.
+fn act_on(ui: &Rc<Ui>, at: &gtk::Label, m: &Message) {
+    let pop = gtk::Popover::new();
+    pop.set_parent(at);
+    let menu = column(4);
+    margins(&menu, 6, 6);
+    let reactions = row(2);
+    for e in model::REACTIONS {
+        let b = gtk::Button::with_label(e);
+        b.add_css_class("flat");
+        b.update_property(&[Property::Label(&format!("React with {e}"))]);
+        let (u, p, id) = (ui.clone(), pop.clone(), m.id.clone());
+        b.connect_clicked(move |_| {
+            p.popdown();
+            react(&u, &id, e);
+        });
+        reactions.append(&b);
+    }
+    menu.append(&reactions);
+    let item = |words: &str| {
+        let b = gtk::Button::with_label(words);
+        b.add_css_class("flat");
+        if let Some(l) = b.child().and_downcast::<gtk::Label>() {
+            l.set_xalign(0.0);
+        }
+        menu.append(&b);
+        b
+    };
+    let reply = item("Reply");
+    let (u, p, msg) = (ui.clone(), pop.clone(), m.clone());
+    reply.connect_clicked(move |_| {
+        p.popdown();
+        start_doing(&u, Some(msg.id.clone()), None, &msg.text);
+    });
+    let copy = item("Copy");
+    let (p, text, l) = (pop.clone(), m.text.clone(), at.clone());
+    copy.connect_clicked(move |_| {
+        p.popdown();
+        l.clipboard().set_text(&text);
+    });
+    if m.mine {
+        let change = item("Edit");
+        let (u, p, msg) = (ui.clone(), pop.clone(), m.clone());
+        change.connect_clicked(move |_| {
+            p.popdown();
+            start_doing(&u, None, Some(msg.id.clone()), &msg.text);
+        });
+        let gone = item("Delete for both of you");
+        gone.add_css_class("destructive-action");
+        let (u, p, id) = (ui.clone(), pop.clone(), m.id.clone());
+        gone.connect_clicked(move |_| {
+            p.popdown();
+            take_back(&u, &id);
+        });
+    }
+    pop.set_child(Some(&menu));
+    let u = ui.clone();
+    pop.connect_closed(move |p| {
+        // Back to the field, not to the message, which would select its text.
+        u.chat.entry.grab_focus_without_selecting();
+        let p = p.clone();
+        glib::idle_add_local_once(move || p.unparent());
+    });
+    pop.popup();
+}
+
+/// Shows above the field that a message is being answered or changed.
+fn start_doing(ui: &Rc<Ui>, reply: Option<String>, edit: Option<String>, text: &str) {
+    let chat = &ui.chat;
+    let short: String = text.chars().take(60).collect();
+    let says = if edit.is_some() {
+        chat.entry.set_text(text);
+        "Editing your message".to_owned()
+    } else {
+        format!("Replying to: {short}")
+    };
+    *chat.replying.borrow_mut() = reply;
+    *chat.editing.borrow_mut() = edit;
+    chat.doing_says.set_text(&says);
+    chat.doing.set_visible(true);
+    chat.entry.grab_focus();
+    chat.entry.set_position(-1);
+}
+
+fn stop_doing(ui: &Ui) {
+    let chat = &ui.chat;
+    if chat.editing.borrow_mut().take().is_some() {
+        chat.entry.set_text("");
+    }
+    *chat.replying.borrow_mut() = None;
+    chat.doing.set_visible(false);
+}
+
+fn react(ui: &Rc<Ui>, id: &str, text: &str) {
+    let Some(who) = who(ui) else { return };
+    let req = json!({"cmd": "react", "who": who, "id": id, "text": text});
+    let ui = ui.clone();
+    glib::spawn_future_local(async move {
+        if let Err(e) = ask(req).await {
+            say(&ui, &e, None);
+        }
+        refresh(&ui);
+    });
+}
+
+fn take_back(ui: &Rc<Ui>, id: &str) {
+    let Some(who) = who(ui) else { return };
+    let req = json!({"cmd": "delete-message", "who": who, "id": id});
+    let ui = ui.clone();
+    glib::spawn_future_local(async move {
+        if let Err(e) = ask(req).await {
+            say(&ui, &e, None);
+        }
+        refresh(&ui);
+    });
 }
 
 fn build_chat() -> (gtk::Box, Chat) {
@@ -337,13 +510,24 @@ fn build_chat() -> (gtk::Box, Chat) {
     send.add_css_class("suggested-action");
     foot.append(&entry);
     foot.append(&send);
+    let doing = row(8);
+    margins(&doing, 6, 14);
+    let doing_says = one_line("", &["dim-label", "small"]);
+    doing_says.set_hexpand(true);
+    let doing_stop = icon_button("window-close-symbolic", "Stop");
+    doing.append(&doing_says);
+    doing.append(&doing_stop);
+    doing.set_visible(false);
+    let compose = column(0);
+    compose.append(&doing);
+    compose.append(&foot);
 
     let body = column(0);
     body.append(&head);
     body.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     body.append(&scroller);
     body.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    body.append(&foot);
+    body.append(&compose);
 
     let side = column(14);
     margins(&side, 14, 18);
@@ -364,11 +548,13 @@ fn build_chat() -> (gtk::Box, Chat) {
     let how = label("How your devices reach them", &["heading"]);
     side.append(&how);
     let direct = choice("Directly, if they trust you too");
-    let hosts_only = choice("Through always-on devices only. They do not learn where your devices are.");
+    let hosts_only =
+        choice("Through always-on devices only. They do not learn where your devices are.");
     hosts_only.set_group(Some(&direct));
     side.append(&direct);
     side.append(&hosts_only);
-    let no_introductions = choice("Let nothing reach you through them. You still see what they write.");
+    let no_introductions =
+        choice("Let nothing reach you through them. You still see what they write.");
     side.append(&no_introductions);
     let told_nothing = label("", &["dim-label", "small"]);
     side.append(&told_nothing);
@@ -433,6 +619,11 @@ fn build_chat() -> (gtk::Box, Chat) {
         refuse_no,
         pinned: Cell::new(true),
         shown: RefCell::new(Vec::new()),
+        doing,
+        doing_says,
+        doing_stop,
+        replying: RefCell::new(None),
+        editing: RefCell::new(None),
     };
     (beside, chat)
 }
@@ -482,7 +673,10 @@ fn build_files() -> (gtk::ScrolledWindow, Files) {
     let words = column(0);
     words.set_hexpand(true);
     let title = label("Files", &["title-2"]);
-    let note = label("Your Cardinal folder, the same on every device you own", &["dim-label"]);
+    let note = label(
+        "Your Cardinal folder, the same on every device you own",
+        &["dim-label"],
+    );
     words.append(&title);
     words.append(&note);
     head.append(&words);
@@ -500,7 +694,17 @@ fn build_files() -> (gtk::ScrolledWindow, Files) {
     list.set_selection_mode(gtk::SelectionMode::None);
     list.add_css_class("boxed-list");
     inner.append(&list);
-    (s, Files { title, note, up, open, list, two })
+    (
+        s,
+        Files {
+            title,
+            note,
+            up,
+            open,
+            list,
+            two,
+        },
+    )
 }
 
 fn build_devices() -> (gtk::ScrolledWindow, Devices) {
@@ -514,7 +718,10 @@ fn build_devices() -> (gtk::ScrolledWindow, Devices) {
     inner.append(&list);
     let adding = column(8);
     adding.append(&label("Add a device", &["heading"]));
-    adding.append(&label("Type the code shown on the new device", &["dim-label"]));
+    adding.append(&label(
+        "Type the code shown on the new device",
+        &["dim-label"],
+    ));
     let line = row(8);
     let code = gtk::Entry::new();
     code.set_hexpand(true);
@@ -528,7 +735,16 @@ fn build_devices() -> (gtk::ScrolledWindow, Devices) {
     let said = label("", &["dim-label"]);
     adding.append(&said);
     inner.append(&adding);
-    (s, Devices { copies, list, code, add, said })
+    (
+        s,
+        Devices {
+            copies,
+            list,
+            code,
+            add,
+            said,
+        },
+    )
 }
 
 fn build_add() -> (gtk::ScrolledWindow, Add) {
@@ -593,7 +809,20 @@ fn build_add() -> (gtk::ScrolledWindow, Add) {
     let said = label("", &["dim-label"]);
     using.append(&said);
     inner.append(&using);
-    (s, Add { hosts_only, address, make, made, code, copy, accept, connect, said })
+    (
+        s,
+        Add {
+            hosts_only,
+            address,
+            make,
+            made,
+            code,
+            copy,
+            accept,
+            connect,
+            said,
+        },
+    )
 }
 
 fn build_setup() -> (gtk::ScrolledWindow, Setup) {
@@ -900,7 +1129,10 @@ fn follow_dark_preference() {
             .await;
         if let Ok(reply) = scheme {
             // A (v) holding a uint: 1 is dark.
-            let value = reply.child_value(0).as_variant().and_then(|v| v.get::<u32>());
+            let value = reply
+                .child_value(0)
+                .as_variant()
+                .and_then(|v| v.get::<u32>());
             apply(value == Some(1));
         }
     });
@@ -962,6 +1194,8 @@ fn show(ui: &Rc<Ui>, view: View) {
     ui.chat.about.set_active(false);
     ui.chat.pinned.set(true);
     ui.chat.shown.borrow_mut().clear();
+    // An answer or a change was for the person left behind.
+    stop_doing(ui);
     if !matches!(view, View::Chat(_)) {
         ui.people.unselect_all();
     }
@@ -1080,14 +1314,25 @@ fn draw_call(ui: &Rc<Ui>, call: &Value, view: &View) {
         }
         return;
     };
-    c.picture.set_text(&name.chars().next().unwrap_or('?').to_uppercase().to_string());
+    c.picture.set_text(
+        &name
+            .chars()
+            .next()
+            .unwrap_or('?')
+            .to_uppercase()
+            .to_string(),
+    );
     c.name.set_text(name);
     let state = call["state"].as_str().unwrap_or_default();
     let seconds = call["seconds"].as_u64().unwrap_or(0);
     c.standing.set_text(&model::call_line(state, seconds));
     c.answer.set_visible(state == "ringing");
     c.mute.set_visible(state == "live");
-    c.end.set_label(if state == "ringing" { "Decline" } else { "End call" });
+    c.end.set_label(if state == "ringing" {
+        "Decline"
+    } else {
+        "End call"
+    });
     ui.stack.set_visible_child_name("call");
     if state == "live" {
         if c.sound.borrow().is_none() {
@@ -1162,7 +1407,13 @@ fn draw_people(ui: &Rc<Ui>, list: Vec<Conversation>) {
     }
     let opening = ui.state.borrow_mut().opening.take();
     if let Some((name, about)) = opening {
-        let found = ui.state.borrow().conversations.iter().find(|c| c.name == name).cloned();
+        let found = ui
+            .state
+            .borrow()
+            .conversations
+            .iter()
+            .find(|c| c.name == name)
+            .cloned();
         if let Some(c) = found {
             show(ui, View::Chat(c.id.clone()));
             ui.chat.about.set_active(about);
@@ -1192,7 +1443,8 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
     let chat = &ui.chat;
     chat.title.set_text(&c.name);
     chat.standing.set_text(c.standing());
-    chat.entry.set_placeholder_text(Some(&format!("Message {}", c.name)));
+    chat.entry
+        .set_placeholder_text(Some(&format!("Message {}", c.name)));
     chat.panel_title.set_text(&format!("About {}", c.name));
     let (id, was) = chat.named.borrow().clone();
     if id != c.id || chat.name.text() == was {
@@ -1220,7 +1472,8 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
         clear(&chat.messages);
         let now = glib::DateTime::now_local().expect("the time");
         for m in &said {
-            chat.messages.append(&message_widget(m, &c.name, &now));
+            chat.messages
+                .append(&message_widget(ui, m, &said, &c.name, &now));
         }
         *chat.shown.borrow_mut() = said;
     }
@@ -1243,7 +1496,9 @@ async fn load_files(ui: &Rc<Ui>, status: &Value) {
     ui.files.note.set_text(&note);
     ui.files.list.remove_all();
     let Ok(v) = listing else {
-        ui.files.note.set_text("Your files have not arrived on this device yet.");
+        ui.files
+            .note
+            .set_text("Your files have not arrived on this device yet.");
         return;
     };
     let entries: Vec<FileEntry> = serde_json::from_value(v["files"].clone()).unwrap_or_default();
@@ -1251,7 +1506,11 @@ async fn load_files(ui: &Rc<Ui>, status: &Value) {
     for e in &entries {
         let line = row(12);
         margins(&line, 10, 12);
-        let icon = if e.folder { "folder-symbolic" } else { "text-x-generic-symbolic" };
+        let icon = if e.folder {
+            "folder-symbolic"
+        } else {
+            "text-x-generic-symbolic"
+        };
         line.append(&gtk::Image::from_icon_name(icon));
         let name = one_line(&e.name, &["heading"]);
         name.set_hexpand(true);
@@ -1332,12 +1591,21 @@ fn send(ui: &Rc<Ui>) {
     if text.is_empty() {
         return;
     }
+    let editing = ui.chat.editing.borrow_mut().take();
+    let replying = ui.chat.replying.borrow_mut().take();
+    let req = match &editing {
+        Some(m) => json!({"cmd": "edit-message", "who": id, "id": m, "text": text}),
+        None => json!({"cmd": "say", "who": id, "text": text, "reply_to": replying}),
+    };
+    ui.chat.doing.set_visible(false);
     ui.chat.entry.set_text("");
     ui.chat.pinned.set(true);
     let ui = ui.clone();
     glib::spawn_future_local(async move {
-        if let Err(e) = ask(json!({"cmd": "say", "who": id, "text": text})).await {
+        if let Err(e) = ask(req).await {
             ui.chat.entry.set_text(&text);
+            *ui.chat.editing.borrow_mut() = editing;
+            *ui.chat.replying.borrow_mut() = replying;
             say(&ui, &e, None);
         }
         refresh(&ui);
@@ -1380,7 +1648,11 @@ fn refuse(ui: &Rc<Ui>) {
             Ok(_) => {
                 ask_again_later(&ui);
                 show(&ui, View::Nobody);
-                say(&ui, &format!("{name} refused. They are not told."), Some(id));
+                say(
+                    &ui,
+                    &format!("{name} refused. They are not told."),
+                    Some(id),
+                );
             }
             Err(e) => say(&ui, &e, None),
         }
@@ -1469,9 +1741,11 @@ fn begin_setup(ui: &Rc<Ui>) {
         }
         if let [a, b] = at[..] {
             s.first_asks.set_text(&format!("Word number {}", a + 1));
-            s.first.update_property(&[Property::Label(&format!("Word number {}", a + 1))]);
+            s.first
+                .update_property(&[Property::Label(&format!("Word number {}", a + 1))]);
             s.second_asks.set_text(&format!("Word number {}", b + 1));
-            s.second.update_property(&[Property::Label(&format!("Word number {}", b + 1))]);
+            s.second
+                .update_property(&[Property::Label(&format!("Word number {}", b + 1))]);
         }
         s.steps.set_visible_child_name("words");
     });
@@ -1506,7 +1780,9 @@ fn join_devices(ui: &Rc<Ui>) {
                 return;
             }
         };
-        ui.setup.code.set_text(shown["code"].as_str().unwrap_or_default());
+        ui.setup
+            .code
+            .set_text(shown["code"].as_str().unwrap_or_default());
         ui.setup.steps.set_visible_child_name("pairing");
         loop {
             glib::timeout_future_seconds(1).await;
@@ -1523,7 +1799,9 @@ fn join_devices(ui: &Rc<Ui>) {
                     return;
                 }
                 Some("failed") => {
-                    ui.setup.joining.set_text(v["error"].as_str().unwrap_or("That did not work."));
+                    ui.setup
+                        .joining
+                        .set_text(v["error"].as_str().unwrap_or("That did not work."));
                     return;
                 }
                 _ => {}
@@ -1568,7 +1846,9 @@ fn connect(ui: &Rc<Ui>) {
     let u = ui.clone();
     ui.setup.second.connect_activate(move |_| finish_setup(&u));
     let u = ui.clone();
-    ui.setup.add_device.connect_clicked(move |_| join_devices(&u));
+    ui.setup
+        .add_device
+        .connect_clicked(move |_| join_devices(&u));
 
     let u = ui.clone();
     ui.people.connect_row_activated(move |_, r| {
@@ -1584,12 +1864,17 @@ fn connect(ui: &Rc<Ui>) {
         show(&u, view);
     });
     let u = ui.clone();
-    ui.search.connect_search_changed(move |_| u.people.invalidate_filter());
+    ui.search
+        .connect_search_changed(move |_| u.people.invalidate_filter());
 
     let u = ui.clone();
-    ui.calling.answer.connect_clicked(move |_| call_command(&u, "call-answer"));
+    ui.calling
+        .answer
+        .connect_clicked(move |_| call_command(&u, "call-answer"));
     let u = ui.clone();
-    ui.calling.end.connect_clicked(move |_| call_command(&u, "call-end"));
+    ui.calling
+        .end
+        .connect_clicked(move |_| call_command(&u, "call-end"));
     let u = ui.clone();
     ui.calling.mute.connect_toggled(move |b| {
         b.set_label(if b.is_active() { "Unmute" } else { "Mute" });
@@ -1605,6 +1890,8 @@ fn connect(ui: &Rc<Ui>) {
     chat.entry.connect_activate(move |_| send(&u));
     let u = ui.clone();
     chat.send.connect_clicked(move |_| send(&u));
+    let u = ui.clone();
+    chat.doing_stop.connect_clicked(move |_| stop_doing(&u));
     let u = ui.clone();
     chat.about.connect_toggled(move |b| {
         u.chat.panel.set_reveal_child(b.is_active());
@@ -1629,7 +1916,14 @@ fn connect(ui: &Rc<Ui>) {
     });
     let u = ui.clone();
     chat.no_introductions.connect_toggled(move |b| {
-        regard(&u, if b.is_active() { "no-introductions" } else { "introductions" });
+        regard(
+            &u,
+            if b.is_active() {
+                "no-introductions"
+            } else {
+                "introductions"
+            },
+        );
     });
     let u = ui.clone();
     chat.refuse.connect_clicked(move |b| {
@@ -1674,7 +1968,11 @@ fn connect(ui: &Rc<Ui>) {
     ui.files.up.connect_clicked(move |_| {
         {
             let mut s = u.state.borrow_mut();
-            s.path = s.path.rsplit_once('/').map(|(a, _)| a.to_owned()).unwrap_or_default();
+            s.path = s
+                .path
+                .rsplit_once('/')
+                .map(|(a, _)| a.to_owned())
+                .unwrap_or_default();
         }
         refresh(&u);
     });
@@ -1725,7 +2023,11 @@ trait ForFilter {
 impl ForFilter for gtk::ListBoxRow {
     fn accessible_name_for_filter(&self) -> Option<String> {
         let line = self.child()?.downcast::<gtk::Box>().ok()?;
-        let words = line.first_child()?.next_sibling()?.downcast::<gtk::Box>().ok()?;
+        let words = line
+            .first_child()?
+            .next_sibling()?
+            .downcast::<gtk::Box>()
+            .ok()?;
         let name = words.first_child()?.downcast::<gtk::Label>().ok()?;
         Some(name.text().to_string())
     }
