@@ -25,6 +25,9 @@ ADD_SOMEONE = (97, 654)
 FILES = (69, 572)
 ACCEPT_FIELD = (664, 419)
 CONNECT = (1048, 419)
+ADDRESS_FIELD = (700, 240)
+MAKE_INVITATION = (402, 311)
+SHOW_QR = (463, 449)
 FIRST_ROW = (150, 140)
 ABOUT = (1085, 79)
 CALL_THEM = (900, 154)
@@ -122,6 +125,11 @@ def check(what, ok):
     print(("PASS  " if ok else "FAIL  ") + what, flush=True)
 
 
+def read_qr_now(picture):
+    shot(picture)
+    return read_qr(picture)
+
+
 def contact(p, name):
     v = p.ask({"cmd": "contacts", "all": True})["contacts"]
     return next((c for c in v if c["name"] == name), {})
@@ -131,14 +139,25 @@ def shot(out):
     subprocess.run(["import", "-display", DISPLAY, "-window", "root", str(out)], timeout=20)
 
 
+READ_QR = scene.HERE / "target/debug/examples/read_qr"
+
+
+def read_qr(picture):
+    """What the QR codes in a screenshot hold, read as a camera would."""
+    grey = subprocess.run(["convert", str(picture), "-colorspace", "gray", "pgm:-"],
+                          capture_output=True, timeout=20, check=True).stdout
+    r = subprocess.run([str(READ_QR)], input=grey, capture_output=True, timeout=20, check=True)
+    return r.stdout.decode().split()
+
+
 def main():
     root = tempfile.mkdtemp(prefix="cd", dir="/tmp")
     people, xvfb, client = [], None, None
     out = Path(os.environ.get("DRIVE_SHOTS", scene.HERE / "shots"))
     out.mkdir(parents=True, exist_ok=True)
     try:
-        ana, ben, sam, zoe = (Person(root, n) for n in ("Ana", "Ben", "Sam", "Zoe"))
-        people = [ana, ben, sam, zoe]
+        ana, ben, sam, zoe, lea = (Person(root, n) for n in ("Ana", "Ben", "Sam", "Zoe", "Lea"))
+        people = [ana, ben, sam, zoe, lea]
         for p in people:
             p.cli("init", "--yes", "--name", p.name)
             until(lambda: p.ask({"cmd": "status"}).get("mounted"), f"{p.name} mounts")
@@ -237,8 +256,24 @@ def main():
               "invitation used in the window", 15)
         check("an invitation pasted in the window connects two people", True)
 
+        click(ADDRESS_FIELD)
+        type_text(f"127.0.0.1:{ana.port}")
+        click(MAKE_INVITATION)
+        until(lambda: ana.ask({"cmd": "invitations"})["invitations"], "an invitation made in the window", 10)
+        check("the QR code waits to be asked for", not read_qr_now(out / "drive-invitation.png"))
+        click(SHOW_QR)
+        time.sleep(0.6)
+        seen = read_qr_now(out / "drive-qr.png")
+        read = len(seen) == 1 and seen[0].startswith("cardinal:")
+        check("the QR code shown holds an invitation", read)
+        if read:
+            lea.cli("accept", seen[0], "--name", "Ana")
+            until(lambda: any(c["name"] == "Lea" for c in ana.ask({"cmd": "conversations"})["conversations"]),
+                  "the scanned invitation used", 15)
+        check("an invitation read off the screen connects two people", read)
+
         code_before = len(ana.ask({"cmd": "conversations"})["conversations"])
-        check("the list holds the new person", code_before == 2)
+        check("the list holds the new people", code_before == 3)
         click(FILES)
         time.sleep(0.6)
         shot(out / "drive-files.png")

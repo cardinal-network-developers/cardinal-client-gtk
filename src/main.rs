@@ -4,6 +4,7 @@
 
 mod call;
 mod model;
+mod qr;
 mod service;
 mod ui;
 

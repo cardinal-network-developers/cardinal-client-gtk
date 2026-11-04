@@ -12,10 +12,13 @@ use serde_json::{json, Value};
 
 use crate::call::CallAudio;
 use crate::model::{self, Conversation, FileEntry, Message};
+use crate::qr::{self, Qr};
 use crate::service::{self, ask, News};
 
 /// How long a note stays up.
 const NOTE_FOR: u64 = 7;
+/// How many pixels each square of a QR code takes on screen.
+const QR_PIXELS: usize = 4;
 
 #[derive(Clone, Debug, PartialEq)]
 enum View {
@@ -127,6 +130,9 @@ struct Add {
     made: gtk::Box,
     code: gtk::Label,
     copy: gtk::Button,
+    show_qr: gtk::Button,
+    qr: gtk::DrawingArea,
+    page: gtk::ScrolledWindow,
     accept: gtk::Entry,
     connect: gtk::Button,
     said: gtk::Label,
@@ -891,12 +897,22 @@ fn build_add() -> (gtk::ScrolledWindow, Add) {
         &[],
     ));
     made.append(&label(
-        "It stops working if this device restarts.",
+        "It works once, and stops working after 30 days.",
         &["dim-label", "small"],
     ));
+    let buttons = row(8);
     let copy = gtk::Button::with_label("Copy");
-    copy.set_halign(gtk::Align::Start);
-    made.append(&copy);
+    let show_qr = gtk::Button::with_label("Show QR code");
+    buttons.append(&copy);
+    buttons.append(&show_qr);
+    made.append(&buttons);
+    let qr = gtk::DrawingArea::builder()
+        .accessible_role(gtk::AccessibleRole::Img)
+        .halign(gtk::Align::Start)
+        .visible(false)
+        .build();
+    qr.update_property(&[Property::Label("The invitation as a QR code")]);
+    made.append(&qr);
     made.set_visible(false);
     invite.append(&made);
     inner.append(&invite);
@@ -918,7 +934,7 @@ fn build_add() -> (gtk::ScrolledWindow, Add) {
     using.append(&said);
     inner.append(&using);
     (
-        s,
+        s.clone(),
         Add {
             hosts_only,
             address,
@@ -926,6 +942,9 @@ fn build_add() -> (gtk::ScrolledWindow, Add) {
             made,
             code,
             copy,
+            show_qr,
+            qr,
+            page: s,
             accept,
             connect,
             said,
@@ -1811,10 +1830,62 @@ fn make_invitation(ui: &Rc<Ui>) {
                 ui.add.code.set_text(&code);
                 ui.add.made.set_visible(true);
                 ui.add.copy.set_label("Copy");
+                draw_qr(&ui.add.qr, &code);
                 ui.state.borrow_mut().invitation = Some(code);
             }
             Err(e) => say(&ui, &e, None),
         }
+    });
+}
+
+/// Draws the invitation dark on light whatever the theme, with the border a
+/// scanner needs, in whole pixels so that no edge blurs.
+fn draw_qr(area: &gtk::DrawingArea, code: &str) {
+    let Some(qr) = Qr::of(code) else {
+        area.set_draw_func(|_, _, _, _| {});
+        return;
+    };
+    let side = (qr.side() * QR_PIXELS) as i32;
+    area.set_content_width(side);
+    area.set_content_height(side);
+    area.set_draw_func(move |_, cr, w, h| {
+        let pixels = (w.min(h) as usize / qr.side()).max(1) as f64;
+        cr.set_source_rgb(1.0, 1.0, 1.0);
+        cr.rectangle(
+            0.0,
+            0.0,
+            pixels * qr.side() as f64,
+            pixels * qr.side() as f64,
+        );
+        let _ = cr.fill();
+        cr.set_source_rgb(0.0, 0.0, 0.0);
+        for y in 0..qr.width {
+            for x in 0..qr.width {
+                if qr.is_dark(x, y) {
+                    let (px, py) = ((x + qr::QUIET) as f64, (y + qr::QUIET) as f64);
+                    cr.rectangle(px * pixels, py * pixels, pixels, pixels);
+                }
+            }
+        }
+        let _ = cr.fill();
+    });
+}
+
+/// Scrolls a page to something just shown. It has no place on the page until
+/// the next frame is laid out, so this waits for the frame after.
+fn scroll_to(page: &gtk::ScrolledWindow, shown: &impl IsA<gtk::Widget>) {
+    let Some(view) = page.child().and_downcast::<gtk::Viewport>() else {
+        return;
+    };
+    let shown = shown.clone().upcast::<gtk::Widget>();
+    let frames = Cell::new(0);
+    page.add_tick_callback(move |_, _| {
+        frames.set(frames.get() + 1);
+        if frames.get() < 2 {
+            return glib::ControlFlow::Continue;
+        }
+        view.scroll_to(&shown, None);
+        glib::ControlFlow::Break
     });
 }
 
@@ -2130,6 +2201,19 @@ fn connect(ui: &Rc<Ui>) {
         if let Some(code) = u.state.borrow().invitation.as_deref() {
             u.window.clipboard().set_text(code);
             b.set_label("Copied");
+        }
+    });
+    let u = ui.clone();
+    ui.add.show_qr.connect_clicked(move |b| {
+        let shown = !u.add.qr.is_visible();
+        u.add.qr.set_visible(shown);
+        b.set_label(if shown {
+            "Hide QR code"
+        } else {
+            "Show QR code"
+        });
+        if shown {
+            scroll_to(&u.add.page, &u.add.qr);
         }
     });
     let u = ui.clone();
