@@ -36,6 +36,10 @@ const MOST_HELD: usize = 6;
 const LISTEN_EVERY: Duration = Duration::from_secs(2);
 /// Quieter than any real room: a microphone this quiet is off or muted.
 const SILENT: f32 = 1e-4;
+/// In a group call, a frame quieter than this is silence, and is not sent
+/// (`clients.md`), once speech has been gone for `HANGOVER` frames.
+const VOICE: f32 = 0.003;
+const HANGOVER: u32 = 20;
 
 /// What the call page says when this computer's sound goes wrong.
 pub const NO_MICROPHONE: &str =
@@ -79,6 +83,40 @@ impl Jitter {
 }
 
 type Samples = Arc<Mutex<VecDeque<f32>>>;
+
+/// Puts each voice of a group call into the sound to be played, at its own
+/// place, summed with the others: the speakers take from the front, and
+/// count what they took in `played`.
+#[derive(Default)]
+pub struct Mixer {
+    /// Where each voice's next sound goes, counted from the call's start.
+    next: std::collections::HashMap<String, u64>,
+}
+
+impl Mixer {
+    pub fn add(&mut self, to: &mut VecDeque<f32>, played: u64, voice: &str, pcm: &[f32]) {
+        let end = played + to.len() as u64;
+        let held = (HOLD_FRAMES * FRAME) as u64;
+        let at = self.next.entry(voice.to_owned()).or_insert(end);
+        // Behind what has been played, or too far ahead: it starts again
+        // where the sound is now.
+        if *at < played || *at > end + held {
+            *at = end.min(played + held).max(played);
+        }
+        for (i, s) in pcm.iter().enumerate() {
+            let idx = (*at - played) as usize + i;
+            if idx < to.len() {
+                to[idx] = (to[idx] + s).clamp(-1.0, 1.0);
+            } else {
+                while to.len() < idx {
+                    to.push_back(0.0);
+                }
+                to.push_back(*s);
+            }
+        }
+        *at += pcm.len() as u64;
+    }
+}
 
 /// How much of a frequency is in some sound, frame by frame (Goertzel), so
 /// that a tone still counts where frames were dropped between. Each frame is
@@ -134,14 +172,15 @@ pub struct CallAudio {
 }
 
 impl CallAudio {
-    /// Starts sending and playing.
-    pub fn start() -> CallAudio {
+    /// Starts sending and playing; in a group call, sending nothing while
+    /// this person is silent.
+    pub fn start(group: bool) -> CallAudio {
         let stop = Arc::new(AtomicBool::new(false));
         let muted = Arc::new(AtomicBool::new(false));
         let trouble = Troubles::default();
         let (s, m, t) = (stop.clone(), muted.clone(), trouble.clone());
         std::thread::spawn(move || {
-            if let Err(e) = run(&s, &m, &t) {
+            if let Err(e) = run(&s, &m, &t, group) {
                 eprintln!("call sound: {e}");
             }
         });
@@ -241,7 +280,7 @@ where
 }
 
 /// Sound to the speakers, from mono at `RATE`.
-fn open_output(from: Samples) -> Result<cpal::Stream, String> {
+fn open_output(from: Samples, played: Arc<AtomicU64>) -> Result<cpal::Stream, String> {
     let device = cpal::default_host()
         .default_output_device()
         .ok_or("this computer has no speakers")?;
@@ -261,7 +300,12 @@ fn open_output(from: Samples) -> Result<cpal::Stream, String> {
                 at += step;
                 while at >= 1.0 {
                     at -= 1.0;
-                    last = from.pop_front().unwrap_or(0.0);
+                    if let Some(s) = from.pop_front() {
+                        played.fetch_add(1, Ordering::Relaxed);
+                        last = s;
+                    } else {
+                        last = 0.0;
+                    }
                 }
             }
             out.fill(last);
@@ -314,7 +358,12 @@ where
     )
 }
 
-fn run(stop: &Arc<AtomicBool>, muted: &AtomicBool, trouble: &Troubles) -> Result<(), String> {
+fn run(
+    stop: &Arc<AtomicBool>,
+    muted: &AtomicBool,
+    trouble: &Troubles,
+    group: bool,
+) -> Result<(), String> {
     let test = std::env::var("CARDINAL_UI_AUDIO").ok();
     let test: Option<(f32, String)> = test.and_then(|t| {
         let mut parts = t.splitn(3, ':');
@@ -332,6 +381,7 @@ fn run(stop: &Arc<AtomicBool>, muted: &AtomicBool, trouble: &Troubles) -> Result
 
     let mic: Samples = Arc::default();
     let speakers: Samples = Arc::default();
+    let played = Arc::new(AtomicU64::new(0));
     let loudest = Arc::new(AtomicU32::new(0));
     let heard = Arc::new(Heard::default());
     let kept: Arc<Mutex<Vec<f32>>> = Arc::default();
@@ -342,7 +392,7 @@ fn run(stop: &Arc<AtomicBool>, muted: &AtomicBool, trouble: &Troubles) -> Result
         let input = open_input(mic.clone(), loudest.clone())
             .inspect_err(|e| eprintln!("microphone: {e}"))
             .ok();
-        let output = open_output(speakers.clone())
+        let output = open_output(speakers.clone(), played.clone())
             .inspect_err(|e| eprintln!("speakers: {e}"))
             .ok();
         note(trouble, |t| {
@@ -355,18 +405,19 @@ fn run(stop: &Arc<AtomicBool>, muted: &AtomicBool, trouble: &Troubles) -> Result
     };
 
     let listening = {
-        let (stop, speakers, heard, kept) =
-            (stop.clone(), speakers.clone(), heard.clone(), kept.clone());
+        let (stop, speakers, heard, kept, played) = (
+            stop.clone(),
+            speakers.clone(),
+            heard.clone(),
+            kept.clone(),
+            played.clone(),
+        );
         let testing = test.is_some();
         std::thread::spawn(move || {
-            let mut decoder = match opus::Decoder::new(RATE, opus::Channels::Mono) {
-                Ok(d) => d,
-                Err(e) => {
-                    eprintln!("call sound: {e}");
-                    return;
-                }
-            };
-            let mut jitter = Jitter::default();
+            // Each voice of a group call is decoded apart, and mixed.
+            let mut voices: std::collections::HashMap<String, (opus::Decoder, Jitter)> =
+                Default::default();
+            let mut mixer = Mixer::default();
             let mut lines = BufReader::new(incoming);
             let mut line = String::new();
             let mut pcm = vec![0f32; FRAME];
@@ -386,6 +437,17 @@ fn run(stop: &Arc<AtomicBool>, muted: &AtomicBool, trouble: &Troubles) -> Result
                 if frame.len() < 4 {
                     continue;
                 }
+                let voice = v["from"].as_str().unwrap_or("").to_owned();
+                if !voices.contains_key(&voice) {
+                    match opus::Decoder::new(RATE, opus::Channels::Mono) {
+                        Ok(d) => voices.insert(voice.clone(), (d, Jitter::default())),
+                        Err(e) => {
+                            eprintln!("call sound: {e}");
+                            return;
+                        }
+                    };
+                }
+                let (decoder, jitter) = voices.get_mut(&voice).expect("made");
                 let seq = u32::from_be_bytes([frame[0], frame[1], frame[2], frame[3]]);
                 for play in jitter.push(seq, frame[4..].to_vec()) {
                     let decoded = match &play {
@@ -403,7 +465,8 @@ fn run(stop: &Arc<AtomicBool>, muted: &AtomicBool, trouble: &Troubles) -> Result
                             .extend_from_slice(&pcm[..n]);
                     } else {
                         let mut to = speakers.lock().unwrap_or_else(|e| e.into_inner());
-                        to.extend(pcm[..n].iter().copied());
+                        let now = played.load(Ordering::Relaxed);
+                        mixer.add(&mut to, now, &voice, &pcm[..n]);
                     }
                 }
             }
@@ -416,6 +479,8 @@ fn run(stop: &Arc<AtomicBool>, muted: &AtomicBool, trouble: &Troubles) -> Result
         .set_bitrate(opus::Bitrate::Bits(32_000))
         .map_err(|e| e.to_string())?;
     let mut seq = 0u32;
+    let mut tick = 0u32;
+    let mut speaking = 0u32;
     let mut phase = 0f32;
     let mut out = [0u8; 400];
     let mut pcm = vec![0f32; FRAME];
@@ -429,7 +494,7 @@ fn run(stop: &Arc<AtomicBool>, muted: &AtomicBool, trouble: &Troubles) -> Result
         }
         // A frame goes no sooner than it is due, and none is skipped while
         // the microphone catches up.
-        let due = begin + Duration::from_millis(u64::from(seq) * 20);
+        let due = begin + Duration::from_millis(u64::from(tick) * 20);
         if let Some(wait) = due.checked_duration_since(Instant::now()) {
             std::thread::sleep(wait);
         }
@@ -455,10 +520,21 @@ fn run(stop: &Arc<AtomicBool>, muted: &AtomicBool, trouble: &Troubles) -> Result
                 }
             }
         }
-        seq += 1;
+        tick += 1;
         if muted.load(Ordering::Relaxed) {
             pcm.fill(0.0);
         }
+        if group {
+            let rms = (pcm.iter().map(|s| s * s).sum::<f32>() / FRAME as f32).sqrt();
+            if rms >= VOICE {
+                speaking = HANGOVER;
+            } else if speaking > 0 {
+                speaking -= 1;
+            } else {
+                continue;
+            }
+        }
+        seq += 1;
         let n = encoder
             .encode_float(&pcm, &mut out)
             .map_err(|e| e.to_string())?;
@@ -492,6 +568,42 @@ fn run(stop: &Arc<AtomicBool>, muted: &AtomicBool, trouble: &Troubles) -> Result
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn voices_are_mixed_each_in_its_place() {
+        let mut to = VecDeque::new();
+        let mut m = Mixer::default();
+        m.add(&mut to, 0, "ana", &[0.1; 4]);
+        // A voice new to the call starts after what is waiting to be played,
+        // which is its cushion against frames that come late.
+        m.add(&mut to, 0, "bo", &[0.2; 4]);
+        assert_eq!(to.len(), 8);
+        // From then on the two go side by side, summed.
+        m.add(&mut to, 0, "ana", &[0.1; 4]);
+        assert_eq!(to.len(), 8);
+        assert!(to.iter().skip(4).all(|s| (s - 0.3).abs() < 1e-6), "{to:?}");
+        // The speakers take two; Bo's next goes after his last.
+        to.pop_front();
+        to.pop_front();
+        m.add(&mut to, 2, "bo", &[0.2; 2]);
+        assert_eq!(to.len(), 8);
+        assert!(
+            (to[6] - 0.2).abs() < 1e-6 && (to[7] - 0.2).abs() < 1e-6,
+            "{to:?}"
+        );
+    }
+
+    #[test]
+    fn a_voice_that_fell_behind_starts_again_where_the_sound_is() {
+        let mut to = VecDeque::new();
+        let mut m = Mixer::default();
+        m.add(&mut to, 0, "ana", &[0.1; 4]);
+        to.clear();
+        // Played past where Ana was: she joins at the front, not behind it.
+        m.add(&mut to, 100, "ana", &[0.1; 2]);
+        assert_eq!(to.len(), 2);
+    }
+
     use super::*;
 
     fn seqs(out: &[Option<Vec<u8>>]) -> Vec<Option<u8>> {

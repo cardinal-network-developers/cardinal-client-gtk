@@ -10,10 +10,14 @@ pub struct Last {
     pub mine: bool,
     pub text: String,
     pub time: Option<u64>,
+    /// Who wrote it, in a group.
+    #[serde(default)]
+    pub from: Option<String>,
 }
 
-/// One person this person talks to.
+/// One person this person talks to, or a group.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct Conversation {
     pub name: String,
     pub id: String,
@@ -24,9 +28,33 @@ pub struct Conversation {
     pub relayed: bool,
     pub unread: u64,
     pub last: Option<Last>,
+    /// A group's id, for a group.
+    #[serde(default)]
+    pub group: Option<String>,
+    #[serde(default)]
+    pub members: u64,
+    /// This person may change who is in it.
+    #[serde(default)]
+    pub admin: bool,
 }
 
+/// What the id of a group's conversation starts with, to tell it from a
+/// person's.
+pub const GROUP_ID: &str = "g:";
+
 impl Conversation {
+    /// A group, as the list of people shows it.
+    pub fn of_group(mut g: Conversation) -> Conversation {
+        let id = g.group.clone().unwrap_or_default();
+        g.id = format!("{GROUP_ID}{id}");
+        g.trusted = true;
+        g
+    }
+
+    pub fn is_group(&self) -> bool {
+        self.group.is_some()
+    }
+
     /// What a person's picture shows until they have one.
     pub fn initial(&self) -> String {
         let first = self.name.chars().next().unwrap_or('?');
@@ -34,11 +62,13 @@ impl Conversation {
     }
 
     /// The line under a name.
-    pub fn standing(&self) -> &'static str {
-        if self.trusted {
-            "Trusted"
+    pub fn standing(&self) -> String {
+        if self.is_group() {
+            people(self.members)
+        } else if self.trusted {
+            "Trusted".to_owned()
         } else {
-            "Through always-on devices only"
+            "Through always-on devices only".to_owned()
         }
     }
 
@@ -55,8 +85,105 @@ impl Conversation {
     pub fn preview(&self) -> String {
         match &self.last {
             Some(l) if l.mine => format!("You: {}", l.text),
-            Some(l) => l.text.clone(),
+            Some(l) => match &l.from {
+                Some(from) if self.is_group() => format!("{from}: {}", l.text),
+                _ => l.text.clone(),
+            },
             None => "No messages yet".to_owned(),
+        }
+    }
+}
+
+/// How many are in a group, as a person says it.
+pub fn people(n: u64) -> String {
+    match n {
+        1 => "1 person".to_owned(),
+        n => format!("{n} people"),
+    }
+}
+
+/// A group someone added this person to.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct Offer {
+    pub group: String,
+    pub name: String,
+    pub from: String,
+}
+
+impl Offer {
+    pub fn line(&self) -> String {
+        format!("{} added you to {}.", self.from, self.name)
+    }
+}
+
+/// An introduction waiting for this person.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct Introduction {
+    pub id: String,
+    pub from: String,
+    pub name: String,
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub group: Option<String>,
+    /// `meet`, to say whether to meet them; `introduced`, they said yes.
+    pub kind: String,
+}
+
+impl Introduction {
+    pub fn line(&self) -> String {
+        if self.kind == "meet" {
+            format!("{} would like you to meet {}.", self.from, self.name)
+        } else {
+            format!(
+                "{} introduced you to {}, who said yes.",
+                self.from, self.name
+            )
+        }
+    }
+
+    /// What saying yes is called.
+    pub fn yes(&self) -> &'static str {
+        if self.kind == "meet" {
+            "Meet"
+        } else {
+            "Connect"
+        }
+    }
+}
+
+/// One member of a group.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct Member {
+    pub name: String,
+    #[serde(default)]
+    pub shown: Option<String>,
+    #[serde(default)]
+    pub you: bool,
+    #[serde(default)]
+    pub contact: bool,
+    #[serde(default)]
+    pub role: String,
+}
+
+/// How two people met, as the service keeps it.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct Met {
+    pub how: String,
+    #[serde(default)]
+    pub by: Option<String>,
+    #[serde(default)]
+    pub group: Option<String>,
+}
+
+impl Met {
+    pub fn line(&self) -> String {
+        match (self.how.as_str(), &self.by, &self.group) {
+            ("their invitation", ..) => "You used their invitation".to_owned(),
+            ("your invitation", ..) => "They used your invitation".to_owned(),
+            ("introduced", Some(by), Some(g)) => format!("{by} introduced you in {g}"),
+            ("introduced", Some(by), None) => format!("{by} introduced you"),
+            _ => "They came to your front door".to_owned(),
         }
     }
 }
@@ -77,6 +204,9 @@ pub struct Message {
     pub reactions: Vec<Reactions>,
     #[serde(default)]
     pub attachments: Vec<Attached>,
+    /// Who wrote it, in a group.
+    #[serde(default)]
+    pub from: Option<String>,
 }
 
 /// A file that came with a message.
@@ -375,6 +505,63 @@ mod tests {
             assert!(!c.standing().to_lowercase().contains(word));
             for s in ["waiting", "sent", "read"] {
                 assert!(!state_word(s, "Ana").to_lowercase().contains(word));
+            }
+        }
+    }
+
+    #[test]
+    fn a_group_reads_as_the_service_gives_it() {
+        let g: Conversation = serde_json::from_value(json!({
+            "group": "ab12", "name": "Family", "members": 3, "admin": true,
+            "introductions": true, "unread": 1,
+            "last": {"mine": false, "from": "Bo", "text": "hi", "time": 5}
+        }))
+        .unwrap();
+        assert_eq!(g.members, 3);
+        assert_eq!(g.last.unwrap().from.as_deref(), Some("Bo"));
+    }
+
+    #[test]
+    fn groups_and_introductions_say_what_they_are() {
+        let g = Conversation::of_group(Conversation {
+            name: "Family".into(),
+            group: Some("ab12".into()),
+            members: 3,
+            last: Some(Last {
+                text: "hi".into(),
+                from: Some("Bo".into()),
+                ..Last::default()
+            }),
+            ..Conversation::default()
+        });
+        assert_eq!(g.id, "g:ab12");
+        assert_eq!(g.standing(), "3 people");
+        assert_eq!(g.preview(), "Bo: hi");
+        let o = Offer {
+            group: "ab12".into(),
+            name: "Family".into(),
+            from: "Ana".into(),
+        };
+        assert_eq!(o.line(), "Ana added you to Family.");
+        let mut i = Introduction {
+            from: "Carol".into(),
+            name: "Ben".into(),
+            kind: "meet".into(),
+            ..Introduction::default()
+        };
+        assert_eq!(i.line(), "Carol would like you to meet Ben.");
+        assert_eq!(i.yes(), "Meet");
+        i.kind = "introduced".into();
+        assert_eq!(i.line(), "Carol introduced you to Ben, who said yes.");
+        let met = Met {
+            how: "introduced".into(),
+            by: Some("Carol".into()),
+            group: Some("Garden".into()),
+        };
+        assert_eq!(met.line(), "Carol introduced you in Garden");
+        for word in ["host", "key", "session", "token", "identity"] {
+            for s in [g.standing(), o.line(), i.line(), met.line()] {
+                assert!(!s.to_lowercase().contains(word));
             }
         }
     }

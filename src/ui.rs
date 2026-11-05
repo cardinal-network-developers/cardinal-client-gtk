@@ -94,6 +94,15 @@ struct Chat {
     refuse_says: gtk::Label,
     refuse_yes: gtk::Button,
     refuse_no: gtk::Button,
+    /// The panel for a person, and the one for a group.
+    person: gtk::Box,
+    group: gtk::Box,
+    members: gtk::Box,
+    add_people: gtk::Button,
+    leave: gtk::Button,
+    /// How the two met.
+    met: gtk::Label,
+    introduce: gtk::Button,
     /// The view follows the newest message.
     pinned: Cell<bool>,
     shown: RefCell<Vec<Message>>,
@@ -169,6 +178,8 @@ struct Ui {
     window: gtk::ApplicationWindow,
     side: gtk::Box,
     search: gtk::SearchEntry,
+    new_group: gtk::Button,
+    waiting: gtk::Box,
     people: gtk::ListBox,
     places: gtk::ListBox,
     sync: gtk::Label,
@@ -313,9 +324,22 @@ fn message_widget(
         gtk::Align::Start
     };
     b.set_halign(side);
+    let first = all
+        .iter()
+        .position(|o| o.id == m.id)
+        .and_then(|i| i.checked_sub(1))
+        .and_then(|i| all.get(i))
+        .is_none_or(|before| before.from != m.from || before.mine);
+    if let (Some(from), false, true) = (&m.from, m.mine, first) {
+        let by = one_line(from, &["dim-label", "small", "heading"]);
+        by.set_halign(side);
+        b.append(&by);
+    }
     if let Some(to) = &m.reply_to {
         let original = all.iter().find(|o| &o.id == to);
-        let quote = one_line(&model::replying_to(original, name), &["dim-label", "small"]);
+        // In a group, what a reply quotes says who wrote it.
+        let by = original.and_then(|o| o.from.as_deref()).unwrap_or(name);
+        let quote = one_line(&model::replying_to(original, by), &["dim-label", "small"]);
         quote.set_halign(side);
         b.append(&quote);
     }
@@ -399,7 +423,11 @@ fn picture(ui: &Rc<Ui>, message: &str, index: usize, name: &str, side: gtk::Alig
         pic.set_filename(Some(&kept));
     } else if ui.state.borrow_mut().fetching.insert(kept.clone()) {
         let _ = std::fs::create_dir_all(cache("pictures"));
-        let req = json!({"cmd": "save-attachment", "who": who, "id": message, "index": index, "to": kept});
+        let req = about(
+            "save-attachment",
+            &who,
+            json!({"id": message, "index": index, "to": kept}),
+        );
         let (u, weak, k) = (ui.clone(), pic.downgrade(), kept.clone());
         glib::spawn_future_local(async move {
             let got = ask(req).await;
@@ -544,8 +572,11 @@ fn save_file(ui: &Rc<Ui>, message: &str, index: usize, name: &str) {
 
 fn save_to(ui: &Rc<Ui>, message: &str, index: usize, to: std::path::PathBuf) {
     let Some(who) = who(ui) else { return };
-    let req =
-        json!({"cmd": "save-attachment", "who": who, "id": message, "index": index, "to": to});
+    let req = about(
+        "save-attachment",
+        &who,
+        json!({"id": message, "index": index, "to": to}),
+    );
     let ui = ui.clone();
     glib::spawn_future_local(async move {
         match ask(req).await {
@@ -590,7 +621,7 @@ fn react(ui: &Rc<Ui>, id: &str, text: &str) {
     // The button pressed goes when the message is drawn again: focus would
     // land on the message and select its text.
     ui.chat.entry.grab_focus_without_selecting();
-    let req = json!({"cmd": "react", "who": who, "id": id, "text": text});
+    let req = about("react", &who, json!({"id": id, "text": text}));
     let ui = ui.clone();
     glib::spawn_future_local(async move {
         if let Err(e) = ask(req).await {
@@ -603,7 +634,7 @@ fn react(ui: &Rc<Ui>, id: &str, text: &str) {
 fn take_back(ui: &Rc<Ui>, id: &str) {
     let Some(who) = who(ui) else { return };
     ui.chat.entry.grab_focus_without_selecting();
-    let req = json!({"cmd": "delete-message", "who": who, "id": id});
+    let req = about("delete-message", &who, json!({"id": id}));
     let ui = ui.clone();
     glib::spawn_future_local(async move {
         if let Err(e) = ask(req).await {
@@ -693,7 +724,8 @@ fn build_chat() -> (gtk::Box, Chat) {
     side.set_size_request(300, -1);
     let panel_title = label("", &["title-3"]);
     side.append(&panel_title);
-    side.append(&label("What you call them", &["heading"]));
+    let person = column(14);
+    person.append(&label("What you call them", &["heading"]));
     let naming = row(8);
     // The field fills the panel, and the panel stays as wide as it was.
     naming.set_hexpand(false);
@@ -703,23 +735,23 @@ fn build_chat() -> (gtk::Box, Chat) {
     let rename = gtk::Button::with_label("Rename");
     naming.append(&name);
     naming.append(&rename);
-    side.append(&naming);
+    person.append(&naming);
     let how = label("How your devices reach them", &["heading"]);
-    side.append(&how);
+    person.append(&how);
     let direct = choice("Directly, if they trust you too");
     let hosts_only =
         choice("Through always-on devices only. They do not learn where your devices are.");
     hosts_only.set_group(Some(&direct));
-    side.append(&direct);
-    side.append(&hosts_only);
+    person.append(&direct);
+    person.append(&hosts_only);
     let no_introductions =
         choice("Let nothing reach you through them. You still see what they write.");
-    side.append(&no_introductions);
+    person.append(&no_introductions);
     let told_nothing = label("", &["dim-label", "small"]);
-    side.append(&told_nothing);
-    side.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    person.append(&told_nothing);
+    person.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     let refuse = gtk::Button::with_label("Refuse");
-    side.append(&refuse);
+    person.append(&refuse);
     let refuse_asks = column(8);
     let refuse_says = label("", &[]);
     let answers = row(8);
@@ -732,7 +764,26 @@ fn build_chat() -> (gtk::Box, Chat) {
     refuse_asks.append(&refuse_says);
     refuse_asks.append(&answers);
     refuse_asks.set_visible(false);
-    side.append(&refuse_asks);
+    person.append(&refuse_asks);
+    let met = label("", &["dim-label", "small"]);
+    met.set_halign(gtk::Align::Start);
+    let introduce = gtk::Button::with_label("Introduce to…");
+    person.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    person.append(&met);
+    person.append(&introduce);
+    side.append(&person);
+    let group = column(14);
+    group.append(&label("Members", &["heading"]));
+    let members = column(6);
+    group.append(&members);
+    let add_people = gtk::Button::with_label("Add people");
+    group.append(&add_people);
+    group.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    let leave = gtk::Button::with_label("Leave group");
+    leave.add_css_class("destructive-action");
+    group.append(&leave);
+    group.set_visible(false);
+    side.append(&group);
 
     let side_scroll = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
@@ -742,6 +793,8 @@ fn build_chat() -> (gtk::Box, Chat) {
     side_scroll.add_css_class("background");
     side_scroll.add_css_class("panel");
     let panel = gtk::Revealer::new();
+    // What expands inside it must not make it take space while it is shut.
+    panel.set_hexpand(false);
     panel.set_transition_type(gtk::RevealerTransitionType::SlideLeft);
     panel.set_child(Some(&side_scroll));
 
@@ -776,6 +829,13 @@ fn build_chat() -> (gtk::Box, Chat) {
         refuse_says,
         refuse_yes,
         refuse_no,
+        person,
+        group,
+        members,
+        add_people,
+        leave,
+        met,
+        introduce,
         pinned: Cell::new(true),
         shown: RefCell::new(Vec::new()),
         doing,
@@ -1143,8 +1203,18 @@ pub fn open(app: &gtk::Application) {
     let search = gtk::SearchEntry::new();
     search.set_placeholder_text(Some("Search people"));
     search.update_property(&[Property::Label("Search people")]);
-    margins(&search, 12, 12);
-    side.append(&search);
+    search.set_hexpand(true);
+    let new_group = icon_button("system-users-symbolic", "New group");
+    let top = row(6);
+    margins(&top, 12, 12);
+    top.append(&search);
+    top.append(&new_group);
+    side.append(&top);
+    // A group someone added this person to, or an introduction, waits here
+    // until answered.
+    let waiting = column(8);
+    margins(&waiting, 0, 12);
+    side.append(&waiting);
     let people = gtk::ListBox::new();
     people.set_selection_mode(gtk::SelectionMode::Single);
     people.add_css_class("navigation-sidebar");
@@ -1245,6 +1315,8 @@ pub fn open(app: &gtk::Application) {
         window,
         side,
         search,
+        new_group,
+        waiting,
         people,
         places,
         sync,
@@ -1355,6 +1427,17 @@ fn listen(ui: Rc<Ui>) {
             }
         }
     });
+}
+
+/// A request about the conversation `id`: a person's, or a group's.
+fn about(cmd: &str, id: &str, mut fields: Value) -> Value {
+    let (key, value) = match id.strip_prefix(model::GROUP_ID) {
+        Some(g) => ("group", g.to_owned()),
+        None => ("who", id.to_owned()),
+    };
+    fields["cmd"] = json!(cmd);
+    fields[key] = json!(value);
+    fields
 }
 
 fn who(ui: &Ui) -> Option<String> {
@@ -1491,8 +1574,22 @@ async fn load(ui: &Rc<Ui>) {
         draw_call(ui, &v["call"], &view);
     }
     if let Ok(v) = ask(json!({"cmd": "conversations"})).await {
-        let list: Vec<Conversation> =
+        let mut list: Vec<Conversation> =
             serde_json::from_value(v["conversations"].clone()).unwrap_or_default();
+        let groups = ask(json!({"cmd": "groups"})).await.unwrap_or_default();
+        let theirs: Vec<Conversation> =
+            serde_json::from_value(groups["groups"].clone()).unwrap_or_default();
+        list.extend(theirs.into_iter().map(Conversation::of_group));
+        // Groups and people together, the most recent first.
+        list.sort_by_key(|c| std::cmp::Reverse(c.last.as_ref().and_then(|l| l.time)));
+        let offers: Vec<model::Offer> =
+            serde_json::from_value(groups["offers"].clone()).unwrap_or_default();
+        let intros = ask(json!({"cmd": "introductions"}))
+            .await
+            .unwrap_or_default();
+        let intros: Vec<model::Introduction> =
+            serde_json::from_value(intros["introductions"].clone()).unwrap_or_default();
+        draw_waiting(ui, offers, intros);
         draw_people(ui, list);
     }
     match view {
@@ -1527,18 +1624,23 @@ fn draw_call(ui: &Rc<Ui>, call: &Value, view: &View) {
     c.name.set_text(name);
     let state = call["state"].as_str().unwrap_or_default();
     let seconds = call["seconds"].as_u64().unwrap_or(0);
-    c.standing.set_text(&model::call_line(state, seconds));
+    let mut line = model::call_line(state, seconds);
+    if let (Some(people), "live") = (call["people"].as_u64(), state) {
+        line = format!("{line} · {people} on the call");
+    }
+    c.standing.set_text(&line);
+    let group = !call["group"].is_null();
+    c.end.set_label(match (state, group) {
+        ("ringing", _) => "Decline",
+        (_, true) => "Leave call",
+        _ => "End call",
+    });
     c.answer.set_visible(state == "ringing");
     c.mute.set_visible(state == "live");
-    c.end.set_label(if state == "ringing" {
-        "Decline"
-    } else {
-        "End call"
-    });
     ui.stack.set_visible_child_name("call");
     if state == "live" {
         if c.sound.borrow().is_none() {
-            *c.sound.borrow_mut() = Some(CallAudio::start());
+            *c.sound.borrow_mut() = Some(CallAudio::start(!call["group"].is_null()));
         }
         let trouble = c.sound.borrow().as_ref().and_then(CallAudio::trouble);
         c.trouble.set_text(trouble.unwrap_or_default());
@@ -1562,7 +1664,7 @@ fn start_call(ui: &Rc<Ui>) {
     }
     let ui = ui.clone();
     glib::spawn_future_local(async move {
-        if let Err(e) = ask(json!({"cmd": "call-start", "who": id})).await {
+        if let Err(e) = ask(about("call-start", &id, json!({}))).await {
             say(&ui, &e, None);
         }
         refresh(&ui);
@@ -1629,7 +1731,7 @@ async fn load_chat(ui: &Rc<Ui>, id: &str) {
     let Some(c) = person(ui, id) else {
         return;
     };
-    let Ok(v) = ask(json!({"cmd": "messages", "who": id})).await else {
+    let Ok(v) = ask(about("messages", id, json!({}))).await else {
         return;
     };
     let said: Vec<Message> = serde_json::from_value(v["messages"].clone()).unwrap_or_default();
@@ -1637,17 +1739,51 @@ async fn load_chat(ui: &Rc<Ui>, id: &str) {
         return;
     }
     draw_chat(ui, &c, said);
+    if c.is_group() {
+        if let Ok(v) = ask(about("group-members", id, json!({}))).await {
+            let members: Vec<model::Member> =
+                serde_json::from_value(v["members"].clone()).unwrap_or_default();
+            draw_members(ui, &c, &members);
+        }
+    } else if let Ok(v) = ask(json!({"cmd": "contacts"})).await {
+        let all = v["contacts"].as_array().cloned().unwrap_or_default();
+        let theirs = all.iter().find(|x| x["identity"] == c.id);
+        let met: Option<model::Met> =
+            theirs.and_then(|x| serde_json::from_value(x["met"].clone()).ok());
+        ui.chat
+            .met
+            .set_text(&met.map(|m| m.line()).unwrap_or_default());
+    }
     let looking = ui.window.is_active() || std::env::var_os("CARDINAL_UI_ALWAYS_ACTIVE").is_some();
     if c.unread > 0 && looking {
-        let _ = ask(json!({"cmd": "mark-read", "who": id})).await;
+        let _ = ask(about("mark-read", id, json!({}))).await;
     }
 }
 
 fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
     let chat = &ui.chat;
     chat.title.set_text(&c.name);
-    chat.standing
-        .set_text(&format!("{} · {}", c.standing(), c.connection()));
+    if c.is_group() {
+        chat.standing.set_text(&c.standing());
+    } else {
+        chat.standing
+            .set_text(&format!("{} · {}", c.standing(), c.connection()));
+    }
+    chat.person.set_visible(!c.is_group());
+    chat.group.set_visible(c.is_group());
+    chat.add_people.set_visible(c.admin);
+    let about_what = if c.is_group() {
+        "About this group"
+    } else {
+        "About this person"
+    };
+    chat.about.set_tooltip_text(Some(about_what));
+    chat.about.update_property(&[Property::Label(about_what)]);
+    chat.call.set_tooltip_text(Some(if c.is_group() {
+        "Call everyone"
+    } else {
+        "Call"
+    }));
     chat.entry
         .set_placeholder_text(Some(&format!("Message {}", c.name)));
     chat.panel_title.set_text(&format!("About {}", c.name));
@@ -1682,6 +1818,345 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
         }
         *chat.shown.borrow_mut() = said;
     }
+}
+
+/// What waits for this person above the list of people: groups someone
+/// added them to, and introductions, each with its two answers.
+fn draw_waiting(ui: &Rc<Ui>, offers: Vec<model::Offer>, intros: Vec<model::Introduction>) {
+    clear(&ui.waiting);
+    let ask_one = |says: String, yes: &str, no: &str, yes_req: Value, no_req: Value| {
+        let card = column(6);
+        card.add_css_class("card");
+        margins(&card, 8, 10);
+        card.append(&label(&says, &[]));
+        let buttons = row(8);
+        let y = gtk::Button::with_label(yes);
+        y.add_css_class("suggested-action");
+        let n = gtk::Button::with_label(no);
+        buttons.append(&y);
+        buttons.append(&n);
+        card.append(&buttons);
+        for (b, req) in [(y, yes_req), (n, no_req)] {
+            let u = ui.clone();
+            b.connect_clicked(move |_| {
+                let (u, req) = (u.clone(), req.clone());
+                glib::spawn_future_local(async move {
+                    if let Err(e) = ask(req).await {
+                        say(&u, &e, None);
+                    }
+                    refresh(&u);
+                });
+            });
+        }
+        ui.waiting.append(&card);
+    };
+    for o in &offers {
+        ask_one(
+            o.line(),
+            "Join",
+            "No thanks",
+            json!({"cmd": "group-join", "group": o.group}),
+            json!({"cmd": "group-decline", "group": o.group}),
+        );
+    }
+    for i in &intros {
+        let mut says = i.line();
+        if let Some(note) = i.note.as_deref().filter(|n| !n.is_empty()) {
+            says = format!("{says} “{note}”");
+        }
+        ask_one(
+            says,
+            i.yes(),
+            "No thanks",
+            json!({"cmd": "introduction-accept", "id": i.id}),
+            json!({"cmd": "introduction-decline", "id": i.id}),
+        );
+    }
+}
+
+/// Who is in a group, with what this person may do about each.
+fn draw_members(ui: &Rc<Ui>, c: &Conversation, members: &[model::Member]) {
+    let list = &ui.chat.members;
+    clear(list);
+    let Some(group) = c.group.clone() else { return };
+    for m in members {
+        let line = row(8);
+        let mut name = m.name.clone();
+        if m.role == "owner" || m.role == "admin" {
+            name = format!("{name} · Admin");
+        }
+        let n = one_line(&name, &[]);
+        n.set_hexpand(true);
+        line.append(&n);
+        if !m.you && !m.contact {
+            let meet = gtk::Button::with_label("Ask to meet");
+            meet.add_css_class("flat");
+            let shown = m.shown.clone().unwrap_or_else(|| m.name.clone());
+            let req = json!({"cmd": "group-connect", "group": group, "who": shown});
+            let u = ui.clone();
+            meet.connect_clicked(move |_| {
+                let (u, req) = (u.clone(), req.clone());
+                glib::spawn_future_local(async move {
+                    match ask(req).await {
+                        Ok(_) => say(&u, "Asked", None),
+                        Err(e) => say(&u, &e, None),
+                    }
+                });
+            });
+            line.append(&meet);
+        }
+        if c.admin && !m.you {
+            let out = gtk::Button::with_label("Remove from group");
+            out.add_css_class("flat");
+            let req = json!({"cmd": "group-remove", "group": group, "who": m.name});
+            let u = ui.clone();
+            out.connect_clicked(move |_| {
+                let (u, req) = (u.clone(), req.clone());
+                glib::spawn_future_local(async move {
+                    if let Err(e) = ask(req).await {
+                        say(&u, &e, None);
+                    }
+                    refresh(&u);
+                });
+            });
+            line.append(&out);
+        }
+        list.append(&line);
+    }
+}
+
+/// A dialog that picks people: with a name above them for a new group, or
+/// just one person.
+fn pick_people(
+    ui: &Rc<Ui>,
+    title: &str,
+    action: &str,
+    named: bool,
+    one: bool,
+    people: Vec<Conversation>,
+    done: impl Fn(&Rc<Ui>, String, Vec<Conversation>) + 'static,
+) {
+    let win = gtk::Window::builder()
+        .title(title)
+        .transient_for(&ui.window)
+        .modal(true)
+        .default_width(380)
+        .default_height(460)
+        .build();
+    let col = column(10);
+    margins(&col, 16, 16);
+    col.append(&label(title, &["heading"]));
+    let name = gtk::Entry::new();
+    name.set_placeholder_text(Some("Name"));
+    name.update_property(&[Property::Label("Name")]);
+    name.set_visible(named);
+    col.append(&name);
+    if named {
+        col.append(&label("Who is in it", &["dim-label"]));
+    }
+    let list = gtk::ListBox::new();
+    list.add_css_class("boxed-list");
+    list.set_selection_mode(if one {
+        gtk::SelectionMode::Single
+    } else {
+        gtk::SelectionMode::None
+    });
+    let mut picks: Vec<(gtk::CheckButton, Conversation)> = Vec::new();
+    for c in people {
+        let r = gtk::ListBoxRow::new();
+        r.set_widget_name(&c.id);
+        if one {
+            r.set_child(Some(&label(&c.name, &[])));
+        } else {
+            let b = gtk::CheckButton::with_label(&c.name);
+            r.set_child(Some(&b));
+            picks.push((b, c.clone()));
+        }
+        r.set_tooltip_text(Some(&c.name));
+        list.append(&r);
+    }
+    let scroll = gtk::ScrolledWindow::builder()
+        .child(&list)
+        .vexpand(true)
+        .min_content_height(200)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .build();
+    col.append(&scroll);
+    let buttons = row(8);
+    buttons.set_halign(gtk::Align::End);
+    let cancel = gtk::Button::with_label("Cancel");
+    let go = gtk::Button::with_label(action);
+    go.add_css_class("suggested-action");
+    buttons.append(&cancel);
+    buttons.append(&go);
+    col.append(&buttons);
+    win.set_child(Some(&col));
+    let w = win.clone();
+    cancel.connect_clicked(move |_| w.close());
+    let all: Vec<Conversation> = {
+        let s = ui.state.borrow();
+        s.conversations.clone()
+    };
+    let (u, w, l, n) = (ui.clone(), win.clone(), list.clone(), name.clone());
+    go.connect_clicked(move |_| {
+        let chosen: Vec<Conversation> = if one {
+            let id = l.selected_row().map(|r| r.widget_name().to_string());
+            all.iter()
+                .filter(|c| Some(&c.id) == id.as_ref())
+                .cloned()
+                .collect()
+        } else {
+            picks
+                .iter()
+                .filter(|(b, _)| b.is_active())
+                .map(|(_, c)| c.clone())
+                .collect()
+        };
+        if chosen.is_empty() {
+            return;
+        }
+        let text = n.text().trim().to_owned();
+        if named && text.is_empty() {
+            n.grab_focus();
+            return;
+        }
+        w.close();
+        done(&u, text, chosen);
+    });
+    win.present();
+}
+
+/// The people this person may put in a group or introduce: those they
+/// trust, other than `but`.
+fn trusted_people(ui: &Ui, but: &[String]) -> Vec<Conversation> {
+    let s = ui.state.borrow();
+    let them = s
+        .conversations
+        .iter()
+        .filter(|c| !c.is_group() && c.trusted);
+    them.filter(|c| !but.contains(&c.name)).cloned().collect()
+}
+
+fn new_group(ui: &Rc<Ui>) {
+    let people = trusted_people(ui, &[]);
+    pick_people(
+        ui,
+        "New group",
+        "Make group",
+        true,
+        false,
+        people,
+        |u, name, chosen| {
+            let names: Vec<String> = chosen.iter().map(|c| c.name.clone()).collect();
+            let (u, name) = (u.clone(), name.clone());
+            glib::spawn_future_local(async move {
+                match ask(json!({"cmd": "group-create", "name": name, "people": names})).await {
+                    Ok(v) => {
+                        let id =
+                            format!("{}{}", model::GROUP_ID, v["group"].as_str().unwrap_or(""));
+                        ui_open_when_listed(&u, id);
+                    }
+                    Err(e) => say(&u, &e, None),
+                }
+            });
+        },
+    );
+}
+
+/// Opens a conversation once the list has it.
+fn ui_open_when_listed(ui: &Rc<Ui>, id: String) {
+    let u = ui.clone();
+    glib::spawn_future_local(async move {
+        for _ in 0..20 {
+            refresh(&u);
+            glib::timeout_future(std::time::Duration::from_millis(150)).await;
+            if person(&u, &id).is_some() {
+                show(&u, View::Chat(id));
+                return;
+            }
+        }
+    });
+}
+
+fn add_people(ui: &Rc<Ui>) {
+    let Some(id) = who(ui) else { return };
+    let Some(c) = person(ui, &id) else { return };
+    let inside: Vec<String> = {
+        let mut v = Vec::new();
+        let mut child = ui.chat.members.first_child();
+        while let Some(w) = child {
+            if let Some(line) = w.downcast_ref::<gtk::Box>() {
+                if let Some(l) = line.first_child().and_downcast::<gtk::Label>() {
+                    v.push(l.text().split(" · ").next().unwrap_or("").to_owned());
+                }
+            }
+            child = w.next_sibling();
+        }
+        v
+    };
+    let people = trusted_people(ui, &inside);
+    let title = format!("Add people to {}", c.name);
+    pick_people(
+        ui,
+        &title,
+        "Add people",
+        false,
+        false,
+        people,
+        move |u, _, chosen| {
+            let names: Vec<String> = chosen.iter().map(|c| c.name.clone()).collect();
+            let req = about("group-add", &id, json!({"people": names}));
+            let u = u.clone();
+            glib::spawn_future_local(async move {
+                if let Err(e) = ask(req).await {
+                    say(&u, &e, None);
+                }
+                refresh(&u);
+            });
+        },
+    );
+}
+
+fn introduce(ui: &Rc<Ui>) {
+    let Some(id) = who(ui) else { return };
+    let Some(c) = person(ui, &id) else { return };
+    let people = trusted_people(ui, std::slice::from_ref(&c.name));
+    let title = format!("Introduce {} to…", c.name);
+    pick_people(
+        ui,
+        &title,
+        "Introduce",
+        false,
+        true,
+        people,
+        move |u, _, chosen| {
+            let Some(to) = chosen.first() else { return };
+            let req = json!({"cmd": "introduce", "who": c.name, "to": to.name});
+            let (u, said) = (
+                u.clone(),
+                format!("Asked {} whether to meet {}", to.name, c.name),
+            );
+            glib::spawn_future_local(async move {
+                match ask(req).await {
+                    Ok(_) => say(&u, &said, None),
+                    Err(e) => say(&u, &e, None),
+                }
+            });
+        },
+    );
+}
+
+fn leave_group(ui: &Rc<Ui>) {
+    let Some(id) = who(ui) else { return };
+    let req = about("group-leave", &id, json!({}));
+    let u = ui.clone();
+    glib::spawn_future_local(async move {
+        match ask(req).await {
+            Ok(_) => show(&u, View::Nobody),
+            Err(e) => say(&u, &e, None),
+        }
+        refresh(&u);
+    });
 }
 
 async fn load_files(ui: &Rc<Ui>, status: &Value) {
@@ -2301,10 +2776,14 @@ fn send(ui: &Rc<Ui>) {
     let editing = ui.chat.editing.borrow_mut().take();
     let replying = ui.chat.replying.borrow_mut().take();
     let req = match &editing {
-        Some(m) => json!({"cmd": "edit-message", "who": id, "id": m, "text": text}),
+        Some(m) => about("edit-message", &id, json!({"id": m, "text": text})),
         None => {
             let attach = files.clone();
-            json!({"cmd": "say", "who": id, "text": text, "reply_to": replying, "attach": attach})
+            about(
+                "say",
+                &id,
+                json!({"text": text, "reply_to": replying, "attach": attach}),
+            )
         }
     };
     ui.chat.doing.set_visible(false);
@@ -2630,6 +3109,8 @@ fn connect(ui: &Rc<Ui>) {
         show(&u, view);
     });
     let u = ui.clone();
+    ui.new_group.connect_clicked(move |_| new_group(&u));
+    let u = ui.clone();
     ui.search
         .connect_search_changed(move |_| u.people.invalidate_filter());
 
@@ -2669,6 +3150,12 @@ fn connect(ui: &Rc<Ui>) {
         u.chat.refuse_asks.set_visible(false);
         u.chat.refuse.set_visible(true);
     });
+    let u = ui.clone();
+    chat.add_people.connect_clicked(move |_| add_people(&u));
+    let u = ui.clone();
+    chat.leave.connect_clicked(move |_| leave_group(&u));
+    let u = ui.clone();
+    chat.introduce.connect_clicked(move |_| introduce(&u));
     let u = ui.clone();
     chat.name.connect_activate(move |_| rename(&u));
     let u = ui.clone();
