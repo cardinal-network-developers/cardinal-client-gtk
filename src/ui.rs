@@ -54,6 +54,8 @@ struct CallPage {
     picture: gtk::Label,
     name: gtk::Label,
     standing: gtk::Label,
+    /// What has gone wrong with this computer's sound, if anything.
+    trouble: gtk::Label,
     answer: gtk::Button,
     mute: gtk::ToggleButton,
     end: gtk::Button,
@@ -752,6 +754,16 @@ fn build_call() -> (gtk::Box, CallPage) {
     name.add_css_class("title-2");
     let standing = gtk::Label::new(None);
     standing.add_css_class("dim-label");
+    let trouble = gtk::Label::new(None);
+    trouble.add_css_class("warning");
+    trouble.set_wrap(true);
+    trouble.set_max_width_chars(48);
+    trouble.set_justify(gtk::Justification::Center);
+    // Its room is kept whether it says anything or not, so that nothing moves
+    // under a person's pointer when it does.
+    trouble.set_lines(2);
+    trouble.set_size_request(-1, 44);
+    trouble.set_valign(gtk::Align::Start);
     let buttons = row(12);
     buttons.set_halign(gtk::Align::Center);
     let answer = gtk::Button::with_label("Answer");
@@ -769,10 +781,12 @@ fn build_call() -> (gtk::Box, CallPage) {
     page.append(&name);
     page.append(&standing);
     page.append(&buttons);
+    page.append(&trouble);
     let call = CallPage {
         picture,
         name,
         standing,
+        trouble,
         answer,
         mute,
         end,
@@ -1437,6 +1451,7 @@ fn draw_call(ui: &Rc<Ui>, call: &Value, view: &View) {
     let Some(name) = call["name"].as_str() else {
         c.sound.borrow_mut().take();
         c.mute.set_active(false);
+        c.trouble.set_text("");
         if ui.stack.visible_child_name().as_deref() == Some("call") {
             show_current(ui, view);
         }
@@ -1466,6 +1481,8 @@ fn draw_call(ui: &Rc<Ui>, call: &Value, view: &View) {
         if c.sound.borrow().is_none() {
             *c.sound.borrow_mut() = Some(CallAudio::start());
         }
+        let trouble = c.sound.borrow().as_ref().and_then(CallAudio::trouble);
+        c.trouble.set_text(trouble.unwrap_or_default());
         // The clock on the page has no news to wake it.
         let ui = ui.clone();
         glib::timeout_add_seconds_local_once(1, move || refresh(&ui));

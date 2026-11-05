@@ -3,13 +3,21 @@
 microphone, through Opus and the link, and reports what it heard, so a tone
 arriving at the far end shows the whole path works. No sound device is opened.
 Same isolation as scene.py.
+
+A second call goes through one window's own sound code, the code a person's
+call uses, against a microphone made of a file. That window is given an ALSA
+configuration of its own and no other, so no real sound card is even defined
+for it.
 """
 import json
+import math
 import os
+import struct
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -22,8 +30,8 @@ from scene import CLIENT, Person, until
 TOOLS = scene.HERE.parent / ".tools/root"
 OUT = Path(out_arg or scene.HERE / "shots")
 CALL_BUTTON = (1047, 79)
-ANSWER = (644, 489)
-END_ONE = (776, 489)
+ANSWER = (644, 458)
+END_ONE = (776, 458)
 results = []
 
 
@@ -32,17 +40,59 @@ def check(what, ok):
     print(("PASS  " if ok else "FAIL  ") + what, flush=True)
 
 
+def fake_microphone(root, hz):
+    """An ALSA configuration whose only device plays a tone into whatever opens
+    it, and throws away what is played to it. ALSA's null device keeps no time,
+    so this microphone runs far faster than a real one: the window must keep
+    the clock's pace itself and drop what it cannot send."""
+    tone = Path(root) / "microphone.raw"
+    os.mkfifo(tone)
+    rate = 48000
+    one = [int(9000 * math.sin(2 * math.pi * hz * n / rate)) for n in range(rate)]
+    second = b"".join(struct.pack("<hh", v, v) for v in one)
+
+    def play():
+        try:
+            with open(tone, "wb") as f:
+                while True:
+                    f.write(second)
+        except OSError:
+            pass
+
+    threading.Thread(target=play, daemon=True).start()
+    conf = Path(root) / "alsa.conf"
+    conf.write_text(f"""pcm.microphone {{
+    type file
+    slave.pcm {{ type null }}
+    file "/dev/null"
+    infile "{tone}"
+    format "raw"
+}}
+pcm.!default {{
+    type plug
+    slave {{ pcm "microphone"; format S16_LE; rate {rate}; channels 2 }}
+}}
+""")
+    return conf
+
+
 class Screen:
-    def __init__(self, display, person, hz, report, opening):
+    def __init__(self, display, person, hz, report, opening, alsa=None):
+        """With `alsa`, the window uses its own sound code against that
+        configuration; without, it sends a tone of `hz` and reports to `report`."""
         self.display = display
         self.report = report
+        self.errors = []
         self.xvfb = subprocess.Popen(["Xvfb", display, "-screen", "0", "1120x720x24", "-nolisten", "tcp"],
                                      stderr=subprocess.DEVNULL)
         time.sleep(0.6)
         env = {**os.environ, "DISPLAY": display, "GDK_BACKEND": "x11", "GSK_RENDERER": "cairo",
                "CARDINAL_SOCKET": str(person.sock), "NO_AT_BRIDGE": "1", "GTK_THEME": "Yaru",
-               "CARDINAL_UI_ALWAYS_ACTIVE": "1", "CARDINAL_UI_AUDIO": f"tone:{hz}:{report}",
-               "CARDINAL_UI_OPEN": opening}
+               "CARDINAL_UI_ALWAYS_ACTIVE": "1", "CARDINAL_UI_OPEN": opening}
+        if alsa:
+            env["ALSA_CONFIG_PATH"] = str(alsa)
+        else:
+            env["CARDINAL_UI_AUDIO"] = f"tone:{hz}:{report}"
         env.pop("WAYLAND_DISPLAY", None)
         self.client = subprocess.Popen([CLIENT], env=env, stdout=subprocess.DEVNULL,
                                        stderr=subprocess.PIPE, text=True)
@@ -67,9 +117,11 @@ class Screen:
             _, err = self.client.communicate(timeout=6)
             for line in err.splitlines():
                 print("client:", line[:150])
+                self.errors.append(line)
         except subprocess.TimeoutExpired:
             self.client.kill()
         self.xvfb.terminate()
+        self.xvfb.wait(5)
 
 
 def main():
@@ -119,6 +171,32 @@ def main():
         check("Ana heard Sam's tone and not her own", tone(ra)[660] > 10 * tone(ra)[440])
         check("Sam heard Ana's tone and not his own", tone(rs)[440] > 10 * tone(rs)[660])
         check("hardly a frame was lost", ra["lost"] + rs["lost"] < 5)
+        for screen in screens:
+            screen.close()
+
+        # Ana's window now uses the sound code a person's call does.
+        heard_s.unlink()
+        a = Screen(":95", ana, None, None, f"person:{name}", alsa=fake_microphone(root, 880))
+        s = Screen(":96", sam, 660, heard_s, "person:Ana")
+        screens = [a, s]
+        a.click(CALL_BUTTON)
+        until(lambda: sam.ask({"cmd": "call"})["call"], "the second call rings", 10)
+        time.sleep(0.8)
+        s.click(ANSWER)
+        until(lambda: (ana.ask({"cmd": "call"})["call"] or {}).get("state") == "live", "answered again", 10)
+        time.sleep(5)
+        a.shot("call-4-own-sound.png")
+        a.click(END_ONE)
+        until(lambda: sam.ask({"cmd": "call"})["call"] is None, "hung up again", 10)
+        until(heard_s.exists, "Sam's report", 10)
+        rs = json.loads(heard_s.read_text())
+        print("sam heard", rs["frames"], "lost", rs["lost"], tone(rs))
+        a.close()
+        check("a call through the window's own sound code carries its microphone",
+              tone(rs)[880] > 10 * max(tone(rs)[440], tone(rs)[660]) and tone(rs)[880] > 0.02)
+        check("and sends in time with it, no faster", 150 < rs["frames"] < 450)
+        check("the window's microphone and speakers open without complaint",
+              not any(e.startswith(("microphone", "speakers", "call sound")) for e in a.errors))
     finally:
         for s in screens:
             s.close()

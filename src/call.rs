@@ -12,11 +12,12 @@ use std::collections::{BTreeMap, VecDeque};
 use std::f32::consts::PI;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::{FromSample, SampleFormat, SizedSample};
 use serde_json::json;
 
 use crate::service;
@@ -28,6 +29,21 @@ const HOLD_FRAMES: usize = 3;
 /// How many frames may arrive ahead of one that is missing before it is
 /// given up for lost.
 const WAIT_FOR_LOST: usize = 3;
+/// The most sound held for sending: a microphone ahead of the clock would
+/// otherwise build a delay.
+const MOST_HELD: usize = 6;
+/// How often the microphone is checked for sound.
+const LISTEN_EVERY: Duration = Duration::from_secs(2);
+/// Quieter than any real room: a microphone this quiet is off or muted.
+const SILENT: f32 = 1e-4;
+
+/// What the call page says when this computer's sound goes wrong.
+pub const NO_MICROPHONE: &str =
+    "Cardinal cannot use this computer's microphone, so they cannot hear you.";
+pub const NO_SPEAKERS: &str =
+    "Cardinal cannot use this computer's speakers, so you cannot hear them.";
+pub const QUIET_MICROPHONE: &str =
+    "No sound is coming from your microphone. Check that it is on and not muted.";
 
 /// Puts frames back in order, and says which are lost.
 #[derive(Default)]
@@ -64,18 +80,28 @@ impl Jitter {
 
 type Samples = Arc<Mutex<VecDeque<f32>>>;
 
-/// How much of a frequency is in some sound (Goertzel).
+/// How much of a frequency is in some sound, frame by frame (Goertzel), so
+/// that a tone still counts where frames were dropped between. Each frame is
+/// windowed (Hann), so that one tone does not leak into the measure of another.
 fn strength(samples: &[f32], hz: f32) -> f32 {
     let w = 2.0 * PI * hz / RATE as f32;
     let c = 2.0 * w.cos();
-    let (mut s1, mut s2) = (0.0, 0.0);
-    for x in samples {
-        let s = x + c * s1 - s2;
-        s2 = s1;
-        s1 = s;
-    }
-    let power = s1 * s1 + s2 * s2 - c * s1 * s2;
-    power.sqrt() / samples.len().max(1) as f32
+    let frames = samples.chunks_exact(FRAME);
+    let n = frames.len().max(1) as f32;
+    frames
+        .map(|frame| {
+            let (mut s1, mut s2) = (0.0, 0.0);
+            for (i, x) in frame.iter().enumerate() {
+                let hann = 0.5 - 0.5 * (2.0 * PI * i as f32 / FRAME as f32).cos();
+                let s = x * hann + c * s1 - s2;
+                s2 = s1;
+                s1 = s;
+            }
+            let power = s1 * s1 + s2 * s2 - c * s1 * s2;
+            power.max(0.0).sqrt() / FRAME as f32
+        })
+        .sum::<f32>()
+        / n
 }
 
 /// What a test call heard.
@@ -86,10 +112,25 @@ struct Heard {
     late_ms: AtomicU64,
 }
 
+/// What has gone wrong with this computer's sound, worst first.
+#[derive(Default)]
+struct Trouble {
+    microphone: Option<&'static str>,
+    speakers: Option<&'static str>,
+    quiet: bool,
+}
+
+type Troubles = Arc<Mutex<Trouble>>;
+
+fn note(trouble: &Troubles, change: impl FnOnce(&mut Trouble)) {
+    change(&mut trouble.lock().unwrap_or_else(|e| e.into_inner()));
+}
+
 /// A call's sound, running until this is dropped.
 pub struct CallAudio {
     stop: Arc<AtomicBool>,
     muted: Arc<AtomicBool>,
+    trouble: Troubles,
 }
 
 impl CallAudio {
@@ -97,18 +138,31 @@ impl CallAudio {
     pub fn start() -> CallAudio {
         let stop = Arc::new(AtomicBool::new(false));
         let muted = Arc::new(AtomicBool::new(false));
-        let (s, m) = (stop.clone(), muted.clone());
+        let trouble = Troubles::default();
+        let (s, m, t) = (stop.clone(), muted.clone(), trouble.clone());
         std::thread::spawn(move || {
-            if let Err(e) = run(&s, &m) {
+            if let Err(e) = run(&s, &m, &t) {
                 eprintln!("call sound: {e}");
             }
         });
-        CallAudio { stop, muted }
+        CallAudio {
+            stop,
+            muted,
+            trouble,
+        }
     }
 
     /// Stops sending sound, or starts again.
     pub fn set_muted(&self, muted: bool) {
         self.muted.store(muted, Ordering::Relaxed);
+    }
+
+    /// What the person should know about this computer's sound, if anything.
+    pub fn trouble(&self) -> Option<&'static str> {
+        let t = self.trouble.lock().unwrap_or_else(|e| e.into_inner());
+        t.microphone
+            .or(t.speakers)
+            .or(t.quiet.then_some(QUIET_MICROPHONE))
     }
 }
 
@@ -118,8 +172,9 @@ impl Drop for CallAudio {
     }
 }
 
-/// Sound from a microphone, in mono at `RATE`.
-fn open_input(to: Samples) -> Result<cpal::Stream, String> {
+/// Sound from a microphone, in mono at `RATE`. `loudest` keeps the loudest
+/// sample since it was last read, so that a silent microphone can be noticed.
+fn open_input(to: Samples, loudest: Arc<AtomicU32>) -> Result<cpal::Stream, String> {
     let device = cpal::default_host()
         .default_input_device()
         .ok_or("this computer has no microphone")?;
@@ -127,7 +182,10 @@ fn open_input(to: Samples) -> Result<cpal::Stream, String> {
     let channels = config.channels() as usize;
     let step = config.sample_rate().0 as f32 / RATE as f32;
     let mut at = 0.0f32;
-    let mut take = move |data: &[f32]| {
+    let take = move |data: &[f32]| {
+        let peak = data.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        // Bits of non-negative floats sort as the floats do.
+        loudest.fetch_max(peak.to_bits(), Ordering::Relaxed);
         let mut to = to.lock().unwrap_or_else(|e| e.into_inner());
         while (at as usize) * channels < data.len() {
             let i = (at as usize) * channels;
@@ -140,27 +198,46 @@ fn open_input(to: Samples) -> Result<cpal::Stream, String> {
             to.pop_front();
         }
     };
-    let ignore = |e| eprintln!("microphone: {e}");
+    let c = &config.config();
     let stream = match config.sample_format() {
-        cpal::SampleFormat::I16 => device.build_input_stream(
-            &config.config(),
-            move |d: &[i16], _: &_| {
-                let f: Vec<f32> = d.iter().map(|s| *s as f32 / 32768.0).collect();
-                take(&f);
-            },
-            ignore,
-            None,
-        ),
-        _ => device.build_input_stream(
-            &config.config(),
-            move |d: &[f32], _: &_| take(d),
-            ignore,
-            None,
-        ),
+        SampleFormat::I8 => input::<i8>(&device, c, take),
+        SampleFormat::I16 => input::<i16>(&device, c, take),
+        SampleFormat::I32 => input::<i32>(&device, c, take),
+        SampleFormat::I64 => input::<i64>(&device, c, take),
+        SampleFormat::U8 => input::<u8>(&device, c, take),
+        SampleFormat::U16 => input::<u16>(&device, c, take),
+        SampleFormat::U32 => input::<u32>(&device, c, take),
+        SampleFormat::U64 => input::<u64>(&device, c, take),
+        SampleFormat::F32 => input::<f32>(&device, c, take),
+        SampleFormat::F64 => input::<f64>(&device, c, take),
+        other => return Err(format!("the microphone gives {other} samples")),
     };
     let stream = stream.map_err(|e| e.to_string())?;
     stream.play().map_err(|e| e.to_string())?;
     Ok(stream)
+}
+
+/// An input stream in the device's own sample format, handed on as floats.
+fn input<T>(
+    device: &cpal::Device,
+    config: &cpal::StreamConfig,
+    mut take: impl FnMut(&[f32]) + Send + 'static,
+) -> Result<cpal::Stream, cpal::BuildStreamError>
+where
+    T: SizedSample,
+    f32: FromSample<T>,
+{
+    let mut floats = Vec::new();
+    device.build_input_stream(
+        config,
+        move |d: &[T], _: &_| {
+            floats.clear();
+            floats.extend(d.iter().map(|s| s.to_sample::<f32>()));
+            take(&floats);
+        },
+        |e| eprintln!("microphone: {e}"),
+        None,
+    )
 }
 
 /// Sound to the speakers, from mono at `RATE`.
@@ -174,7 +251,7 @@ fn open_output(from: Samples) -> Result<cpal::Stream, String> {
     let mut at = 0.0f32;
     let mut last = 0.0f32;
     let mut started = false;
-    let mut give = move |data: &mut [f32]| {
+    let give = move |data: &mut [f32]| {
         let mut from = from.lock().unwrap_or_else(|e| e.into_inner());
         if !started && from.len() >= HOLD_FRAMES * FRAME {
             started = true;
@@ -193,33 +270,51 @@ fn open_output(from: Samples) -> Result<cpal::Stream, String> {
             started = false;
         }
     };
-    let ignore = |e| eprintln!("speakers: {e}");
+    let c = &config.config();
     let stream = match config.sample_format() {
-        cpal::SampleFormat::I16 => device.build_output_stream(
-            &config.config(),
-            move |d: &mut [i16], _: &_| {
-                let mut f = vec![0.0; d.len()];
-                give(&mut f);
-                for (o, s) in d.iter_mut().zip(&f) {
-                    *o = (s * 32767.0) as i16;
-                }
-            },
-            ignore,
-            None,
-        ),
-        _ => device.build_output_stream(
-            &config.config(),
-            move |d: &mut [f32], _: &_| give(d),
-            ignore,
-            None,
-        ),
+        SampleFormat::I8 => output::<i8>(&device, c, give),
+        SampleFormat::I16 => output::<i16>(&device, c, give),
+        SampleFormat::I32 => output::<i32>(&device, c, give),
+        SampleFormat::I64 => output::<i64>(&device, c, give),
+        SampleFormat::U8 => output::<u8>(&device, c, give),
+        SampleFormat::U16 => output::<u16>(&device, c, give),
+        SampleFormat::U32 => output::<u32>(&device, c, give),
+        SampleFormat::U64 => output::<u64>(&device, c, give),
+        SampleFormat::F32 => output::<f32>(&device, c, give),
+        SampleFormat::F64 => output::<f64>(&device, c, give),
+        other => return Err(format!("the speakers take {other} samples")),
     };
     let stream = stream.map_err(|e| e.to_string())?;
     stream.play().map_err(|e| e.to_string())?;
     Ok(stream)
 }
 
-fn run(stop: &Arc<AtomicBool>, muted: &AtomicBool) -> Result<(), String> {
+/// An output stream in the device's own sample format, filled as floats.
+fn output<T>(
+    device: &cpal::Device,
+    config: &cpal::StreamConfig,
+    mut give: impl FnMut(&mut [f32]) + Send + 'static,
+) -> Result<cpal::Stream, cpal::BuildStreamError>
+where
+    T: SizedSample + FromSample<f32>,
+{
+    let mut floats = Vec::new();
+    device.build_output_stream(
+        config,
+        move |d: &mut [T], _: &_| {
+            floats.clear();
+            floats.resize(d.len(), 0.0);
+            give(&mut floats);
+            for (o, s) in d.iter_mut().zip(&floats) {
+                *o = T::from_sample(*s);
+            }
+        },
+        |e| eprintln!("speakers: {e}"),
+        None,
+    )
+}
+
+fn run(stop: &Arc<AtomicBool>, muted: &AtomicBool, trouble: &Troubles) -> Result<(), String> {
     let test = std::env::var("CARDINAL_UI_AUDIO").ok();
     let test: Option<(f32, String)> = test.and_then(|t| {
         let mut parts = t.splitn(3, ':');
@@ -237,15 +332,24 @@ fn run(stop: &Arc<AtomicBool>, muted: &AtomicBool) -> Result<(), String> {
 
     let mic: Samples = Arc::default();
     let speakers: Samples = Arc::default();
+    let loudest = Arc::new(AtomicU32::new(0));
     let heard = Arc::new(Heard::default());
     let kept: Arc<Mutex<Vec<f32>>> = Arc::default();
 
-    // Keep these alive for the length of the call.
+    // Keep these alive for the length of the call. Either can fail without
+    // the other: a call with no speakers can still be heard.
     let (_input, _output) = if test.is_none() {
-        (
-            open_input(mic.clone()).ok(),
-            Some(open_output(speakers.clone())?),
-        )
+        let input = open_input(mic.clone(), loudest.clone())
+            .inspect_err(|e| eprintln!("microphone: {e}"))
+            .ok();
+        let output = open_output(speakers.clone())
+            .inspect_err(|e| eprintln!("speakers: {e}"))
+            .ok();
+        note(trouble, |t| {
+            t.microphone = input.is_none().then_some(NO_MICROPHONE);
+            t.speakers = output.is_none().then_some(NO_SPEAKERS);
+        });
+        (input, output)
     } else {
         (None, None)
     };
@@ -316,7 +420,15 @@ fn run(stop: &Arc<AtomicBool>, muted: &AtomicBool) -> Result<(), String> {
     let mut out = [0u8; 400];
     let mut pcm = vec![0f32; FRAME];
     let begin = Instant::now();
+    let mut listened = Instant::now();
     while !stop.load(Ordering::Relaxed) {
+        if test.is_none() && listened.elapsed() >= LISTEN_EVERY {
+            listened = Instant::now();
+            let peak = f32::from_bits(loudest.swap(0, Ordering::Relaxed));
+            note(trouble, |t| t.quiet = _input.is_some() && peak < SILENT);
+        }
+        // A frame goes no sooner than it is due, and none is skipped while
+        // the microphone catches up.
         let due = begin + Duration::from_millis(u64::from(seq) * 20);
         if let Some(wait) = due.checked_duration_since(Instant::now()) {
             std::thread::sleep(wait);
@@ -330,9 +442,12 @@ fn run(stop: &Arc<AtomicBool>, muted: &AtomicBool) -> Result<(), String> {
             }
             None => {
                 let mut from = mic.lock().unwrap_or_else(|e| e.into_inner());
+                while from.len() > MOST_HELD * FRAME {
+                    from.pop_front();
+                }
                 if from.len() < FRAME {
                     drop(from);
-                    seq += 1;
+                    std::thread::sleep(Duration::from_millis(5));
                     continue;
                 }
                 for s in pcm.iter_mut() {
