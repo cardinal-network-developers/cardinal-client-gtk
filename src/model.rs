@@ -84,6 +84,9 @@ pub struct Message {
 pub struct Attached {
     pub name: String,
     pub size: Option<u64>,
+    /// Its media type, such as `image/jpeg`.
+    #[serde(rename = "type", default)]
+    pub kind: String,
 }
 
 impl Attached {
@@ -129,6 +132,67 @@ pub struct FileEntry {
     pub folder: bool,
     pub size: Option<u64>,
     pub time: Option<u64>,
+    /// A folder of people, such as People.
+    #[serde(default)]
+    pub category: bool,
+    /// Whose folder this is, for one shared with someone.
+    #[serde(default)]
+    pub who: Option<String>,
+}
+
+/// What a folder of the Cardinal folder is, as the service says.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct Place {
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub who: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+impl Place {
+    /// A folder shared with someone, or something in one.
+    pub fn shared(&self) -> bool {
+        self.kind == "shared"
+    }
+
+    /// A folder of people, which holds nothing else.
+    pub fn category(&self) -> bool {
+        self.kind == "category"
+    }
+
+    /// The page's title, and the line under it.
+    pub fn heading(&self, path: &str) -> (String, String) {
+        let last = path.rsplit('/').next().filter(|l| !l.is_empty());
+        match (self.kind.as_str(), last) {
+            (_, None) => (
+                "Files".to_owned(),
+                "Your Cardinal folder, the same on every device you own".to_owned(),
+            ),
+            ("category", Some(l)) => (
+                l.to_owned(),
+                "A folder for each person you know, shared with them".to_owned(),
+            ),
+            ("shared", Some(l)) => (
+                l.to_owned(),
+                format!(
+                    "Shared with {}: you both see what is here",
+                    self.name.as_deref().unwrap_or(l)
+                ),
+            ),
+            (_, Some(l)) => (l.to_owned(), path.to_owned()),
+        }
+    }
+}
+
+/// A path in a folder.
+pub fn joined(folder: &str, name: &str) -> String {
+    if folder.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{folder}/{name}")
+    }
 }
 
 /// What a message's state is called, with the person's name where it helps.

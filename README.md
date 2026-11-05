@@ -20,6 +20,7 @@ The service must be running, and must be new enough to answer `hello`.
     scripts/call.py        # a call between two windows, with a tone each way, then
                            # one through the window's own sound code and a fake microphone
     scripts/messages.py    # react, reply, edit, take back and send files, by real clicks
+    scripts/files.py       # a shared folder, open, keep, add, share, rename, delete, pictures
 
 The scripts run their own daemons in a temporary directory and never touch a
 person's own Cardinal. `CARDINAL_BIN` picks the daemon binary. The ones that

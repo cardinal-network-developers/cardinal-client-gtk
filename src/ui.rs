@@ -36,6 +36,11 @@ struct State {
     conversations: Vec<Conversation>,
     /// The folder being shown.
     path: String,
+    /// What it is, and what is in it, as the service last said.
+    place: model::Place,
+    listed: Vec<FileEntry>,
+    /// Pictures being fetched to show in a conversation.
+    fetching: std::collections::HashSet<std::path::PathBuf>,
     /// Who a refusal could be undone for.
     undo: Option<String>,
     refreshing: bool,
@@ -112,6 +117,8 @@ struct Files {
     title: gtk::Label,
     note: gtk::Label,
     up: gtk::Button,
+    add: gtk::Button,
+    new_folder: gtk::Button,
     open: gtk::Button,
     list: gtk::ListBox,
     two: gtk::Label,
@@ -337,6 +344,9 @@ fn message_widget(
     text.add_controller(press);
     b.append(&text);
     for (i, a) in m.attachments.iter().enumerate() {
+        if a.kind.starts_with("image/") {
+            b.append(&picture(ui, &m.id, i, &a.name, side));
+        }
         let file = row(8);
         file.set_halign(side);
         file.append(&gtk::Image::from_icon_name("mail-attachment-symbolic"));
@@ -372,6 +382,44 @@ fn message_widget(
     line.set_halign(side);
     b.append(&line);
     b
+}
+
+/// A picture that came with a message, shown in the conversation. It is
+/// kept in this window's cache once fetched; a click opens it.
+fn picture(ui: &Rc<Ui>, message: &str, index: usize, name: &str, side: gtk::Align) -> gtk::Picture {
+    let pic = gtk::Picture::new();
+    pic.set_can_shrink(true);
+    pic.set_content_fit(gtk::ContentFit::Contain);
+    pic.set_size_request(240, 180);
+    pic.set_halign(side);
+    pic.update_property(&[Property::Label(name)]);
+    let who = who(ui).unwrap_or_default();
+    let kept = cache("pictures").join(format!("{who}-{message}-{index}-{name}"));
+    if kept.exists() {
+        pic.set_filename(Some(&kept));
+    } else if ui.state.borrow_mut().fetching.insert(kept.clone()) {
+        let _ = std::fs::create_dir_all(cache("pictures"));
+        let req = json!({"cmd": "save-attachment", "who": who, "id": message, "index": index, "to": kept});
+        let (u, weak, k) = (ui.clone(), pic.downgrade(), kept.clone());
+        glib::spawn_future_local(async move {
+            let got = ask(req).await;
+            u.state.borrow_mut().fetching.remove(&k);
+            if got.is_ok() {
+                if let Some(p) = weak.upgrade() {
+                    p.set_filename(Some(&k));
+                }
+            }
+        });
+    }
+    let click = gtk::GestureClick::new();
+    let u = ui.clone();
+    click.connect_released(move |_, _, _, _| {
+        if kept.exists() {
+            launch(&u, &kept);
+        }
+    });
+    pic.add_controller(click);
+    pic
 }
 
 /// What can be done with a message: answer it, react, copy it, and change or
@@ -810,9 +858,15 @@ fn build_files() -> (gtk::ScrolledWindow, Files) {
     head.append(&words);
     let up = icon_button("go-up-symbolic", "Up one folder");
     up.set_valign(gtk::Align::Center);
+    let add = gtk::Button::with_label("Add files");
+    add.set_valign(gtk::Align::Center);
+    let new_folder = gtk::Button::with_label("New folder");
+    new_folder.set_valign(gtk::Align::Center);
     let open = gtk::Button::with_label("Open folder");
     open.set_valign(gtk::Align::Center);
     head.append(&up);
+    head.append(&add);
+    head.append(&new_folder);
     head.append(&open);
     inner.append(&head);
     let two = label("", &["banner"]);
@@ -828,6 +882,8 @@ fn build_files() -> (gtk::ScrolledWindow, Files) {
             title,
             note,
             up,
+            add,
+            new_folder,
             open,
             list,
             two,
@@ -1208,6 +1264,9 @@ pub fn open(app: &gtk::Application) {
             view: View::Nobody,
             conversations: Vec::new(),
             path: String::new(),
+            place: model::Place::default(),
+            listed: Vec::new(),
+            fetching: Default::default(),
             undo: None,
             refreshing: false,
             stale: false,
@@ -1628,31 +1687,34 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
 async fn load_files(ui: &Rc<Ui>, status: &Value) {
     let path = ui.state.borrow().path.clone();
     let listing = ask(json!({"cmd": "files", "path": path})).await;
-    let mounted = status["mounted"].as_str().map(str::to_owned);
-    ui.files.open.set_visible(mounted.is_some());
+    let mounted = status["mounted"].as_str().is_some();
+    ui.files.open.set_visible(mounted);
     ui.files.up.set_visible(!path.is_empty());
-    let (title, note) = match path.rsplit('/').next() {
-        Some(last) if !last.is_empty() => (last.to_owned(), path.clone()),
-        _ => (
-            "Files".to_owned(),
-            "Your Cardinal folder, the same on every device you own".to_owned(),
-        ),
-    };
-    ui.files.title.set_text(&title);
-    ui.files.note.set_text(&note);
     ui.files.list.remove_all();
     let Ok(v) = listing else {
+        ui.files.title.set_text("Files");
         ui.files
             .note
             .set_text("Your files have not arrived on this device yet.");
         return;
     };
+    let place: model::Place = serde_json::from_value(v["place"].clone()).unwrap_or_default();
+    let (title, note) = place.heading(&path);
+    ui.files.title.set_text(&title);
+    ui.files.note.set_text(&note);
+    // A folder of people holds nothing else.
+    ui.files.add.set_visible(!place.category());
+    ui.files.new_folder.set_visible(!place.category());
     let entries: Vec<FileEntry> = serde_json::from_value(v["files"].clone()).unwrap_or_default();
     let now = glib::DateTime::now_local().expect("the time");
     for e in &entries {
         let line = row(12);
-        margins(&line, 10, 12);
-        let icon = if e.folder {
+        margins(&line, 6, 12);
+        let icon = if e.category {
+            "system-users-symbolic"
+        } else if e.who.is_some() {
+            "avatar-default-symbolic"
+        } else if e.folder {
             "folder-symbolic"
         } else {
             "text-x-generic-symbolic"
@@ -1668,10 +1730,16 @@ async fn load_files(ui: &Rc<Ui>, status: &Value) {
         if let Some(t) = e.time.filter(|_| !e.folder) {
             facts.push(model::when(t, &now));
         }
-        line.append(&one_line(&facts.join(" · "), &["dim-label", "small"]));
+        let facts = one_line(&facts.join(" · "), &["dim-label", "small"]);
+        facts.set_margin_top(4);
+        facts.set_margin_bottom(4);
+        line.append(&facts);
+        if !e.category && e.who.is_none() {
+            line.append(&file_menu(ui, &path, e, &place, mounted));
+        }
         let r = gtk::ListBoxRow::new();
         r.set_child(Some(&line));
-        r.set_activatable(e.folder);
+        r.set_activatable(true);
         r.set_widget_name(&e.name);
         ui.files.list.append(&r);
     }
@@ -1683,6 +1751,11 @@ async fn load_files(ui: &Rc<Ui>, status: &Value) {
         r.set_activatable(false);
         ui.files.list.append(&r);
     }
+    {
+        let mut st = ui.state.borrow_mut();
+        st.place = place;
+        st.listed = entries;
+    }
     let conflicts = ask(json!({"cmd": "conflicts"})).await;
     let many = conflicts
         .ok()
@@ -1693,6 +1766,493 @@ async fn load_files(ui: &Rc<Ui>, status: &Value) {
         1 => "One file has two versions. Both are in the folder, under two names.".to_owned(),
         n => format!("{n} files have two versions. Both are in the folder, under two names."),
     });
+}
+
+/// Something a menu item does.
+type Act = Box<dyn Fn(&Rc<Ui>)>;
+
+/// What can be done with a file or folder: open it, keep a copy, share it,
+/// rename or delete it.
+fn file_menu(
+    ui: &Rc<Ui>,
+    folder: &str,
+    e: &FileEntry,
+    place: &model::Place,
+    mounted: bool,
+) -> gtk::MenuButton {
+    let menu = gtk::MenuButton::new();
+    menu.set_icon_name("view-more-symbolic");
+    menu.add_css_class("flat");
+    menu.set_valign(gtk::Align::Center);
+    let says = format!("What to do with {}", e.name);
+    menu.set_tooltip_text(Some(&says));
+    menu.update_property(&[Property::Label(&says)]);
+    let pop = gtk::Popover::new();
+    let items = column(0);
+    let path = model::joined(folder, &e.name);
+    let add = |words: &str, act: Act| {
+        let b = gtk::Button::with_label(words);
+        b.add_css_class("flat");
+        if let Some(l) = b.child().and_downcast::<gtk::Label>() {
+            l.set_xalign(0.0);
+        }
+        let (u, pop) = (ui.clone(), pop.clone());
+        b.connect_clicked(move |_| {
+            pop.popdown();
+            act(&u);
+        });
+        items.append(&b);
+    };
+    let (p, n) = (path.clone(), e.name.clone());
+    if !e.folder {
+        add("Open", Box::new(move |u| open_file(u, &p, &n)));
+    }
+    if mounted {
+        let p = path.clone();
+        add("Show in folder", Box::new(move |u| show_in_folder(u, &p)));
+    }
+    if !e.folder {
+        let (p, n) = (path.clone(), e.name.clone());
+        add("Save as…", Box::new(move |u| save_as(u, &p, &n)));
+    }
+    if place.shared() {
+        let p = path.clone();
+        add("Save to my files", Box::new(move |u| save_to_mine(u, &p)));
+    }
+    let (p, n) = (path.clone(), e.name.clone());
+    add("Share with…", Box::new(move |u| share_dialog(u, &p, &n)));
+    let (f, n) = (folder.to_owned(), e.name.clone());
+    add("Rename", Box::new(move |u| rename_file(u, &f, &n)));
+    let (p, n, with) = (
+        path,
+        e.name.clone(),
+        place.name.clone().filter(|_| place.shared()),
+    );
+    add(
+        "Delete",
+        Box::new(move |u| delete_file(u, &p, &n, with.as_deref())),
+    );
+    pop.set_child(Some(&items));
+    menu.set_popover(Some(&pop));
+    menu
+}
+
+/// A folder of this window's own cache.
+fn cache(what: &str) -> std::path::PathBuf {
+    glib::user_cache_dir().join("cardinal-gtk").join(what)
+}
+
+/// Opens a file in the application this computer opens such files with.
+/// `CARDINAL_UI_OPENED` names a file to note it in instead, for tests.
+fn launch(ui: &Rc<Ui>, file: &std::path::Path) {
+    if let Some(log) = std::env::var_os("CARDINAL_UI_OPENED") {
+        use std::io::Write;
+        let noted = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log)
+            .and_then(|mut f| writeln!(f, "{}", file.display()));
+        if let Err(e) = noted {
+            say(ui, &e.to_string(), None);
+        }
+        return;
+    }
+    let uri = gio::File::for_path(file).uri();
+    if let Err(e) = gio::AppInfo::launch_default_for_uri(&uri, None::<&gio::AppLaunchContext>) {
+        say(ui, &e.to_string(), None);
+    }
+}
+
+/// Opens a file of the Cardinal folder: through the folder when it is shown,
+/// or from a copy made for the purpose.
+fn open_file(ui: &Rc<Ui>, path: &str, name: &str) {
+    let (ui, path, name) = (ui.clone(), path.to_owned(), name.to_owned());
+    glib::spawn_future_local(async move {
+        let status = ask(json!({"cmd": "status"})).await.unwrap_or_default();
+        let file = match status["mounted"].as_str() {
+            Some(m) => std::path::Path::new(m).join(&path),
+            None => {
+                let stamp = glib::real_time().to_string();
+                let to = cache("open").join(stamp).join(&name);
+                if let Some(dir) = to.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                if let Err(e) = ask(json!({"cmd": "save", "path": path, "to": to})).await {
+                    return say(&ui, &e, None);
+                }
+                to
+            }
+        };
+        launch(&ui, &file);
+    });
+}
+
+/// Shows the folder a file is in, with the file picked out where the file
+/// manager can do that.
+fn show_in_folder(ui: &Rc<Ui>, path: &str) {
+    let (ui, path) = (ui.clone(), path.to_owned());
+    glib::spawn_future_local(async move {
+        let status = ask(json!({"cmd": "status"})).await.unwrap_or_default();
+        let Some(mounted) = status["mounted"].as_str() else {
+            return;
+        };
+        let file = std::path::Path::new(mounted).join(&path);
+        let folder = file.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+        let uri = gio::File::for_path(&file).uri().to_string();
+        let shown = match gio::bus_get_future(gio::BusType::Session).await {
+            Ok(bus) => bus
+                .call_future(
+                    Some("org.freedesktop.FileManager1"),
+                    "/org/freedesktop/FileManager1",
+                    "org.freedesktop.FileManager1",
+                    "ShowItems",
+                    Some(&(vec![uri], "").to_variant()),
+                    None,
+                    gio::DBusCallFlags::NONE,
+                    2000,
+                )
+                .await
+                .is_ok(),
+            Err(_) => false,
+        };
+        if !shown {
+            launch(&ui, &folder);
+        }
+    });
+}
+
+/// Saves a copy of a file where the person chooses on this computer.
+/// `CARDINAL_UI_SAVE_DIR` names a folder instead, for tests.
+fn save_as(ui: &Rc<Ui>, path: &str, name: &str) {
+    let (u, path) = (ui.clone(), path.to_owned());
+    let save = move |to: std::path::PathBuf| {
+        let (u, path) = (u.clone(), path.clone());
+        glib::spawn_future_local(async move {
+            match ask(json!({"cmd": "save", "path": path, "to": to})).await {
+                Ok(_) => {
+                    let name = to.file_name().map(|n| n.to_string_lossy().into_owned());
+                    say(&u, &format!("Saved {}", name.unwrap_or_default()), None);
+                }
+                Err(e) => say(&u, &e, None),
+            }
+        });
+    };
+    if let Some(dir) = std::env::var_os("CARDINAL_UI_SAVE_DIR") {
+        return save(std::path::Path::new(&dir).join(name));
+    }
+    let dialog = gtk::FileDialog::new();
+    dialog.set_initial_name(Some(name));
+    dialog.save(Some(&ui.window), gio::Cancellable::NONE, move |chosen| {
+        if let Some(to) = chosen.ok().and_then(|f| f.path()) {
+            save(to);
+        }
+    });
+}
+
+/// Keeps a copy of something shared in the person's own files.
+fn save_to_mine(ui: &Rc<Ui>, path: &str) {
+    let (ui, path) = (ui.clone(), path.to_owned());
+    glib::spawn_future_local(async move {
+        match ask(json!({"cmd": "copy", "from": path, "to": ""})).await {
+            Ok(_) => say(&ui, "Saved to your files", None),
+            Err(e) => say(&ui, &e, None),
+        }
+    });
+}
+
+/// Asks for a name, in a small window of its own.
+fn ask_name(
+    ui: &Rc<Ui>,
+    title: &str,
+    initial: &str,
+    button: &str,
+    then: impl Fn(String) + 'static,
+) {
+    let win = gtk::Window::builder()
+        .title(title)
+        .transient_for(&ui.window)
+        .modal(true)
+        .default_width(340)
+        .resizable(false)
+        .build();
+    let col = column(12);
+    margins(&col, 16, 16);
+    col.append(&label(title, &["heading"]));
+    let entry = gtk::Entry::new();
+    entry.set_text(initial);
+    entry.update_property(&[Property::Label(title)]);
+    col.append(&entry);
+    let buttons = row(8);
+    buttons.set_halign(gtk::Align::End);
+    let cancel = gtk::Button::with_label("Cancel");
+    let ok = gtk::Button::with_label(button);
+    ok.add_css_class("suggested-action");
+    buttons.append(&cancel);
+    buttons.append(&ok);
+    col.append(&buttons);
+    win.set_child(Some(&col));
+    let w = win.clone();
+    cancel.connect_clicked(move |_| w.close());
+    let then = Rc::new(then);
+    let (w, e, t) = (win.clone(), entry.clone(), then.clone());
+    ok.connect_clicked(move |_| {
+        let name = e.text().trim().to_owned();
+        if !name.is_empty() {
+            w.close();
+            t(name);
+        }
+    });
+    let o = ok.clone();
+    entry.connect_activate(move |_| o.emit_clicked());
+    win.present();
+    entry.grab_focus();
+}
+
+fn new_folder(ui: &Rc<Ui>) {
+    let folder = ui.state.borrow().path.clone();
+    let u = ui.clone();
+    ask_name(ui, "New folder", "", "Make", move |name| {
+        let (u, path) = (u.clone(), model::joined(&folder, &name));
+        glib::spawn_future_local(async move {
+            if let Err(e) = ask(json!({"cmd": "mkdir", "path": path})).await {
+                say(&u, &e, None);
+            }
+            refresh(&u);
+        });
+    });
+}
+
+fn rename_file(ui: &Rc<Ui>, folder: &str, name: &str) {
+    let (u, folder, old) = (ui.clone(), folder.to_owned(), name.to_owned());
+    ask_name(ui, "Rename", name, "Rename", move |new| {
+        if new == old {
+            return;
+        }
+        let from = model::joined(&folder, &old);
+        let to = model::joined(&folder, &new);
+        let u = u.clone();
+        glib::spawn_future_local(async move {
+            if let Err(e) = ask(json!({"cmd": "move", "from": from, "to": to})).await {
+                say(&u, &e, None);
+            }
+            refresh(&u);
+        });
+    });
+}
+
+/// Asks first: a deleted file goes from every device, and from someone else's
+/// too when it was shared.
+fn delete_file(ui: &Rc<Ui>, path: &str, name: &str, shared_with: Option<&str>) {
+    let detail = match shared_with {
+        Some(who) => format!("It goes for {who} too."),
+        None => "It goes from all your devices.".to_owned(),
+    };
+    let dialog = gtk::AlertDialog::builder()
+        .message(format!("Delete {name}?"))
+        .detail(detail)
+        .buttons(["Cancel", "Delete"])
+        .cancel_button(0)
+        .default_button(0)
+        .modal(true)
+        .build();
+    let (u, path) = (ui.clone(), path.to_owned());
+    dialog.choose(Some(&ui.window), gio::Cancellable::NONE, move |chosen| {
+        if chosen != Ok(1) {
+            return;
+        }
+        let (u, path) = (u.clone(), path.clone());
+        glib::spawn_future_local(async move {
+            if let Err(e) = ask(json!({"cmd": "remove", "path": path})).await {
+                say(&u, &e, None);
+            }
+            refresh(&u);
+        });
+    });
+}
+
+/// Copies files from this computer into the folder shown.
+/// `CARDINAL_UI_PICK` names one instead, for tests.
+fn add_files(ui: &Rc<Ui>) {
+    let folder = ui.state.borrow().path.clone();
+    let u = ui.clone();
+    let put = move |paths: Vec<std::path::PathBuf>| {
+        let (u, folder) = (u.clone(), folder.clone());
+        glib::spawn_future_local(async move {
+            let mut added = Vec::new();
+            for p in paths {
+                match ask(json!({"cmd": "put", "from": p, "to": folder})).await {
+                    Ok(_) => added.push(
+                        p.file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default(),
+                    ),
+                    Err(e) => say(&u, &e, None),
+                }
+            }
+            match added.len() {
+                0 => {}
+                1 => say(&u, &format!("Added {}", added[0]), None),
+                n => say(&u, &format!("Added {n} files"), None),
+            }
+            refresh(&u);
+        });
+    };
+    if let Some(path) = std::env::var_os("CARDINAL_UI_PICK") {
+        return put(vec![std::path::PathBuf::from(path)]);
+    }
+    gtk::FileDialog::new().open_multiple(Some(&ui.window), gio::Cancellable::NONE, move |picked| {
+        let Ok(files) = picked else { return };
+        let paths: Vec<std::path::PathBuf> = (0..files.n_items())
+            .filter_map(|i| files.item(i).and_downcast::<gio::File>())
+            .filter_map(|f| f.path())
+            .collect();
+        put(paths);
+    });
+}
+
+/// Picks someone to share a file with, and sends it to the folder shared
+/// with them, with a message if one is written.
+fn share_dialog(ui: &Rc<Ui>, path: &str, name: &str) {
+    let title = format!("Share {name}");
+    let win = gtk::Window::builder()
+        .title(&title)
+        .transient_for(&ui.window)
+        .modal(true)
+        .default_width(380)
+        .default_height(460)
+        .build();
+    let col = column(10);
+    margins(&col, 16, 16);
+    col.append(&label(&title, &["heading"]));
+    let search = gtk::SearchEntry::new();
+    search.set_placeholder_text(Some("Search people"));
+    search.update_property(&[Property::Label("Search people")]);
+    col.append(&search);
+    let list = gtk::ListBox::new();
+    list.add_css_class("boxed-list");
+    list.set_selection_mode(gtk::SelectionMode::Single);
+    let scroll = gtk::ScrolledWindow::builder()
+        .child(&list)
+        .vexpand(true)
+        .min_content_height(200)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .build();
+    col.append(&scroll);
+    let message = gtk::Entry::new();
+    message.set_placeholder_text(Some("A message, if you like"));
+    message.update_property(&[Property::Label("A message, if you like")]);
+    col.append(&message);
+    let buttons = row(8);
+    buttons.set_halign(gtk::Align::End);
+    let cancel = gtk::Button::with_label("Cancel");
+    let share = gtk::Button::with_label("Share");
+    share.add_css_class("suggested-action");
+    share.set_sensitive(false);
+    buttons.append(&cancel);
+    buttons.append(&share);
+    col.append(&buttons);
+    win.set_child(Some(&col));
+
+    let s = search.clone();
+    list.set_filter_func(move |r| {
+        let q = s.text().to_lowercase();
+        q.is_empty()
+            || r.tooltip_text()
+                .is_some_and(|n| n.to_lowercase().contains(&q))
+    });
+    let l = list.clone();
+    search.connect_search_changed(move |_| l.invalidate_filter());
+    let l = list.clone();
+    search.connect_activate(move |_| {
+        // Enter picks the first person shown.
+        let mut i = 0;
+        while let Some(r) = l.row_at_index(i) {
+            if r.is_child_visible() {
+                l.select_row(Some(&r));
+                break;
+            }
+            i += 1;
+        }
+    });
+    let b = share.clone();
+    list.connect_row_selected(move |_, r| b.set_sensitive(r.is_some()));
+    let w = win.clone();
+    cancel.connect_clicked(move |_| w.close());
+    let (u, w, l, m, path) = (
+        ui.clone(),
+        win.clone(),
+        list.clone(),
+        message.clone(),
+        path.to_owned(),
+    );
+    share.connect_clicked(move |_| {
+        let Some(r) = l.selected_row() else { return };
+        let who = r.widget_name().to_string();
+        let shown = r.tooltip_text().map(|t| t.to_string()).unwrap_or_default();
+        let text = m.text().trim().to_owned();
+        let (u, path) = (u.clone(), path.clone());
+        w.close();
+        glib::spawn_future_local(async move {
+            let req = json!({"cmd": "share", "who": who, "paths": [path], "text": text});
+            match ask(req).await {
+                Ok(_) => say(&u, &format!("Shared with {shown}"), None),
+                Err(e) => say(&u, &e, None),
+            }
+            refresh(&u);
+        });
+    });
+    let b = share.clone();
+    message.connect_activate(move |_| b.emit_clicked());
+
+    let l = list.clone();
+    glib::spawn_future_local(async move {
+        let Ok(v) = ask(json!({"cmd": "contacts"})).await else {
+            return;
+        };
+        let empty = Vec::new();
+        let people: Vec<&Value> = v["contacts"]
+            .as_array()
+            .unwrap_or(&empty)
+            .iter()
+            .filter(|c| c["refused"] != true)
+            .collect();
+        let mut categories: Vec<&str> = people
+            .iter()
+            .filter_map(|c| c["category"].as_str())
+            .collect();
+        categories.sort();
+        categories.dedup();
+        let mut people = people;
+        people.sort_by_key(|c| {
+            (
+                c["category"].as_str().unwrap_or(""),
+                c["name"].as_str().unwrap_or("").to_lowercase(),
+            )
+        });
+        for c in people {
+            let name = c["name"].as_str().unwrap_or("?");
+            let line = row(10);
+            margins(&line, 8, 10);
+            line.append(&gtk::Image::from_icon_name("avatar-default-symbolic"));
+            let n = one_line(name, &[]);
+            n.set_hexpand(true);
+            line.append(&n);
+            // With more than one category, each person says where they are.
+            if categories.len() > 1 {
+                line.append(&one_line(
+                    c["category"].as_str().unwrap_or(""),
+                    &["dim-label", "small"],
+                ));
+            }
+            let r = gtk::ListBoxRow::new();
+            r.set_child(Some(&line));
+            r.set_widget_name(c["identity"].as_str().unwrap_or(""));
+            r.set_tooltip_text(Some(name));
+            l.append(&r);
+        }
+    });
+    win.present();
+    search.grab_focus();
 }
 
 fn draw_devices(ui: &Rc<Ui>, status: &Value) {
@@ -2165,16 +2725,26 @@ fn connect(ui: &Rc<Ui>) {
 
     let u = ui.clone();
     ui.files.list.connect_row_activated(move |_, r| {
-        let name = r.widget_name();
-        {
-            let mut s = u.state.borrow_mut();
-            s.path = match s.path.is_empty() {
-                true => name.to_string(),
-                false => format!("{}/{name}", s.path),
-            };
+        let name = r.widget_name().to_string();
+        let (path, folder) = {
+            let s = u.state.borrow();
+            let folder = s
+                .listed
+                .iter()
+                .find(|e| e.name == name)
+                .is_none_or(|e| e.folder);
+            (model::joined(&s.path, &name), folder)
+        };
+        if !folder {
+            return open_file(&u, &path, &name);
         }
+        u.state.borrow_mut().path = path;
         refresh(&u);
     });
+    let u = ui.clone();
+    ui.files.add.connect_clicked(move |_| add_files(&u));
+    let u = ui.clone();
+    ui.files.new_folder.connect_clicked(move |_| new_folder(&u));
     let u = ui.clone();
     ui.files.up.connect_clicked(move |_| {
         {
