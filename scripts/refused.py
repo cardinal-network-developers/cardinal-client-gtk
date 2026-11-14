@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Data another version of Cardinal wrote: the service will not start on it,
 and the window says why in words, where it used to say only that Cardinal
-was not running. Nothing in the data is changed by any of it. Then the
-person starts again with the `cardinal` command, and the window picks up by
-itself. Same isolation as scene.py.
+was not running: a later version's, one it cannot tell, and an earlier
+one's, each in its own words. It asks the service's program, `cardinald`
+beside `cardinal`, and nothing in the data is changed by any of it. Then
+the person starts again with the `cardinal` command, and the window picks
+up by itself. Same isolation as scene.py.
 
     scripts/refused.py [shots-directory]
 
@@ -34,6 +36,10 @@ SAID = (700, 380)
 OLD_DATA = ("Cardinal's data on this device was written by an earlier version, and this version "
             "cannot read it. Nothing was changed. Keep using the earlier version, or copy out the "
             "files you want with it and then start again here.")
+LATER_DATA = ("Cardinal's data on this device was written by a later version, and this version "
+              "cannot read it. Nothing was changed. Update Cardinal on this device to use it.")
+OTHER_DATA = ("Cardinal's data on this device was written by another version, and this version "
+              "cannot read it. Nothing was changed.")
 READ_SELECTION = """
 import gi
 gi.require_version("Gdk", "4.0")
@@ -102,39 +108,61 @@ def main():
         (ana.mount / "Notes.txt").write_text("Call the plumber.\n")
         ana.cli("flush")
         ana.stop()
-        # What an earlier version left: everything, and no word of its format.
-        (ana.home / "format").unlink()
-        before = everything(ana.home)
-        asked = subprocess.run([BIN, "status"], env=ana.env, capture_output=True, text=True, timeout=30)
-        check("the service will not start on it, and the command says why",
-              asked.returncode != 0 and "this version cannot read it" in asked.stderr)
 
         xvfb = subprocess.Popen(["Xvfb", drive.DISPLAY, "-screen", "0", "1120x720x24", "-nolisten", "tcp"],
                                 stderr=subprocess.DEVNULL)
         time.sleep(0.6)
         # The window is told where the data is, as the command is, so that
-        # the command it asks speaks of this data and no other.
+        # the program it asks speaks of this data and no other.
         env = {**ana.env, "DISPLAY": drive.DISPLAY, "GDK_BACKEND": "x11", "GSK_RENDERER": "cairo",
                "NO_AT_BRIDGE": "1", "GTK_THEME": "Yaru", "CARDINAL_UI_ALWAYS_ACTIVE": "1",
                "CARDINAL_BIN": BIN, "XDG_CACHE_HOME": str(root / "cache")}
         env.pop("WAYLAND_DISPLAY", None)
-        client = subprocess.Popen([CLIENT], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
-        time.sleep(3)
-        win = xdo("search", "--name", "^Cardinal$").split()
-        check("the window opens on data it cannot use", win and client.poll() is None)
-        if win:
-            xdo("windowfocus", win[0])
-        shot(OUT / "refused-1.png")
-        said = said_on_screen(env)
-        if said is None:
-            print("SKIP  the words on screen: /usr/bin/python3 has no GTK 4 to read the selection with",
-                  flush=True)
-        else:
-            print("on screen:", said, flush=True)
-            check("the window says so in the words every window uses", said == OLD_DATA)
-        time.sleep(4)
-        check("nothing was changed", everything(ana.home) == before)
-        check("and the window is still there", client.poll() is None)
+
+        def opened_on(whose, marker, words, picture):
+            """The window, opened on data of another version: what it says,
+            and that nothing was changed. Returns the window."""
+            if marker is None:
+                (ana.home / "format").unlink()
+            else:
+                (ana.home / "format").write_text(marker)
+            before = everything(ana.home)
+            asked = subprocess.run([BIN, "status"], env=ana.env, capture_output=True, text=True, timeout=30)
+            check(f"the service will not start on {whose} data, and the command says why",
+                  asked.returncode != 0 and "this version cannot read it" in asked.stderr)
+            window = subprocess.Popen([CLIENT], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                      text=True)
+            time.sleep(3)
+            win = xdo("search", "--name", "^Cardinal$").split()
+            check(f"the window opens on {whose} data", win and window.poll() is None)
+            if win:
+                xdo("windowfocus", win[0])
+            shot(OUT / picture)
+            said = said_on_screen(env)
+            if said is None:
+                print("SKIP  the words on screen: /usr/bin/python3 has no GTK 4 to read the selection with",
+                      flush=True)
+            else:
+                print("on screen:", said, flush=True)
+                check(f"the window says so of {whose} data in the words every window uses", said == words)
+            time.sleep(3)
+            check(f"nothing of {whose} data was changed",
+                  everything(ana.home) == before and window.poll() is None)
+            return window
+
+        def closed(window):
+            window.terminate()
+            _, err = window.communicate(timeout=5)
+            for line in err.splitlines():
+                if "panicked" in line or "CRITICAL" in line:
+                    print("client:", line)
+                    results.append((line, False))
+
+        # A version yet to come, and a marker that says nothing it knows.
+        closed(opened_on("a later version's", "7\n", LATER_DATA, "refused-later.png"))
+        closed(opened_on("an unknown version's", "two\n", OTHER_DATA, "refused-other.png"))
+        # What an earlier version left: everything, and no word of its format.
+        client = opened_on("an earlier version's", None, OLD_DATA, "refused-1.png")
 
         # The person starts again with the command, and starts the service.
         ana.cli("clear", "--yes")

@@ -104,8 +104,10 @@ struct Chat {
     members: gtk::Box,
     add_people: gtk::Button,
     /// Whether the group's people have where this person's always-on
-    /// device is: the same choice as when joining, later.
+    /// device is: the same choice as when joining, later. It is shown,
+    /// with the line under it, only where there is one to share.
     share_here: gtk::CheckButton,
+    sharing: gtk::Box,
     leave: gtk::Button,
     /// How the two met.
     met: gtk::Label,
@@ -794,8 +796,11 @@ fn build_chat() -> (gtk::Box, Chat) {
     group.append(&add_people);
     group.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     let share_here = choice(model::SHARE_HERE);
-    group.append(&share_here);
-    group.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    let sharing = column(14);
+    sharing.append(&share_here);
+    sharing.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    sharing.set_visible(false);
+    group.append(&sharing);
     let leave = gtk::Button::with_label("Leave group");
     leave.add_css_class("destructive-action");
     group.append(&leave);
@@ -852,6 +857,7 @@ fn build_chat() -> (gtk::Box, Chat) {
         members,
         add_people,
         share_here,
+        sharing,
         leave,
         met,
         introduce,
@@ -1454,14 +1460,15 @@ fn listen(ui: Rc<Ui>) {
     });
 }
 
-/// How often the `cardinal` command is asked again why no service answers,
-/// counted in looks for the service.
-const ASK_WHY_EVERY: u32 = 5;
+/// How often the service's program is asked again what data is there,
+/// counted in looks for the service, two seconds apart. It counts what is
+/// there to answer, so not often.
+const ASK_WHY_EVERY: u32 = 15;
 
 /// Nothing answers: says that Cardinal is not running, or, where the
-/// `cardinal` command says so, that this version cannot read the data it
-/// found. The command is asked at once and then now and then, since a
-/// person may put it right while this window is open.
+/// service's program says another version wrote the data it found, that
+/// this version cannot read it. The program is asked at once and then now
+/// and then, since a person may put it right while this window is open.
 async fn gone(ui: &Rc<Ui>) {
     let looked = {
         let mut s = ui.state.borrow_mut();
@@ -1471,7 +1478,7 @@ async fn gone(ui: &Rc<Ui>) {
     if looked % ASK_WHY_EVERY == 1 {
         let why = gio::spawn_blocking(service::why_gone).await;
         let refused = why.ok().flatten().as_deref().and_then(model::refusal);
-        ui.away.set_text(refused.as_deref().unwrap_or(
+        ui.away.set_text(refused.unwrap_or(
             "Cardinal is not running on this computer.\n\
              Start it, and this window will pick up by itself.",
         ));
@@ -1859,6 +1866,7 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
     chat.hosts_only.set_active(!c.trusted);
     chat.no_introductions.set_active(!c.introductions);
     chat.share_here.set_active(c.reach.shared);
+    chat.sharing.set_visible(c.reach.can_share());
     ui.state.borrow_mut().drawing = false;
 
     chat.empty.set_visible(said.is_empty());
@@ -1944,7 +1952,7 @@ fn draw_waiting(
         };
         let answer = |share: bool| json!({"cmd": "group-reach", "group": group, "share": share});
         ask_one(
-            &[g.reach.joined(&g.name)],
+            &g.reach.told(&g.name),
             vec![
                 (model::KEEP_SHARING, answer(true)),
                 (model::STOP_SHARING, answer(false)),
@@ -1969,7 +1977,8 @@ fn draw_waiting(
     }
 }
 
-/// Who is in a group, with what this person may do about each.
+/// Who is in a group, with what this person may do about each, and
+/// beneath them who has left it.
 fn draw_members(ui: &Rc<Ui>, c: &Conversation, members: &[model::Member]) {
     let list = &ui.chat.members;
     clear(list);
@@ -2019,6 +2028,10 @@ fn draw_members(ui: &Rc<Ui>, c: &Conversation, members: &[model::Member]) {
             line.append(&out);
         }
         list.append(&line);
+    }
+    // Beneath them, who has left.
+    if let Some(left) = model::left_line(members) {
+        list.append(&label(&left, &["dim-label", "small"]));
     }
 }
 

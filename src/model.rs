@@ -82,14 +82,35 @@ impl Reach {
         )
     }
 
-    /// What a person is told of someone new who can see the address.
-    pub fn joined(&self, group: &str) -> String {
-        format!(
-            "{} joined {group}. You have not connected with them, and they can see your \
-             always-on device's address.",
-            self.added.join(", ")
-        )
+    /// What a person is told of each one in a group who can see the
+    /// address, and about whom they have not been asked: someone added
+    /// since, or someone there whom they have refused.
+    pub fn told(&self, group: &str) -> Vec<String> {
+        let of = |name: &String| {
+            format!(
+                "{name} is in {group}, and you are not connected with them. They can see \
+                 your always-on device's address."
+            )
+        };
+        self.added.iter().map(of).collect()
     }
+
+    /// Whether there is an always-on device to share with the group, and
+    /// so a choice to offer in About it.
+    pub fn can_share(&self) -> bool {
+        !self.what.is_empty()
+    }
+}
+
+/// What is said beneath a group's members of those who have left it, or
+/// nothing if nobody has.
+pub fn left_line(members: &[Member]) -> Option<String> {
+    let names: Vec<&str> = members
+        .iter()
+        .filter(|m| m.left)
+        .map(|m| &*m.name)
+        .collect();
+    (!names.is_empty()).then(|| format!("Left the group: {}", names.join(", ")))
 }
 
 /// What a group that anyone can read says of itself.
@@ -97,26 +118,42 @@ pub fn public_line(group: &str) -> String {
     format!("Anyone can read what is written in {group}, not only the people in it.")
 }
 
-/// What is said of data another version of Cardinal wrote.
+/// What is said of data an earlier version of Cardinal wrote.
 pub const OLD_DATA: &str = "Cardinal's data on this device was written by an earlier version, \
     and this version cannot read it. Nothing was changed. Keep using the earlier version, or \
     copy out the files you want with it and then start again here.";
+/// And of data a later version wrote.
+pub const LATER_DATA: &str = "Cardinal's data on this device was written by a later version, \
+    and this version cannot read it. Nothing was changed. Update Cardinal on this device to \
+    use it.";
+/// And where it cannot be told which.
+pub const OTHER_DATA: &str = "Cardinal's data on this device was written by another version, \
+    and this version cannot read it. Nothing was changed.";
+
+/// What the service's program says of the data it would start on
+/// (`cardinald --store`), as far as this window draws it.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+struct Store {
+    /// `empty`, `current`, or `other`: another version's.
+    store: String,
+    /// `earlier`, `later`, or `another`, of another version's.
+    written_by: String,
+}
 
 /// What to say when the service will not start on the data it finds, from
-/// what the `cardinal` command said when asked. Nothing, if it said
-/// anything else: then the service is only not running.
-pub fn refusal(said: &str) -> Option<String> {
-    let said = said.trim();
-    let said = said.strip_prefix("Error: ").unwrap_or(said);
-    if !said.contains("this version cannot read it") {
+/// what its program said when asked. Nothing, if the data is this
+/// version's or there is none: then the service is only not running.
+pub fn refusal(said: &str) -> Option<&'static str> {
+    let store: Store = serde_json::from_str(said.trim()).ok()?;
+    if store.store != "other" {
         return None;
     }
-    if said.contains("an earlier version") {
-        return Some(OLD_DATA.to_owned());
-    }
-    // There are no words of this window's for a later version's data, so
-    // the command's own stand.
-    Some(said.split_whitespace().collect::<Vec<_>>().join(" "))
+    Some(match store.written_by.as_str() {
+        "earlier" => OLD_DATA,
+        "later" => LATER_DATA,
+        _ => OTHER_DATA,
+    })
 }
 
 /// What the id of a group's conversation starts with, to tell it from a
@@ -612,6 +649,8 @@ mod tests {
         ]))
         .unwrap();
         assert!(members[0].left && !members[1].left);
+        assert_eq!(left_line(&members).as_deref(), Some("Left the group: Bo"));
+        assert_eq!(left_line(&members[1..]), None);
     }
 
     #[test]
@@ -690,19 +729,31 @@ mod tests {
         let g = &groups[0];
         assert!(g.reach.shared && !g.reach.ask && !g.public);
         assert_eq!(
-            g.reach.joined(&g.name),
-            "Cy joined Choir. You have not connected with them, and they can see your \
-             always-on device's address."
+            g.reach.told(&g.name),
+            [
+                "Cy is in Choir, and you are not connected with them. They can see your \
+              always-on device's address."
+            ]
         );
+        // The choice in About the group is there only with something to share.
+        assert!(g.reach.can_share() && !Reach::default().can_share());
+        let two = Reach {
+            added: vec!["Cy".into(), "Dee".into()],
+            ..Reach::default()
+        };
+        assert_eq!(two.told("Choir").len(), 2);
+        assert!(two.told("Choir")[1].starts_with("Dee is in Choir, and you are not connected"));
         // An older service says nothing of it, and nothing is asked.
         let old: Offer =
             serde_json::from_value(json!({"group": "ab", "name": "Club", "from": "Ana"})).unwrap();
         assert!(!old.reach.ask && !old.public && old.reach.added.is_empty());
         let said = [
             o.reach.question(),
-            g.reach.joined(&g.name),
+            g.reach.told(&g.name).concat(),
             public_line("Club"),
             OLD_DATA.to_owned(),
+            LATER_DATA.to_owned(),
+            OTHER_DATA.to_owned(),
         ];
         let buttons = [
             JOIN_SHARING,
@@ -720,26 +771,42 @@ mod tests {
 
     #[test]
     fn data_from_another_version_is_refused_in_words() {
-        let earlier = "Error: The Cardinal data in /home/ana/.local/share/cardinal was written \
-                       by an earlier version of Cardinal, and this version cannot read it. \
-                       Nothing was changed. You can keep running the version that wrote it. Or \
-                       copy out the files you want with that version, then run `cardinal clear` \
-                       and `cardinal init` with this one to start again.\n";
+        let said = |by: &str| {
+            json!({"store": "other", "written_by": by, "refusal": "The Cardinal data in /x …",
+                   "holds": {"identity": true, "spaces": 3}})
+            .to_string()
+        };
         assert_eq!(
-            refusal(earlier).as_deref(),
+            refusal(&said("earlier")),
             Some(
                 "Cardinal's data on this device was written by an earlier version, and this \
                  version cannot read it. Nothing was changed. Keep using the earlier version, \
                  or copy out the files you want with it and then start again here."
             )
         );
-        // A later version's has no words here: the command's own are shown.
-        let later = earlier.replace("an earlier version", "a later version");
-        let said = refusal(&later).unwrap();
-        assert!(said.starts_with("The Cardinal data in") && said.contains("a later version"));
-        // Anything else is a service that is not running.
-        let stopped = "Error: the cardinal daemon is not running. Start it with `cardinal daemon`";
-        assert_eq!(refusal(stopped), None);
+        assert_eq!(
+            refusal(&said("later")),
+            Some(
+                "Cardinal's data on this device was written by a later version, and this \
+                 version cannot read it. Nothing was changed. Update Cardinal on this device \
+                 to use it."
+            )
+        );
+        assert_eq!(
+            refusal(&said("another")),
+            Some(
+                "Cardinal's data on this device was written by another version, and this \
+                 version cannot read it. Nothing was changed."
+            )
+        );
+        // The service's own sentence names commands, and is never shown.
+        for by in ["earlier", "later", "another"] {
+            assert!(!refusal(&said(by)).unwrap().contains("The Cardinal data in"));
+        }
+        // Data this version reads, or none, is a service that is not running.
+        assert_eq!(refusal(r#"{"store": "current", "holds": {}}"#), None);
+        assert_eq!(refusal(r#"{"store": "empty", "holds": {}}"#), None);
+        assert_eq!(refusal("Error: the cardinal daemon is not running."), None);
         assert_eq!(refusal(""), None);
     }
 

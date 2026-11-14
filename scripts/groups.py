@@ -6,14 +6,16 @@ said yes to, that connects two people who say how they met. Then what a
 group is told of this person's always-on device: a group with someone in it
 they have not connected with asks first and is joined with either answer,
 someone new there is told of and sharing is kept or stopped, and the same
-choice is made later in About the group. Judged by what the services hold.
-Same isolation as scene.py.
+choice is made later in About the group. Someone who leaves a group is no
+longer counted in it. Judged by what the services hold. Same isolation as
+scene.py.
 
     scripts/groups.py [shots-directory]
 
 GROUPS_PROBE stops it at a screenshot, for finding where things are: `new`
 at the New group dialog, `members` at About the group, `asks` at a group
-that asks first, `told` at someone new, `about` at the choice in About.
+that asks first, `told` at someone new, `about` at the choice in About,
+`left` at a group someone has left.
 """
 import os
 import shutil
@@ -56,6 +58,8 @@ STOP_SHARING = (222, 197)
 SHARE_HERE = (805, 340)
 # Remove from group, beside the first member who is not this person.
 REMOVE_FIRST = (1018, 154)
+# The second conversation in the list.
+SECOND_ROW = (150, 194)
 results = []
 
 
@@ -173,6 +177,23 @@ def always_on(ana, bo, root, people):
     check("and stops sharing it", True)
 
 
+def someone_leaves(ana, cy, family):
+    """Cy leaves Family. The service goes on listing him, as having left,
+    and counts two in it; the window shows him beneath its members."""
+    cy.ask({"cmd": "group-leave", "group": family})
+    in_family = lambda: next(g for g in ana.ask({"cmd": "groups"})["groups"] if g["group"] == family)
+    until(lambda: in_family()["members"] == 2, "ana sees that cy left", 30)
+    members = ana.ask({"cmd": "group-members", "group": family})["members"]
+    check("someone who left is not counted in the group, and is listed as having left",
+          [m["name"] for m in members if m.get("left")] == ["Cy"] and len(members) == 3)
+    time.sleep(1.5)
+    click(SECOND_ROW)
+    time.sleep(0.8)
+    click(ABOUT)
+    time.sleep(1)
+    shot(OUT / "groups-12-left.png")
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix="cgg", dir=scene.TMP))
@@ -265,6 +286,7 @@ def main():
         time.sleep(1.2)
         shot(OUT / "groups-6-after.png")
         always_on(ana, bo, root, people)
+        someone_leaves(ana, cy, group)
     finally:
         if client:
             client.terminate()

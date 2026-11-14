@@ -11,11 +11,12 @@ whatever theme the desktop provides, so it looks at home off GNOME too.
     cargo run
 
 The service must be running, and must be new enough to answer `hello`. When
-nothing answers, the window asks the `cardinal` command why, and says so where
-this version cannot read the data another version wrote: a socket says nothing
-of why nothing listens on it. It asks only when the command would speak of the
-same Cardinal as the window: with both `CARDINAL_SOCKET` and `CARDINAL_HOME`
-set, or neither. `CARDINAL_BIN` names the command, for a test.
+nothing answers, the window asks the service's program what data is there
+(`cardinald --store`, beside the `cardinal` command), and says so where this
+version cannot read what another version wrote: a socket says nothing of why
+nothing listens on it. It asks only when the program would speak of the same
+Cardinal as the window: with both `CARDINAL_SOCKET` and `CARDINAL_HOME` set,
+or neither. `CARDINAL_BIN` names the `cardinal` command, for a test.
 
 ## Tests
 
