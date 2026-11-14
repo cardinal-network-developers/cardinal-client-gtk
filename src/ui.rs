@@ -52,6 +52,8 @@ struct State {
     /// Who to open once the list of people has arrived, and whether to open
     /// what is known of them too.
     opening: Option<(String, bool)>,
+    /// How many times in a row the service was looked for and not found.
+    gone: u32,
 }
 
 /// The page a call takes over.
@@ -72,6 +74,8 @@ struct Chat {
     call: gtk::Button,
     title: gtk::Label,
     standing: gtk::Label,
+    /// Under the name of a group anyone can read.
+    public: gtk::Label,
     empty: gtk::Label,
     scroller: gtk::ScrolledWindow,
     messages: gtk::Box,
@@ -99,6 +103,9 @@ struct Chat {
     group: gtk::Box,
     members: gtk::Box,
     add_people: gtk::Button,
+    /// Whether the group's people have where this person's always-on
+    /// device is: the same choice as when joining, later.
+    share_here: gtk::CheckButton,
     leave: gtk::Button,
     /// How the two met.
     met: gtk::Label,
@@ -712,8 +719,15 @@ fn build_chat() -> (gtk::Box, Chat) {
     compose.append(&attached);
     compose.append(&foot);
 
+    let public = label("", &["dim-label", "small"]);
+    public.set_margin_start(12);
+    public.set_margin_end(12);
+    public.set_margin_bottom(8);
+    public.set_visible(false);
+
     let body = column(0);
     body.append(&head);
+    body.append(&public);
     body.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     body.append(&scroller);
     body.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
@@ -779,6 +793,9 @@ fn build_chat() -> (gtk::Box, Chat) {
     let add_people = gtk::Button::with_label("Add people");
     group.append(&add_people);
     group.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    let share_here = choice(model::SHARE_HERE);
+    group.append(&share_here);
+    group.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     let leave = gtk::Button::with_label("Leave group");
     leave.add_css_class("destructive-action");
     group.append(&leave);
@@ -809,6 +826,7 @@ fn build_chat() -> (gtk::Box, Chat) {
         call,
         title,
         standing,
+        public,
         empty,
         scroller,
         messages,
@@ -833,6 +851,7 @@ fn build_chat() -> (gtk::Box, Chat) {
         group,
         members,
         add_people,
+        share_here,
         leave,
         met,
         introduce,
@@ -1264,6 +1283,8 @@ pub fn open(app: &gtk::Application) {
     away.set_valign(gtk::Align::Center);
     away.set_justify(gtk::Justification::Center);
     away.set_max_width_chars(50);
+    // What it says can be marked and copied, to pass on to whoever helps.
+    away.set_selectable(true);
 
     let stack = gtk::Stack::new();
     stack.set_hexpand(true);
@@ -1277,6 +1298,10 @@ pub fn open(app: &gtk::Application) {
     stack.add_named(&call_page, Some("call"));
 
     let note_text = gtk::Label::new(None);
+    // What the service says can be long: all of it is shown.
+    note_text.set_wrap(true);
+    note_text.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    note_text.set_max_width_chars(64);
     let note_undo = gtk::Button::with_label("Undo");
     note_undo.add_css_class("flat");
     let note_box = row(14);
@@ -1345,6 +1370,7 @@ pub fn open(app: &gtk::Application) {
             drawing: false,
             invitation: None,
             opening: None,
+            gone: 0,
         }),
     });
     connect(&ui);
@@ -1415,18 +1441,42 @@ fn listen(ui: Rc<Ui>) {
     glib::spawn_future_local(async move {
         while let Ok(n) = news.recv().await {
             match n {
-                News::Changed => refresh(&ui),
+                News::Changed => {
+                    ui.state.borrow_mut().gone = 0;
+                    refresh(&ui);
+                }
                 News::Gone => {
                     ui.sync.set_text("");
-                    ui.away.set_text(
-                        "Cardinal is not running on this computer.\n\
-                         Start it, and this window will pick up by itself.",
-                    );
-                    ui.stack.set_visible_child_name("away");
+                    gone(&ui).await;
                 }
             }
         }
     });
+}
+
+/// How often the `cardinal` command is asked again why no service answers,
+/// counted in looks for the service.
+const ASK_WHY_EVERY: u32 = 5;
+
+/// Nothing answers: says that Cardinal is not running, or, where the
+/// `cardinal` command says so, that this version cannot read the data it
+/// found. The command is asked at once and then now and then, since a
+/// person may put it right while this window is open.
+async fn gone(ui: &Rc<Ui>) {
+    let looked = {
+        let mut s = ui.state.borrow_mut();
+        s.gone += 1;
+        s.gone
+    };
+    if looked % ASK_WHY_EVERY == 1 {
+        let why = gio::spawn_blocking(service::why_gone).await;
+        let refused = why.ok().flatten().as_deref().and_then(model::refusal);
+        ui.away.set_text(refused.as_deref().unwrap_or(
+            "Cardinal is not running on this computer.\n\
+             Start it, and this window will pick up by itself.",
+        ));
+    }
+    ui.stack.set_visible_child_name("away");
 }
 
 /// A request about the conversation `id`: a person's, or a group's.
@@ -1589,7 +1639,7 @@ async fn load(ui: &Rc<Ui>) {
             .unwrap_or_default();
         let intros: Vec<model::Introduction> =
             serde_json::from_value(intros["introductions"].clone()).unwrap_or_default();
-        draw_waiting(ui, offers, intros);
+        draw_waiting(ui, &list, offers, intros);
         draw_people(ui, list);
     }
     match view {
@@ -1772,6 +1822,8 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
     chat.person.set_visible(!c.is_group());
     chat.group.set_visible(c.is_group());
     chat.add_people.set_visible(c.admin);
+    chat.public.set_visible(c.public);
+    chat.public.set_text(&model::public_line(&c.name));
     let about_what = if c.is_group() {
         "About this group"
     } else {
@@ -1806,6 +1858,7 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
     chat.direct.set_active(c.trusted);
     chat.hosts_only.set_active(!c.trusted);
     chat.no_introductions.set_active(!c.introductions);
+    chat.share_here.set_active(c.reach.shared);
     ui.state.borrow_mut().drawing = false;
 
     chat.empty.set_visible(said.is_empty());
@@ -1820,23 +1873,30 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
     }
 }
 
-/// What waits for this person above the list of people: groups someone
-/// added them to, and introductions, each with its two answers.
-fn draw_waiting(ui: &Rc<Ui>, offers: Vec<model::Offer>, intros: Vec<model::Introduction>) {
+/// What waits for this person above the list of people until answered:
+/// groups someone added them to, people new to a group who can see where
+/// their always-on device is, and introductions, each with its answers.
+fn draw_waiting(
+    ui: &Rc<Ui>,
+    groups: &[Conversation],
+    offers: Vec<model::Offer>,
+    intros: Vec<model::Introduction>,
+) {
     clear(&ui.waiting);
-    let ask_one = |says: String, yes: &str, no: &str, yes_req: Value, no_req: Value| {
+    // The first answer is the one suggested. Long answers go one to a line.
+    let ask_one = |says: &[String], answers: Vec<(&str, Value)>| {
         let card = column(6);
         card.add_css_class("card");
         margins(&card, 8, 10);
-        card.append(&label(&says, &[]));
-        let buttons = row(8);
-        let y = gtk::Button::with_label(yes);
-        y.add_css_class("suggested-action");
-        let n = gtk::Button::with_label(no);
-        buttons.append(&y);
-        buttons.append(&n);
-        card.append(&buttons);
-        for (b, req) in [(y, yes_req), (n, no_req)] {
+        for s in says {
+            card.append(&label(s, &[]));
+        }
+        let buttons = if answers.len() > 2 { column(6) } else { row(8) };
+        for (i, (words, req)) in answers.into_iter().enumerate() {
+            let b = gtk::Button::with_label(words);
+            if i == 0 {
+                b.add_css_class("suggested-action");
+            }
             let u = ui.clone();
             b.connect_clicked(move |_| {
                 let (u, req) = (u.clone(), req.clone());
@@ -1847,16 +1907,48 @@ fn draw_waiting(ui: &Rc<Ui>, offers: Vec<model::Offer>, intros: Vec<model::Intro
                     refresh(&u);
                 });
             });
+            buttons.append(&b);
         }
+        card.append(&buttons);
         ui.waiting.append(&card);
     };
     for o in &offers {
-        ask_one(
-            o.line(),
-            "Join",
+        let mut says = vec![o.line()];
+        if o.public {
+            says.push(model::public_line(&o.name));
+        }
+        let join = |reach: Option<bool>| {
+            let mut req = json!({"cmd": "group-join", "group": o.group});
+            if let Some(share) = reach {
+                req["reach"] = json!(share);
+            }
+            req
+        };
+        let no = (
             "No thanks",
-            json!({"cmd": "group-join", "group": o.group}),
             json!({"cmd": "group-decline", "group": o.group}),
+        );
+        // The service says when the person has to be asked, and of what.
+        if o.reach.ask {
+            says.push(o.reach.question());
+            let yes = (model::JOIN_SHARING, join(Some(true)));
+            let without = (model::JOIN_NOT_SHARING, join(Some(false)));
+            ask_one(&says, vec![yes, without, no]);
+        } else {
+            ask_one(&says, vec![("Join", join(None)), no]);
+        }
+    }
+    for g in groups.iter().filter(|g| !g.reach.added.is_empty()) {
+        let Some(group) = g.group.as_deref() else {
+            continue;
+        };
+        let answer = |share: bool| json!({"cmd": "group-reach", "group": group, "share": share});
+        ask_one(
+            &[g.reach.joined(&g.name)],
+            vec![
+                (model::KEEP_SHARING, answer(true)),
+                (model::STOP_SHARING, answer(false)),
+            ],
         );
     }
     for i in &intros {
@@ -1865,11 +1957,14 @@ fn draw_waiting(ui: &Rc<Ui>, offers: Vec<model::Offer>, intros: Vec<model::Intro
             says = format!("{says} “{note}”");
         }
         ask_one(
-            says,
-            i.yes(),
-            "No thanks",
-            json!({"cmd": "introduction-accept", "id": i.id}),
-            json!({"cmd": "introduction-decline", "id": i.id}),
+            &[says],
+            vec![
+                (i.yes(), json!({"cmd": "introduction-accept", "id": i.id})),
+                (
+                    "No thanks",
+                    json!({"cmd": "introduction-decline", "id": i.id}),
+                ),
+            ],
         );
     }
 }
@@ -2144,6 +2239,23 @@ fn introduce(ui: &Rc<Ui>) {
             });
         },
     );
+}
+
+/// Shares where this person's always-on device is with the group shown,
+/// or stops: the service keeps the answer, and says what is shared.
+fn share_here(ui: &Rc<Ui>, share: bool) {
+    if ui.state.borrow().drawing {
+        return;
+    }
+    let Some(id) = who(ui) else { return };
+    let req = about("group-reach", &id, json!({"share": share}));
+    let u = ui.clone();
+    glib::spawn_future_local(async move {
+        if let Err(e) = ask(req).await {
+            say(&u, &e, None);
+        }
+        refresh(&u);
+    });
 }
 
 fn leave_group(ui: &Rc<Ui>) {
@@ -3152,6 +3264,9 @@ fn connect(ui: &Rc<Ui>) {
     });
     let u = ui.clone();
     chat.add_people.connect_clicked(move |_| add_people(&u));
+    let u = ui.clone();
+    chat.share_here
+        .connect_toggled(move |b| share_here(&u, b.is_active()));
     let u = ui.clone();
     chat.leave.connect_clicked(move |_| leave_group(&u));
     let u = ui.clone();

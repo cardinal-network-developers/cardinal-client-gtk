@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+"""Data another version of Cardinal wrote: the service will not start on it,
+and the window says why in words, where it used to say only that Cardinal
+was not running. Nothing in the data is changed by any of it. Then the
+person starts again with the `cardinal` command, and the window picks up by
+itself. Same isolation as scene.py.
+
+    scripts/refused.py [shots-directory]
+
+The words are read off the window as a person would copy them: marked with
+the mouse and keys, and taken from the selection. That needs python3-gi
+with GTK 4 for /usr/bin/python3; without it the words are not checked, and
+it says so.
+"""
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+out_arg = sys.argv[1] if len(sys.argv) > 1 else None
+sys.argv = sys.argv[:1]
+import drive
+from drive import click, key, shot, xdo
+import scene
+from scene import BIN, CLIENT, Person, until
+
+OUT = Path(out_arg or scene.HERE / "shots")
+# The middle of the page, where the window says why there is nothing to show.
+SAID = (700, 380)
+OLD_DATA = ("Cardinal's data on this device was written by an earlier version, and this version "
+            "cannot read it. Nothing was changed. Keep using the earlier version, or copy out the "
+            "files you want with it and then start again here.")
+READ_SELECTION = """
+import gi
+gi.require_version("Gdk", "4.0")
+gi.require_version("Gtk", "4.0")
+from gi.repository import Gdk, GLib, Gtk
+Gtk.init()
+loop = GLib.MainLoop()
+def got(clipboard, result):
+    try:
+        print(clipboard.read_text_finish(result) or "")
+    finally:
+        loop.quit()
+Gdk.Display.get_default().get_primary_clipboard().read_text_async(None, got)
+GLib.timeout_add_seconds(5, loop.quit)
+loop.run()
+"""
+results = []
+
+
+def check(what, ok):
+    results.append((what, bool(ok)))
+    print(("PASS  " if ok else "FAIL  ") + what, flush=True)
+
+
+def everything(home):
+    """Every file of the service's there: its path, its size, and when it was
+    last written. Not the test's own log, nor the folder the files show in."""
+    found = []
+    for at, dirs, files in os.walk(home):
+        if Path(at) == Path(home):
+            dirs[:] = [d for d in dirs if d != "files"]
+            files = [f for f in files if f not in ("log", "s")]
+        for f in files:
+            st = os.lstat(Path(at) / f)
+            found.append((str(Path(at) / f), st.st_size, st.st_mtime_ns))
+    return sorted(found)
+
+
+def answers(p):
+    try:
+        return p.ask({"cmd": "status"}).get("ok")
+    except OSError:
+        return False
+
+
+def said_on_screen(env):
+    """What the page says, marked and read from the selection, on one line."""
+    click(SAID)
+    key("ctrl+a")
+    time.sleep(0.4)
+    r = subprocess.run(["/usr/bin/python3", "-c", READ_SELECTION], env={**env, "GDK_BACKEND": "x11"},
+                       capture_output=True, text=True, timeout=30)
+    if r.returncode:
+        return None
+    return " ".join(r.stdout.split())
+
+
+def main():
+    OUT.mkdir(parents=True, exist_ok=True)
+    root = Path(tempfile.mkdtemp(prefix="cr", dir=scene.TMP))
+    ana, xvfb, client = None, None, None
+    try:
+        ana = Person(root, "Ana")
+        ana.cli("init", "--yes", "--name", "Ana")
+        until(lambda: ana.ask({"cmd": "status"}).get("mounted"), "Ana mounts")
+        (ana.mount / "Notes.txt").write_text("Call the plumber.\n")
+        ana.cli("flush")
+        ana.stop()
+        # What an earlier version left: everything, and no word of its format.
+        (ana.home / "format").unlink()
+        before = everything(ana.home)
+        asked = subprocess.run([BIN, "status"], env=ana.env, capture_output=True, text=True, timeout=30)
+        check("the service will not start on it, and the command says why",
+              asked.returncode != 0 and "this version cannot read it" in asked.stderr)
+
+        xvfb = subprocess.Popen(["Xvfb", drive.DISPLAY, "-screen", "0", "1120x720x24", "-nolisten", "tcp"],
+                                stderr=subprocess.DEVNULL)
+        time.sleep(0.6)
+        # The window is told where the data is, as the command is, so that
+        # the command it asks speaks of this data and no other.
+        env = {**ana.env, "DISPLAY": drive.DISPLAY, "GDK_BACKEND": "x11", "GSK_RENDERER": "cairo",
+               "NO_AT_BRIDGE": "1", "GTK_THEME": "Yaru", "CARDINAL_UI_ALWAYS_ACTIVE": "1",
+               "CARDINAL_BIN": BIN, "XDG_CACHE_HOME": str(root / "cache")}
+        env.pop("WAYLAND_DISPLAY", None)
+        client = subprocess.Popen([CLIENT], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        time.sleep(3)
+        win = xdo("search", "--name", "^Cardinal$").split()
+        check("the window opens on data it cannot use", win and client.poll() is None)
+        if win:
+            xdo("windowfocus", win[0])
+        shot(OUT / "refused-1.png")
+        said = said_on_screen(env)
+        if said is None:
+            print("SKIP  the words on screen: /usr/bin/python3 has no GTK 4 to read the selection with",
+                  flush=True)
+        else:
+            print("on screen:", said, flush=True)
+            check("the window says so in the words every window uses", said == OLD_DATA)
+        time.sleep(4)
+        check("nothing was changed", everything(ana.home) == before)
+        check("and the window is still there", client.poll() is None)
+
+        # The person starts again with the command, and starts the service.
+        ana.cli("clear", "--yes")
+        ana.proc = subprocess.Popen(
+            [BIN, "daemon", "--no-discovery", "--listen", f"127.0.0.1:{ana.port}", "--mount", str(ana.mount)],
+            env=ana.env, stdout=open(ana.home / "log", "ab"), stderr=subprocess.STDOUT)
+        until(lambda: answers(ana), "the service starts again")
+        time.sleep(4)
+        shot(OUT / "refused-2-started-again.png")
+        check("started again, the window picks up by itself, on setup",
+              ana.ask({"cmd": "status"})["identity"] is None and client.poll() is None)
+    finally:
+        if client:
+            client.terminate()
+            try:
+                _, err = client.communicate(timeout=5)
+                for line in err.splitlines():
+                    if "panicked" in line or "CRITICAL" in line:
+                        print("client:", line)
+                        results.append((line, False))
+            except subprocess.TimeoutExpired:
+                client.kill()
+        if xvfb:
+            xvfb.terminate()
+        if ana:
+            ana.stop()
+        time.sleep(0.3)
+        shutil.rmtree(root, ignore_errors=True)
+    failed = [w for w, ok in results if not ok]
+    print(f"{len(results) - len(failed)} passed, {len(failed)} failed")
+    return 1 if failed or not results else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -62,7 +62,7 @@ def shot(name):
 
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
-    root = tempfile.mkdtemp(prefix="cm", dir="/tmp")
+    root = tempfile.mkdtemp(prefix="cm", dir=scene.TMP)
     people, xvfb, client = [], None, None
     try:
         ana, ben = Person(root, "Ana"), Person(root, "Ben")

@@ -2,13 +2,18 @@
 """Groups and introductions, by real clicks: a new group made in the
 window, offered to two people who join, its conversation saying who wrote
 each message, the people in it, and an introduction waiting above the list,
-said yes to, that connects two people who say how they met. Judged by what
-the services hold. Same isolation as scene.py.
+said yes to, that connects two people who say how they met. Then what a
+group is told of this person's always-on device: a group with someone in it
+they have not connected with asks first and is joined with either answer,
+someone new there is told of and sharing is kept or stopped, and the same
+choice is made later in About the group. Judged by what the services hold.
+Same isolation as scene.py.
 
     scripts/groups.py [shots-directory]
 
-With GROUPS_PROBE set it stops after the first screenshots, for finding
-where things are.
+GROUPS_PROBE stops it at a screenshot, for finding where things are: `new`
+at the New group dialog, `members` at About the group, `asks` at a group
+that asks first, `told` at someone new, `about` at the choice in About.
 """
 import os
 import shutil
@@ -35,12 +40,22 @@ GROUP_NAME = (190, 63)
 FIRST_PICK = (31, 136)
 SECOND_PICK = (31, 168)
 MAKE_GROUP = (310, 427)
-FIRST_ROW = (150, 100)
+FIRST_ROW = (150, 140)
 ABOUT = (1085, 79)
 # Where About is while the panel beside the conversation is open.
 ABOUT_OPEN = (747, 79)
 # The first card waiting above the list, and its first answer.
 WAITING_YES = (60, 158)
+# A group offered that has to ask first: its three answers, one to a line.
+JOIN_SHARING = (155, 241)
+JOIN_NOT_SHARING = (155, 281)
+# Someone new in a group who can see the address: the two answers.
+KEEP_SHARING = (90, 197)
+STOP_SHARING = (222, 197)
+# In About a group of five that this person does not manage.
+SHARE_HERE = (805, 340)
+# Remove from group, beside the first member who is not this person.
+REMOVE_FIRST = (1018, 154)
 results = []
 
 
@@ -63,9 +78,104 @@ def meet(inviter, them, inviter_called, called):
     inviter.ask({"cmd": "contact", "who": who["identity"], "name": called})
 
 
+def reach(p, name):
+    """What a group or an offer says of this person's always-on device."""
+    all = p.ask({"cmd": "groups"})
+    return next((g["reach"] for g in all["groups"] + all["offers"] if g["name"] == name), None)
+
+
+def joined(p, name):
+    return any(g["name"] == name for g in p.ask({"cmd": "groups"})["groups"])
+
+
+def always_on(ana, bo, root, people):
+    """Ana has an always-on device. Bo adds her to groups with Eve, whom she
+    has not connected with: the window asks before the group is shown the
+    device's address, and joins with either answer. Fay and Gil are added
+    later: Ana is told of each, keeps sharing for one and stops for the
+    other. In About the group she shares again, and stops."""
+    eve, fay, gil = (Person(root, n) for n in ("Eve", "Fay", "Gil"))
+    people += [eve, fay, gil]
+    for p in (eve, fay, gil):
+        p.cli("init", "--yes", "--name", p.name)
+        until(lambda: p.ask({"cmd": "status"}).get("mounted"), f"{p.name} mounts")
+        meet(bo, p, "Bo", p.name)
+    at = f"127.0.0.1:{ana.port}"
+    hosted = ana.ask({"cmd": "host", "addresses": [at]})
+    check("Ana has an always-on device", hosted.get("ok"))
+
+    def offered(name):
+        made = bo.ask({"cmd": "group-create", "name": name, "people": ["Ana", "Eve"]})
+        until(lambda: (reach(ana, name) or {}).get("ask"), f"ana is offered {name}, and asked", 30)
+        time.sleep(1.5)
+        return made["group"]
+
+    club = offered("Club")
+    r = reach(ana, "Club")
+    check("the service says to ask, of whom, and of what", r["who"] == ["Eve"] and r["what"] == [at])
+    shot(OUT / "groups-7-asks.png")
+    if PROBE == "asks":
+        raise SystemExit(0)
+    plain = ana.ask({"cmd": "group-join", "group": club})
+    check("without an answer nothing joins", plain.get("ok") is False and not joined(ana, "Club"))
+    click(JOIN_NOT_SHARING)
+    until(lambda: joined(ana, "Club"), "ana joins Club", 20)
+    time.sleep(1)
+    r = reach(ana, "Club")
+    check("Join without sharing it joins, and the group is not shown the address",
+          r["shared"] is False and r["ask"] is False)
+
+    offered("Choir")
+    click(JOIN_SHARING)
+    until(lambda: joined(ana, "Choir") and reach(ana, "Choir")["shared"], "ana joins Choir, sharing", 20)
+    check("Join and share it joins, and the group is shown the address",
+          reach(ana, "Choir")["shared"] is True and reach(ana, "Club")["shared"] is False)
+    time.sleep(1)
+    shot(OUT / "groups-8-joined.png")
+
+    choir = next(g["group"] for g in bo.ask({"cmd": "groups"})["groups"] if g["name"] == "Choir")
+    for who, answer, at_button in (("Fay", True, KEEP_SHARING), ("Gil", False, STOP_SHARING)):
+        bo.ask({"cmd": "group-add", "group": choir, "people": [who]})
+        until(lambda: reach(ana, "Choir")["added"] == [who], f"ana is to be told of {who}", 30)
+        time.sleep(1.5)
+        shot(OUT / f"groups-9-told-of-{who.lower()}.png")
+        if PROBE == "told":
+            raise SystemExit(0)
+        check(f"nothing is answered for her about {who}", reach(ana, "Choir")["shared"] is True)
+        click(at_button)
+        until(lambda: reach(ana, "Choir")["added"] == [], f"ana has answered about {who}", 20)
+        r = reach(ana, "Choir")
+        if answer:
+            check("Keep sharing it keeps the address shown, and she is not told again", r["shared"] is True)
+        else:
+            check("Stop sharing it empties what the group is shown", r["shared"] is False)
+    time.sleep(1)
+
+    # The same choice later, in About the group. Choir comes first once
+    # something is said in it.
+    bo.ask({"cmd": "say", "group": choir, "text": "hello choir"})
+    until(lambda: ana.ask({"cmd": "groups"})["groups"][0]["name"] == "Choir", "choir is first", 20)
+    time.sleep(1.5)
+    click(FIRST_ROW)
+    time.sleep(0.8)
+    click(ABOUT)
+    time.sleep(0.8)
+    shot(OUT / "groups-10-about.png")
+    if PROBE == "about":
+        raise SystemExit(0)
+    click(SHARE_HERE)
+    until(lambda: reach(ana, "Choir")["shared"] is True, "sharing from About the group", 15)
+    check("About the group shares the always-on device with it", True)
+    time.sleep(1)
+    shot(OUT / "groups-11-about-shared.png")
+    click(SHARE_HERE)
+    until(lambda: reach(ana, "Choir")["shared"] is False, "sharing stopped from About the group", 15)
+    check("and stops sharing it", True)
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
-    root = Path(tempfile.mkdtemp(prefix="cgg", dir="/tmp"))
+    root = Path(tempfile.mkdtemp(prefix="cgg", dir=scene.TMP))
     people, xvfb, client = [], None, None
     try:
         ana, bo, cy, dee = (Person(root, n) for n in ("Ana", "Bo", "Cy", "Dee"))
@@ -94,7 +204,7 @@ def main():
         click(NEW_GROUP)
         time.sleep(0.8)
         shot(OUT / "groups-1-new.png")
-        if PROBE:
+        if PROBE == "new":
             return 0
         click(GROUP_NAME)
         type_text("Family")
@@ -124,6 +234,19 @@ def main():
         click(ABOUT)
         time.sleep(0.8)
         shot(OUT / "groups-4-members.png")
+        if PROBE == "members":
+            return 0
+        # Taking someone out is not built in the service yet. It says so in
+        # words, the window shows them, and nobody is taken out.
+        click(REMOVE_FIRST)
+        time.sleep(0.8)
+        shot(OUT / "groups-4b-remove.png")
+        no = ana.ask({"cmd": "group-remove", "group": group, "who": "Bo"})
+        check("the service says in words why nobody is taken out yet",
+              no.get("ok") is False and "cannot be taken out" in no.get("error", ""))
+        members = ana.ask({"cmd": "group-members", "group": group})["members"]
+        check("Remove from group takes nobody out, and the window goes on",
+              len(members) == 3 and not any(m.get("left") for m in members) and client.poll() is None)
         click(ABOUT_OPEN)
 
         # Bo introduces Dee to Ana: it waits above the list until Ana says yes.
@@ -141,6 +264,7 @@ def main():
         check("Meet connects two people introduced", met["how"] == "introduced" and met["by"] == "Bo")
         time.sleep(1.2)
         shot(OUT / "groups-6-after.png")
+        always_on(ana, bo, root, people)
     finally:
         if client:
             client.terminate()

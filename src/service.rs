@@ -34,6 +34,51 @@ pub fn running() -> bool {
     UnixStream::connect(socket()).is_ok()
 }
 
+/// How long the `cardinal` command may take to say why nothing answers.
+const SAYS_WITHIN: Duration = Duration::from_secs(10);
+
+/// What the `cardinal` command says when no service answers: that none is
+/// running, or that it will not start on the data it finds. A socket says
+/// nothing of why nothing listens on it, and on a desktop the command is
+/// there to ask. `CARDINAL_BIN` names it, for a test; otherwise it is the
+/// one a person would run. Nothing, if it cannot be asked.
+pub fn why_gone() -> Option<String> {
+    // The command works out its socket and its data as this window does
+    // only when both are named, or neither: asked with one of them, it
+    // would speak of some other Cardinal's data.
+    let named = |v: &str| std::env::var_os(v).is_some_and(|s| !s.is_empty());
+    if named("CARDINAL_SOCKET") != named("CARDINAL_HOME") {
+        return None;
+    }
+    let program = std::env::var_os("CARDINAL_BIN").filter(|s| !s.is_empty());
+    let mut child = std::process::Command::new(program.unwrap_or_else(|| "cardinal".into()))
+        .arg("status")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .ok()?;
+    let asked = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if asked.elapsed() < SAYS_WITHIN => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    let out = child.wait_with_output().ok()?;
+    if out.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&out.stderr).into_owned())
+}
+
 fn call(req: &Value) -> Result<Value, String> {
     let gone = |e: std::io::Error| e.to_string();
     let mut s = UnixStream::connect(socket()).map_err(gone)?;

@@ -36,6 +36,87 @@ pub struct Conversation {
     /// This person may change who is in it.
     #[serde(default)]
     pub admin: bool,
+    /// Anyone can read a group that is public, not only the people in it.
+    #[serde(default)]
+    pub public: bool,
+    /// What a group's people are told of this person's always-on device.
+    #[serde(default)]
+    pub reach: Reach,
+}
+
+/// What the people in a group are told of where this person's always-on
+/// device is, as the service says it. The service says when to ask; the
+/// window only asks, and sends the answer.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Reach {
+    /// Its address is shared with the group now.
+    pub shared: bool,
+    /// The person has to be asked before joining.
+    pub ask: bool,
+    /// The people in the group this person has not connected with.
+    pub who: Vec<String>,
+    /// The addresses they would see.
+    pub what: Vec<String>,
+    /// People who can see it now, of whom this person has not been told.
+    pub added: Vec<String>,
+}
+
+/// The answers to whether a group may see where the always-on device is.
+pub const JOIN_SHARING: &str = "Join and share it";
+pub const JOIN_NOT_SHARING: &str = "Join without sharing it";
+pub const KEEP_SHARING: &str = "Keep sharing it";
+pub const STOP_SHARING: &str = "Stop sharing it";
+/// The same choice later, in About the group.
+pub const SHARE_HERE: &str = "Share my always-on device with this group";
+
+impl Reach {
+    /// What a person is asked before joining a group with people in it
+    /// they have not connected with.
+    pub fn question(&self) -> String {
+        format!(
+            "You have not connected with {}. If you share your always-on device with this \
+             group, they can see its address, {}.",
+            self.who.join(", "),
+            self.what.join(", ")
+        )
+    }
+
+    /// What a person is told of someone new who can see the address.
+    pub fn joined(&self, group: &str) -> String {
+        format!(
+            "{} joined {group}. You have not connected with them, and they can see your \
+             always-on device's address.",
+            self.added.join(", ")
+        )
+    }
+}
+
+/// What a group that anyone can read says of itself.
+pub fn public_line(group: &str) -> String {
+    format!("Anyone can read what is written in {group}, not only the people in it.")
+}
+
+/// What is said of data another version of Cardinal wrote.
+pub const OLD_DATA: &str = "Cardinal's data on this device was written by an earlier version, \
+    and this version cannot read it. Nothing was changed. Keep using the earlier version, or \
+    copy out the files you want with it and then start again here.";
+
+/// What to say when the service will not start on the data it finds, from
+/// what the `cardinal` command said when asked. Nothing, if it said
+/// anything else: then the service is only not running.
+pub fn refusal(said: &str) -> Option<String> {
+    let said = said.trim();
+    let said = said.strip_prefix("Error: ").unwrap_or(said);
+    if !said.contains("this version cannot read it") {
+        return None;
+    }
+    if said.contains("an earlier version") {
+        return Some(OLD_DATA.to_owned());
+    }
+    // There are no words of this window's for a later version's data, so
+    // the command's own stand.
+    Some(said.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
 /// What the id of a group's conversation starts with, to tell it from a
@@ -104,10 +185,13 @@ pub fn people(n: u64) -> String {
 
 /// A group someone added this person to.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct Offer {
     pub group: String,
     pub name: String,
     pub from: String,
+    pub public: bool,
+    pub reach: Reach,
 }
 
 impl Offer {
@@ -541,6 +625,7 @@ mod tests {
             group: "ab12".into(),
             name: "Family".into(),
             from: "Ana".into(),
+            ..Offer::default()
         };
         assert_eq!(o.line(), "Ana added you to Family.");
         let mut i = Introduction {
@@ -564,6 +649,89 @@ mod tests {
                 assert!(!s.to_lowercase().contains(word));
             }
         }
+    }
+
+    #[test]
+    fn a_group_asks_before_it_shows_where_the_always_on_device_is() {
+        let all = json!({
+            "groups": [{
+                "group": "cd34", "name": "Choir", "members": 3, "public": false,
+                "reach": {"shared": true, "ask": false, "who": ["Cy"],
+                          "what": ["203.0.113.9:7171"], "added": ["Cy"]}
+            }],
+            "offers": [{
+                "group": "ab12", "name": "Club", "from": "Ana", "members": 3, "public": true,
+                "reach": {"shared": false, "ask": true, "who": ["Bo", "Dee"],
+                          "what": ["203.0.113.9:7171"], "added": []}
+            }]
+        });
+        let offers: Vec<Offer> = serde_json::from_value(all["offers"].clone()).unwrap();
+        let o = &offers[0];
+        assert!(o.reach.ask && o.public);
+        assert_eq!(
+            o.reach.question(),
+            "You have not connected with Bo, Dee. If you share your always-on device with \
+             this group, they can see its address, 203.0.113.9:7171."
+        );
+        assert_eq!(
+            public_line(&o.name),
+            "Anyone can read what is written in Club, not only the people in it."
+        );
+        let groups: Vec<Conversation> = serde_json::from_value(all["groups"].clone()).unwrap();
+        let g = &groups[0];
+        assert!(g.reach.shared && !g.reach.ask && !g.public);
+        assert_eq!(
+            g.reach.joined(&g.name),
+            "Cy joined Choir. You have not connected with them, and they can see your \
+             always-on device's address."
+        );
+        // An older service says nothing of it, and nothing is asked.
+        let old: Offer =
+            serde_json::from_value(json!({"group": "ab", "name": "Club", "from": "Ana"})).unwrap();
+        assert!(!old.reach.ask && !old.public && old.reach.added.is_empty());
+        let said = [
+            o.reach.question(),
+            g.reach.joined(&g.name),
+            public_line("Club"),
+            OLD_DATA.to_owned(),
+        ];
+        let buttons = [
+            JOIN_SHARING,
+            JOIN_NOT_SHARING,
+            KEEP_SHARING,
+            STOP_SHARING,
+            SHARE_HERE,
+        ];
+        for s in said.iter().map(String::as_str).chain(buttons) {
+            for word in ["host", "key", "session", "token", "identity", "space"] {
+                assert!(!s.to_lowercase().contains(word), "{s}");
+            }
+        }
+    }
+
+    #[test]
+    fn data_from_another_version_is_refused_in_words() {
+        let earlier = "Error: The Cardinal data in /home/ana/.local/share/cardinal was written \
+                       by an earlier version of Cardinal, and this version cannot read it. \
+                       Nothing was changed. You can keep running the version that wrote it. Or \
+                       copy out the files you want with that version, then run `cardinal clear` \
+                       and `cardinal init` with this one to start again.\n";
+        assert_eq!(
+            refusal(earlier).as_deref(),
+            Some(
+                "Cardinal's data on this device was written by an earlier version, and this \
+                 version cannot read it. Nothing was changed. Keep using the earlier version, \
+                 or copy out the files you want with it and then start again here."
+            )
+        );
+        // A later version's has no words here: the command's own are shown.
+        let later = earlier.replace("an earlier version", "a later version");
+        let said = refusal(&later).unwrap();
+        assert!(said.starts_with("The Cardinal data in") && said.contains("a later version"));
+        // Anything else is a service that is not running.
+        let stopped = "Error: the cardinal daemon is not running. Start it with `cardinal daemon`";
+        assert_eq!(refusal(stopped), None);
+        assert_eq!(refusal(""), None);
     }
 
     #[test]

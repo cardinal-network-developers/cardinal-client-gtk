@@ -6,7 +6,8 @@ and socket under a temporary directory, and the binary is chosen by path.
 
     scripts/scene.py [shots-directory]
 
-CARDINAL_BIN picks the daemon, GTK_THEMES the themes to shoot.
+CARDINAL_BIN picks the daemon, GTK_THEMES the themes to shoot, and
+CARDINAL_TMP where the temporary directory is made (/tmp if not given).
 """
 import json
 import os
@@ -24,6 +25,8 @@ CLIENT = str(HERE / "target/debug/cardinal-gtk")
 SHOTS = Path(sys.argv[1] if len(sys.argv) > 1 else HERE / "shots")
 THEMES = os.environ.get("GTK_THEMES", "Yaru,Yaru-dark,Adwaita,HighContrast").split(",")
 SIZE = "1120x720"
+# Where each run makes its temporary directory. Short, since a socket's path is.
+TMP = os.environ.get("CARDINAL_TMP", "/tmp")
 
 
 def free_port():
@@ -105,7 +108,7 @@ def shoot(display, env, out, settle=1.6):
 
 def main():
     SHOTS.mkdir(parents=True, exist_ok=True)
-    root = tempfile.mkdtemp(prefix="cg", dir="/tmp")
+    root = tempfile.mkdtemp(prefix="cg", dir=TMP)
     people = []
     xvfb = None
     try:

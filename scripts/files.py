@@ -54,7 +54,7 @@ def names(p, path=""):
 
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
-    root = Path(tempfile.mkdtemp(prefix="cf", dir="/tmp"))
+    root = Path(tempfile.mkdtemp(prefix="cf", dir=scene.TMP))
     people, xvfb, client = [], None, None
     try:
         ana, bo = Person(root, "Ana"), Person(root, "Bo")

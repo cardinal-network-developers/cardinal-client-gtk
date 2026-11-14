@@ -126,7 +126,7 @@ class Screen:
 
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
-    root = tempfile.mkdtemp(prefix="cc", dir="/tmp")
+    root = tempfile.mkdtemp(prefix="cc", dir=scene.TMP)
     people, screens = [], []
     try:
         ana, sam = Person(root, "Ana"), Person(root, "Sam")

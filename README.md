@@ -10,7 +10,12 @@ whatever theme the desktop provides, so it looks at home off GNOME too.
 
     cargo run
 
-The service must be running, and must be new enough to answer `hello`.
+The service must be running, and must be new enough to answer `hello`. When
+nothing answers, the window asks the `cardinal` command why, and says so where
+this version cannot read the data another version wrote: a socket says nothing
+of why nothing listens on it. It asks only when the command would speak of the
+same Cardinal as the window: with both `CARDINAL_SOCKET` and `CARDINAL_HOME`
+set, or neither. `CARDINAL_BIN` names the command, for a test.
 
 ## Tests
 
@@ -21,9 +26,15 @@ The service must be running, and must be new enough to answer `hello`.
                            # one through the window's own sound code and a fake microphone
     scripts/messages.py    # react, reply, edit, take back and send files, by real clicks
     scripts/files.py       # a shared folder, open, keep, add, share, rename, delete, pictures
+    scripts/groups.py      # a group made, joined and talked in, an introduction, and what a
+                           # group is told of an always-on device: asked first, kept, stopped
+    scripts/refused.py     # data another version wrote: said in words, and nothing changed
 
 The scripts run their own daemons in a temporary directory and never touch a
-person's own Cardinal. `CARDINAL_BIN` picks the daemon binary. The ones that
-click need xdotool, unpacked under `../.tools/root`, and Xvfb.
+person's own Cardinal. `CARDINAL_BIN` picks the daemon binary, and
+`CARDINAL_TMP` where the temporary directory is made (`/tmp` if not given; it
+must be short, since a socket's path is). The ones that click need xdotool,
+unpacked under `../.tools/root`, and Xvfb. `refused.py` reads the window's
+words from the selection, which needs python3-gi with GTK 4.
 `drive.py` reads the QR code off the screen as a camera would, with
 `cargo build --example read_qr`.

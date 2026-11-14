@@ -151,7 +151,7 @@ def read_qr(picture):
 
 
 def main():
-    root = tempfile.mkdtemp(prefix="cd", dir="/tmp")
+    root = tempfile.mkdtemp(prefix="cd", dir=scene.TMP)
     people, xvfb, client = [], None, None
     out = Path(os.environ.get("DRIVE_SHOTS", scene.HERE / "shots"))
     out.mkdir(parents=True, exist_ok=True)
