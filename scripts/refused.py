@@ -2,8 +2,8 @@
 """Data another version of Cardinal wrote: the service will not start on it,
 and the window says why in words, where it used to say only that Cardinal
 was not running: a later version's, one it cannot tell, and an earlier
-one's, each in its own words. It asks the service's program, `cardinald`
-beside `cardinal`, and nothing in the data is changed by any of it. Then
+one's, each in its own words. It asks the `cardinal` command
+(`cardinal store`), and nothing in the data is changed by any of it. Then
 the person starts again with the `cardinal` command, and the window picks
 up by itself. Same isolation as scene.py.
 

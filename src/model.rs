@@ -130,8 +130,8 @@ pub const LATER_DATA: &str = "Cardinal's data on this device was written by a la
 pub const OTHER_DATA: &str = "Cardinal's data on this device was written by another version, \
     and this version cannot read it. Nothing was changed.";
 
-/// What the service's program says of the data it would start on
-/// (`cardinald --store`), as far as this window draws it.
+/// What the `cardinal` command says of the data the service would start
+/// on (`cardinal store`), as far as this window draws it.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
 struct Store {

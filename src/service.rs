@@ -37,29 +37,22 @@ pub fn running() -> bool {
 /// How long the service's program may take to say what data is there.
 const SAYS_WITHIN: Duration = Duration::from_secs(20);
 
-/// The service's own program, `cardinald`: it is beside the `cardinal`
-/// command, which `CARDINAL_BIN` names for a test and which is otherwise
-/// the one a person would run.
+/// The `cardinal` command: `CARDINAL_BIN` names it for a test, and it is
+/// otherwise the one a person would run. Every Linux install has it; the
+/// service's own program, `cardinald`, is not shipped beside it.
 fn program() -> Option<PathBuf> {
     let named = std::env::var_os("CARDINAL_BIN").filter(|s| !s.is_empty());
-    let command = named.map(PathBuf::from).or_else(|| {
+    named.map(PathBuf::from).or_else(|| {
         let path = std::env::var_os("PATH")?;
         let mut found = std::env::split_paths(&path).map(|dir| dir.join("cardinal"));
         found.find(|c| c.is_file())
-    })?;
-    // Beside the command as it was found, or beside what that links to.
-    let places = [Some(command.clone()), std::fs::canonicalize(&command).ok()];
-    let mut beside = places
-        .into_iter()
-        .flatten()
-        .filter_map(|c| Some(c.parent()?.join("cardinald")));
-    beside.find(|p| p.is_file())
+    })
 }
 
-/// What the service's program says of the data the service would start
-/// on (`cardinald --store`), as one line of JSON, asked when no service
-/// answers: a socket says nothing of why nothing listens on it. It starts
-/// nothing and changes nothing. Nothing, if it cannot be asked.
+/// What `cardinal store` says of the data the service would start on, as
+/// one line of JSON, asked when no service answers: a socket says nothing
+/// of why nothing listens on it. It starts nothing and changes nothing.
+/// Nothing, if it cannot be asked.
 pub fn why_gone() -> Option<String> {
     // The program works out its socket and its data as this window does
     // only when both are named, or neither: asked with one of them, it
@@ -69,7 +62,7 @@ pub fn why_gone() -> Option<String> {
         return None;
     }
     let mut child = std::process::Command::new(program()?)
-        .arg("--store")
+        .arg("store")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
