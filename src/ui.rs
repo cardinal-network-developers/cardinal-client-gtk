@@ -1974,7 +1974,9 @@ fn draw_members(ui: &Rc<Ui>, c: &Conversation, members: &[model::Member]) {
     let list = &ui.chat.members;
     clear(list);
     let Some(group) = c.group.clone() else { return };
-    for m in members {
+    // The service goes on listing someone who has left, and says so of
+    // them. They are not in it, so they are not shown among its members.
+    for m in members.iter().filter(|m| !m.left) {
         let line = row(8);
         let mut name = m.name.clone();
         if m.role == "owner" || m.role == "admin" {

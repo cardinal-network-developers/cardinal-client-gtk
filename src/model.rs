@@ -248,6 +248,9 @@ pub struct Member {
     pub contact: bool,
     #[serde(default)]
     pub role: String,
+    /// They have left: the service goes on listing them, and says so.
+    #[serde(default)]
+    pub left: bool,
 }
 
 /// How two people met, as the service keeps it.
@@ -603,6 +606,12 @@ mod tests {
         .unwrap();
         assert_eq!(g.members, 3);
         assert_eq!(g.last.unwrap().from.as_deref(), Some("Bo"));
+        let members: Vec<Member> = serde_json::from_value(json!([
+            {"name": "Bo", "shown": "Bo", "contact": true, "role": "member", "left": true},
+            {"name": "You", "you": true, "role": "owner"}
+        ]))
+        .unwrap();
+        assert!(members[0].left && !members[1].left);
     }
 
     #[test]
