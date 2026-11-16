@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Data another version of Cardinal wrote: the service will not start on it,
 and the window says why in words, where it used to say only that Cardinal
-was not running: a later version's, one it cannot tell, and an earlier
-one's, each in its own words. It asks the `cardinal` command
+was not running: a later version's, one it cannot tell, data whose marker
+cannot be read at all, and an earlier one's, each in its own words. It asks the `cardinal` command
 (`cardinal store`), and nothing in the data is changed by any of it. Then
 the person starts again with the `cardinal` command, and the window picks
 up by itself. Same isolation as scene.py.
@@ -40,6 +40,8 @@ LATER_DATA = ("Cardinal's data on this device was written by a later version, an
               "cannot read it. Nothing was changed. Update Cardinal on this device to use it.")
 OTHER_DATA = ("Cardinal's data on this device was written by another version, and this version "
               "cannot read it. Nothing was changed.")
+UNREADABLE_DATA = ("Cardinal cannot tell what its data on this device is, so it has not started. "
+                   "Nothing was changed.")
 READ_SELECTION = """
 import gi
 gi.require_version("Gdk", "4.0")
@@ -115,21 +117,21 @@ def main():
         # The window is told where the data is, as the command is, so that
         # the program it asks speaks of this data and no other.
         env = {**ana.env, "DISPLAY": drive.DISPLAY, "GDK_BACKEND": "x11", "GSK_RENDERER": "cairo",
-               "NO_AT_BRIDGE": "1", "GTK_THEME": "Yaru", "CARDINAL_UI_ALWAYS_ACTIVE": "1",
+               "NO_AT_BRIDGE": "1", "XDG_DATA_HOME": str(Path(root) / "data"), "GTK_THEME": "Yaru", "CARDINAL_UI_ALWAYS_ACTIVE": "1",
                "CARDINAL_BIN": BIN, "XDG_CACHE_HOME": str(root / "cache")}
         env.pop("WAYLAND_DISPLAY", None)
 
-        def opened_on(whose, marker, words, picture):
+        def opened_on(whose, marker, words, picture, why="this version cannot read it"):
             """The window, opened on data of another version: what it says,
             and that nothing was changed. Returns the window."""
             if marker is None:
                 (ana.home / "format").unlink()
             else:
-                (ana.home / "format").write_text(marker)
+                (ana.home / "format").write_bytes(marker.encode() if isinstance(marker, str) else marker)
             before = everything(ana.home)
             asked = subprocess.run([BIN, "status"], env=ana.env, capture_output=True, text=True, timeout=30)
             check(f"the service will not start on {whose} data, and the command says why",
-                  asked.returncode != 0 and "this version cannot read it" in asked.stderr)
+                  asked.returncode != 0 and why in asked.stderr)
             window = subprocess.Popen([CLIENT], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                                       text=True)
             time.sleep(3)
@@ -161,6 +163,9 @@ def main():
         # A version yet to come, and a marker that says nothing it knows.
         closed(opened_on("a later version's", "7\n", LATER_DATA, "refused-later.png"))
         closed(opened_on("an unknown version's", "two\n", OTHER_DATA, "refused-other.png"))
+        # A marker that is there and is not text: nothing can be told of it.
+        closed(opened_on("unreadable", b"\xff\xfe\n", UNREADABLE_DATA, "refused-unreadable.png",
+                         why="cannot tell which version"))
         # What an earlier version left: everything, and no word of its format.
         client = opened_on("an earlier version's", None, OLD_DATA, "refused-1.png")
 

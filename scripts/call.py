@@ -87,7 +87,7 @@ class Screen:
                                      stderr=subprocess.DEVNULL)
         time.sleep(0.6)
         env = {**os.environ, "DISPLAY": display, "GDK_BACKEND": "x11", "GSK_RENDERER": "cairo",
-               "CARDINAL_SOCKET": str(person.sock), "NO_AT_BRIDGE": "1", "GTK_THEME": "Yaru",
+               "CARDINAL_SOCKET": str(person.sock), "NO_AT_BRIDGE": "1", "XDG_DATA_HOME": str(person.home / "data"), "GTK_THEME": "Yaru",
                "CARDINAL_UI_ALWAYS_ACTIVE": "1", "CARDINAL_UI_OPEN": opening}
         if alsa:
             env["ALSA_CONFIG_PATH"] = str(alsa)

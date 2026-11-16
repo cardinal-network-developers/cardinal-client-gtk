@@ -18,6 +18,12 @@ nothing listens on it. It asks only when the program would speak of the same
 Cardinal as the window: with both `CARDINAL_SOCKET` and `CARDINAL_HOME` set,
 or neither. `CARDINAL_BIN` names the `cardinal` command, for a test.
 
+The service says nothing when an always-on device is new, and shares it with
+no group by itself. So the window notes the always-on devices it has seen,
+under `cardinal-gtk` in the user's data directory, and asks once about one
+that is new which groups to share it with. Opened for the first time, it
+notes what is there and asks about none of it.
+
 ## Tests
 
     cargo test             # the words a person sees
@@ -28,8 +34,12 @@ or neither. `CARDINAL_BIN` names the `cardinal` command, for a test.
     scripts/messages.py    # react, reply, edit, take back and send files, by real clicks
     scripts/files.py       # a shared folder, open, keep, add, share, rename, delete, pictures
     scripts/groups.py      # a group made, joined and talked in, an introduction, and what a
-                           # group is told of an always-on device: asked first, kept, stopped
-    scripts/refused.py     # data another version wrote: said in words, and nothing changed
+                           # group is told of an always-on device: asked first, kept, stopped,
+                           # a new one offered to the groups, and asked about on refusing someone
+    scripts/refused.py     # data another version wrote, or that cannot be read: said in words,
+                           # and nothing changed
+    scripts/said.py        # a stand-in service: changes that could not be saved, and a yes
+                           # that waits for the always-on device; screenshots, nothing judged
 
 The scripts run their own daemons in a temporary directory and never touch a
 person's own Cardinal. `CARDINAL_BIN` picks the daemon binary, and

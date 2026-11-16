@@ -54,6 +54,17 @@ struct State {
     opening: Option<(String, bool)>,
     /// How many times in a row the service was looked for and not found.
     gone: u32,
+    /// Someone just refused, by what the person calls them, and the groups
+    /// where they still see the always-on device's address: asked about
+    /// once, here, as part of refusing.
+    refused: Option<(String, Vec<model::StillSees>)>,
+    /// Always-on devices that are new, and whose data they are: the
+    /// person is asked once which groups to share each with.
+    new_devices: Vec<model::AlwaysOn>,
+    whose: String,
+    /// The groups ticked for a new always-on device, by device and group:
+    /// news draws the question again, and must not undo a tick.
+    ticked: std::collections::HashSet<(String, String)>,
 }
 
 /// The page a call takes over.
@@ -107,6 +118,8 @@ struct Chat {
     /// device is: the same choice as when joining, later. It is shown,
     /// with the line under it, only where there is one to share.
     share_here: gtk::CheckButton,
+    /// Under it: a yes that waits for the always-on device.
+    share_waits: gtk::Label,
     sharing: gtk::Box,
     leave: gtk::Button,
     /// How the two met.
@@ -192,6 +205,8 @@ struct Ui {
     people: gtk::ListBox,
     places: gtk::ListBox,
     sync: gtk::Label,
+    /// Changes in the folder that could not be saved, where there are any.
+    not_saved: gtk::Label,
     stack: gtk::Stack,
     away: gtk::Label,
     chat: Chat,
@@ -798,6 +813,9 @@ fn build_chat() -> (gtk::Box, Chat) {
     let share_here = choice(model::SHARE_HERE);
     let sharing = column(14);
     sharing.append(&share_here);
+    let share_waits = label("", &["dim-label", "small"]);
+    share_waits.set_visible(false);
+    sharing.append(&share_waits);
     sharing.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     sharing.set_visible(false);
     group.append(&sharing);
@@ -857,6 +875,7 @@ fn build_chat() -> (gtk::Box, Chat) {
         members,
         add_people,
         share_here,
+        share_waits,
         sharing,
         leave,
         met,
@@ -1273,6 +1292,11 @@ pub fn open(app: &gtk::Application) {
     let sync = one_line("", &["dim-label", "small"]);
     margins(&sync, 8, 18);
     side.append(&sync);
+    let not_saved = label("", &["small"]);
+    margins(&not_saved, 0, 18);
+    not_saved.set_margin_bottom(8);
+    not_saved.set_visible(false);
+    side.append(&not_saved);
 
     let (chat_page, chat) = build_chat();
     let (files_page, files) = build_files();
@@ -1351,6 +1375,7 @@ pub fn open(app: &gtk::Application) {
         people,
         places,
         sync,
+        not_saved,
         stack,
         away,
         chat,
@@ -1377,6 +1402,10 @@ pub fn open(app: &gtk::Application) {
             invitation: None,
             opening: None,
             gone: 0,
+            refused: None,
+            new_devices: Vec::new(),
+            whose: String::new(),
+            ticked: Default::default(),
         }),
     });
     connect(&ui);
@@ -1484,6 +1513,65 @@ async fn gone(ui: &Rc<Ui>) {
         ));
     }
     ui.stack.set_visible_child_name("away");
+}
+
+/// Where this window notes the always-on devices it has seen for one
+/// person's data, so that it asks about a new one once.
+fn seen_devices_at(whose: &str) -> std::path::PathBuf {
+    let name: String = whose.chars().filter(char::is_ascii_alphanumeric).collect();
+    glib::user_data_dir()
+        .join("cardinal-gtk")
+        .join(format!("always-on-{name}"))
+}
+
+fn note_devices_seen(whose: &str, keys: &[String]) {
+    let at = seen_devices_at(whose);
+    if let Some(dir) = at.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(at, keys.join("\n"));
+}
+
+/// Finds the always-on devices that are new since this window last
+/// looked. The service says nothing of one being new, and shares it with
+/// no group by itself: the window asks once, when it is set up. A window
+/// that has never looked notes what is there and asks about none of it.
+async fn look_for_new_devices(ui: &Rc<Ui>, status: &Value) {
+    let whose = status["identity"].to_string();
+    let Ok(sheet) = ask(json!({"cmd": "recovery-sheet"})).await else {
+        return;
+    };
+    let now: Vec<model::AlwaysOn> =
+        serde_json::from_value(sheet["hosts"].clone()).unwrap_or_default();
+    let seen = std::fs::read_to_string(seen_devices_at(&whose)).ok();
+    let seen: Option<Vec<String>> = seen.map(|s| s.lines().map(str::to_owned).collect());
+    let new = model::new_always_on(seen.as_deref(), &now);
+    if seen.is_none() {
+        let keys: Vec<String> = now.iter().map(|d| d.key.clone()).collect();
+        note_devices_seen(&whose, &keys);
+    }
+    let mut s = ui.state.borrow_mut();
+    s.whose = whose;
+    s.new_devices = new;
+}
+
+/// The person has answered about an always-on device that was new, or
+/// there was nothing to ask: it is new no longer.
+fn device_asked_about(ui: &Ui, key: &str) {
+    let whose = {
+        let mut s = ui.state.borrow_mut();
+        s.new_devices.retain(|d| d.key != key);
+        s.ticked.retain(|(d, _)| d != key);
+        s.whose.clone()
+    };
+    let at = seen_devices_at(&whose);
+    let mut keys: Vec<String> = std::fs::read_to_string(&at)
+        .map(|s| s.lines().map(str::to_owned).collect())
+        .unwrap_or_default();
+    if !keys.iter().any(|k| k == key) {
+        keys.push(key.to_owned());
+    }
+    note_devices_seen(&whose, &keys);
 }
 
 /// A request about the conversation `id`: a person's, or a group's.
@@ -1622,6 +1710,10 @@ async fn load(ui: &Rc<Ui>) {
     }
     ui.side.set_visible(true);
     ui.sync.set_text(&model::sync_line(&status));
+    let not_saved = model::not_saved_line(&status);
+    ui.not_saved.set_text(not_saved.as_deref().unwrap_or(""));
+    ui.not_saved.set_visible(not_saved.is_some());
+    look_for_new_devices(ui, &status).await;
     let view = ui.state.borrow().view.clone();
     let shown = ui.stack.visible_child_name();
     if matches!(shown.as_deref(), Some("away" | "setup")) {
@@ -1865,8 +1957,16 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
     chat.direct.set_active(c.trusted);
     chat.hosts_only.set_active(!c.trusted);
     chat.no_introductions.set_active(!c.introductions);
-    chat.share_here.set_active(c.reach.shared);
-    chat.sharing.set_visible(c.reach.can_share());
+    // A yes that waits is still the person's yes.
+    chat.share_here
+        .set_active(c.reach.shared || c.reach.waiting);
+    let waits = c.reach.waits(&c.name);
+    chat.share_waits.set_text(waits.as_deref().unwrap_or(""));
+    chat.share_waits.set_visible(waits.is_some());
+    // Shown only where there is one to share; and where it is shared or
+    // waits, so that it can be stopped.
+    chat.sharing
+        .set_visible(c.reach.can_share() || c.reach.shared || c.reach.waiting);
     ui.state.borrow_mut().drawing = false;
 
     chat.empty.set_visible(said.is_empty());
@@ -1892,7 +1992,10 @@ fn draw_waiting(
 ) {
     clear(&ui.waiting);
     // The first answer is the one suggested. Long answers go one to a line.
-    let ask_one = |says: &[String], answers: Vec<(&str, Value)>| {
+    // An answer may take several requests, and what is `done` once it is
+    // sent. Whatever the service says against one is shown.
+    type Done = Option<Rc<dyn Fn(&Rc<Ui>)>>;
+    let ask_all = |says: &[String], answers: Vec<(&str, Vec<Value>, Done)>| {
         let card = column(6);
         card.add_css_class("card");
         margins(&card, 8, 10);
@@ -1900,17 +2003,24 @@ fn draw_waiting(
             card.append(&label(s, &[]));
         }
         let buttons = if answers.len() > 2 { column(6) } else { row(8) };
-        for (i, (words, req)) in answers.into_iter().enumerate() {
+        for (i, (words, reqs, done)) in answers.into_iter().enumerate() {
             let b = gtk::Button::with_label(words);
             if i == 0 {
                 b.add_css_class("suggested-action");
             }
             let u = ui.clone();
             b.connect_clicked(move |_| {
-                let (u, req) = (u.clone(), req.clone());
+                let (u, reqs, done) = (u.clone(), reqs.clone(), done.clone());
                 glib::spawn_future_local(async move {
-                    if let Err(e) = ask(req).await {
-                        say(&u, &e, None);
+                    for req in reqs {
+                        let group = req["group"].as_str().unwrap_or("").to_owned();
+                        match ask(req).await {
+                            Ok(v) => say_if_waiting(&u, &v, &group),
+                            Err(e) => say(&u, &e, None),
+                        }
+                    }
+                    if let Some(done) = done {
+                        done(&u);
                     }
                     refresh(&u);
                 });
@@ -1920,6 +2030,29 @@ fn draw_waiting(
         card.append(&buttons);
         ui.waiting.append(&card);
     };
+    let ask_one = |says: &[String], answers: Vec<(&str, Value)>| {
+        let each = answers.into_iter().map(|(w, req)| (w, vec![req], None));
+        ask_all(says, each.collect());
+    };
+    // Someone just refused who is in groups that can see the address: part
+    // of refusing them, asked here once, and not brought up again.
+    let refused = ui.state.borrow().refused.clone();
+    if let Some((who, groups)) = refused {
+        if let Some(says) = model::still_sees(&who, &groups) {
+            let stop = groups
+                .iter()
+                .map(|g| json!({"cmd": "group-reach", "group": g.group, "share": false}));
+            let done: Done = Some(Rc::new(|u: &Rc<Ui>| u.state.borrow_mut().refused = None));
+            ask_all(
+                &[says],
+                vec![
+                    (model::STOP_SHARING_THERE, stop.collect(), done.clone()),
+                    (model::KEEP_SHARING, Vec::new(), done),
+                ],
+            );
+        }
+    }
+    draw_new_devices(ui, groups);
     for o in &offers {
         let mut says = vec![o.line()];
         if o.public {
@@ -1946,6 +2079,8 @@ fn draw_waiting(
             ask_one(&says, vec![("Join", join(None)), no]);
         }
     }
+    // Someone added who can see the address: the person is told, and
+    // nothing waits for them. Either answer is their having been told.
     for g in groups.iter().filter(|g| !g.reach.added.is_empty()) {
         let Some(group) = g.group.as_deref() else {
             continue;
@@ -1974,6 +2109,85 @@ fn draw_waiting(
                 ),
             ],
         );
+    }
+}
+
+/// Says, where the service answered that a yes waits for the always-on
+/// device, that it does.
+fn say_if_waiting(ui: &Rc<Ui>, reply: &Value, group: &str) {
+    if reply["waiting"] != true {
+        return;
+    }
+    let named = reply["name"].as_str().map(str::to_owned).or_else(|| {
+        let id = format!("{}{group}", model::GROUP_ID);
+        person(ui, &id).map(|c| c.name)
+    });
+    let name = named.unwrap_or_else(|| "this group".to_owned());
+    say(ui, &model::waiting_line(&name), None);
+}
+
+/// An always-on device that is new: which of the person's groups to share
+/// it with, each to tick and none ticked, asked once. With no group there
+/// is nothing to ask.
+fn draw_new_devices(ui: &Rc<Ui>, groups: &[Conversation]) {
+    let new = ui.state.borrow().new_devices.clone();
+    let groups: Vec<&Conversation> = groups.iter().filter(|g| g.is_group()).collect();
+    for d in new {
+        if groups.is_empty() {
+            device_asked_about(ui, &d.key);
+            continue;
+        }
+        let card = column(6);
+        card.add_css_class("card");
+        margins(&card, 8, 10);
+        card.append(&label(&model::new_device_question(&d.name), &[]));
+        let mut ticks: Vec<(gtk::CheckButton, String)> = Vec::new();
+        for g in &groups {
+            let tick = gtk::CheckButton::with_label(&g.name);
+            let at = (d.key.clone(), g.group.clone().unwrap_or_default());
+            tick.set_active(ui.state.borrow().ticked.contains(&at));
+            let (u, a) = (ui.clone(), at.clone());
+            tick.connect_toggled(move |t| {
+                let mut s = u.state.borrow_mut();
+                match t.is_active() {
+                    true => s.ticked.insert(a.clone()),
+                    false => s.ticked.remove(&a),
+                };
+            });
+            card.append(&tick);
+            ticks.push((tick, at.1));
+        }
+        card.append(&label(model::NEW_DEVICE_SEEN, &["dim-label", "small"]));
+        let buttons = row(8);
+        let share = gtk::Button::with_label(model::SHARE);
+        share.add_css_class("suggested-action");
+        let (u, key) = (ui.clone(), d.key.clone());
+        share.connect_clicked(move |_| {
+            let picked = ticks.iter().filter(|(t, _)| t.is_active());
+            let picked: Vec<String> = picked.map(|(_, g)| g.clone()).collect();
+            let (u, key) = (u.clone(), key.clone());
+            glib::spawn_future_local(async move {
+                for group in picked {
+                    let req = json!({"cmd": "group-reach", "group": group, "share": true});
+                    match ask(req).await {
+                        Ok(v) => say_if_waiting(&u, &v, &group),
+                        Err(e) => say(&u, &e, None),
+                    }
+                }
+                device_asked_about(&u, &key);
+                refresh(&u);
+            });
+        });
+        let not_now = gtk::Button::with_label(model::NOT_NOW);
+        let (u, key) = (ui.clone(), d.key.clone());
+        not_now.connect_clicked(move |_| {
+            device_asked_about(&u, &key);
+            refresh(&u);
+        });
+        buttons.append(&share);
+        buttons.append(&not_now);
+        card.append(&buttons);
+        ui.waiting.append(&card);
     }
 }
 
@@ -2266,8 +2480,10 @@ fn share_here(ui: &Rc<Ui>, share: bool) {
     let req = about("group-reach", &id, json!({"share": share}));
     let u = ui.clone();
     glib::spawn_future_local(async move {
-        if let Err(e) = ask(req).await {
-            say(&u, &e, None);
+        let group = id.strip_prefix(model::GROUP_ID).unwrap_or(&id);
+        match ask(req).await {
+            Ok(v) => say_if_waiting(&u, &v, group),
+            Err(e) => say(&u, &e, None),
         }
         refresh(&u);
     });
@@ -2965,7 +3181,13 @@ fn refuse(ui: &Rc<Ui>) {
     let ui = ui.clone();
     glib::spawn_future_local(async move {
         match ask(json!({"cmd": "contact", "who": id, "setting": "refuse"})).await {
-            Ok(_) => {
+            Ok(v) => {
+                // The service names the groups where they still see the
+                // always-on device's address, now and not again.
+                let reach = model::refused_reach(&v);
+                if !reach.is_empty() {
+                    ui.state.borrow_mut().refused = Some((name.clone(), reach));
+                }
                 ask_again_later(&ui);
                 show(&ui, View::Nobody);
                 say(
@@ -2988,6 +3210,8 @@ fn undo_refusal(ui: &Rc<Ui>) {
     let Some(id) = ui.state.borrow_mut().undo.take() else {
         return;
     };
+    // Not refused after all: nothing is asked about them.
+    ui.state.borrow_mut().refused = None;
     ui.note.set_reveal_child(false);
     let ui = ui.clone();
     glib::spawn_future_local(async move {

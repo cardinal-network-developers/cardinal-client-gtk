@@ -58,8 +58,14 @@ pub struct Reach {
     pub who: Vec<String>,
     /// The addresses they would see.
     pub what: Vec<String>,
-    /// People who can see it now, of whom this person has not been told.
+    /// People added to the group who can see it now, of whom this device
+    /// has not yet told its person.
     pub added: Vec<String>,
+    /// Anyone at all can read the group, whoever is in it.
+    pub public: bool,
+    /// The person said yes, and this device keeps that until the always-on
+    /// device can be reached.
+    pub waiting: bool,
 }
 
 /// The answers to whether a group may see where the always-on device is.
@@ -69,36 +75,131 @@ pub const KEEP_SHARING: &str = "Keep sharing it";
 pub const STOP_SHARING: &str = "Stop sharing it";
 /// The same choice later, in About the group.
 pub const SHARE_HERE: &str = "Share my always-on device with this group";
+/// The answers about someone just refused who is in a group that sees it.
+pub const STOP_SHARING_THERE: &str = "Stop sharing it there";
+/// The answers about an always-on device that is new.
+pub const SHARE: &str = "Share";
+pub const NOT_NOW: &str = "Not now";
+/// What is said under the groups a new always-on device may be shared with.
+pub const NEW_DEVICE_SEEN: &str = "People in a group can see its address.";
 
 impl Reach {
     /// What a person is asked before joining a group with people in it
     /// they have not connected with.
     pub fn question(&self) -> String {
+        let what = self.what.join(", ");
+        // A group anyone can read asks even where the person has connected
+        // with everyone in it: then there is nobody to name.
+        if self.who.is_empty() {
+            return format!(
+                "If you share your always-on device with this group, the people in it and \
+                 anyone added later can see its address, {what}."
+            );
+        }
         format!(
             "You have not connected with {}. If you share your always-on device with this \
-             group, they can see its address, {}.",
+             group, they and anyone added later can see its address, {what}.",
             self.who.join(", "),
-            self.what.join(", ")
         )
     }
 
-    /// What a person is told of each one in a group who can see the
-    /// address, and about whom they have not been asked: someone added
-    /// since, or someone there whom they have refused.
+    /// What a person is told of each one added to a group who can see the
+    /// address, and of whom they have not been told. Nothing waits for
+    /// their answer: a yes was to the group, whoever is added to it.
     pub fn told(&self, group: &str) -> Vec<String> {
         let of = |name: &String| {
             format!(
-                "{name} is in {group}, and you are not connected with them. They can see \
-                 your always-on device's address."
+                "{name} was added to {group}, and you are not connected with them. They can \
+                 see your always-on device's address."
             )
         };
         self.added.iter().map(of).collect()
+    }
+
+    /// The person said yes, and it waits for the always-on device.
+    pub fn waits(&self, group: &str) -> Option<String> {
+        self.waiting.then(|| waiting_line(group))
     }
 
     /// Whether there is an always-on device to share with the group, and
     /// so a choice to offer in About it.
     pub fn can_share(&self) -> bool {
         !self.what.is_empty()
+    }
+}
+
+/// What is said of a yes that waits for the always-on device.
+pub fn waiting_line(group: &str) -> String {
+    format!(
+        "Your always-on device cannot be reached right now. It will be shared with {group} \
+         when it can."
+    )
+}
+
+/// A group where someone just refused still sees the always-on device's
+/// address, as the service says in answer to refusing them.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct StillSees {
+    pub group: String,
+    pub name: String,
+    pub what: Vec<String>,
+}
+
+/// What a person is asked as part of refusing someone who is in groups
+/// that can see the address, or nothing where there is none.
+pub fn still_sees(who: &str, groups: &[StillSees]) -> Option<String> {
+    let names: Vec<&str> = groups.iter().map(|g| &*g.name).collect();
+    (!names.is_empty()).then(|| {
+        format!(
+            "{who} is in {} and can still see your always-on device's address there.",
+            names.join(", ")
+        )
+    })
+}
+
+/// The groups the service named in answer to refusing someone.
+pub fn refused_reach(reply: &serde_json::Value) -> Vec<StillSees> {
+    serde_json::from_value(reply["reach"].clone()).unwrap_or_default()
+}
+
+/// One always-on device, as the service lists them (`recovery-sheet`).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct AlwaysOn {
+    pub name: String,
+    /// What tells it from any other, whatever it is called.
+    pub key: String,
+}
+
+/// What a person is asked of an always-on device that is new.
+pub fn new_device_question(device: &str) -> String {
+    format!("Share {device} with your groups?")
+}
+
+/// The always-on devices that are new to this window: those `now` that
+/// `seen` does not hold. Nothing, where nothing was ever noted: a window
+/// opened for the first time cannot tell which of them is new, and asks
+/// about none.
+pub fn new_always_on(seen: Option<&[String]>, now: &[AlwaysOn]) -> Vec<AlwaysOn> {
+    let Some(seen) = seen else { return Vec::new() };
+    let new = now.iter().filter(|d| !seen.contains(&d.key));
+    new.cloned().collect()
+}
+
+/// What is said of changes in the folder that could not be saved, or
+/// nothing where every change was.
+pub fn not_saved_line(status: &serde_json::Value) -> Option<String> {
+    match status["not_saved"].as_u64().unwrap_or(0) {
+        0 => None,
+        1 => Some(
+            "1 change in your Cardinal folder could not be saved. It is still on this device."
+                .to_owned(),
+        ),
+        n => Some(format!(
+            "{n} changes in your Cardinal folder could not be saved. They are still on this \
+             device."
+        )),
     }
 }
 
@@ -130,12 +231,16 @@ pub const LATER_DATA: &str = "Cardinal's data on this device was written by a la
 pub const OTHER_DATA: &str = "Cardinal's data on this device was written by another version, \
     and this version cannot read it. Nothing was changed.";
 
+/// And of data whose marker is there and cannot be read.
+pub const UNREADABLE_DATA: &str = "Cardinal cannot tell what its data on this device is, so it \
+    has not started. Nothing was changed.";
+
 /// What the `cardinal` command says of the data the service would start
 /// on (`cardinal store`), as far as this window draws it.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
 struct Store {
-    /// `empty`, `current`, or `other`: another version's.
+    /// `empty`, `current`, `other`: another version's, or `unreadable`.
     store: String,
     /// `earlier`, `later`, or `another`, of another version's.
     written_by: String,
@@ -146,14 +251,13 @@ struct Store {
 /// version's or there is none: then the service is only not running.
 pub fn refusal(said: &str) -> Option<&'static str> {
     let store: Store = serde_json::from_str(said.trim()).ok()?;
-    if store.store != "other" {
-        return None;
+    match (store.store.as_str(), store.written_by.as_str()) {
+        ("unreadable", _) => Some(UNREADABLE_DATA),
+        ("other", "earlier") => Some(OLD_DATA),
+        ("other", "later") => Some(LATER_DATA),
+        ("other", _) => Some(OTHER_DATA),
+        _ => None,
     }
-    Some(match store.written_by.as_str() {
-        "earlier" => OLD_DATA,
-        "later" => LATER_DATA,
-        _ => OTHER_DATA,
-    })
 }
 
 /// What the id of a group's conversation starts with, to tell it from a
@@ -719,7 +823,17 @@ mod tests {
         assert_eq!(
             o.reach.question(),
             "You have not connected with Bo, Dee. If you share your always-on device with \
-             this group, they can see its address, 203.0.113.9:7171."
+             this group, they and anyone added later can see its address, 203.0.113.9:7171."
+        );
+        let everyone_known = Reach {
+            what: vec!["203.0.113.9:7171".into()],
+            public: true,
+            ..Reach::default()
+        };
+        assert_eq!(
+            everyone_known.question(),
+            "If you share your always-on device with this group, the people in it and anyone \
+             added later can see its address, 203.0.113.9:7171."
         );
         assert_eq!(
             public_line(&o.name),
@@ -731,8 +845,8 @@ mod tests {
         assert_eq!(
             g.reach.told(&g.name),
             [
-                "Cy is in Choir, and you are not connected with them. They can see your \
-              always-on device's address."
+                "Cy was added to Choir, and you are not connected with them. They can see \
+                 your always-on device's address."
             ]
         );
         // The choice in About the group is there only with something to share.
@@ -742,7 +856,43 @@ mod tests {
             ..Reach::default()
         };
         assert_eq!(two.told("Choir").len(), 2);
-        assert!(two.told("Choir")[1].starts_with("Dee is in Choir, and you are not connected"));
+        assert!(two.told("Choir")[1].starts_with("Dee was added to Choir, and you are not"));
+        // A yes that waits for the always-on device says so.
+        let waits: Reach =
+            serde_json::from_value(json!({"shared": false, "waiting": true})).unwrap();
+        assert_eq!(
+            waits.waits("Choir").as_deref(),
+            Some(
+                "Your always-on device cannot be reached right now. It will be shared with \
+                 Choir when it can."
+            )
+        );
+        assert_eq!(g.reach.waits("Choir"), None);
+        // Refusing someone answers with the groups where they still see it.
+        let refused = refused_reach(&json!({"ok": true, "reach": [
+            {"group": "cd34", "name": "Choir", "what": ["203.0.113.9:7171"]},
+            {"group": "ef56", "name": "Club", "what": ["203.0.113.9:7171"]}
+        ]}));
+        assert_eq!(refused[1].group, "ef56");
+        assert_eq!(
+            still_sees("Cy", &refused).as_deref(),
+            Some("Cy is in Choir, Club and can still see your always-on device's address there.")
+        );
+        assert_eq!(still_sees("Cy", &refused_reach(&json!({"ok": true}))), None);
+        assert_eq!(
+            still_sees("Cy", &refused_reach(&json!({"reach": []}))),
+            None
+        );
+        // An always-on device that is new is asked about once.
+        let nuc = AlwaysOn {
+            name: "nuc".into(),
+            key: "k1".into(),
+        };
+        let now = [nuc.clone()];
+        assert_eq!(new_always_on(None, &now), []);
+        assert_eq!(new_always_on(Some(&[]), &now), [nuc]);
+        assert_eq!(new_always_on(Some(&["k1".to_owned()]), &now), []);
+        assert_eq!(new_device_question("nuc"), "Share nuc with your groups?");
         // An older service says nothing of it, and nothing is asked.
         let old: Offer =
             serde_json::from_value(json!({"group": "ab", "name": "Club", "from": "Ana"})).unwrap();
@@ -754,6 +904,11 @@ mod tests {
             OLD_DATA.to_owned(),
             LATER_DATA.to_owned(),
             OTHER_DATA.to_owned(),
+            UNREADABLE_DATA.to_owned(),
+            waiting_line("Choir"),
+            still_sees("Cy", &refused).unwrap(),
+            new_device_question("nuc"),
+            not_saved_line(&json!({"not_saved": 2})).unwrap(),
         ];
         let buttons = [
             JOIN_SHARING,
@@ -761,6 +916,10 @@ mod tests {
             KEEP_SHARING,
             STOP_SHARING,
             SHARE_HERE,
+            STOP_SHARING_THERE,
+            SHARE,
+            NOT_NOW,
+            NEW_DEVICE_SEEN,
         ];
         for s in said.iter().map(String::as_str).chain(buttons) {
             for word in ["host", "key", "session", "token", "identity", "space"] {
@@ -803,6 +962,14 @@ mod tests {
         for by in ["earlier", "later", "another"] {
             assert!(!refusal(&said(by)).unwrap().contains("The Cardinal data in"));
         }
+        // A marker that is there and cannot be read says nothing of a version.
+        assert_eq!(
+            refusal(r#"{"store": "unreadable", "refusal": "Cardinal cannot tell which …"}"#),
+            Some(
+                "Cardinal cannot tell what its data on this device is, so it has not started. \
+                 Nothing was changed."
+            )
+        );
         // Data this version reads, or none, is a service that is not running.
         assert_eq!(refusal(r#"{"store": "current", "holds": {}}"#), None);
         assert_eq!(refusal(r#"{"store": "empty", "holds": {}}"#), None);
@@ -833,6 +1000,21 @@ mod tests {
         );
         let fetching = json!({"progress": {"files_pending": 3}});
         assert_eq!(sync_line(&fetching), "Fetching 3 files");
+        assert_eq!(not_saved_line(&json!({})), None);
+        assert_eq!(not_saved_line(&json!({"not_saved": 0})), None);
+        assert_eq!(
+            not_saved_line(&json!({"not_saved": 3})).as_deref(),
+            Some(
+                "3 changes in your Cardinal folder could not be saved. They are still on this \
+                 device."
+            )
+        );
+        assert_eq!(
+            not_saved_line(&json!({"not_saved": 1})).as_deref(),
+            Some(
+                "1 change in your Cardinal folder could not be saved. It is still on this device."
+            )
+        );
     }
 
     #[test]

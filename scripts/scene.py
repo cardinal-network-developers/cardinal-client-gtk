@@ -148,7 +148,7 @@ def main():
             "GSK_RENDERER": "cairo",
             "CARDINAL_SOCKET": str(ana.sock),
             "CARDINAL_UI_ALWAYS_ACTIVE": "1",
-            "NO_AT_BRIDGE": "1",
+            "NO_AT_BRIDGE": "1", "XDG_DATA_HOME": str(ana.home / "data"),
         }
         base.pop("WAYLAND_DISPLAY", None)
         views = {

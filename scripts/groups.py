@@ -6,8 +6,11 @@ said yes to, that connects two people who say how they met. Then what a
 group is told of this person's always-on device: a group with someone in it
 they have not connected with asks first and is joined with either answer,
 someone new there is told of and sharing is kept or stopped, and the same
-choice is made later in About the group. Someone who leaves a group is no
-longer counted in it. Judged by what the services hold. Same isolation as
+choice is made later in About the group. An always-on device that is new is
+offered to her groups once, none ticked, and shared with the one she ticks.
+Someone who leaves a group is no longer counted in it. Refusing someone who
+is in a group that sees the address asks about that then, and Stop sharing
+it there empties what the group sees. Judged by what the services hold. Same isolation as
 scene.py.
 
     scripts/groups.py [shots-directory]
@@ -15,7 +18,9 @@ scene.py.
 GROUPS_PROBE stops it at a screenshot, for finding where things are: `new`
 at the New group dialog, `members` at About the group, `asks` at a group
 that asks first, `told` at someone new, `about` at the choice in About,
-`left` at a group someone has left.
+`left` at a group someone has left, `device` at an always-on device that is
+new, `refuse` at About someone to refuse and `refused` at what is asked once
+they are.
 """
 import os
 import shutil
@@ -57,7 +62,16 @@ STOP_SHARING = (222, 197)
 # In About a group of five that this person does not manage.
 SHARE_HERE = (805, 340)
 # Remove from group, beside the first member who is not this person.
-REMOVE_FIRST = (1018, 154)
+REMOVE_FIRST = (1018, 178)
+# An always-on device that is new: the first group to tick, and Share.
+TICK_FIRST_GROUP = (39, 156)
+SHARE_DEVICE = (61, 215)
+# About a person: Refuse them, and the yes it asks for first.
+REFUSE = (947, 437)
+REFUSE_YES = (870, 498)
+# What is asked of someone refused who still sees the address: Stop
+# sharing it there.
+STOP_SHARING_THERE = (103, 179)
 # The second conversation in the list.
 SECOND_ROW = (150, 194)
 results = []
@@ -107,6 +121,20 @@ def always_on(ana, bo, root, people):
     at = f"127.0.0.1:{ana.port}"
     hosted = ana.ask({"cmd": "host", "addresses": [at]})
     check("Ana has an always-on device", hosted.get("ok"))
+    # It is new: her groups are offered it once, none ticked, and it is
+    # shared with none until she picks.
+    time.sleep(2.5)
+    shot(OUT / "groups-6b-new-device.png")
+    if PROBE == "device":
+        raise SystemExit(0)
+    check("a new always-on device is shared with no group by itself",
+          reach(ana, "Family")["shared"] is False)
+    click(TICK_FIRST_GROUP)
+    time.sleep(0.4)
+    click(SHARE_DEVICE)
+    until(lambda: reach(ana, "Family")["shared"] is True, "ana shares the new device with Family", 20)
+    check("Share shares it with the group ticked", True)
+    time.sleep(1.5)
 
     def offered(name):
         made = bo.ask({"cmd": "group-create", "name": name, "people": ["Ana", "Eve"]})
@@ -194,6 +222,44 @@ def someone_leaves(ana, cy, family):
     shot(OUT / "groups-12-left.png")
 
 
+def refusing(ana, bo, client):
+    """Ana refuses Bo, who is in Family, where her always-on device is
+    shared. The service answers with the group, the window asks about it
+    then, and Stop sharing it there empties what Family is shown."""
+    check("Family is shown the always-on device", reach(ana, "Family")["shared"] is True)
+    bo.ask({"cmd": "say", "who": "Ana", "text": "see you"})
+    first = lambda: (ana.ask({"cmd": "conversations"})["conversations"] or [{}])[0]
+    until(lambda: first().get("name") == "Bo" and (first().get("last") or {}).get("text") == "see you",
+          "bo writes to ana", 20)
+    time.sleep(1.5)
+    click(ABOUT_OPEN)
+    time.sleep(0.5)
+    click(FIRST_ROW)
+    time.sleep(0.8)
+    click(ABOUT)
+    time.sleep(0.8)
+    shot(OUT / "groups-13-about-bo.png")
+    if PROBE == "refuse":
+        raise SystemExit(0)
+    click(REFUSE)
+    time.sleep(0.5)
+    click(REFUSE_YES)
+    refused = lambda: any(c["name"] == "Bo" and c.get("refused")
+                          for c in ana.ask({"cmd": "contacts", "all": True})["contacts"])
+    until(refused, "ana refuses bo", 10)
+    time.sleep(1.5)
+    shot(OUT / "groups-14-refused.png")
+    if PROBE == "refused":
+        raise SystemExit(0)
+    check("refusing someone leaves what the group is shown for her to say",
+          reach(ana, "Family")["shared"] is True)
+    click(STOP_SHARING_THERE)
+    until(lambda: reach(ana, "Family")["shared"] is False, "ana stops sharing with Family", 15)
+    check("Stop sharing it there empties what the group is shown", client.poll() is None)
+    time.sleep(1)
+    shot(OUT / "groups-15-stopped.png")
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix="cgg", dir=scene.TMP))
@@ -212,7 +278,7 @@ def main():
                                 stderr=subprocess.DEVNULL)
         time.sleep(0.6)
         env = {**os.environ, "DISPLAY": drive.DISPLAY, "GDK_BACKEND": "x11", "GSK_RENDERER": "cairo",
-               "CARDINAL_SOCKET": str(ana.sock), "NO_AT_BRIDGE": "1", "GTK_THEME": "Yaru",
+               "CARDINAL_SOCKET": str(ana.sock), "NO_AT_BRIDGE": "1", "XDG_DATA_HOME": str(Path(root) / "data"), "GTK_THEME": "Yaru",
                "CARDINAL_UI_ALWAYS_ACTIVE": "1", "XDG_CACHE_HOME": str(root / "cache")}
         env.pop("WAYLAND_DISPLAY", None)
         client = subprocess.Popen([CLIENT], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -287,6 +353,7 @@ def main():
         shot(OUT / "groups-6-after.png")
         always_on(ana, bo, root, people)
         someone_leaves(ana, cy, group)
+        refusing(ana, bo, client)
     finally:
         if client:
             client.terminate()
