@@ -54,6 +54,23 @@ fn program() -> Option<PathBuf> {
 /// of why nothing listens on it. It starts nothing and changes nothing.
 /// Nothing, if it cannot be asked.
 pub fn why_gone() -> Option<String> {
+    let (ok, said, _) = run("store")?;
+    ok.then_some(said)
+}
+
+/// What `cardinal status` says when no service answers: that one is
+/// starting on the data, or why the data cannot be held, or that none is
+/// running. It answers at once, and starts and changes nothing. Nothing,
+/// if it cannot be asked, or if a service answered it after all.
+pub fn why_not_answering() -> Option<String> {
+    let (ok, _, err) = run("status")?;
+    (!ok).then_some(err)
+}
+
+/// Runs the `cardinal` command with one argument: whether it succeeded,
+/// and what it wrote to each stream. Nothing, if it cannot be asked about
+/// the same Cardinal as the window, or takes too long.
+fn run(what: &str) -> Option<(bool, String, String)> {
     // The program works out its socket and its data as this window does
     // only when both are named, or neither: asked with one of them, it
     // would speak of some other Cardinal's data.
@@ -62,10 +79,10 @@ pub fn why_gone() -> Option<String> {
         return None;
     }
     let mut child = std::process::Command::new(program()?)
-        .arg("store")
+        .arg(what)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
         .spawn()
         .ok()?;
     let asked = std::time::Instant::now();
@@ -83,9 +100,8 @@ pub fn why_gone() -> Option<String> {
         }
     }
     let out = child.wait_with_output().ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+    Some((out.status.success(), text(&out.stdout), text(&out.stderr)))
 }
 
 fn call(req: &Value) -> Result<Value, String> {

@@ -2,7 +2,9 @@
 """Data another version of Cardinal wrote: the service will not start on it,
 and the window says why in words, where it used to say only that Cardinal
 was not running: a later version's, one it cannot tell, data whose marker
-cannot be read at all, and an earlier one's, each in its own words. It asks the `cardinal` command
+cannot be read at all, and an earlier one's, each in its own words. A
+service that holds the data and does not answer yet is starting, and data
+that cannot be locked is said in the command's words. It asks the `cardinal` command
 (`cardinal store`), and nothing in the data is changed by any of it. Then
 the person starts again with the `cardinal` command, and the window picks
 up by itself. Same isolation as scene.py.
@@ -40,6 +42,8 @@ LATER_DATA = ("Cardinal's data on this device was written by a later version, an
               "cannot read it. Nothing was changed. Update Cardinal on this device to use it.")
 OTHER_DATA = ("Cardinal's data on this device was written by another version, and this version "
               "cannot read it. Nothing was changed.")
+STARTING = "Starting Cardinal"
+CANNOT_LOCK = "Cardinal cannot lock its data directory"
 UNREADABLE_DATA = ("Cardinal cannot tell what its data on this device is, so it has not started. "
                    "Nothing was changed.")
 READ_SELECTION = """
@@ -159,6 +163,41 @@ def main():
                 if "panicked" in line or "CRITICAL" in line:
                     print("client:", line)
                     results.append((line, False))
+
+        def away_on(whose, words, picture, starts=True):
+            """The window, opened with no service answering on this
+            version's data: what it says, read off the screen."""
+            window = subprocess.Popen([CLIENT], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                      text=True)
+            time.sleep(3)
+            win = xdo("search", "--name", "^Cardinal$").split()
+            if win:
+                xdo("windowfocus", win[0])
+            shot(OUT / picture)
+            said = said_on_screen(env)
+            if said is None:
+                print("SKIP  the words on screen", flush=True)
+            else:
+                print("on screen:", said, flush=True)
+                check(f"the window says {whose}", said.startswith(words) if starts else said == words)
+            return window
+
+        # Something holds the data and has not bound its socket: a service
+        # starting on a large store. The window says it is starting.
+        import fcntl
+        held = os.open(ana.home, os.O_RDONLY)
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        closed(away_on("a service holding the data is starting", STARTING, "away-starting.png", starts=False))
+        os.close(held)
+        # A data directory that cannot be locked: said in the command's words.
+        os.chmod(ana.home, 0o311)
+        try:
+            closed(away_on("why the data cannot be locked", CANNOT_LOCK, "away-cannot-lock.png"))
+        finally:
+            os.chmod(ana.home, 0o755)
+        # With nothing holding it, nothing is running.
+        closed(away_on("that nothing is running", "Cardinal is not running on this computer.",
+                       "away-not-running.png"))
 
         # A version yet to come, and a marker that says nothing it knows.
         closed(opened_on("a later version's", "7\n", LATER_DATA, "refused-later.png"))

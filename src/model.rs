@@ -188,9 +188,13 @@ pub fn new_always_on(seen: Option<&[String]>, now: &[AlwaysOn]) -> Vec<AlwaysOn>
 }
 
 /// What is said of changes in the folder that could not be saved, or
-/// nothing where every change was.
+/// nothing where every change was. Of them, deletions and choices between
+/// two versions are undone, not kept (`not_saved_undone`), and are said
+/// apart.
 pub fn not_saved_line(status: &serde_json::Value) -> Option<String> {
-    match status["not_saved"].as_u64().unwrap_or(0) {
+    let all = status["not_saved"].as_u64().unwrap_or(0);
+    let undone = status["not_saved_undone"].as_u64().unwrap_or(0).min(all);
+    let kept = match all - undone {
         0 => None,
         1 => Some(
             "1 change in your Cardinal folder could not be saved. It is still on this device."
@@ -200,7 +204,72 @@ pub fn not_saved_line(status: &serde_json::Value) -> Option<String> {
             "{n} changes in your Cardinal folder could not be saved. They are still on this \
              device."
         )),
+    };
+    let undone = match undone {
+        0 => None,
+        1 => Some(
+            "1 deletion or choice between two versions could not be saved, and is undone: that \
+             file is as it was."
+                .to_owned(),
+        ),
+        n => Some(format!(
+            "{n} deletions or choices between two versions could not be saved, and are undone: \
+             those files are as they were."
+        )),
+    };
+    let both: Vec<String> = [kept, undone].into_iter().flatten().collect();
+    (!both.is_empty()).then(|| both.join(" "))
+}
+
+/// What is said of each device meant to keep a copy of everything that
+/// does not count as one now, as the service says: one that has never
+/// passed a check is still copying, one that passed and now does not is
+/// missing pieces, and one that did not answer its last checks is said so.
+pub fn holder_lines(status: &serde_json::Value) -> Vec<String> {
+    let empty = Vec::new();
+    let holders = status["copies"]["holders"].as_array().unwrap_or(&empty);
+    let said = |h: &serde_json::Value| {
+        let name = h["name"].as_str().unwrap_or("A device");
+        let what = match h["state"].as_str()? {
+            "copying" => "still copying",
+            "missing" => "missing pieces",
+            "failed" => "did not answer its last checks",
+            _ => return None,
+        };
+        Some(format!("{name}: {what}"))
+    };
+    holders.iter().filter_map(said).collect()
+}
+
+/// What is said where no service answers and it is because one is
+/// starting.
+pub const STARTING: &str = "Starting Cardinal";
+/// And where none is running.
+pub const NOT_RUNNING: &str = "Cardinal is not running on this computer.\n\
+    Start it, and this window will pick up by itself.";
+
+/// What to say where no service answers, from what the `cardinal` command
+/// said of the data (`cardinal store`) and of the service (`cardinal
+/// status`, which failed). Data this version will not read comes first.
+/// A service that holds the data and has not answered yet is starting. A
+/// data directory that cannot be held is said in the command's own words,
+/// which say what to do about it.
+pub fn away_words(store: Option<&str>, status: Option<&str>) -> String {
+    if let Some(refused) = store.and_then(refusal) {
+        return refused.to_owned();
     }
+    let status = status.unwrap_or("").trim();
+    if status.contains("a Cardinal service is starting on") {
+        return STARTING.to_owned();
+    }
+    if status.contains("Cardinal cannot lock its data directory") {
+        // Its own sentence, without the name of the program before it.
+        let said = status
+            .strip_prefix("cardinal:")
+            .or(status.strip_prefix("Error:"));
+        return said.unwrap_or(status).trim().to_owned();
+    }
+    NOT_RUNNING.to_owned()
 }
 
 /// What is said beneath a group's members of those who have left it, or
@@ -978,6 +1047,31 @@ mod tests {
     }
 
     #[test]
+    fn nothing_answering_is_said_for_what_it_is() {
+        let current = r#"{"store": "current", "holds": {}}"#;
+        let later = r#"{"store": "other", "written_by": "later"}"#;
+        let starting = "Error: a Cardinal service is starting on /h/x, or listens somewhere \
+            other than /h/x/s: it holds the data and does not answer here yet. Try again in a \
+            moment. Nothing was changed.\n";
+        let cannot =
+            "cardinal: Cardinal cannot lock its data directory /h/x (No locks available), \
+            which is how it keeps two services off the same data. Some file systems do not \
+            allow it, network ones among them: keep the data on a local disk \
+            (`CARDINAL_HOME`). Nothing was changed.\n";
+        let gone = "Error: the cardinal daemon is not running. Start it with `cardinal daemon`";
+        assert_eq!(
+            away_words(Some(current), Some(starting)),
+            "Starting Cardinal"
+        );
+        assert_eq!(away_words(Some(later), Some(starting)), LATER_DATA);
+        assert!(away_words(Some(current), Some(cannot))
+            .starts_with("Cardinal cannot lock its data directory /h/x"));
+        assert!(away_words(Some(current), Some(cannot)).ends_with("Nothing was changed."));
+        assert_eq!(away_words(Some(current), Some(gone)), NOT_RUNNING);
+        assert_eq!(away_words(None, None), NOT_RUNNING);
+    }
+
+    #[test]
     fn a_call_says_where_it_stands() {
         assert_eq!(call_line("calling", 0), "Ringing");
         assert_eq!(call_line("ringing", 0), "Is calling you");
@@ -1001,6 +1095,53 @@ mod tests {
         let fetching = json!({"progress": {"files_pending": 3}});
         assert_eq!(sync_line(&fetching), "Fetching 3 files");
         assert_eq!(not_saved_line(&json!({})), None);
+        // Deletions and choices between two versions are undone, and said apart.
+        assert_eq!(
+            not_saved_line(&json!({"not_saved": 3, "not_saved_undone": 2})).as_deref(),
+            Some(
+                "1 change in your Cardinal folder could not be saved. It is still on this device. \
+                 2 deletions or choices between two versions could not be saved, and are undone: \
+                 those files are as they were."
+            )
+        );
+        assert_eq!(
+            not_saved_line(&json!({"not_saved": 1, "not_saved_undone": 1})).as_deref(),
+            Some(
+                "1 deletion or choice between two versions could not be saved, and is undone: \
+                 that file is as it was."
+            )
+        );
+        // An older service says nothing of what was undone.
+        assert_eq!(
+            not_saved_line(&json!({"not_saved": 2})).as_deref(),
+            Some("2 changes in your Cardinal folder could not be saved. They are still on this device.")
+        );
+        // What each device that does not count is doing.
+        let copies = json!({"copies": {"count": 1, "holders": [
+            {"name": "laptop", "this": true, "state": "passed", "counted": true},
+            {"name": "nuc", "state": "copying", "reason": "not held: 3 of 4"},
+            {"name": "phone", "state": "missing", "reason": "not held"},
+            {"name": "old", "state": "failed", "reason": "did not answer 2 checks in a row (x)"},
+            {"name": "away", "state": "stale"},
+            {"name": "new", "state": "unchecked"}
+        ]}});
+        assert_eq!(
+            holder_lines(&copies),
+            [
+                "nuc: still copying",
+                "phone: missing pieces",
+                "old: did not answer its last checks"
+            ]
+        );
+        assert_eq!(holder_lines(&json!({})), Vec::<String>::new());
+        assert_eq!(holder_lines(&json!({"copies": null})), Vec::<String>::new());
+        for l in holder_lines(&copies) {
+            for word in [
+                "host", "key", "session", "token", "identity", "space", "chunk",
+            ] {
+                assert!(!l.to_lowercase().contains(word), "{l}");
+            }
+        }
         assert_eq!(not_saved_line(&json!({"not_saved": 0})), None);
         assert_eq!(
             not_saved_line(&json!({"not_saved": 3})).as_deref(),

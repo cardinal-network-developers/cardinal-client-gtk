@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """What the window says of things a real service is hard to bring to on
-purpose: changes in the folder that could not be saved, and a yes that
+purpose: changes in the folder that could not be saved, some of them
+undone, and a yes that
 waits for an always-on device that cannot be reached. A stand-in answers
 the window here, not a service, and nothing is judged: the screenshots are
 for a person to read. Same isolation as scene.py.
@@ -33,7 +34,7 @@ CHOIR = {"group": "cd34", "name": "Choir", "members": 3, "public": False, "admin
                    "added": [], "public": False, "waiting": True}}
 SAYS = {
     "hello": {"api": 1, "version": "stand-in"},
-    "status": {"identity": "stand-in", "not_saved": 2, "devices": []},
+    "status": {"identity": "stand-in", "not_saved": 3, "not_saved_undone": 1, "devices": []},
     "conversations": {"conversations": []},
     "groups": {"groups": [CHOIR], "offers": []},
     "introductions": {"introductions": []},

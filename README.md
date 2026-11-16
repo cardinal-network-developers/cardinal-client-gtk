@@ -14,7 +14,9 @@ The service must be running, and must be new enough to answer `hello`. When
 nothing answers, the window asks the `cardinal` command what data is there
 (`cardinal store`), and says so where this
 version cannot read what another version wrote: a socket says nothing of why
-nothing listens on it. It asks only when the program would speak of the same
+nothing listens on it. It also asks `cardinal status`, which says at once
+whether a service holds the data and has not answered yet (it is starting),
+or why the data cannot be locked. It asks only when the program would speak of the same
 Cardinal as the window: with both `CARDINAL_SOCKET` and `CARDINAL_HOME` set,
 or neither. `CARDINAL_BIN` names the `cardinal` command, for a test.
 
@@ -37,7 +39,10 @@ notes what is there and asks about none of it.
                            # group is told of an always-on device: asked first, kept, stopped,
                            # a new one offered to the groups, and asked about on refusing someone
     scripts/refused.py     # data another version wrote, or that cannot be read: said in words,
-                           # and nothing changed
+                           # and nothing changed; a service still starting, and data that
+                           # cannot be locked
+    scripts/copies.py      # a second device still copying, counted, then missing pieces, as
+                           # Your devices says it (screenshots to read)
     scripts/said.py        # a stand-in service: changes that could not be saved, and a yes
                            # that waits for the always-on device; screenshots, nothing judged
 

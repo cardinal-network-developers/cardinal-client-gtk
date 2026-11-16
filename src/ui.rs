@@ -1471,7 +1471,20 @@ fn follow_dark_preference() {
     });
 }
 
+/// How often Your devices is asked again while it is shown. The service
+/// sends no news when a check of a copy comes back, so what it says of
+/// the copies would otherwise stand until something else changed.
+const DEVICES_AGAIN: u32 = 5;
+
 fn listen(ui: Rc<Ui>) {
+    let u = ui.clone();
+    glib::timeout_add_seconds_local(DEVICES_AGAIN, move || {
+        let shown = u.state.borrow().view == View::Devices;
+        if shown && u.stack.visible_child_name().as_deref() == Some("devices") {
+            refresh(&u);
+        }
+        glib::ControlFlow::Continue
+    });
     let news = service::listen();
     glib::spawn_future_local(async move {
         while let Ok(n) = news.recv().await {
@@ -1505,12 +1518,10 @@ async fn gone(ui: &Rc<Ui>) {
         s.gone
     };
     if looked % ASK_WHY_EVERY == 1 {
-        let why = gio::spawn_blocking(service::why_gone).await;
-        let refused = why.ok().flatten().as_deref().and_then(model::refusal);
-        ui.away.set_text(refused.unwrap_or(
-            "Cardinal is not running on this computer.\n\
-             Start it, and this window will pick up by itself.",
-        ));
+        let why = gio::spawn_blocking(|| (service::why_gone(), service::why_not_answering()));
+        let (store, status) = why.await.unwrap_or_default();
+        ui.away
+            .set_text(&model::away_words(store.as_deref(), status.as_deref()));
     }
     ui.stack.set_visible_child_name("away");
 }
@@ -3074,7 +3085,9 @@ fn share_dialog(ui: &Rc<Ui>, path: &str, name: &str) {
 }
 
 fn draw_devices(ui: &Rc<Ui>, status: &Value) {
-    ui.devices.copies.set_text(&model::copies_line(status));
+    let mut copies = vec![model::copies_line(status)];
+    copies.extend(model::holder_lines(status));
+    ui.devices.copies.set_text(&copies.join("\n"));
     clear(&ui.devices.list);
     let empty = Vec::new();
     for d in status["devices"].as_array().unwrap_or(&empty) {
