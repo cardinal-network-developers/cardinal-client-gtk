@@ -30,8 +30,8 @@ from scene import CLIENT, Person, until
 TOOLS = scene.HERE.parent / ".tools/root"
 OUT = Path(out_arg or scene.HERE / "shots")
 CALL_BUTTON = (1047, 79)
-ANSWER = (644, 458)
-END_ONE = (776, 458)
+ANSWER = (644, 432)
+END_ONE = (776, 432)
 results = []
 
 

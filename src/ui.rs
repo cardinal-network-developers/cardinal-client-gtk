@@ -2215,7 +2215,12 @@ fn draw_call(ui: &Rc<Ui>, call: &Value, view: &View) {
     c.mute.set_visible(state == "live");
     // A group's files are not in the one folder yet.
     *c.with.borrow_mut() = call["who"].as_str().filter(|_| !group).map(str::to_owned);
-    c.shared.set_visible(state == "live" && !group);
+    // Its room is kept while it cannot be used, so that the buttons above
+    // do not move when the call goes live.
+    let shared = state == "live" && !group;
+    c.shared.set_opacity(if shared { 1.0 } else { 0.0 });
+    c.shared.set_sensitive(shared);
+    c.shared.set_can_target(shared);
     let aside = ui.state.borrow().call_aside;
     ui.call_bar_says
         .set_text(&format!("On a call with {name} · {line}"));
