@@ -31,7 +31,8 @@ MENU_DELETE = (875, 543)
 MINE_EDITED = (1080, 604)  # "yes, at noon"
 OWN_REACTION = (349, 605)  # her 👍 under "lunch?", once her message is gone
 SAVE = (500, 604)          # Save, by the file Ben sends
-ATTACH = (338, 688)        # the paperclip beside the field
+ATTACH = (338, 688)        # the + beside the field
+ATTACH_FILE = (316, 633)   # and File, the last of what it offers
 results = []
 
 
@@ -149,6 +150,8 @@ def main():
         plans = Path(root) / "plans.pdf"
         plans.write_bytes(bytes(range(256)) * 2000)
         click(ATTACH)
+        time.sleep(1)
+        click(ATTACH_FILE)
         xdo("type", "--delay", "6", "the plans")
         xdo("key", "Return")
         sent = lambda: [m for m in said() if m["text"] == "the plans" and m["attachments"]]

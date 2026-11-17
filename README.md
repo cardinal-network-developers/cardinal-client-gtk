@@ -20,6 +20,16 @@ or why the data cannot be locked. It asks only when the program would speak of t
 Cardinal as the window: with both `CARDINAL_SOCKET` and `CARDINAL_HOME` set,
 or neither. `CARDINAL_BIN` names the `cardinal` command, for a test.
 
+The "+" beside a message offers Take a photo, Photo or video, and File.
+Take a photo uses this computer's camera through GStreamer, which every
+Ubuntu desktop has: it finds the camera as GStreamer's device monitor lists
+it (through PipeWire where the desktop runs it), shows what it sees, and
+sends what is taken as a JPEG. It is offered only where a camera is found.
+GStreamer, and poppler-glib, which draws the first page of a PDF small in
+Files, are loaded when first wanted rather than linked, so the window runs
+without them and offers less. Small pictures are made off the window's
+thread and kept under `cardinal-gtk/thumbs` in the user's cache directory.
+
 The service says nothing when an always-on device is new, and shares it with
 no group by itself. So the window notes the always-on devices it has seen,
 under `cardinal-gtk` in the user's data directory, and asks once about one
@@ -45,6 +55,10 @@ notes what is there and asks about none of it.
                            # Your devices says it (screenshots to read)
     scripts/said.py        # a stand-in service: changes that could not be saved, and a yes
                            # that waits for the always-on device; screenshots, nothing judged
+    scripts/polish.py      # Files sorted, searched, dragged and moved; small pictures of
+                           # pictures and PDFs; who added a file; renaming devices; a picture
+                           # in a conversation; a photo taken (GStreamer's test source) and
+                           # one picked; and no Take a photo where no camera can be found
 
 The scripts run their own daemons in a temporary directory and never touch a
 person's own Cardinal. `CARDINAL_BIN` picks the daemon binary, and
@@ -53,4 +67,7 @@ must be short, since a socket's path is). The ones that click need xdotool,
 unpacked under `../.tools/root`, and Xvfb. `refused.py` reads the window's
 words from the selection, which needs python3-gi with GTK 4.
 `drive.py` reads the QR code off the screen as a camera would, with
-`cargo build --example read_qr`.
+`cargo build --example read_qr`. `CARDINAL_UI_CAMERA=test` stands
+GStreamer's `videotestsrc` in for a camera. `polish.py` hides this
+computer's cameras from one window, in a user namespace (`unshare`), to see
+it offer no camera.

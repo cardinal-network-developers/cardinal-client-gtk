@@ -3,9 +3,11 @@
 //! nothing about what any of it means.
 
 mod call;
+mod camera;
 mod model;
 mod qr;
 mod service;
+mod thumbs;
 mod ui;
 
 use gtk::prelude::*;

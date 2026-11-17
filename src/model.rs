@@ -565,6 +565,65 @@ pub struct FileEntry {
     /// Whose folder this is, for one shared with someone.
     #[serde(default)]
     pub who: Option<String>,
+    /// Who added it, where it was someone other than this person.
+    #[serde(default)]
+    pub added_by: Option<String>,
+}
+
+/// What a folder is sorted by. Folders come first whatever it is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Sort {
+    #[default]
+    Name,
+    /// Newest first.
+    Modified,
+    /// Largest first.
+    Size,
+}
+
+impl Sort {
+    pub fn word(self) -> &'static str {
+        match self {
+            Sort::Name => "Name",
+            Sort::Modified => "Modified",
+            Sort::Size => "Size",
+        }
+    }
+}
+
+/// What of a folder is shown: whose names hold `search`, ignoring case,
+/// folders first, then in the order chosen, by name where that is the same.
+pub fn shown_files(entries: &[FileEntry], sort: Sort, search: &str) -> Vec<FileEntry> {
+    let search = search.trim().to_lowercase();
+    let mut v: Vec<FileEntry> = entries
+        .iter()
+        .filter(|e| search.is_empty() || e.name.to_lowercase().contains(&search))
+        .cloned()
+        .collect();
+    let by_name = |a: &FileEntry, b: &FileEntry| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.name.cmp(&b.name))
+    };
+    v.sort_by(|a, b| {
+        b.folder.cmp(&a.folder).then_with(|| match sort {
+            Sort::Name => by_name(a, b),
+            Sort::Modified => b.time.cmp(&a.time).then_with(|| by_name(a, b)),
+            Sort::Size => b.size.cmp(&a.size).then_with(|| by_name(a, b)),
+        })
+    });
+    v
+}
+
+/// Where a file or folder can be moved by dragging it onto a folder: not
+/// into itself or below itself, and not where it already is.
+pub fn can_move(from: &str, to_folder: &str) -> bool {
+    let parent = from.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
+    !from.is_empty()
+        && to_folder != parent
+        && to_folder != from
+        && !to_folder.starts_with(&format!("{from}/"))
 }
 
 /// What a folder of the Cardinal folder is, as the service says.
@@ -709,6 +768,59 @@ pub fn copies_line(status: &serde_json::Value) -> String {
 
 #[cfg(test)]
 mod tests {
+    fn entry(name: &str, folder: bool, size: u64, time: u64) -> super::FileEntry {
+        super::FileEntry {
+            name: name.into(),
+            folder,
+            size: (!folder).then_some(size),
+            time: (!folder).then_some(time),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_folder_is_sorted_with_folders_first_and_searched_by_name() {
+        use super::{shown_files, Sort};
+        let all = [
+            entry("b.txt", false, 10, 300),
+            entry("Trip", true, 0, 0),
+            entry("a.jpg", false, 500, 100),
+            entry("C.pdf", false, 50, 200),
+            entry("archive", true, 0, 0),
+        ];
+        let names = |v: Vec<super::FileEntry>| v.into_iter().map(|e| e.name).collect::<Vec<_>>();
+        assert_eq!(
+            names(shown_files(&all, Sort::Name, "")),
+            ["archive", "Trip", "a.jpg", "b.txt", "C.pdf"]
+        );
+        assert_eq!(
+            names(shown_files(&all, Sort::Modified, "")),
+            ["archive", "Trip", "b.txt", "C.pdf", "a.jpg"]
+        );
+        assert_eq!(
+            names(shown_files(&all, Sort::Size, "")),
+            ["archive", "Trip", "a.jpg", "C.pdf", "b.txt"]
+        );
+        assert_eq!(
+            names(shown_files(&all, Sort::Name, " c")),
+            ["archive", "C.pdf"]
+        );
+        assert!(shown_files(&all, Sort::Name, "zzz").is_empty());
+    }
+
+    #[test]
+    fn a_thing_moves_only_somewhere_else() {
+        use super::can_move;
+        assert!(can_move("plan.txt", "Trip"));
+        assert!(can_move("Trip/plan.txt", ""));
+        assert!(can_move("Trip/plan.txt", "People/Bo"));
+        assert!(!can_move("Trip/plan.txt", "Trip"));
+        assert!(!can_move("plan.txt", ""));
+        assert!(!can_move("Trip", "Trip"));
+        assert!(!can_move("Trip", "Trip/inner"));
+        assert!(can_move("Trip", "Trips"));
+    }
+
     use super::*;
     use serde_json::json;
 

@@ -23,20 +23,20 @@ from scene import CLIENT, Person, until
 
 OUT = Path(out_arg or scene.HERE / "shots")
 FILES = (69, 572)
-FIRST_ROW = (700, 163)
-SECOND_ROW = (700, 208)
-FIRST_ROW_MENU = (1050, 166)
-SECOND_ROW_MENU = (1050, 210)
-UP_IN_A_FOLDER = (742, 98)
-UP_IN_PEOPLE = (956, 92)
+FIRST_ROW = (700, 265)
+SECOND_ROW = (700, 318)
+FIRST_ROW_MENU = (1057, 265)
+SECOND_ROW_MENU = (1057, 318)
+TO_THE_TOP = (360, 150)  # Files, where the folder is shown to be
 ADD_FILES = (820, 92)
 NEW_FOLDER = (923, 92)
 CONVERSATION = (150, 140)
 # The items of a file's menu, below a menu opened on the first row of a
-# shared folder: Open, Show in folder, Save as, Save to my files, ...
-SHARED_ITEM = {"Save to my files": (1040, 317)}
-# ... and on the second row of the top, which has no Save to my files.
-TOP_ITEM = {"Share with": (1040, 361), "Rename": (1040, 395), "Delete": (1040, 429)}
+# shared folder: Open, Show in folder, Save a copy, Save to my files, ...
+SHARED_ITEM = {"Save to my files": (1040, 416)}
+# ... and on the second row of the top, which has no Save to my files:
+# ..., Share with, Move to, Rename, Delete.
+TOP_ITEM = {"Share with": (1040, 469), "Rename": (1040, 537), "Delete": (1040, 571)}
 # Dialogs open at the screen's corner, with no window manager here.
 SHARE_MESSAGE = (190, 383)
 DELETE_YES = (176, 84)
@@ -108,8 +108,7 @@ def main():
         until(lambda: "photo.jpg" in names(bo, "People/Ana"), "added for Bo", 15)
         check("Add files puts a file where Bo sees it", True)
 
-        click(UP_IN_A_FOLDER)
-        click(UP_IN_PEOPLE)
+        click(TO_THE_TOP)
         time.sleep(0.5)
         shot(OUT / "files-2-top.png")
         check("the top holds People and Ana's own files", names(ana) == ["People", "plan.txt"])

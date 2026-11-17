@@ -13,6 +13,7 @@ async-channel = "2"
 cpal = "0.15"
 opus = "0.3"
 hex = "0.4"
+libloading = "0.8"
 qrcode = { version = "0.14.1", default-features = false }
 
 [dev-dependencies]

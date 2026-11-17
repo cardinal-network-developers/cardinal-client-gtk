@@ -11,9 +11,11 @@ use gtk::{gdk, gio, glib};
 use serde_json::{json, Value};
 
 use crate::call::CallAudio;
+use crate::camera;
 use crate::model::{self, Conversation, FileEntry, Message};
 use crate::qr::{self, Qr};
 use crate::service::{self, ask, News};
+use crate::thumbs;
 
 /// How long a note stays up.
 const NOTE_FOR: u64 = 7;
@@ -41,6 +43,15 @@ struct State {
     listed: Vec<FileEntry>,
     /// Pictures being fetched to show in a conversation.
     fetching: std::collections::HashSet<std::path::PathBuf>,
+    /// How the folder is sorted, whether the folder is shown on disk, and
+    /// how much of the person's files this device keeps.
+    sort: model::Sort,
+    mounted: bool,
+    retention: String,
+    /// Small pictures of files still to make, one at a time, and whether
+    /// one is being made.
+    thumbs_to_make: std::collections::VecDeque<Thumb>,
+    making_thumbs: bool,
     /// Who a refusal could be undone for.
     undo: Option<String>,
     refreshing: bool,
@@ -136,7 +147,12 @@ struct Chat {
     replying: RefCell<Option<String>>,
     /// The message of this person's being changed.
     editing: RefCell<Option<String>>,
-    attach: gtk::Button,
+    /// What the "+" beside the field offers: a photo taken now (only
+    /// where there is a camera), one from the pictures, or any file.
+    attach_pop: gtk::Popover,
+    take_photo: gtk::Button,
+    pick_photo: gtk::Button,
+    pick_any: gtk::Button,
     /// Above the field: the files that go with the next message.
     attached: gtk::Box,
     attached_says: gtk::Label,
@@ -147,10 +163,16 @@ struct Chat {
 struct Files {
     title: gtk::Label,
     note: gtk::Label,
-    up: gtk::Button,
     add: gtk::Button,
     new_folder: gtk::Button,
     open: gtk::Button,
+    /// Where the folder is, each step a place to go and to drop on.
+    crumbs: gtk::Box,
+    search: gtk::SearchEntry,
+    /// Above the list, what it can be sorted by.
+    by_name: gtk::Button,
+    by_time: gtk::Button,
+    by_size: gtk::Button,
     list: gtk::ListBox,
     two: gtk::Label,
 }
@@ -260,6 +282,18 @@ fn icon_button(icon: &str, name: &str) -> gtk::Button {
     b.set_tooltip_text(Some(name));
     b.update_property(&[Property::Label(name)]);
     b.add_css_class("flat");
+    b
+}
+
+/// An item of a menu: an icon and words, flat.
+fn menu_item(words: &str, icon: &str) -> gtk::Button {
+    let line = row(10);
+    line.append(&gtk::Image::from_icon_name(icon));
+    line.append(&label(words, &[]));
+    let b = gtk::Button::new();
+    b.set_child(Some(&line));
+    b.add_css_class("flat");
+    b.update_property(&[Property::Label(words)]);
     b
 }
 
@@ -383,18 +417,15 @@ fn message_widget(
     let (u, at, msg) = (ui.clone(), text.clone(), m.clone());
     click.connect_pressed(move |g, _, _, _| {
         g.set_state(gtk::EventSequenceState::Claimed);
-        act_on(&u, &at, &msg);
+        act_on(&u, at.upcast_ref(), &msg, None);
     });
     text.add_controller(click);
     let press = gtk::GestureLongPress::new();
     let (u, at, msg) = (ui.clone(), text.clone(), m.clone());
-    press.connect_pressed(move |_, _, _| act_on(&u, &at, &msg));
+    press.connect_pressed(move |_, _, _| act_on(&u, at.upcast_ref(), &msg, None));
     text.add_controller(press);
     b.append(&text);
     for (i, a) in m.attachments.iter().enumerate() {
-        if a.kind.starts_with("image/") {
-            b.append(&picture(ui, &m.id, i, &a.name, side));
-        }
         let file = row(8);
         file.set_halign(side);
         file.append(&gtk::Image::from_icon_name("mail-attachment-symbolic"));
@@ -404,6 +435,10 @@ fn message_widget(
         let (u, id, name) = (ui.clone(), m.id.clone(), a.name.clone());
         save.connect_clicked(move |_| save_file(&u, &id, i, &name));
         file.append(&save);
+        // A picture this device holds is shown instead of its name.
+        if a.kind.starts_with("image/") {
+            b.append(&picture(ui, m, i, &a.name, side, &file));
+        }
         b.append(&file);
     }
     if !m.reactions.is_empty() {
@@ -432,55 +467,150 @@ fn message_widget(
     b
 }
 
-/// A picture that came with a message, shown in the conversation. It is
-/// kept in this window's cache once fetched; a click opens it.
-fn picture(ui: &Rc<Ui>, message: &str, index: usize, name: &str, side: gtk::Align) -> gtk::Picture {
+/// How large a picture in a conversation is drawn, at most.
+const PICTURE_SIZE: i32 = 240;
+
+/// A picture that came with a message, shown small in the conversation in
+/// place of `file`, its name, once this device holds it: until then the name
+/// stays. The picture is kept in this window's cache, with a small copy to
+/// show. A click opens it; a right click or a long press offers Open and
+/// Save beside what can be done with the message.
+fn picture(
+    ui: &Rc<Ui>,
+    m: &Message,
+    index: usize,
+    name: &str,
+    side: gtk::Align,
+    file: &gtk::Box,
+) -> gtk::Picture {
     let pic = gtk::Picture::new();
     pic.set_can_shrink(true);
     pic.set_content_fit(gtk::ContentFit::Contain);
-    pic.set_size_request(240, 180);
     pic.set_halign(side);
+    pic.add_css_class("picture");
     pic.update_property(&[Property::Label(name)]);
+    pic.set_tooltip_text(Some(name));
     let who = who(ui).unwrap_or_default();
+    let message = m.id.clone();
     let kept = cache("pictures").join(format!("{who}-{message}-{index}-{name}"));
-    if kept.exists() {
-        pic.set_filename(Some(&kept));
-    } else if ui.state.borrow_mut().fetching.insert(kept.clone()) {
-        let _ = std::fs::create_dir_all(cache("pictures"));
-        let req = about(
-            "save-attachment",
-            &who,
-            json!({"id": message, "index": index, "to": kept}),
-        );
-        let (u, weak, k) = (ui.clone(), pic.downgrade(), kept.clone());
-        glib::spawn_future_local(async move {
-            let got = ask(req).await;
-            u.state.borrow_mut().fetching.remove(&k);
-            if got.is_ok() {
-                if let Some(p) = weak.upgrade() {
-                    p.set_filename(Some(&k));
+    let small = cache("thumbs").join(format!("{who}-{message}-{index}.png"));
+    if small.exists() {
+        show_picture(&pic, &small);
+        file.set_visible(false);
+    } else {
+        pic.set_visible(false);
+        if ui.state.borrow_mut().fetching.insert(kept.clone()) {
+            let _ = std::fs::create_dir_all(cache("pictures"));
+            let req = about(
+                "save-attachment",
+                &who,
+                json!({"id": message, "index": index, "to": kept}),
+            );
+            let (u, weak, row) = (ui.clone(), pic.downgrade(), file.downgrade());
+            let (k, s, n) = (kept.clone(), small.clone(), name.to_owned());
+            glib::spawn_future_local(async move {
+                let got = if k.exists() {
+                    Ok(Value::Null)
+                } else {
+                    ask(req).await
+                };
+                let made = match got {
+                    Ok(_) => {
+                        let (k, s2) = (k.clone(), s.clone());
+                        gio::spawn_blocking(move || thumbs::make(&k, &n, &s2, PICTURE_SIZE * 2))
+                            .await
+                            .is_ok_and(|r| r.is_ok())
+                    }
+                    Err(_) => false,
+                };
+                u.state.borrow_mut().fetching.remove(&k);
+                if !made {
+                    return;
                 }
-            }
-        });
+                match (weak.upgrade(), row.upgrade()) {
+                    (Some(p), Some(r)) => {
+                        show_picture(&p, &s);
+                        p.set_visible(true);
+                        r.set_visible(false);
+                    }
+                    // Drawn again meanwhile: draw what is there now.
+                    _ => refresh(&u),
+                }
+            });
+        }
     }
     let click = gtk::GestureClick::new();
-    let u = ui.clone();
-    click.connect_released(move |_, _, _, _| {
-        if kept.exists() {
-            launch(&u, &kept);
+    let (u, k, id) = (ui.clone(), kept.clone(), message.clone());
+    click.connect_released(move |_, _, _, _| open_picture(&u, &id, index, &k));
+    pic.add_controller(click);
+    let menu = gtk::GestureClick::new();
+    menu.set_button(3);
+    let (u, at, msg, n) = (ui.clone(), pic.clone(), m.clone(), name.to_owned());
+    menu.connect_pressed(move |g, _, _, _| {
+        g.set_state(gtk::EventSequenceState::Claimed);
+        act_on(&u, at.upcast_ref(), &msg, Some((index, n.clone())));
+    });
+    pic.add_controller(menu);
+    let press = gtk::GestureLongPress::new();
+    let (u, at, msg, n) = (ui.clone(), pic.clone(), m.clone(), name.to_owned());
+    press.connect_pressed(move |_, _, _| {
+        act_on(&u, at.upcast_ref(), &msg, Some((index, n.clone())))
+    });
+    pic.add_controller(press);
+    pic
+}
+
+/// Shows a small picture at the size it is drawn at: made twice as large
+/// as it is shown, for sharp screens, and never wider than [`PICTURE_SIZE`]
+/// nor taller than three quarters of it.
+fn show_picture(pic: &gtk::Picture, small: &std::path::Path) {
+    if let Some((_, w, h)) = gtk::gdk_pixbuf::Pixbuf::file_info(small) {
+        let (w, h) = (f64::from(w.max(1)), f64::from(h.max(1)));
+        let most = f64::from(PICTURE_SIZE);
+        let scale = (most / w).min(most * 0.75 / h).min(0.5);
+        pic.set_size_request((w * scale).round() as i32, (h * scale).round() as i32);
+    }
+    pic.set_filename(Some(small));
+}
+
+/// Opens a picture that came with a message, fetching it again if this
+/// window's cache has lost it.
+fn open_picture(ui: &Rc<Ui>, message: &str, index: usize, kept: &std::path::Path) {
+    if kept.exists() {
+        return launch(ui, kept);
+    }
+    let Some(who) = who(ui) else { return };
+    let _ = std::fs::create_dir_all(cache("pictures"));
+    let req = about(
+        "save-attachment",
+        &who,
+        json!({"id": message, "index": index, "to": kept}),
+    );
+    let (u, k) = (ui.clone(), kept.to_path_buf());
+    glib::spawn_future_local(async move {
+        match ask(req).await {
+            Ok(_) => launch(&u, &k),
+            Err(e) => say(&u, &e, None),
         }
     });
-    pic.add_controller(click);
-    pic
 }
 
 /// What can be done with a message: answer it, react, copy it, and change or
 /// take back one's own.
-fn act_on(ui: &Rc<Ui>, at: &gtk::Label, m: &Message) {
+fn act_on(ui: &Rc<Ui>, at: &gtk::Widget, m: &Message, picture: Option<(usize, String)>) {
     let pop = gtk::Popover::new();
     pop.set_parent(at);
     let menu = column(4);
     margins(&menu, 6, 6);
+    // On a picture: open it or save it, first.
+    let opens = picture.map(|(index, name)| {
+        let kept = cache("pictures").join(format!(
+            "{}-{}-{index}-{name}",
+            who(ui).unwrap_or_default(),
+            m.id
+        ));
+        (index, name, kept)
+    });
     let reactions = row(2);
     for e in model::REACTIONS {
         let b = gtk::Button::with_label(e);
@@ -503,18 +633,35 @@ fn act_on(ui: &Rc<Ui>, at: &gtk::Label, m: &Message) {
         menu.append(&b);
         b
     };
+    if let Some((index, name, kept)) = opens {
+        let open = item("Open");
+        let (u, p, id) = (ui.clone(), pop.clone(), m.id.clone());
+        open.connect_clicked(move |_| {
+            p.popdown();
+            open_picture(&u, &id, index, &kept);
+        });
+        let save = item("Save…");
+        save.update_property(&[Property::Label(&format!("Save {name}"))]);
+        let (u, p, id) = (ui.clone(), pop.clone(), m.id.clone());
+        save.connect_clicked(move |_| {
+            p.popdown();
+            save_file(&u, &id, index, &name);
+        });
+    }
     let reply = item("Reply");
     let (u, p, msg) = (ui.clone(), pop.clone(), m.clone());
     reply.connect_clicked(move |_| {
         p.popdown();
         start_doing(&u, Some(msg.id.clone()), None, &msg.text);
     });
-    let copy = item("Copy");
-    let (p, text, l) = (pop.clone(), m.text.clone(), at.clone());
-    copy.connect_clicked(move |_| {
-        p.popdown();
-        l.clipboard().set_text(&text);
-    });
+    if !m.text.is_empty() {
+        let copy = item("Copy");
+        let (p, text, l) = (pop.clone(), m.text.clone(), at.clone());
+        copy.connect_clicked(move |_| {
+            p.popdown();
+            l.clipboard().set_text(&text);
+        });
+    }
     if m.mine {
         let change = item("Edit");
         let (u, p, msg) = (ui.clone(), pop.clone(), m.clone());
@@ -541,18 +688,159 @@ fn act_on(ui: &Rc<Ui>, at: &gtk::Label, m: &Message) {
     pop.popup();
 }
 
-/// Picks a file to go with the next message. `CARDINAL_UI_PICK` names one
+/// Picks files to go with the next message: photos and videos, starting in
+/// the person's pictures, or anything. `CARDINAL_UI_PICK` names one
 /// instead, for tests that cannot work a file dialog.
-fn pick_file(ui: &Rc<Ui>) {
+fn pick_file(ui: &Rc<Ui>, media: bool) {
     if let Some(path) = std::env::var_os("CARDINAL_UI_PICK") {
         add_file(ui, &path.to_string_lossy());
         return;
     }
-    let u = ui.clone();
-    gtk::FileDialog::new().open(Some(&ui.window), gio::Cancellable::NONE, move |picked| {
-        if let Some(path) = picked.ok().and_then(|f| f.path()) {
-            add_file(&u, &path.to_string_lossy());
+    let dialog = gtk::FileDialog::new();
+    if media {
+        dialog.set_title("Photo or video");
+        let filter = gtk::FileFilter::new();
+        filter.set_name(Some("Photos and videos"));
+        filter.add_mime_type("image/*");
+        filter.add_mime_type("video/*");
+        let filters = gio::ListStore::new::<gtk::FileFilter>();
+        filters.append(&filter);
+        dialog.set_filters(Some(&filters));
+        dialog.set_default_filter(Some(&filter));
+        if let Some(pictures) = glib::user_special_dir(glib::UserDirectory::Pictures) {
+            dialog.set_initial_folder(Some(&gio::File::for_path(pictures)));
         }
+    }
+    let u = ui.clone();
+    dialog.open_multiple(Some(&ui.window), gio::Cancellable::NONE, move |picked| {
+        let Ok(files) = picked else { return };
+        for f in (0..files.n_items()).filter_map(|i| files.item(i).and_downcast::<gio::File>()) {
+            if let Some(path) = f.path() {
+                add_file(&u, &path.to_string_lossy());
+            }
+        }
+    });
+}
+
+/// Offers Take a photo only where this computer has a camera: asked each
+/// time the choices open, since one can be plugged in or out.
+fn look_for_camera(ui: &Rc<Ui>) {
+    let u = ui.clone();
+    glib::spawn_future_local(async move {
+        let there = gio::spawn_blocking(camera::present).await.unwrap_or(false);
+        u.chat.take_photo.set_visible(there);
+    });
+}
+
+/// Takes a photo with this computer's camera, shown as it sees, to go with
+/// the next message.
+fn take_photo(ui: &Rc<Ui>) {
+    let win = gtk::Window::builder()
+        .title("Take a photo")
+        .transient_for(&ui.window)
+        .modal(true)
+        .default_width(560)
+        .default_height(420)
+        .build();
+    let col = column(12);
+    margins(&col, 12, 12);
+    let seen = gtk::Picture::new();
+    seen.set_can_shrink(true);
+    seen.set_content_fit(gtk::ContentFit::Contain);
+    seen.set_size_request(480, 270);
+    seen.set_vexpand(true);
+    seen.update_property(&[Property::Label("What the camera sees")]);
+    let said = label("Starting the camera…", &["dim-label"]);
+    col.append(&seen);
+    col.append(&said);
+    let buttons = row(8);
+    buttons.set_halign(gtk::Align::End);
+    let cancel = gtk::Button::with_label("Cancel");
+    let take = gtk::Button::with_label("Take photo");
+    take.add_css_class("suggested-action");
+    take.set_sensitive(false);
+    buttons.append(&cancel);
+    buttons.append(&take);
+    col.append(&buttons);
+    win.set_child(Some(&col));
+    let w = win.clone();
+    cancel.connect_clicked(move |_| w.close());
+    // The newest frame, kept for when the button is pressed.
+    let last: Rc<RefCell<Option<camera::Frame>>> = Rc::new(RefCell::new(None));
+    let running: Rc<RefCell<Option<camera::Camera>>> = Rc::new(RefCell::new(None));
+    let r = running.clone();
+    win.connect_close_request(move |_| {
+        r.borrow_mut().take();
+        glib::Propagation::Proceed
+    });
+    let (u, w, l) = (ui.clone(), win.clone(), last.clone());
+    take.connect_clicked(move |b| {
+        let Some(f) = l.borrow_mut().take() else {
+            return;
+        };
+        b.set_sensitive(false);
+        let stamp = glib::DateTime::now_local()
+            .and_then(|t| t.format("%Y-%m-%d %H.%M.%S"))
+            .map(|t| t.to_string())
+            .unwrap_or_else(|_| glib::real_time().to_string());
+        let to = cache("camera").join(format!("Photo {stamp}.jpg"));
+        let (u, w) = (u.clone(), w.clone());
+        glib::spawn_future_local(async move {
+            let at = to.clone();
+            let saved = gio::spawn_blocking(move || {
+                thumbs::save_jpeg(f.data, f.width, f.height, f.stride, &at)
+            })
+            .await;
+            w.close();
+            match saved {
+                Ok(Ok(())) => add_file(&u, &to.to_string_lossy()),
+                Ok(Err(e)) => say(&u, &e, None),
+                Err(_) => say(&u, "The photo could not be saved.", None),
+            }
+        });
+    });
+    win.present();
+    let (seen, said, take) = (seen.downgrade(), said.downgrade(), take.downgrade());
+    glib::spawn_future_local(async move {
+        let started = gio::spawn_blocking(camera::Camera::start)
+            .await
+            .unwrap_or_else(|_| Err("The camera could not be started.".into()));
+        let cam = match started {
+            Ok(c) => c,
+            Err(e) => {
+                if let Some(l) = said.upgrade() {
+                    l.set_text(&e);
+                }
+                return;
+            }
+        };
+        if let Some(l) = said.upgrade() {
+            l.set_visible(false);
+        }
+        *running.borrow_mut() = Some(cam);
+        glib::timeout_add_local(std::time::Duration::from_millis(66), move || {
+            let (Some(pic), Some(take)) = (seen.upgrade(), take.upgrade()) else {
+                return glib::ControlFlow::Break;
+            };
+            let frame = match running.borrow().as_ref() {
+                Some(c) => c.frame(),
+                None => return glib::ControlFlow::Break,
+            };
+            if let Some(f) = frame {
+                let bytes = glib::Bytes::from(&f.data[..]);
+                let shown = gdk::MemoryTexture::new(
+                    f.width,
+                    f.height,
+                    gdk::MemoryFormat::R8g8b8,
+                    &bytes,
+                    f.stride,
+                );
+                pic.set_paintable(Some(&shown));
+                take.set_sensitive(true);
+                *last.borrow_mut() = Some(f);
+            }
+            glib::ControlFlow::Continue
+        });
     });
 }
 
@@ -711,7 +999,23 @@ fn build_chat() -> (gtk::Box, Chat) {
     entry.update_property(&[Property::Label("Your message")]);
     let send = gtk::Button::with_label("Send");
     send.add_css_class("suggested-action");
-    let attach = icon_button("mail-attachment-symbolic", "Attach a file");
+    let attach = gtk::MenuButton::new();
+    attach.set_icon_name("list-add-symbolic");
+    attach.add_css_class("flat");
+    attach.set_tooltip_text(Some("Add a photo or file"));
+    attach.update_property(&[Property::Label("Add a photo or file")]);
+    let attach_pop = gtk::Popover::new();
+    let offered = column(0);
+    let take_photo = menu_item("Take a photo", "camera-photo-symbolic");
+    let pick_photo = menu_item("Photo or video", "image-x-generic-symbolic");
+    let pick_any = menu_item("File", "text-x-generic-symbolic");
+    // Shown once a camera is found.
+    take_photo.set_visible(false);
+    offered.append(&take_photo);
+    offered.append(&pick_photo);
+    offered.append(&pick_any);
+    attach_pop.set_child(Some(&offered));
+    attach.set_popover(Some(&attach_pop));
     foot.append(&attach);
     foot.append(&entry);
     foot.append(&send);
@@ -887,7 +1191,10 @@ fn build_chat() -> (gtk::Box, Chat) {
         doing_stop,
         replying: RefCell::new(None),
         editing: RefCell::new(None),
-        attach,
+        attach_pop,
+        take_photo,
+        pick_photo,
+        pick_any,
         attached,
         attached_says,
         attached_stop,
@@ -960,15 +1267,12 @@ fn build_files() -> (gtk::ScrolledWindow, Files) {
     words.append(&title);
     words.append(&note);
     head.append(&words);
-    let up = icon_button("go-up-symbolic", "Up one folder");
-    up.set_valign(gtk::Align::Center);
     let add = gtk::Button::with_label("Add files");
     add.set_valign(gtk::Align::Center);
     let new_folder = gtk::Button::with_label("New folder");
     new_folder.set_valign(gtk::Align::Center);
     let open = gtk::Button::with_label("Open folder");
     open.set_valign(gtk::Align::Center);
-    head.append(&up);
     head.append(&add);
     head.append(&new_folder);
     head.append(&open);
@@ -976,6 +1280,52 @@ fn build_files() -> (gtk::ScrolledWindow, Files) {
     let two = label("", &["banner"]);
     two.set_visible(false);
     inner.append(&two);
+    let tools = row(8);
+    let crumbs = row(0);
+    crumbs.set_hexpand(true);
+    crumbs.set_valign(gtk::Align::Center);
+    let search = gtk::SearchEntry::new();
+    search.set_placeholder_text(Some("Search this folder"));
+    search.update_property(&[Property::Label("Search this folder")]);
+    search.set_width_chars(22);
+    tools.append(&crumbs);
+    tools.append(&search);
+    inner.append(&tools);
+    let sorts = column(0);
+    let heads = row(12);
+    margins(&heads, 0, 12);
+    let sort_button = |words: &str| {
+        let b = gtk::Button::with_label(words);
+        b.add_css_class("flat");
+        b.add_css_class("small");
+        if let Some(l) = b.child().and_downcast::<gtk::Label>() {
+            l.set_xalign(0.0);
+        }
+        b.update_property(&[Property::Label(&format!(
+            "Sort by {}",
+            words.to_lowercase()
+        ))]);
+        b
+    };
+    let by_name = sort_button("Name");
+    by_name.set_hexpand(true);
+    // Beside the picture each row starts with.
+    by_name.set_margin_start(ROW_PICTURE + 12 - 10);
+    let by_time = sort_button("Modified");
+    by_time.set_size_request(TIME_WIDTH, -1);
+    let by_size = sort_button("Size");
+    by_size.set_size_request(SIZE_WIDTH, -1);
+    if let Some(l) = by_size.child().and_downcast::<gtk::Label>() {
+        l.set_xalign(1.0);
+    }
+    let menu_room = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    menu_room.set_size_request(MENU_WIDTH, -1);
+    heads.append(&by_name);
+    heads.append(&by_time);
+    heads.append(&by_size);
+    heads.append(&menu_room);
+    sorts.append(&heads);
+    inner.append(&sorts);
     let list = gtk::ListBox::new();
     list.set_selection_mode(gtk::SelectionMode::None);
     list.add_css_class("boxed-list");
@@ -985,15 +1335,28 @@ fn build_files() -> (gtk::ScrolledWindow, Files) {
         Files {
             title,
             note,
-            up,
             add,
             new_folder,
             open,
+            crumbs,
+            search,
+            by_name,
+            by_time,
+            by_size,
             list,
             two,
         },
     )
 }
+
+/// How wide the columns beside a file's name are, and the room its menu
+/// and its picture take.
+const TIME_WIDTH: i32 = 150;
+const SIZE_WIDTH: i32 = 90;
+const MENU_WIDTH: i32 = 34;
+const ROW_PICTURE: i32 = 40;
+/// Files larger than this are not copied out to make a small picture of.
+const THUMB_AT_MOST: u64 = 50_000_000;
 
 fn build_devices() -> (gtk::ScrolledWindow, Devices) {
     let (s, inner) = page();
@@ -1395,6 +1758,11 @@ pub fn open(app: &gtk::Application) {
             place: model::Place::default(),
             listed: Vec::new(),
             fetching: Default::default(),
+            sort: model::Sort::Name,
+            mounted: false,
+            retention: String::new(),
+            thumbs_to_make: Default::default(),
+            making_thumbs: false,
             undo: None,
             refreshing: false,
             stale: false,
@@ -2518,9 +2886,8 @@ async fn load_files(ui: &Rc<Ui>, status: &Value) {
     let listing = ask(json!({"cmd": "files", "path": path})).await;
     let mounted = status["mounted"].as_str().is_some();
     ui.files.open.set_visible(mounted);
-    ui.files.up.set_visible(!path.is_empty());
-    ui.files.list.remove_all();
     let Ok(v) = listing else {
+        ui.files.list.remove_all();
         ui.files.title.set_text("Files");
         ui.files
             .note
@@ -2535,56 +2902,15 @@ async fn load_files(ui: &Rc<Ui>, status: &Value) {
     ui.files.add.set_visible(!place.category());
     ui.files.new_folder.set_visible(!place.category());
     let entries: Vec<FileEntry> = serde_json::from_value(v["files"].clone()).unwrap_or_default();
-    let now = glib::DateTime::now_local().expect("the time");
-    for e in &entries {
-        let line = row(12);
-        margins(&line, 6, 12);
-        let icon = if e.category {
-            "system-users-symbolic"
-        } else if e.who.is_some() {
-            "avatar-default-symbolic"
-        } else if e.folder {
-            "folder-symbolic"
-        } else {
-            "text-x-generic-symbolic"
-        };
-        line.append(&gtk::Image::from_icon_name(icon));
-        let name = one_line(&e.name, &["heading"]);
-        name.set_hexpand(true);
-        line.append(&name);
-        let mut facts = Vec::new();
-        if let Some(s) = e.size.filter(|_| !e.folder) {
-            facts.push(model::size(s));
-        }
-        if let Some(t) = e.time.filter(|_| !e.folder) {
-            facts.push(model::when(t, &now));
-        }
-        let facts = one_line(&facts.join(" · "), &["dim-label", "small"]);
-        facts.set_margin_top(4);
-        facts.set_margin_bottom(4);
-        line.append(&facts);
-        if !e.category && e.who.is_none() {
-            line.append(&file_menu(ui, &path, e, &place, mounted));
-        }
-        let r = gtk::ListBoxRow::new();
-        r.set_child(Some(&line));
-        r.set_activatable(true);
-        r.set_widget_name(&e.name);
-        ui.files.list.append(&r);
-    }
-    if entries.is_empty() {
-        let r = gtk::ListBoxRow::new();
-        let l = label("Nothing here yet", &["dim-label"]);
-        margins(&l, 12, 12);
-        r.set_child(Some(&l));
-        r.set_activatable(false);
-        ui.files.list.append(&r);
-    }
     {
         let mut st = ui.state.borrow_mut();
         st.place = place;
         st.listed = entries;
+        st.mounted = mounted;
+        st.retention = status["retention"].as_str().unwrap_or_default().to_owned();
     }
+    draw_crumbs(ui, &path);
+    draw_files(ui);
     let conflicts = ask(json!({"cmd": "conflicts"})).await;
     let many = conflicts
         .ok()
@@ -2597,11 +2923,494 @@ async fn load_files(ui: &Rc<Ui>, status: &Value) {
     });
 }
 
+/// Where the folder is: Files, then each folder down to this one. Each is a
+/// place to go, up to, and to drop something on to move it there.
+fn draw_crumbs(ui: &Rc<Ui>, path: &str) {
+    clear(&ui.files.crumbs);
+    // At the top, the title says where it is.
+    if path.is_empty() {
+        return;
+    }
+    let mut steps = vec![("Files".to_owned(), String::new())];
+    let mut at = String::new();
+    for part in path.split('/').filter(|p| !p.is_empty()) {
+        at = model::joined(&at, part);
+        steps.push((part.to_owned(), at.clone()));
+    }
+    let last = steps.len() - 1;
+    for (i, (name, to)) in steps.into_iter().enumerate() {
+        if i > 0 {
+            ui.files.crumbs.append(&label("›", &["dim-label"]));
+        }
+        let b = gtk::Button::with_label(&name);
+        b.add_css_class("flat");
+        if i == last {
+            b.add_css_class("heading");
+        }
+        let words = if to.is_empty() {
+            "Go to your files".to_owned()
+        } else {
+            format!("Go to {name}")
+        };
+        b.update_property(&[Property::Label(&words)]);
+        let (u, t) = (ui.clone(), to.clone());
+        b.connect_clicked(move |_| {
+            u.state.borrow_mut().path = t.clone();
+            u.files.search.set_text("");
+            refresh(&u);
+        });
+        // A folder of people takes nothing dropped on it.
+        let people = ui.state.borrow().place.category() && i == last;
+        if !people {
+            drop_into(ui, &b, &to);
+        }
+        ui.files.crumbs.append(&b);
+    }
+}
+
+/// Lets something of the folder be dragged onto `on` to move it into the
+/// folder at `folder`.
+fn drop_into(ui: &Rc<Ui>, on: &impl IsA<gtk::Widget>, folder: &str) {
+    let target = gtk::DropTarget::new(String::static_type(), gdk::DragAction::MOVE);
+    let (u, f) = (ui.clone(), folder.to_owned());
+    target.connect_drop(move |_, value, _, _| {
+        let Ok(from) = value.get::<String>() else {
+            return false;
+        };
+        if !model::can_move(&from, &f) {
+            return false;
+        }
+        move_into(&u, &from, &f);
+        true
+    });
+    on.add_controller(target);
+}
+
+/// Moves a file or folder into another folder, under the same name.
+fn move_into(ui: &Rc<Ui>, from: &str, folder: &str) {
+    let name = from.rsplit('/').next().unwrap_or(from).to_owned();
+    let to = model::joined(folder, &name);
+    let place = folder
+        .rsplit('/')
+        .next()
+        .filter(|l| !l.is_empty())
+        .unwrap_or("your files")
+        .to_owned();
+    let (u, from) = (ui.clone(), from.to_owned());
+    glib::spawn_future_local(async move {
+        match ask(json!({"cmd": "move", "from": from, "to": to})).await {
+            Ok(_) => say(&u, &format!("Moved {name} to {place}"), None),
+            Err(e) => say(&u, &e, None),
+        }
+        refresh(&u);
+    });
+}
+
+/// The rows of the folder, as sorted and searched now, from what the
+/// service last said.
+fn draw_files(ui: &Rc<Ui>) {
+    let (path, place, entries, sort, mounted) = {
+        let st = ui.state.borrow();
+        let search = ui.files.search.text();
+        let shown = model::shown_files(&st.listed, st.sort, &search);
+        (
+            st.path.clone(),
+            st.place.clone(),
+            shown,
+            st.sort,
+            st.mounted,
+        )
+    };
+    for (b, by) in [
+        (&ui.files.by_name, model::Sort::Name),
+        (&ui.files.by_time, model::Sort::Modified),
+        (&ui.files.by_size, model::Sort::Size),
+    ] {
+        let words = if by == sort {
+            format!("{} ▾", by.word())
+        } else {
+            by.word().to_owned()
+        };
+        b.set_label(&words);
+        if by == sort {
+            b.add_css_class("heading");
+        } else {
+            b.remove_css_class("heading");
+        }
+    }
+    ui.files.list.remove_all();
+    ui.state.borrow_mut().thumbs_to_make.clear();
+    let now = glib::DateTime::now_local().expect("the time");
+    for e in &entries {
+        ui.files
+            .list
+            .append(&file_row(ui, &path, e, &place, mounted, &now));
+    }
+    if entries.is_empty() {
+        let r = gtk::ListBoxRow::new();
+        let searched = !ui.files.search.text().trim().is_empty();
+        let words = if searched {
+            "Nothing here has that in its name"
+        } else {
+            "Nothing here yet"
+        };
+        let l = label(words, &["dim-label"]);
+        margins(&l, 12, 12);
+        r.set_child(Some(&l));
+        r.set_activatable(false);
+        ui.files.list.append(&r);
+    }
+    make_thumbs(ui);
+}
+
+/// One row of the folder: its picture or icon, its name and who added it
+/// where that was someone else, when it changed and how big it is, and what
+/// can be done with it, by its menu or a right click. A file or folder can be
+/// dragged onto a folder, and a folder takes what is dropped on it.
+fn file_row(
+    ui: &Rc<Ui>,
+    path: &str,
+    e: &FileEntry,
+    place: &model::Place,
+    mounted: bool,
+    now: &glib::DateTime,
+) -> gtk::ListBoxRow {
+    let line = row(12);
+    margins(&line, 4, 12);
+    let slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    slot.set_size_request(ROW_PICTURE, ROW_PICTURE);
+    slot.set_valign(gtk::Align::Center);
+    slot.set_hexpand(false);
+    let icon = if e.category {
+        "system-users-symbolic"
+    } else if e.who.is_some() {
+        "avatar-default-symbolic"
+    } else if e.folder {
+        "folder-symbolic"
+    } else if thumbs::is_picture(&e.name) {
+        "image-x-generic-symbolic"
+    } else if thumbs::is_pdf(&e.name) {
+        "x-office-document-symbolic"
+    } else {
+        "text-x-generic-symbolic"
+    };
+    let image = gtk::Image::from_icon_name(icon);
+    image.set_pixel_size(24);
+    image.set_size_request(ROW_PICTURE, ROW_PICTURE);
+    slot.append(&image);
+    line.append(&slot);
+    let words = column(0);
+    words.set_hexpand(true);
+    words.set_valign(gtk::Align::Center);
+    words.append(&one_line(&e.name, &["heading"]));
+    if let Some(by) = &e.added_by {
+        words.append(&one_line(
+            &format!("Added by {by}"),
+            &["dim-label", "small"],
+        ));
+    }
+    line.append(&words);
+    let column_of = |text: String, width: i32, end: bool| {
+        let l = one_line(&text, &["dim-label", "small"]);
+        l.set_size_request(width, -1);
+        l.set_xalign(if end { 1.0 } else { 0.0 });
+        l.set_margin_end(if end { 10 } else { 0 });
+        l
+    };
+    let time = e.time.filter(|_| !e.folder).map(|t| model::when(t, now));
+    let size = e.size.filter(|_| !e.folder).map(model::size);
+    line.append(&column_of(time.unwrap_or_default(), TIME_WIDTH, false));
+    line.append(&column_of(size.unwrap_or_default(), SIZE_WIDTH, true));
+    let movable = !e.category && e.who.is_none();
+    if movable {
+        line.append(&file_menu(ui, path, e, place, mounted));
+    } else {
+        let room = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        room.set_size_request(MENU_WIDTH, -1);
+        line.append(&room);
+    }
+    let r = gtk::ListBoxRow::new();
+    r.set_child(Some(&line));
+    r.set_activatable(true);
+    r.set_widget_name(&e.name);
+    let full = model::joined(path, &e.name);
+    if movable {
+        // Dragged by its row.
+        let drag = gtk::DragSource::new();
+        drag.set_actions(gdk::DragAction::MOVE);
+        drag.set_content(Some(&gdk::ContentProvider::for_value(&full.to_value())));
+        let shown = line.clone();
+        drag.connect_drag_begin(move |src, _| {
+            src.set_icon(Some(&gtk::WidgetPaintable::new(Some(&shown))), 0, 0);
+        });
+        r.add_controller(drag);
+        // And its menu on a right click, where the click was.
+        let click = gtk::GestureClick::new();
+        click.set_button(3);
+        let (u, f, entry, pl) = (ui.clone(), path.to_owned(), e.clone(), place.clone());
+        click.connect_pressed(move |g, _, x, y| {
+            g.set_state(gtk::EventSequenceState::Claimed);
+            let Some(at) = g.widget() else { return };
+            let pop = file_popover(&u, &f, &entry, &pl, mounted);
+            pop.set_parent(&at);
+            pop.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+            pop.set_position(gtk::PositionType::Bottom);
+            pop.set_halign(gtk::Align::Start);
+            pop.connect_closed(|p| {
+                let p = p.clone();
+                glib::idle_add_local_once(move || p.unparent());
+            });
+            pop.popup();
+        });
+        r.add_controller(click);
+    }
+    if e.folder && !e.category {
+        drop_into(ui, &r, &full);
+    }
+    if !e.folder {
+        thumb_for(ui, &full, e, &slot);
+    }
+    r
+}
+
+/// A small picture of a file to make, and the slot to show it in.
+struct Thumb {
+    path: String,
+    name: String,
+    to: std::path::PathBuf,
+    slot: glib::WeakRef<gtk::Box>,
+}
+
+/// Shows a small picture of a picture or a PDF this device holds, where one
+/// is made already, or asks for one: where this device keeps all of the
+/// person's files, or for a picture it keeps as it comes, so that showing a
+/// folder fetches nothing.
+fn thumb_for(ui: &Rc<Ui>, path: &str, e: &FileEntry, slot: &gtk::Box) {
+    let picture = thumbs::is_picture(&e.name);
+    if !(picture || thumbs::is_pdf(&e.name)) || e.size.unwrap_or(0) > THUMB_AT_MOST {
+        return;
+    }
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (path, e.size, e.time).hash(&mut h);
+    let to = cache("thumbs").join(format!("file-{:016x}.png", h.finish()));
+    if to.exists() {
+        show_thumb(slot, &to);
+        return;
+    }
+    // On demand, a device keeps pictures up to 16 MiB as they come, and
+    // fetches the rest when opened.
+    let keeps_all = ui.state.borrow().retention != "on-demand";
+    if !keeps_all && (!picture || e.size.unwrap_or(0) > 16 << 20) {
+        return;
+    }
+    ui.state.borrow_mut().thumbs_to_make.push_back(Thumb {
+        path: path.to_owned(),
+        name: e.name.clone(),
+        to,
+        slot: slot.downgrade(),
+    });
+}
+
+fn show_thumb(slot: &gtk::Box, file: &std::path::Path) {
+    clear(slot);
+    // An image at a fixed size fits the picture in, whatever its shape.
+    let pic = gtk::Image::from_file(file);
+    pic.set_pixel_size(ROW_PICTURE);
+    pic.set_size_request(ROW_PICTURE, ROW_PICTURE);
+    pic.add_css_class("thumb");
+    slot.append(&pic);
+}
+
+/// Makes the small pictures asked for, one at a time and off the window's
+/// thread: a copy of the file is saved out of Cardinal, drawn small, and
+/// let go.
+fn make_thumbs(ui: &Rc<Ui>) {
+    if std::mem::replace(&mut ui.state.borrow_mut().making_thumbs, true) {
+        return;
+    }
+    let u = ui.clone();
+    glib::spawn_future_local(async move {
+        loop {
+            let next = u.state.borrow_mut().thumbs_to_make.pop_front();
+            let Some(job) = next else { break };
+            if job.to.exists() {
+                if let Some(slot) = job.slot.upgrade() {
+                    show_thumb(&slot, &job.to);
+                }
+                continue;
+            }
+            let copy = cache("thumbs").join("from").join(&job.name);
+            let _ = std::fs::create_dir_all(cache("thumbs").join("from"));
+            if ask(json!({"cmd": "save", "path": job.path, "to": copy}))
+                .await
+                .is_err()
+            {
+                continue;
+            }
+            let (to, name) = (job.to.clone(), job.name.clone());
+            let made = gio::spawn_blocking(move || {
+                let made = thumbs::make(&copy, &name, &to, ROW_PICTURE * 2);
+                let _ = std::fs::remove_file(&copy);
+                made
+            })
+            .await
+            .is_ok_and(|r| r.is_ok());
+            if let (true, Some(slot)) = (made, job.slot.upgrade()) {
+                show_thumb(&slot, &job.to);
+            }
+        }
+        u.state.borrow_mut().making_thumbs = false;
+    });
+}
+
+/// Picks a folder to move something into: a small window to go through the
+/// folders in, and Move here.
+fn move_dialog(ui: &Rc<Ui>, from: &str) {
+    let name = from.rsplit('/').next().unwrap_or(from).to_owned();
+    let title = format!("Move {name}");
+    let win = gtk::Window::builder()
+        .title(&title)
+        .transient_for(&ui.window)
+        .modal(true)
+        .default_width(380)
+        .default_height(420)
+        .build();
+    let col = column(10);
+    margins(&col, 16, 16);
+    col.append(&label(&title, &["heading"]));
+    let top = row(8);
+    let up = icon_button("go-up-symbolic", "Up one folder");
+    let at = one_line("", &["dim-label"]);
+    at.set_hexpand(true);
+    top.append(&up);
+    top.append(&at);
+    col.append(&top);
+    let list = gtk::ListBox::new();
+    list.add_css_class("boxed-list");
+    list.set_selection_mode(gtk::SelectionMode::None);
+    let scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vexpand(true)
+        .child(&list)
+        .build();
+    col.append(&scroll);
+    let buttons = row(8);
+    buttons.set_halign(gtk::Align::End);
+    let cancel = gtk::Button::with_label("Cancel");
+    let here = gtk::Button::with_label("Move here");
+    here.add_css_class("suggested-action");
+    buttons.append(&cancel);
+    buttons.append(&here);
+    col.append(&buttons);
+    win.set_child(Some(&col));
+    let w = win.clone();
+    cancel.connect_clicked(move |_| w.close());
+
+    // The folder being looked in, and whether it is a folder of people.
+    let looking: Rc<RefCell<(String, bool)>> = Rc::new(RefCell::new((String::new(), false)));
+    let (l, a, list2, here2, up2, from2) = (
+        looking.clone(),
+        at.clone(),
+        list.clone(),
+        here.clone(),
+        up.clone(),
+        from.to_owned(),
+    );
+    let to: Rc<dyn Fn(String)> = Rc::new(move |folder: String| {
+        let (l, a, list, here, up, from) = (
+            l.clone(),
+            a.clone(),
+            list2.clone(),
+            here2.clone(),
+            up2.clone(),
+            from2.clone(),
+        );
+        glib::spawn_future_local(async move {
+            let Ok(v) = ask(json!({"cmd": "files", "path": folder})).await else {
+                return;
+            };
+            let place: model::Place =
+                serde_json::from_value(v["place"].clone()).unwrap_or_default();
+            *l.borrow_mut() = (folder.clone(), place.category());
+            a.set_text(&if folder.is_empty() {
+                "Files".to_owned()
+            } else {
+                format!("Files › {}", folder.replace('/', " › "))
+            });
+            up.set_sensitive(!folder.is_empty());
+            here.set_sensitive(!place.category() && model::can_move(&from, &folder));
+            list.remove_all();
+            let entries: Vec<FileEntry> =
+                serde_json::from_value(v["files"].clone()).unwrap_or_default();
+            let mut any = false;
+            for e in entries.iter().filter(|e| e.folder) {
+                let inside = model::joined(&folder, &e.name);
+                // Not into itself.
+                if inside == from || inside.starts_with(&format!("{from}/")) {
+                    continue;
+                }
+                any = true;
+                let line = row(10);
+                margins(&line, 8, 10);
+                line.append(&gtk::Image::from_icon_name(if e.who.is_some() {
+                    "avatar-default-symbolic"
+                } else if e.category {
+                    "system-users-symbolic"
+                } else {
+                    "folder-symbolic"
+                }));
+                line.append(&one_line(&e.name, &[]));
+                let r = gtk::ListBoxRow::new();
+                r.set_child(Some(&line));
+                r.set_widget_name(&inside);
+                list.append(&r);
+            }
+            if !any {
+                let r = gtk::ListBoxRow::new();
+                let l = label("No folders here", &["dim-label"]);
+                margins(&l, 10, 10);
+                r.set_child(Some(&l));
+                r.set_activatable(false);
+                list.append(&r);
+            }
+        });
+    });
+    let t = to.clone();
+    list.connect_row_activated(move |_, r| {
+        let inside = r.widget_name().to_string();
+        if !inside.is_empty() {
+            t(inside);
+        }
+    });
+    let (t, l) = (to.clone(), looking.clone());
+    up.connect_clicked(move |_| {
+        let folder = l.borrow().0.clone();
+        t(folder
+            .rsplit_once('/')
+            .map(|(a, _)| a.to_owned())
+            .unwrap_or_default());
+    });
+    let (u, w, l, f) = (ui.clone(), win.clone(), looking.clone(), from.to_owned());
+    here.connect_clicked(move |_| {
+        let folder = l.borrow().0.clone();
+        w.close();
+        move_into(&u, &f, &folder);
+    });
+    // Where it is now, to start.
+    let start = from
+        .rsplit_once('/')
+        .map(|(a, _)| a.to_owned())
+        .unwrap_or_default();
+    to(start);
+    win.present();
+}
+
 /// Something a menu item does.
 type Act = Box<dyn Fn(&Rc<Ui>)>;
 
 /// What can be done with a file or folder: open it, keep a copy, share it,
-/// rename or delete it.
+/// move, rename or delete it, behind a button at the end of its row.
 fn file_menu(
     ui: &Rc<Ui>,
     folder: &str,
@@ -2616,6 +3425,22 @@ fn file_menu(
     let says = format!("What to do with {}", e.name);
     menu.set_tooltip_text(Some(&says));
     menu.update_property(&[Property::Label(&says)]);
+    // Made when opened, so that a folder of many files makes no menus.
+    let (u, f, entry, pl) = (ui.clone(), folder.to_owned(), e.clone(), place.clone());
+    menu.set_create_popup_func(move |m| {
+        m.set_popover(Some(&file_popover(&u, &f, &entry, &pl, mounted)));
+    });
+    menu
+}
+
+/// The menu of a file or folder.
+fn file_popover(
+    ui: &Rc<Ui>,
+    folder: &str,
+    e: &FileEntry,
+    place: &model::Place,
+    mounted: bool,
+) -> gtk::Popover {
     let pop = gtk::Popover::new();
     let items = column(0);
     let path = model::joined(folder, &e.name);
@@ -2633,7 +3458,16 @@ fn file_menu(
         items.append(&b);
     };
     let (p, n) = (path.clone(), e.name.clone());
-    if !e.folder {
+    if e.folder {
+        add(
+            "Open",
+            Box::new(move |u| {
+                u.state.borrow_mut().path = p.clone();
+                u.files.search.set_text("");
+                refresh(u);
+            }),
+        );
+    } else {
         add("Open", Box::new(move |u| open_file(u, &p, &n)));
     }
     if mounted {
@@ -2642,7 +3476,7 @@ fn file_menu(
     }
     if !e.folder {
         let (p, n) = (path.clone(), e.name.clone());
-        add("Save as…", Box::new(move |u| save_as(u, &p, &n)));
+        add("Save a copy…", Box::new(move |u| save_as(u, &p, &n)));
     }
     if place.shared() {
         let p = path.clone();
@@ -2650,6 +3484,8 @@ fn file_menu(
     }
     let (p, n) = (path.clone(), e.name.clone());
     add("Share with…", Box::new(move |u| share_dialog(u, &p, &n)));
+    let p = path.clone();
+    add("Move to…", Box::new(move |u| move_dialog(u, &p)));
     let (f, n) = (folder.to_owned(), e.name.clone());
     add("Rename", Box::new(move |u| rename_file(u, &f, &n)));
     let (p, n, with) = (
@@ -2662,8 +3498,7 @@ fn file_menu(
         Box::new(move |u| delete_file(u, &p, &n, with.as_deref())),
     );
     pop.set_child(Some(&items));
-    menu.set_popover(Some(&pop));
-    menu
+    pop
 }
 
 /// A folder of this window's own cache.
@@ -3117,9 +3952,41 @@ fn draw_devices(ui: &Rc<Ui>, status: &Value) {
             "Offline"
         };
         inner.append(&one_line(seen, &["dim-label", "small"]));
+        let name = d["name"].as_str().unwrap_or_default().to_owned();
+        let rename = gtk::Button::with_label("Rename");
+        rename.add_css_class("flat");
+        rename.set_valign(gtk::Align::Center);
+        rename.update_property(&[Property::Label(&format!("Rename {name}"))]);
+        let (u, key) = (ui.clone(), d["key"].as_str().unwrap_or_default().to_owned());
+        rename.connect_clicked(move |_| rename_device(&u, &key, &name));
+        inner.append(&rename);
         line.append(&inner);
         ui.devices.list.append(&line);
     }
+}
+
+/// Renames one of the person's devices, this one or another, on all of them.
+fn rename_device(ui: &Rc<Ui>, key: &str, name: &str) {
+    let (u, key, old) = (ui.clone(), key.to_owned(), name.to_owned());
+    ask_name(ui, "Rename device", name, "Rename", move |new| {
+        if new == old {
+            return;
+        }
+        let (u, key) = (u.clone(), key.clone());
+        glib::spawn_future_local(async move {
+            let req = json!({"cmd": "device-rename", "device": key, "name": new});
+            match ask(req).await {
+                Err(e) if e.contains("unknown command") => say(
+                    &u,
+                    "This version of Cardinal cannot rename devices. Update it to rename one.",
+                    None,
+                ),
+                Err(e) => say(&u, &e, None),
+                Ok(_) => {}
+            }
+            refresh(&u);
+        });
+    });
 }
 
 fn send(ui: &Rc<Ui>) {
@@ -3156,6 +4023,14 @@ fn send(ui: &Rc<Ui>) {
                 add_file(&ui, f);
             }
             say(&ui, &e, None);
+        } else if editing.is_none() {
+            // A photo taken for the message is in Cardinal now.
+            let taken = cache("camera");
+            for f in files.iter().map(std::path::Path::new) {
+                if f.starts_with(&taken) {
+                    let _ = std::fs::remove_file(f);
+                }
+            }
         }
         refresh(&ui);
     });
@@ -3504,7 +4379,22 @@ fn connect(ui: &Rc<Ui>) {
     let u = ui.clone();
     chat.doing_stop.connect_clicked(move |_| stop_doing(&u));
     let u = ui.clone();
-    chat.attach.connect_clicked(move |_| pick_file(&u));
+    chat.attach_pop.connect_show(move |_| look_for_camera(&u));
+    let u = ui.clone();
+    chat.take_photo.connect_clicked(move |_| {
+        u.chat.attach_pop.popdown();
+        take_photo(&u);
+    });
+    let u = ui.clone();
+    chat.pick_photo.connect_clicked(move |_| {
+        u.chat.attach_pop.popdown();
+        pick_file(&u, true);
+    });
+    let u = ui.clone();
+    chat.pick_any.connect_clicked(move |_| {
+        u.chat.attach_pop.popdown();
+        pick_file(&u, false);
+    });
     let u = ui.clone();
     chat.attached_stop
         .connect_clicked(move |_| send_no_files(&u));
@@ -3593,24 +4483,28 @@ fn connect(ui: &Rc<Ui>) {
             return open_file(&u, &path, &name);
         }
         u.state.borrow_mut().path = path;
+        u.files.search.set_text("");
         refresh(&u);
     });
+    for (b, by) in [
+        (&ui.files.by_name, model::Sort::Name),
+        (&ui.files.by_time, model::Sort::Modified),
+        (&ui.files.by_size, model::Sort::Size),
+    ] {
+        let u = ui.clone();
+        b.connect_clicked(move |_| {
+            u.state.borrow_mut().sort = by;
+            draw_files(&u);
+        });
+    }
+    let u = ui.clone();
+    ui.files
+        .search
+        .connect_search_changed(move |_| draw_files(&u));
     let u = ui.clone();
     ui.files.add.connect_clicked(move |_| add_files(&u));
     let u = ui.clone();
     ui.files.new_folder.connect_clicked(move |_| new_folder(&u));
-    let u = ui.clone();
-    ui.files.up.connect_clicked(move |_| {
-        {
-            let mut s = u.state.borrow_mut();
-            s.path = s
-                .path
-                .rsplit_once('/')
-                .map(|(a, _)| a.to_owned())
-                .unwrap_or_default();
-        }
-        refresh(&u);
-    });
     let u = ui.clone();
     ui.files.open.connect_clicked(move |_| {
         let u = u.clone();

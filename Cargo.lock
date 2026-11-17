@@ -135,6 +135,7 @@ dependencies = [
  "cpal",
  "gtk4",
  "hex",
+ "libloading",
  "opus",
  "qrcode",
  "rqrr",

@@ -1,0 +1,361 @@
+#!/usr/bin/env python3
+"""Files sorted, searched, dragged and moved, with small pictures of
+pictures and PDFs and who added what; the person's devices renamed; a
+picture in a conversation shown in place of its name; a photo taken with
+GStreamer's test source standing in for a camera, and one picked; and a
+window that can find no camera, which does not offer one. By real clicks,
+drags and keys, judged by what the services hold, with screenshots to read.
+Same isolation as scene.py; nothing is opened in another application.
+
+    scripts/polish.py [shots-directory]
+
+The window that finds no camera runs in a user namespace (`unshare`) where
+this computer's video devices are hidden and PipeWire cannot be reached.
+"""
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+out_arg = sys.argv[1] if len(sys.argv) > 1 else None
+sys.argv = sys.argv[:1]
+import copies
+import scene
+from scene import CLIENT, Person, until
+
+TOOLS = scene.HERE.parent / ".tools/root"
+OUT = Path(out_arg or scene.HERE / "shots")
+DISPLAY = ":91"
+HOLD = os.environ.get("POLISH_HOLD")
+results = []
+
+# Where things are in a 1120x720 window with Yaru, no window manager.
+FILES = (69, 572)
+DEVICES = (97, 613)
+CONVERSATION = (150, 140)
+ROW = [265, 318, 371, 424, 477, 530]  # the rows of a folder, from the top
+ROW_X = 650
+CRUMB_FILES = (363, 150)
+SEARCH = (970, 150)
+BY = {"Name": (420, 202), "Modified": (821, 202), "Size": (970, 202)}
+MENU_MOVE = (56, 175)       # Move to… in a row's menu, from where it was opened
+MOVE_SECOND = (67, 152)     # the second folder in Move's window, at the screen's corner
+MOVE_HERE = (313, 387)
+RENAME_THIS = (1048, 163)   # Rename, by this device and the next
+RENAME_OTHER = (1048, 226)
+PLUS = (338, 688)
+TAKE_PHOTO = (345, 565)
+PICK_PHOTO = (351, 599)
+SHUTTER = (497, 391)        # Take photo, in the camera's window at the screen's corner
+CAMERA_ICON = (282, 557, 12, 12)  # where the camera's icon is in the "+" menu: x, y, w, h
+PICTURE = (444, 238)        # the picture Bo sends, the first message
+
+
+def check(what, ok):
+    results.append((what, bool(ok)))
+    print(("PASS  " if ok else "FAIL  ") + what, flush=True)
+
+
+def xdo(*args):
+    env = {**os.environ, "DISPLAY": DISPLAY, "LD_LIBRARY_PATH": str(TOOLS / "usr/lib/x86_64-linux-gnu")}
+    r = subprocess.run([str(TOOLS / "usr/bin/xdotool"), *map(str, args)], env=env,
+                       capture_output=True, text=True, timeout=10)
+    return r.stdout.strip()
+
+
+def click(at, button=1):
+    xdo("mousemove", at[0], at[1], "click", button)
+    time.sleep(0.5)
+
+
+def drag(start, end):
+    """A drag as a hand makes it: press, move a little at a time, let go."""
+    xdo("mousemove", *start)
+    xdo("mousedown", 1)
+    time.sleep(0.2)
+    steps = 12
+    for i in range(1, steps + 1):
+        x = start[0] + (end[0] - start[0]) * i // steps
+        y = start[1] + (end[1] - start[1]) * i // steps
+        xdo("mousemove", x, y)
+        time.sleep(0.05)
+    time.sleep(0.4)
+    xdo("mouseup", 1)
+    time.sleep(0.8)
+
+
+def type_text(text):
+    xdo("type", "--delay", "6", text)
+    time.sleep(0.2)
+
+
+def key(name):
+    xdo("key", name)
+    time.sleep(0.25)
+
+
+def shot(name):
+    subprocess.run(["import", "-display", DISPLAY, "-window", "root", str(OUT / name)], timeout=20)
+
+
+def pdf(path):
+    """A one-page PDF with two coloured blocks and a line of text, written by hand."""
+    stream = (b"0.16 0.44 0.86 rg 40 500 515 220 re f 0.95 0.65 0.25 rg 40 80 300 300 re f "
+              b"BT /F1 36 Tf 60 760 Td (Trip plan) Tj ET")
+    objs = [
+        b"<</Type/Catalog/Pages 2 0 R>>",
+        b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>",
+        b"<</Length %d>>stream\n" % len(stream) + stream + b"\nendstream",
+        b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>",
+    ]
+    out = bytearray(b"%PDF-1.4\n")
+    offs = []
+    for i, o in enumerate(objs, 1):
+        offs.append(len(out))
+        out += b"%d 0 obj\n" % i + o + b"\nendobj\n"
+    x = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1)
+    for o in offs:
+        out += b"%010d 00000 n \n" % o
+    out += b"trailer\n<</Size %d/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, x)
+    Path(path).write_bytes(bytes(out))
+
+
+def dark(picture, box):
+    """Whether anything dark is drawn in a box of a screenshot, such as an icon."""
+    x, y, w, h = box
+    r = subprocess.run(["convert", str(picture), "-crop", f"{w}x{h}+{x}+{y}", "-colorspace", "gray",
+                        "-format", "%[fx:minima]", "info:"], capture_output=True, text=True, timeout=20)
+    return float(r.stdout or 1) < 0.4
+
+
+def names(p, path=""):
+    return [f["name"] for f in p.ask({"cmd": "files", "path": path})["files"]]
+
+
+def window(root, sock, extra, wrap=()):
+    env = {**os.environ, "DISPLAY": DISPLAY, "GDK_BACKEND": "x11", "GSK_RENDERER": "cairo",
+           "CARDINAL_SOCKET": str(sock), "NO_AT_BRIDGE": "1", "GTK_THEME": "Yaru",
+           "CARDINAL_UI_ALWAYS_ACTIVE": "1", "XDG_DATA_HOME": str(root / "data"),
+           "XDG_CACHE_HOME": str(root / "cache"), "XDG_CONFIG_HOME": str(root / "config"),
+           "CARDINAL_UI_OPENED": str(root / "opened.txt"), **extra}
+    env.pop("WAYLAND_DISPLAY", None)
+    p = subprocess.Popen([*wrap, CLIENT], env=env, stdout=subprocess.DEVNULL,
+                         stderr=open(root / "window.log", "ab"))
+    time.sleep(2.5)
+    return p
+
+
+def stop(p):
+    if p:
+        p.terminate()
+        try:
+            p.wait(5)
+        except subprocess.TimeoutExpired:
+            p.kill()
+
+
+def main():
+    OUT.mkdir(parents=True, exist_ok=True)
+    root = Path(tempfile.mkdtemp(prefix="cp", dir=scene.TMP))
+    people, xvfb, client = [], None, None
+    try:
+        ana, bo, desk = Person(root, "Ana"), Person(root, "Bo"), Person(root, "Desk")
+        people = [ana, bo, desk]
+        for p in (ana, bo):
+            p.cli("init", "--yes", "--name", p.name)
+            until(lambda: p.ask({"cmd": "status"}).get("mounted"), f"{p.name} mounts")
+        copies.pair(ana, desk)
+        until(lambda: len(ana.ask({"cmd": "devices"})["devices"]) == 2, "Ana has two devices")
+        code = ana.ask({"cmd": "invite", "address": f"127.0.0.1:{ana.port}", "name": "Ana"})["code"]
+        bo.cli("accept", code, "--name", "Ana")
+        until(lambda: ana.ask({"cmd": "conversations"})["conversations"], "met")
+        who = ana.ask({"cmd": "conversations"})["conversations"][0]["id"]
+        ana.ask({"cmd": "contact", "who": who, "name": "Bo"})
+
+        # Ana's files: a folder, a little text, something big, a picture and a PDF.
+        ana.ask({"cmd": "mkdir", "path": "Trip"})
+        (root / "plan.txt").write_text("the plan\n")
+        (root / "big.bin").write_bytes(os.urandom(300_000))
+        subprocess.run(["convert", "-size", "640x400", "gradient:#2a6fdb-#f2a541", str(root / "photo.jpg")],
+                       check=True, timeout=20)
+        pdf(root / "map.pdf")
+        for n in ("plan.txt", "big.bin", "photo.jpg", "map.pdf"):
+            ana.ask({"cmd": "put", "from": str(root / n), "to": ""})
+            time.sleep(1.1)  # each a little newer than the last
+        (root / "list.txt").write_text("socks\n")
+        bo.ask({"cmd": "put", "from": str(root / "list.txt"), "to": "People/Ana"})
+        until(lambda: "list.txt" in names(ana, "People/Bo"), "Bo's file at Ana's", 20)
+
+        xvfb = subprocess.Popen(["Xvfb", DISPLAY, "-screen", "0", "1120x720x24", "-nolisten", "tcp"],
+                                stderr=subprocess.DEVNULL)
+        time.sleep(0.6)
+        client = window(root, ana.sock, {"CARDINAL_UI_CAMERA": "test",
+                                         "CARDINAL_UI_PICK": str(root / "photo.jpg")})
+        if HOLD:
+            print("holding: DISPLAY", DISPLAY, "root", root, flush=True)
+            time.sleep(int(HOLD))
+            return 0
+        thumbs = root / "cache/cardinal-gtk/thumbs"
+        files_drawn = lambda: [t for t in thumbs.glob("file-*.png")] if thumbs.exists() else []
+
+        # Files: small pictures, two columns, who added what.
+        click(FILES)
+        until(lambda: len(files_drawn()) == 2, "the picture and the PDF drawn small", 20)
+        time.sleep(1)
+        shot("polish-gtk-1-files.png")
+        check("a picture and a PDF are drawn small, and nothing else", len(files_drawn()) == 2)
+        click(BY["Size"])
+        shot("polish-gtk-2-by-size.png")
+        click(BY["Modified"])
+        shot("polish-gtk-3-by-modified.png")
+        click(BY["Name"])
+        click(SEARCH)
+        type_text("pla")
+        time.sleep(1)
+        shot("polish-gtk-4-search.png")
+        key("ctrl+a")
+        key("BackSpace")
+        time.sleep(1)
+
+        # Dragged onto a folder, and onto where the folder is.
+        drag((ROW_X, ROW[5]), (ROW_X, ROW[1]))  # plan.txt onto Trip
+        until(lambda: "plan.txt" in names(ana, "Trip"), "plan.txt dragged into Trip", 10)
+        check("a file dragged onto a folder moves into it", "plan.txt" not in names(ana))
+        click((ROW_X, ROW[1]))  # into Trip
+        time.sleep(1)
+        shot("polish-gtk-5-in-trip.png")
+        drag((ROW_X, ROW[0]), CRUMB_FILES)
+        until(lambda: "plan.txt" in names(ana), "plan.txt dragged back up", 10)
+        check("and dragged onto Files, where it is, moves it back", "plan.txt" not in names(ana, "Trip"))
+        click(CRUMB_FILES)
+        time.sleep(1)
+
+        # Move to…, from a right click.
+        at = (ROW_X, ROW[2])  # big.bin
+        click(at, 3)
+        shot("polish-gtk-6-menu.png")
+        click((at[0] + MENU_MOVE[0], at[1] + MENU_MOVE[1]))
+        time.sleep(1)
+        click(MOVE_SECOND)  # Trip
+        time.sleep(1)
+        shot("polish-gtk-7-move-to.png")
+        click(MOVE_HERE)
+        until(lambda: "big.bin" in names(ana, "Trip"), "big.bin moved", 10)
+        check("Move to… moves a file into the folder chosen", "big.bin" not in names(ana))
+
+        # Who added a file, where someone else did.
+        click((ROW_X, ROW[0]))  # People
+        time.sleep(0.8)
+        click((ROW_X, ROW[0]))  # Bo
+        time.sleep(1)
+        shot("polish-gtk-8-added-by.png")
+        listed = ana.ask({"cmd": "files", "path": "People/Bo"})["files"]
+        check("the service says who added a file", next(f for f in listed if f["name"] == "list.txt")
+              .get("added_by") == "Bo")
+        click(CRUMB_FILES)
+
+        # Devices: this one and the other, renamed.
+        click(DEVICES)
+        time.sleep(1)
+        shot("polish-gtk-9-devices.png")
+        for at, now in ((RENAME_OTHER, "Desk"), (RENAME_THIS, "Laptop")):
+            click(at)
+            time.sleep(0.8)
+            key("ctrl+a")
+            type_text(now)
+            key("Return")
+            time.sleep(1)
+        called = lambda p: sorted(d["name"] for d in p.ask({"cmd": "devices"})["devices"])
+        until(lambda: called(ana) == ["Desk", "Laptop"], "both renamed", 10)
+        check("this device and another are renamed", True)
+        until(lambda: called(desk) == ["Desk", "Laptop"], "the other device has the names", 20)
+        check("and the other device has the new names", True)
+        time.sleep(1)
+        shot("polish-gtk-10-renamed.png")
+
+        # A picture in the conversation, in place of its name.
+        bo.ask({"cmd": "say", "who": "Ana", "text": "a picture", "attach": [str(root / "photo.jpg")]})
+        until(lambda: ana.ask({"cmd": "conversations"})["conversations"][0]["unread"], "the picture arrives", 15)
+        click(CONVERSATION)
+        said = ana.ask({"cmd": "messages", "who": who})["messages"]
+        until(lambda: list(thumbs.glob("*-" + said[-1]["id"] + "-0.png")), "the picture drawn small", 15)
+        time.sleep(1.5)
+        shot("polish-gtk-11-picture.png")
+        check("a picture in a conversation is drawn small", True)
+        click(PICTURE)
+        opened = root / "opened.txt"
+        until(opened.exists, "the picture opened", 10)
+        check("a click on it opens it", opened.read_text().strip().endswith("photo.jpg"))
+        click(PICTURE, 3)
+        shot("polish-gtk-11b-picture-menu.png")
+        key("Escape")
+
+        # The "+": a photo from the camera (GStreamer's test source), and one picked.
+        click(PLUS)
+        time.sleep(1.5)
+        shot("polish-gtk-12-plus.png")
+        check("with a camera, the + offers Take a photo", dark(OUT / "polish-gtk-12-plus.png", CAMERA_ICON))
+        click(TAKE_PHOTO)
+        time.sleep(3)
+        shot("polish-gtk-13-camera.png")
+        click(SHUTTER)
+        time.sleep(1.5)
+        type_text("from the camera")
+        key("Return")
+        theirs = lambda: bo.ask({"cmd": "messages", "who": "Ana"})["messages"]
+        until(lambda: any(m["text"] == "from the camera" for m in theirs()), "the photo at Bo's", 15)
+        m = next(m for m in theirs() if m["text"] == "from the camera")
+        a = (m["attachments"] or [{}])[0]
+        check("the photo goes as a JPEG", a.get("name", "").startswith("Photo ") and a.get("type") == "image/jpeg")
+        got = root / "camera.jpg"
+        bo.ask({"cmd": "save-attachment", "who": "Ana", "id": m["id"], "index": 0, "to": str(got)})
+        size = subprocess.run(["identify", "-format", "%w %h", str(got)], capture_output=True, text=True,
+                              timeout=20).stdout
+        check("of what the camera saw", size == "320 240")
+        time.sleep(2)
+        shot("polish-gtk-14-sent.png")
+        click(PLUS)
+        click(PICK_PHOTO)
+        type_text("picked")
+        key("Return")
+        until(lambda: any(m["text"] == "picked" for m in theirs()), "the picked photo at Bo's", 15)
+        m = next(m for m in theirs() if m["text"] == "picked")
+        check("Photo or video sends a photo picked", [x["name"] for x in m["attachments"]] == ["photo.jpg"])
+        stop(client)
+        client = None
+
+        # The same window where no camera can be found: video devices hidden,
+        # and PipeWire out of reach.
+        run = root / "run"
+        run.mkdir()
+        hide = ("for d in /dev/video* /dev/media*; do [ -e $d ] && mount --bind /dev/null $d; done; "
+                "mount -t tmpfs none /sys/class/video4linux; mount -t tmpfs none /run/udev; exec \"$0\"")
+        client = window(root, ana.sock, {"XDG_RUNTIME_DIR": str(run)},
+                        wrap=("unshare", "-Urm", "sh", "-c", hide))
+        click(CONVERSATION)
+        click(PLUS)
+        time.sleep(2.5)
+        shot("polish-gtk-15-no-camera.png")
+        check("where no camera is found, Take a photo is not offered",
+              not dark(OUT / "polish-gtk-15-no-camera.png", CAMERA_ICON))
+    finally:
+        stop(client)
+        if xvfb:
+            xvfb.terminate()
+        for p in people:
+            p.stop()
+        time.sleep(0.3)
+        shutil.rmtree(root, ignore_errors=True)
+    failed = [w for w, ok in results if not ok]
+    print(f"{len(results) - len(failed)} passed, {len(failed)} failed")
+    return 1 if failed or not results else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
