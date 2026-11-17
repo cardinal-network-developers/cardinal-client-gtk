@@ -52,6 +52,8 @@ struct State {
     /// one is being made.
     thumbs_to_make: std::collections::VecDeque<Thumb>,
     making_thumbs: bool,
+    /// The call page has stepped aside for the rest of the window.
+    call_aside: bool,
     /// Who a refusal could be undone for.
     undo: Option<String>,
     refreshing: bool,
@@ -88,11 +90,17 @@ struct CallPage {
     answer: gtk::Button,
     mute: gtk::ToggleButton,
     end: gtk::Button,
+    /// The folder shared with the one called, while the call goes on.
+    shared: gtk::Button,
+    /// Whom a call with one person is with, by id.
+    with: RefCell<Option<String>>,
     /// The sound, while the call is live.
     sound: RefCell<Option<CallAudio>>,
 }
 
 struct Chat {
+    /// The folder shared with the person, which is the same space.
+    shared: gtk::Button,
     call: gtk::Button,
     title: gtk::Label,
     standing: gtk::Label,
@@ -166,6 +174,8 @@ struct Files {
     add: gtk::Button,
     new_folder: gtk::Button,
     open: gtk::Button,
+    /// In a folder shared with someone: the conversation with them.
+    talk: gtk::Button,
     /// Where the folder is, each step a place to go and to drop on.
     crumbs: gtk::Box,
     search: gtk::SearchEntry,
@@ -220,6 +230,11 @@ struct Setup {
 
 struct Ui {
     window: gtk::ApplicationWindow,
+    /// Above the page, while the call has stepped aside: who it is with,
+    /// and the way back to it.
+    call_bar: gtk::Box,
+    call_bar_says: gtk::Label,
+    call_bar_back: gtk::Button,
     side: gtk::Box,
     search: gtk::SearchEntry,
     new_group: gtk::Button,
@@ -966,6 +981,8 @@ fn build_chat() -> (gtk::Box, Chat) {
     words.append(&title);
     words.append(&standing);
     head.append(&words);
+    let shared = icon_button("folder-remote-symbolic", "Shared files");
+    head.append(&shared);
     let call = icon_button("call-start-symbolic", "Call");
     head.append(&call);
     let about = gtk::ToggleButton::new();
@@ -1150,6 +1167,7 @@ fn build_chat() -> (gtk::Box, Chat) {
     beside.append(&panel);
 
     let chat = Chat {
+        shared,
         call,
         title,
         standing,
@@ -1240,6 +1258,9 @@ fn build_call() -> (gtk::Box, CallPage) {
     page.append(&name);
     page.append(&standing);
     page.append(&buttons);
+    let shared = gtk::Button::with_label("Shared files");
+    shared.set_halign(gtk::Align::Center);
+    page.append(&shared);
     page.append(&trouble);
     let call = CallPage {
         picture,
@@ -1249,6 +1270,8 @@ fn build_call() -> (gtk::Box, CallPage) {
         answer,
         mute,
         end,
+        shared,
+        with: RefCell::new(None),
         sound: RefCell::new(None),
     };
     (page, call)
@@ -1273,6 +1296,10 @@ fn build_files() -> (gtk::ScrolledWindow, Files) {
     new_folder.set_valign(gtk::Align::Center);
     let open = gtk::Button::with_label("Open folder");
     open.set_valign(gtk::Align::Center);
+    let talk = gtk::Button::with_label("Open conversation");
+    talk.set_valign(gtk::Align::Center);
+    talk.set_visible(false);
+    head.append(&talk);
     head.append(&add);
     head.append(&new_folder);
     head.append(&open);
@@ -1338,6 +1365,7 @@ fn build_files() -> (gtk::ScrolledWindow, Files) {
             add,
             new_folder,
             open,
+            talk,
             crumbs,
             search,
             by_name,
@@ -1708,8 +1736,21 @@ pub fn open(app: &gtk::Application) {
     note.set_margin_bottom(76);
     note.set_can_target(true);
 
+    let call_bar = row(12);
+    call_bar.add_css_class("banner");
+    let call_bar_says = one_line("", &["heading"]);
+    call_bar_says.set_hexpand(true);
+    let call_bar_back = gtk::Button::with_label("Back to call");
+    call_bar_back.add_css_class("suggested-action");
+    call_bar.append(&call_bar_says);
+    call_bar.append(&call_bar_back);
+    call_bar.set_visible(false);
+    let paged = column(0);
+    paged.append(&call_bar);
+    paged.append(&stack);
+    stack.set_vexpand(true);
     let content = gtk::Overlay::new();
-    content.set_child(Some(&stack));
+    content.set_child(Some(&paged));
     content.add_overlay(&note);
 
     let split = gtk::Paned::new(gtk::Orientation::Horizontal);
@@ -1731,6 +1772,9 @@ pub fn open(app: &gtk::Application) {
 
     let ui = Rc::new(Ui {
         window,
+        call_bar,
+        call_bar_says,
+        call_bar_back,
         side,
         search,
         new_group,
@@ -1763,6 +1807,7 @@ pub fn open(app: &gtk::Application) {
             retention: String::new(),
             thumbs_to_make: Default::default(),
             making_thumbs: false,
+            call_aside: false,
             undo: None,
             refreshing: false,
             stale: false,
@@ -2133,6 +2178,9 @@ async fn load(ui: &Rc<Ui>) {
 fn draw_call(ui: &Rc<Ui>, call: &Value, view: &View) {
     let c = &ui.calling;
     let Some(name) = call["name"].as_str() else {
+        ui.call_bar.set_visible(false);
+        ui.state.borrow_mut().call_aside = false;
+        c.with.borrow_mut().take();
         c.sound.borrow_mut().take();
         c.mute.set_active(false);
         c.trouble.set_text("");
@@ -2165,7 +2213,20 @@ fn draw_call(ui: &Rc<Ui>, call: &Value, view: &View) {
     });
     c.answer.set_visible(state == "ringing");
     c.mute.set_visible(state == "live");
-    ui.stack.set_visible_child_name("call");
+    // A group's files are not in the one folder yet.
+    *c.with.borrow_mut() = call["who"].as_str().filter(|_| !group).map(str::to_owned);
+    c.shared.set_visible(state == "live" && !group);
+    let aside = ui.state.borrow().call_aside;
+    ui.call_bar_says
+        .set_text(&format!("On a call with {name} · {line}"));
+    ui.call_bar.set_visible(aside);
+    if aside {
+        if ui.stack.visible_child_name().as_deref() == Some("call") {
+            show_current(ui, view);
+        }
+    } else {
+        ui.stack.set_visible_child_name("call");
+    }
     if state == "live" {
         if c.sound.borrow().is_none() {
             *c.sound.borrow_mut() = Some(CallAudio::start(!call["group"].is_null()));
@@ -2309,6 +2370,12 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
     };
     chat.about.set_tooltip_text(Some(about_what));
     chat.about.update_property(&[Property::Label(about_what)]);
+    // A group's files are not in the one folder yet.
+    chat.shared.set_visible(!c.is_group());
+    let shared_says = format!("Files shared with {}", c.name);
+    chat.shared.set_tooltip_text(Some(&shared_says));
+    chat.shared
+        .update_property(&[Property::Label(&shared_says)]);
     chat.call.set_tooltip_text(Some(if c.is_group() {
         "Call everyone"
     } else {
@@ -2898,6 +2965,9 @@ async fn load_files(ui: &Rc<Ui>, status: &Value) {
     let (title, note) = place.heading(&path);
     ui.files.title.set_text(&title);
     ui.files.note.set_text(&note);
+    ui.files
+        .talk
+        .set_visible(place.shared() && place.who.is_some());
     // A folder of people holds nothing else.
     ui.files.add.set_visible(!place.category());
     ui.files.new_folder.set_visible(!place.category());
@@ -3002,6 +3072,38 @@ fn move_into(ui: &Rc<Ui>, from: &str, folder: &str) {
             Ok(_) => say(&u, &format!("Moved {name} to {place}"), None),
             Err(e) => say(&u, &e, None),
         }
+        refresh(&u);
+    });
+}
+
+/// Opens the folder shared with someone: found by who it is shared with,
+/// as the service lists each category's folders, and not by their name.
+fn open_shared(ui: &Rc<Ui>, who: &str) {
+    let (u, who) = (ui.clone(), who.to_owned());
+    glib::spawn_future_local(async move {
+        let mut found = None;
+        if let Ok(top) = ask(json!({"cmd": "files", "path": ""})).await {
+            let top: Vec<FileEntry> =
+                serde_json::from_value(top["files"].clone()).unwrap_or_default();
+            for c in top.iter().filter(|e| e.category) {
+                let Ok(inside) = ask(json!({"cmd": "files", "path": c.name})).await else {
+                    continue;
+                };
+                let inside: Vec<FileEntry> =
+                    serde_json::from_value(inside["files"].clone()).unwrap_or_default();
+                if let Some(e) = inside
+                    .iter()
+                    .find(|e| e.who.as_deref() == Some(who.as_str()))
+                {
+                    found = Some(model::joined(&c.name, &e.name));
+                }
+            }
+        }
+        let Some(path) = found else {
+            return say(&u, "There is no folder shared with them yet.", None);
+        };
+        show(&u, View::Files);
+        u.state.borrow_mut().path = path;
         refresh(&u);
     });
 }
@@ -4370,6 +4472,32 @@ fn connect(ui: &Rc<Ui>) {
     });
 
     let chat = &ui.chat;
+    let u = ui.clone();
+    chat.shared.connect_clicked(move |_| {
+        if let Some(id) = who(&u) {
+            open_shared(&u, &id);
+        }
+    });
+    let u = ui.clone();
+    ui.calling.shared.connect_clicked(move |_| {
+        let with = u.calling.with.borrow().clone();
+        if let Some(id) = with {
+            u.state.borrow_mut().call_aside = true;
+            open_shared(&u, &id);
+        }
+    });
+    let u = ui.clone();
+    ui.call_bar_back.connect_clicked(move |_| {
+        u.state.borrow_mut().call_aside = false;
+        refresh(&u);
+    });
+    let u = ui.clone();
+    ui.files.talk.connect_clicked(move |_| {
+        let with = u.state.borrow().place.who.clone();
+        if let Some(id) = with {
+            show(&u, View::Chat(id));
+        }
+    });
     let u = ui.clone();
     chat.call.connect_clicked(move |_| start_call(&u));
     let u = ui.clone();

@@ -30,6 +30,13 @@ Files, are loaded when first wanted rather than linked, so the window runs
 without them and offers less. Small pictures are made off the window's
 thread and kept under `cardinal-gtk/thumbs` in the user's cache directory.
 
+A conversation with someone and the folder shared with them are one space,
+so each leads to the other: Shared files in the conversation's header, and
+on the page of a call with them, opens the folder, found by who it is shared
+with as the service lists it; Open conversation in the folder goes back. A
+call stepped aside for this stays in a bar above the page, with Back to
+call. A group's files are not in the one folder yet, so a group has neither.
+
 The service says nothing when an always-on device is new, and shares it with
 no group by itself. So the window notes the always-on devices it has seen,
 under `cardinal-gtk` in the user's data directory, and asks once about one
@@ -58,7 +65,8 @@ notes what is there and asks about none of it.
     scripts/polish.py      # Files sorted, searched, dragged and moved; small pictures of
                            # pictures and PDFs; who added a file; renaming devices; a picture
                            # in a conversation; a photo taken (GStreamer's test source) and
-                           # one picked; and no Take a photo where no camera can be found
+                           # one picked; a conversation and its shared folder, both ways,
+                           # also from a call; and no Take a photo where no camera can be found
 
 The scripts run their own daemons in a temporary directory and never touch a
 person's own Cardinal. `CARDINAL_BIN` picks the daemon binary, and

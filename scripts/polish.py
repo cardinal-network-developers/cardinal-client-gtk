@@ -53,6 +53,11 @@ PICK_PHOTO = (351, 599)
 SHUTTER = (497, 391)        # Take photo, in the camera's window at the screen's corner
 CAMERA_ICON = (282, 557, 12, 12)  # where the camera's icon is in the "+" menu: x, y, w, h
 PICTURE = (444, 238)        # the picture Bo sends, the first message
+SHARED_FILES = (1001, 79)   # in a conversation's header
+CALL = (1043, 79)
+OPEN_CONVERSATION = (690, 92)  # in a shared folder's header
+CALL_SHARED_FILES = (709, 489)  # on the call page
+BACK_TO_CALL = (1040, 80)
 
 
 def check(what, ok):
@@ -196,7 +201,9 @@ def main():
                                 stderr=subprocess.DEVNULL)
         time.sleep(0.6)
         client = window(root, ana.sock, {"CARDINAL_UI_CAMERA": "test",
-                                         "CARDINAL_UI_PICK": str(root / "photo.jpg")})
+                                         "CARDINAL_UI_PICK": str(root / "photo.jpg"),
+                                         # a tone, not this computer's microphone
+                                         "CARDINAL_UI_AUDIO": f"tone:520:{root / 'tone.json'}"})
         if HOLD:
             print("holding: DISPLAY", DISPLAY, "root", root, flush=True)
             time.sleep(int(HOLD))
@@ -327,6 +334,48 @@ def main():
         until(lambda: any(m["text"] == "picked" for m in theirs()), "the picked photo at Bo's", 15)
         m = next(m for m in theirs() if m["text"] == "picked")
         check("Photo or video sends a photo picked", [x["name"] for x in m["attachments"]] == ["photo.jpg"])
+
+        # The conversation and its shared folder, both ways, and from a call.
+        opened = root / "opened.txt"
+        seen_open = lambda: (opened.read_text().split() or [""])[-1] if opened.exists() else ""
+        click(SHARED_FILES)
+        time.sleep(1.5)
+        shot("polish-gtk-16-shared-from-chat.png")
+        click((ROW_X, ROW[0]))
+        until(lambda: seen_open().endswith("list.txt"), "Bo's file opened", 10)
+        check("Shared files in a conversation opens the folder shared with them", True)
+        click(OPEN_CONVERSATION)
+        time.sleep(1)
+        type_text("back here")
+        key("Return")
+        until(lambda: any(m["text"] == "back here" for m in theirs()), "said in the conversation", 10)
+        check("Open conversation in the folder goes back to the conversation", True)
+        click(CALL)
+        until(lambda: bo.ask({"cmd": "call"})["call"], "Bo rung", 15)
+        bo.ask({"cmd": "call-answer"})
+        live = lambda: (ana.ask({"cmd": "call"})["call"] or {}).get("state") == "live"
+        until(live, "the call live", 15)
+        time.sleep(1.5)
+        shot("polish-gtk-17-call.png")
+        click(CALL_SHARED_FILES)
+        time.sleep(1.5)
+        shot("polish-gtk-18-shared-from-call.png")
+        opened.write_text("")
+        click((ROW_X, ROW[0] + 42))  # below the call's bar
+        until(lambda: seen_open().endswith("list.txt"), "Bo's file opened in the call", 10)
+        check("from a call, Shared files opens the folder, and the call goes on", live())
+        click((OPEN_CONVERSATION[0], OPEN_CONVERSATION[1] + 42))
+        time.sleep(1.2)
+        shot("polish-gtk-19-conversation-in-call.png")
+        type_text("during the call")
+        key("Return")
+        until(lambda: any(m["text"] == "during the call" for m in theirs()), "said in the call", 10)
+        check("and Open conversation goes to the conversation, the call still on", live())
+        click(BACK_TO_CALL)
+        time.sleep(1.2)
+        shot("polish-gtk-20-back-to-call.png")
+        bo.ask({"cmd": "call-end"})
+        until(lambda: not ana.ask({"cmd": "call"})["call"], "the call ended", 15)
         stop(client)
         client = None
 
