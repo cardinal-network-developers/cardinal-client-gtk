@@ -55,3 +55,11 @@ row:drop(active), button:drop(active) {
 .avatar.face {
   background-color: transparent;
 }
+/* The box a message is written in, drawn as a field is. */
+.writing {
+  border: 1px solid alpha(currentColor, 0.2);
+  border-radius: 8px;
+  background-color: @theme_base_color;
+}
+.writing:focus-within { border-color: @theme_selected_bg_color; }
+.writing textview, .writing textview text { background-color: transparent; }

@@ -222,14 +222,17 @@ impl Ring {
 }
 
 /// A call that rang here and then ended, or gave way to another, without
-/// being answered here, was missed, unless it was declined here. (One
-/// answered on another of the person's devices looks the same.) Given the
-/// call that was ringing, and the call now: the call ringing now, and the
-/// one missed, if any.
+/// being answered here, was missed, unless it was declined here, or the
+/// service says how it ended (`ended`) and that was not missed: answered or
+/// declined on another of the person's devices. (A service from before 0.1.18
+/// does not say, and one answered elsewhere looks missed.) Given the call that
+/// was ringing, and the call now: the call ringing now, and the one missed,
+/// if any.
 pub fn missed_or_not(
     rang: Option<Ring>,
     now: Option<(Ring, String)>,
     declined: Option<&str>,
+    ended: &serde_json::Value,
 ) -> (Option<Ring>, Option<Ring>) {
     if let Some((ring, state)) = &now {
         if state == "ringing" {
@@ -242,7 +245,11 @@ pub fn missed_or_not(
     let answered = now
         .as_ref()
         .is_some_and(|(r, state)| state == "live" && r.id == was.id);
-    if answered || declined == Some(was.id.as_str()) {
+    let said = (ended["id"].as_str() == Some(was.id.as_str()))
+        .then(|| ended["how"].as_str())
+        .flatten();
+    let not_missed = said.is_some_and(|how| how != "missed");
+    if answered || not_missed || declined == Some(was.id.as_str()) {
         return (None, None);
     }
     (None, Some(was))
@@ -275,7 +282,7 @@ impl Told {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use serde_json::{json, Value};
 
     fn said(id: &str, mine: bool, time: u64) -> Said {
         Said {
@@ -437,25 +444,47 @@ mod tests {
 
     #[test]
     fn a_call_unanswered_is_missed() {
-        let (rang, missed) = missed_or_not(None, call("c1", "ringing"), None);
+        let (rang, missed) = missed_or_not(None, call("c1", "ringing"), None, &Value::Null);
         assert_eq!(missed, None);
         let rang = rang.unwrap();
         assert_eq!(rang.conversation, "abc");
-        let (now, missed) = missed_or_not(Some(rang), None, None);
+        let (now, missed) = missed_or_not(Some(rang), None, None, &Value::Null);
         assert_eq!(now, None);
         assert_eq!(missed.unwrap().name, "Sam");
     }
 
     #[test]
     fn a_call_answered_or_declined_here_is_not_missed() {
-        let rang = missed_or_not(None, call("c1", "ringing"), None).0;
+        let rang = missed_or_not(None, call("c1", "ringing"), None, &Value::Null).0;
         assert_eq!(
-            missed_or_not(rang.clone(), call("c1", "live"), None),
+            missed_or_not(rang.clone(), call("c1", "live"), None, &Value::Null),
             (None, None)
         );
-        assert_eq!(missed_or_not(rang.clone(), None, Some("c1")), (None, None));
+        assert_eq!(
+            missed_or_not(rang.clone(), None, Some("c1"), &Value::Null),
+            (None, None)
+        );
         // Another call going live is not this one answered.
-        assert!(missed_or_not(rang, call("c2", "live"), None).1.is_some());
+        assert!(missed_or_not(rang, call("c2", "live"), None, &Value::Null)
+            .1
+            .is_some());
+    }
+
+    #[test]
+    fn a_call_taken_on_another_device_is_not_missed() {
+        let rang = missed_or_not(None, call("c1", "ringing"), None, &Value::Null).0;
+        for how in ["answered_elsewhere", "declined_elsewhere"] {
+            let ended = json!({"id": "c1", "how": how});
+            assert_eq!(
+                missed_or_not(rang.clone(), None, None, &ended),
+                (None, None)
+            );
+        }
+        let ended = json!({"id": "c1", "how": "missed"});
+        assert!(missed_or_not(rang.clone(), None, None, &ended).1.is_some());
+        // How another call ended says nothing of this one.
+        let ended = json!({"id": "c0", "how": "answered_elsewhere"});
+        assert!(missed_or_not(rang, None, None, &ended).1.is_some());
     }
 
     #[test]

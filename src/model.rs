@@ -399,13 +399,14 @@ impl Conversation {
         }
     }
 
-    /// The last line, for the list of people.
+    /// The last thing said, on one line, for the list of people.
     pub fn preview(&self) -> String {
+        let one_line = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
         match &self.last {
-            Some(l) if l.mine => format!("You: {}", l.text),
+            Some(l) if l.mine => format!("You: {}", one_line(&l.text)),
             Some(l) => match &l.from {
-                Some(from) if self.is_group() => format!("{from}: {}", l.text),
-                _ => l.text.clone(),
+                Some(from) if self.is_group() => format!("{from}: {}", one_line(&l.text)),
+                _ => one_line(&l.text),
             },
             None => "No messages yet".to_owned(),
         }
@@ -984,6 +985,9 @@ mod tests {
         assert_eq!(g.id, "g:ab12");
         assert_eq!(g.standing(), "3 people");
         assert_eq!(g.preview(), "Bo: hi");
+        let mut lines = g.clone();
+        lines.last.as_mut().unwrap().text = "one\ntwo\n\nthree".into();
+        assert_eq!(lines.preview(), "Bo: one two three");
         let o = Offer {
             group: "ab12".into(),
             name: "Family".into(),

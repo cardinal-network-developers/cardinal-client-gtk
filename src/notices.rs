@@ -120,10 +120,12 @@ impl Notices {
     }
 
     /// The call under way, as the service says it: rings while it rings,
-    /// and tells of one missed. `open` is the conversation in front.
-    pub fn call(&mut self, call: &Value, open: Option<&str>) {
+    /// and tells of one missed. `ended` is how the last call ended, and
+    /// `open` the conversation in front.
+    pub fn call(&mut self, call: &Value, ended: &Value, open: Option<&str>) {
         let now = Ring::of(call);
-        let (rang, missed) = notify::missed_or_not(self.rang.take(), now, self.declined.as_deref());
+        let declined = self.declined.as_deref();
+        let (rang, missed) = notify::missed_or_not(self.rang.take(), now, declined, ended);
         match &rang {
             Some(r) if self.ringing.as_deref() != Some(r.id.as_str()) => {
                 let n = gio::Notification::new(&notify::ringing_line(&r.name));

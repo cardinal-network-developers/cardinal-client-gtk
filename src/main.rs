@@ -15,6 +15,7 @@ mod qr;
 mod service;
 mod thumbs;
 mod ui;
+mod writing;
 
 use std::cell::Cell;
 use std::rc::Rc;

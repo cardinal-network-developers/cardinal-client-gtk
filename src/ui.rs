@@ -112,7 +112,7 @@ struct Chat {
     empty: gtk::Label,
     scroller: gtk::ScrolledWindow,
     messages: gtk::Box,
-    entry: gtk::Entry,
+    entry: crate::writing::Writing,
     send: gtk::Button,
     about: gtk::ToggleButton,
     panel: gtk::Revealer,
@@ -996,7 +996,7 @@ fn start_doing(ui: &Rc<Ui>, reply: Option<String>, edit: Option<String>, text: &
     chat.doing_says.set_text(&says);
     chat.doing.set_visible(true);
     chat.entry.grab_focus();
-    chat.entry.set_position(-1);
+    chat.entry.to_end();
 }
 
 fn stop_doing(ui: &Ui) {
@@ -1080,9 +1080,7 @@ fn build_chat() -> (gtk::Box, Chat) {
 
     let foot = row(8);
     margins(&foot, 10, 14);
-    let entry = gtk::Entry::new();
-    entry.set_hexpand(true);
-    entry.update_property(&[Property::Label("Your message")]);
+    let entry = crate::writing::Writing::new("Your message");
     let send = gtk::Button::with_label("Send");
     send.add_css_class("suggested-action");
     let attach = gtk::MenuButton::new();
@@ -1102,8 +1100,11 @@ fn build_chat() -> (gtk::Box, Chat) {
     offered.append(&pick_any);
     attach_pop.set_child(Some(&offered));
     attach.set_popover(Some(&attach_pop));
+    // Beside the box's last line as it grows.
+    attach.set_valign(gtk::Align::End);
+    send.set_valign(gtk::Align::End);
     foot.append(&attach);
-    foot.append(&entry);
+    foot.append(&entry.widget);
     foot.append(&send);
     let attached = row(8);
     margins(&attached, 6, 14);
@@ -2459,7 +2460,9 @@ async fn load(ui: &Rc<Ui>) {
     if let Ok(v) = ask(json!({"cmd": "call"})).await {
         draw_call(ui, &v["call"], &view);
         let open = focused(ui);
-        ui.notices.borrow_mut().call(&v["call"], open.as_deref());
+        ui.notices
+            .borrow_mut()
+            .call(&v["call"], &v["ended"], open.as_deref());
     }
     if let Ok(v) = ask(json!({"cmd": "conversations"})).await {
         let mut list: Vec<Conversation> =
@@ -5018,7 +5021,7 @@ fn connect(ui: &Rc<Ui>) {
     let u = ui.clone();
     chat.call.connect_clicked(move |_| start_call(&u));
     let u = ui.clone();
-    chat.entry.connect_activate(move |_| send(&u));
+    chat.entry.on_send(move || send(&u));
     let u = ui.clone();
     chat.send.connect_clicked(move |_| send(&u));
     let u = ui.clone();
@@ -5109,18 +5112,49 @@ fn connect(ui: &Rc<Ui>) {
     let u = ui.clone();
     chat.refuse_yes.connect_clicked(move |_| refuse(&u));
 
-    // Follow the newest message, unless the person has scrolled back.
+    // Follow the newest message, unless the person has scrolled back. What
+    // is at the bottom of the view stays there when the view gets shorter
+    // or taller (the box written in growing a line, the window resized), and
+    // scrolling chooses what is at the bottom.
     let adj = chat.scroller.vadjustment();
+    let from_bottom = Rc::new(Cell::new(0.0f64));
+    // For tests that drive the window: where the view is, as it changes.
+    let report = std::env::var_os("CARDINAL_UI_REPORT").is_some();
     let u = ui.clone();
+    let tell = move |a: &gtk::Adjustment| {
+        if report {
+            let below = a.upper() - a.page_size() - a.value();
+            let box_height = u.chat.entry.widget.height();
+            eprintln!(
+                "view below={below:.0} page={:.0} box={box_height}",
+                a.page_size()
+            );
+        }
+    };
+    let t = tell.clone();
+    adj.connect_value_changed(move |a| t(a));
+    let u = ui.clone();
+    let fb = from_bottom.clone();
     adj.connect_value_changed(move |a| {
-        let bottom = a.upper() - a.page_size();
-        u.chat.pinned.set(a.value() >= bottom - 24.0);
+        let below = a.upper() - a.page_size() - a.value();
+        fb.set(below.max(0.0));
+        u.chat.pinned.set(below <= 24.0);
     });
     let u = ui.clone();
     adj.connect_upper_notify(move |a| {
         if u.chat.pinned.get() {
             a.set_value(a.upper() - a.page_size());
         }
+    });
+    let u = ui.clone();
+    adj.connect_page_size_notify(move |a| {
+        let below = if u.chat.pinned.get() {
+            0.0
+        } else {
+            from_bottom.get()
+        };
+        a.set_value(a.upper() - a.page_size() - below);
+        tell(a);
     });
 
     let u = ui.clone();
