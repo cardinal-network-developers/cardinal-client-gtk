@@ -62,6 +62,10 @@ notes what is there and asks about none of it.
                            # Your devices says it (screenshots to read)
     scripts/said.py        # a stand-in service: changes that could not be saved, and a yes
                            # that waits for the always-on device; screenshots, nothing judged
+    scripts/names.py       # set up with a person's name, the device named after the machine;
+                           # your name changed under Your devices; a contact's name cleared
+                           # to theirs; a picture from the conversation, and one from Files,
+                           # used as theirs and shown in the list of people
     scripts/polish.py      # Files sorted, searched, dragged and moved; small pictures of
                            # pictures and PDFs; who added a file; renaming devices; a picture
                            # in a conversation; a photo taken (GStreamer's test source) and

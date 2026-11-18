@@ -42,6 +42,17 @@ pub struct Conversation {
     /// What a group's people are told of this person's always-on device.
     #[serde(default)]
     pub reach: Reach,
+    /// Whether `name` is this person's own for them; `false` where it is
+    /// the name they suggest for themselves (no petname). A service that
+    /// does not say is taken to mean their own.
+    #[serde(default)]
+    pub own: Option<bool>,
+    /// The name they suggest for themselves, as last heard.
+    #[serde(default)]
+    pub suggested: Option<String>,
+    /// The picture this person sees for them: a file on this computer.
+    #[serde(default)]
+    pub picture: Option<String>,
 }
 
 /// What the people in a group are told of where this person's always-on
@@ -346,6 +357,22 @@ impl Conversation {
         self.group.is_some()
     }
 
+    /// Whether the name shown is what this person calls them, and not
+    /// the name they gave themselves.
+    pub fn is_own(&self) -> bool {
+        self.own != Some(false)
+    }
+
+    /// Under what this person calls them: the name they gave themselves,
+    /// where it is another, or that the name shown is theirs.
+    pub fn their_name_line(&self) -> Option<String> {
+        if !self.is_own() {
+            return Some("This is the name they gave themselves.".to_owned());
+        }
+        let theirs = self.suggested.as_deref().map(str::trim)?;
+        (!theirs.is_empty() && theirs != self.name).then(|| format!("Their name: {theirs}"))
+    }
+
     /// What a person's picture shows until they have one.
     pub fn initial(&self) -> String {
         let first = self.name.chars().next().unwrap_or('?');
@@ -450,6 +477,9 @@ impl Introduction {
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 pub struct Member {
     pub name: String,
+    /// The picture this person sees for them, for a contact who has one.
+    #[serde(default)]
+    pub picture: Option<String>,
     #[serde(default)]
     pub shown: Option<String>,
     #[serde(default)]
@@ -1279,5 +1309,34 @@ mod tests {
         assert_eq!(c("ana").initial(), "A");
         assert_eq!(c("").initial(), "?");
         assert_eq!(c("Élodie").initial(), "É");
+    }
+
+    /// What this person calls someone is theirs; the name someone gave
+    /// themselves is shown as theirs, and where it differs from this
+    /// person's it is said under it.
+    #[test]
+    fn their_own_name_is_said_where_it_differs() {
+        let c = |name: &str, own: Option<bool>, suggested: Option<&str>| Conversation {
+            name: name.into(),
+            own,
+            suggested: suggested.map(str::to_owned),
+            ..Conversation::default()
+        };
+        assert_eq!(
+            c("Sis", Some(true), Some("Ana"))
+                .their_name_line()
+                .as_deref(),
+            Some("Their name: Ana")
+        );
+        assert_eq!(c("Ana", Some(true), Some("Ana")).their_name_line(), None);
+        assert_eq!(c("Ana", None, None).their_name_line(), None);
+        assert_eq!(
+            c("Ana", Some(false), Some("Ana"))
+                .their_name_line()
+                .as_deref(),
+            Some("This is the name they gave themselves.")
+        );
+        assert!(!c("Ana", Some(false), None).is_own());
+        assert!(c("Ana", None, None).is_own());
     }
 }

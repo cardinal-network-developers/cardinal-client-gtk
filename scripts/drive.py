@@ -111,7 +111,8 @@ def first_run(root, out, env):
         key("Return")
         until(lambda: fresh.ask({"cmd": "status"})["identity"] is not None, "setup finishes", 10)
         check("the right words finish setup", True)
-        check("the name typed is the device's name", fresh.ask({"cmd": "status"})["name"] == "Maria")
+        check("the name typed is the person's", fresh.ask({"cmd": "me"})["name"] == "Maria")
+        check("and not the device's", fresh.ask({"cmd": "status"})["name"] != "Maria")
         time.sleep(1)
         shot(out / "first-run-5.png")
     finally:

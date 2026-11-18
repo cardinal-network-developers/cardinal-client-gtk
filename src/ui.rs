@@ -82,7 +82,7 @@ struct State {
 
 /// The page a call takes over.
 struct CallPage {
-    picture: gtk::Label,
+    picture: gtk::Box,
     name: gtk::Label,
     standing: gtk::Label,
     /// What has gone wrong with this computer's sound, if anything.
@@ -99,6 +99,8 @@ struct CallPage {
 }
 
 struct Chat {
+    /// Their picture, beside their name above the conversation.
+    face: gtk::Box,
     /// The folder shared with the person, which is the same space.
     shared: gtk::Button,
     call: gtk::Button,
@@ -116,6 +118,14 @@ struct Chat {
     panel_title: gtk::Label,
     name: gtk::Entry,
     rename: gtk::Button,
+    /// Under the name: the one they gave themselves, where it differs.
+    their_name: gtk::Label,
+    /// Back to the name they gave themselves.
+    clear_name: gtk::Button,
+    /// The picture this person sees for them, and what changes it.
+    picture: gtk::Box,
+    set_picture: gtk::Button,
+    clear_picture: gtk::Button,
     /// Whose name the field was last given, and what it was, so a person's
     /// typing is not undone by news.
     named: RefCell<(String, String)>,
@@ -188,6 +198,9 @@ struct Files {
 }
 
 struct Devices {
+    /// The name this person gives themselves, and what changes it.
+    you: gtk::Label,
+    change_you: gtk::Button,
     copies: gtk::Label,
     list: gtk::Box,
     code: gtk::Entry,
@@ -216,6 +229,9 @@ struct Setup {
     name: gtk::Entry,
     begin: gtk::Button,
     add_device: gtk::Button,
+    /// Adding this device to the person's others: what to call it.
+    device: gtk::Entry,
+    show_code: gtk::Button,
     words: gtk::Grid,
     written: gtk::Button,
     first_asks: gtk::Label,
@@ -341,6 +357,39 @@ fn avatar(text: &str, size: i32) -> gtk::Label {
     a
 }
 
+/// Someone's picture: the one this person set for them, where there is
+/// one and it is on this computer, and else their initial.
+fn face(initial: &str, picture: Option<&str>, size: i32) -> gtk::Widget {
+    let file = picture.map(std::path::Path::new).filter(|p| p.is_file());
+    let Some(file) = file else {
+        let a = avatar(initial, size);
+        if size >= 96 {
+            a.add_css_class("large");
+        }
+        return a.upcast();
+    };
+    let pic = gtk::Picture::for_filename(file);
+    pic.set_content_fit(gtk::ContentFit::Cover);
+    pic.set_can_shrink(true);
+    pic.set_size_request(size, size);
+    pic.set_halign(gtk::Align::Center);
+    pic.set_valign(gtk::Align::Center);
+    pic.set_overflow(gtk::Overflow::Hidden);
+    pic.add_css_class("avatar");
+    pic.add_css_class("face");
+    pic.upcast()
+}
+
+/// Puts someone's picture in a place kept for it.
+fn show_face(slot: &gtk::Box, initial: &str, picture: Option<&str>, size: i32) {
+    clear(slot);
+    slot.append(&face(initial, picture, size));
+}
+
+fn initial_of(name: &str) -> String {
+    name.chars().next().unwrap_or('?').to_uppercase().collect()
+}
+
 fn clear(b: &gtk::Box) {
     while let Some(c) = b.first_child() {
         b.remove(&c);
@@ -350,7 +399,7 @@ fn clear(b: &gtk::Box) {
 fn person_row(c: &Conversation) -> gtk::ListBoxRow {
     let line = row(10);
     margins(&line, 6, 8);
-    line.append(&avatar(&c.initial(), 40));
+    line.append(&face(&c.initial(), c.picture.as_deref(), 40));
     let words = column(0);
     words.set_hexpand(true);
     words.set_valign(gtk::Align::Center);
@@ -650,18 +699,30 @@ fn act_on(ui: &Rc<Ui>, at: &gtk::Widget, m: &Message, picture: Option<(usize, St
     };
     if let Some((index, name, kept)) = opens {
         let open = item("Open");
-        let (u, p, id) = (ui.clone(), pop.clone(), m.id.clone());
+        let (u, p, id, k) = (ui.clone(), pop.clone(), m.id.clone(), kept.clone());
         open.connect_clicked(move |_| {
             p.popdown();
-            open_picture(&u, &id, index, &kept);
+            open_picture(&u, &id, index, &k);
         });
         let save = item("Save…");
         save.update_property(&[Property::Label(&format!("Save {name}"))]);
-        let (u, p, id) = (ui.clone(), pop.clone(), m.id.clone());
+        let (u, p, id, n) = (ui.clone(), pop.clone(), m.id.clone(), name.clone());
         save.connect_clicked(move |_| {
             p.popdown();
-            save_file(&u, &id, index, &name);
+            save_file(&u, &id, index, &n);
         });
+        // With one person: their picture, as this person sees them.
+        let with = who(ui)
+            .and_then(|w| person(ui, &w))
+            .filter(|c| !c.is_group());
+        if let Some(c) = with {
+            let use_it = item(&format!("Use as picture for {}", c.name));
+            let (u, p, id) = (ui.clone(), pop.clone(), m.id.clone());
+            use_it.connect_clicked(move |_| {
+                p.popdown();
+                picture_from_message(&u, &c.id, &id, index, &kept);
+            });
+        }
     }
     let reply = item("Reply");
     let (u, p, msg) = (ui.clone(), pop.clone(), m.clone());
@@ -974,6 +1035,10 @@ fn take_back(ui: &Rc<Ui>, id: &str) {
 fn build_chat() -> (gtk::Box, Chat) {
     let head = row(6);
     margins(&head, 8, 12);
+    let face_slot = row(0);
+    face_slot.set_valign(gtk::Align::Center);
+    face_slot.set_margin_end(4);
+    head.append(&face_slot);
     let words = column(0);
     words.set_hexpand(true);
     let title = one_line("", &["title-3"]);
@@ -1123,6 +1188,34 @@ fn build_chat() -> (gtk::Box, Chat) {
     person.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     person.append(&met);
     person.append(&introduce);
+    // What they are called, as they say it, and their picture: below the
+    // rest, so that the rest stays where it was.
+    person.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    let their_name = label("", &["dim-label", "small"]);
+    their_name.set_halign(gtk::Align::Start);
+    their_name.set_visible(false);
+    person.append(&their_name);
+    let clear_name = gtk::Button::with_label("Clear name");
+    clear_name.set_halign(gtk::Align::Start);
+    clear_name.set_tooltip_text(Some("Call them by the name they gave themselves"));
+    person.append(&clear_name);
+    person.append(&label("Their picture", &["heading"]));
+    let picturing = row(12);
+    let picture = row(0);
+    picture.set_valign(gtk::Align::Center);
+    picturing.append(&picture);
+    let picture_buttons = column(6);
+    picture_buttons.set_valign(gtk::Align::Center);
+    let set_picture = gtk::Button::with_label("Set picture…");
+    let clear_picture = gtk::Button::with_label("Clear picture");
+    picture_buttons.append(&set_picture);
+    picture_buttons.append(&clear_picture);
+    picturing.append(&picture_buttons);
+    person.append(&picturing);
+    person.append(&label(
+        "Only you see the name and picture you choose for them.",
+        &["dim-label", "small"],
+    ));
     side.append(&person);
     let group = column(14);
     group.append(&label("Members", &["heading"]));
@@ -1167,6 +1260,7 @@ fn build_chat() -> (gtk::Box, Chat) {
     beside.append(&panel);
 
     let chat = Chat {
+        face: face_slot,
         shared,
         call,
         title,
@@ -1182,6 +1276,11 @@ fn build_chat() -> (gtk::Box, Chat) {
         panel_title,
         name,
         rename,
+        their_name,
+        clear_name,
+        picture,
+        set_picture,
+        clear_picture,
         named: RefCell::new((String::new(), String::new())),
         direct,
         hosts_only,
@@ -1225,8 +1324,9 @@ fn build_call() -> (gtk::Box, CallPage) {
     let page = column(18);
     page.set_valign(gtk::Align::Center);
     page.set_halign(gtk::Align::Center);
-    let picture = avatar("", 112);
-    picture.add_css_class("large");
+    let picture = row(0);
+    picture.set_halign(gtk::Align::Center);
+    picture.append(&face("", None, 112));
     let name = gtk::Label::new(None);
     name.add_css_class("title-2");
     let standing = gtk::Label::new(None);
@@ -1414,9 +1514,29 @@ fn build_devices() -> (gtk::ScrolledWindow, Devices) {
     let said = label("", &["dim-label"]);
     adding.append(&said);
     inner.append(&adding);
+    // Below the devices, so that they stay where they were.
+    let about_you = column(4);
+    about_you.append(&label("About you", &["heading"]));
+    let naming = row(12);
+    let you = one_line("", &["heading"]);
+    you.set_hexpand(true);
+    let change_you = gtk::Button::with_label("Change");
+    change_you.add_css_class("flat");
+    change_you.update_property(&[Property::Label("Change your name")]);
+    naming.append(&you);
+    naming.append(&change_you);
+    about_you.append(&naming);
+    about_you.append(&label(
+        "The name the people you invite see, on all your devices. Each of them can \
+         call you something else.",
+        &["dim-label", "small"],
+    ));
+    inner.append(&about_you);
     (
         s,
         Devices {
+            you,
+            change_you,
             copies,
             list,
             code,
@@ -1531,9 +1651,12 @@ fn build_setup() -> (gtk::ScrolledWindow, Setup) {
         "There is no account. Your name and your files stay on your own devices.",
         &["dim-label"],
     ));
-    start.append(&label("What should your devices call you?", &["heading"]));
+    start.append(&label("What should people call you?", &["heading"]));
     let name = gtk::Entry::new();
     name.update_property(&[Property::Label("Your name")]);
+    name.set_tooltip_text(Some(
+        "The name the people you invite see. They can call you something else.",
+    ));
     start.append(&name);
     let begin = gtk::Button::with_label("This is my first device");
     begin.add_css_class("suggested-action");
@@ -1578,6 +1701,21 @@ fn build_setup() -> (gtk::ScrolledWindow, Setup) {
     check.append(&said);
     steps.add_named(&check, Some("check"));
 
+    let naming = column(14);
+    naming.set_size_request(460, -1);
+    naming.append(&label("Add this device", &["title-2"]));
+    naming.append(&label(
+        "What should your devices call this one?",
+        &["heading"],
+    ));
+    let device = gtk::Entry::new();
+    device.update_property(&[Property::Label("This device's name")]);
+    naming.append(&device);
+    let show_code = gtk::Button::with_label("Show the code");
+    show_code.add_css_class("suggested-action");
+    naming.append(&show_code);
+    steps.add_named(&naming, Some("device"));
+
     let pairing = column(14);
     pairing.set_size_request(460, -1);
     pairing.append(&label("Add this device", &["title-2"]));
@@ -1601,6 +1739,8 @@ fn build_setup() -> (gtk::ScrolledWindow, Setup) {
         name,
         begin,
         add_device,
+        device,
+        show_code,
         words,
         written,
         first_asks,
@@ -2169,7 +2309,13 @@ async fn load(ui: &Rc<Ui>) {
         View::Nobody => {}
         View::Chat(id) => load_chat(ui, &id).await,
         View::Files => load_files(ui, &status).await,
-        View::Devices => draw_devices(ui, &status),
+        View::Devices => {
+            let me = ask(json!({"cmd": "me"})).await.unwrap_or_default();
+            let name = me["name"].as_str().unwrap_or_default();
+            ui.devices.you.set_text(&format!("Your name: {name}"));
+            ui.devices.you.set_widget_name(name);
+            draw_devices(ui, &status)
+        }
         View::Add => {}
     }
 }
@@ -2189,14 +2335,7 @@ fn draw_call(ui: &Rc<Ui>, call: &Value, view: &View) {
         }
         return;
     };
-    c.picture.set_text(
-        &name
-            .chars()
-            .next()
-            .unwrap_or('?')
-            .to_uppercase()
-            .to_string(),
-    );
+    show_face(&c.picture, &initial_of(name), call["picture"].as_str(), 112);
     c.name.set_text(name);
     let state = call["state"].as_str().unwrap_or_default();
     let seconds = call["seconds"].as_u64().unwrap_or(0);
@@ -2357,6 +2496,15 @@ async fn load_chat(ui: &Rc<Ui>, id: &str) {
 fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
     let chat = &ui.chat;
     chat.title.set_text(&c.name);
+    show_face(&chat.face, &c.initial(), c.picture.as_deref(), 32);
+    if !c.is_group() {
+        let theirs = c.their_name_line();
+        chat.their_name.set_text(theirs.as_deref().unwrap_or(""));
+        chat.their_name.set_visible(theirs.is_some());
+        chat.clear_name.set_visible(c.is_own());
+        show_face(&chat.picture, &c.initial(), c.picture.as_deref(), 64);
+        chat.clear_picture.set_visible(c.picture.is_some());
+    }
     if c.is_group() {
         chat.standing.set_text(&c.standing());
     } else {
@@ -2652,6 +2800,7 @@ fn draw_members(ui: &Rc<Ui>, c: &Conversation, members: &[model::Member]) {
     // them. They are not in it, so they are not shown among its members.
     for m in members.iter().filter(|m| !m.left) {
         let line = row(8);
+        line.append(&face(&initial_of(&m.name), m.picture.as_deref(), 28));
         let mut name = m.name.clone();
         if m.role == "owner" || m.role == "admin" {
             name = format!("{name} · Admin");
@@ -3589,6 +3738,26 @@ fn file_popover(
         let p = path.clone();
         add("Save to my files", Box::new(move |u| save_to_mine(u, &p)));
     }
+    if !e.folder && thumbs::is_picture(&e.name) {
+        match (place.shared(), place.who.clone(), place.name.clone()) {
+            // in a folder shared with one person: theirs
+            (true, Some(who), Some(name)) => {
+                let p = path.clone();
+                add(
+                    &format!("Use as picture for {name}"),
+                    Box::new(move |u| set_picture(u, &who, &p)),
+                );
+            }
+            (false, _, _) if !place.category() => {
+                let p = path.clone();
+                add(
+                    "Use as picture for…",
+                    Box::new(move |u| picture_for_whom(u, &p)),
+                );
+            }
+            _ => {}
+        }
+    }
     let (p, n) = (path.clone(), e.name.clone());
     add("Share with…", Box::new(move |u| share_dialog(u, &p, &n)));
     let p = path.clone();
@@ -4144,6 +4313,130 @@ fn send(ui: &Rc<Ui>) {
 }
 
 /// Sends how this person regards the one on show.
+/// Sets the picture this person sees for someone, from a file of the one
+/// folder or one on this computer; an empty `from` clears it. Only this
+/// person's devices see it.
+fn set_picture(ui: &Rc<Ui>, who: &str, from: &str) {
+    let req = json!({"cmd": "contact", "who": who, "picture": from});
+    let ui = ui.clone();
+    let cleared = from.is_empty();
+    glib::spawn_future_local(async move {
+        match ask(req).await {
+            Ok(_) if cleared => {}
+            Ok(_) => say(&ui, "Picture set", None),
+            Err(e) => say(&ui, &e, None),
+        }
+        refresh(&ui);
+    });
+}
+
+/// A picture that came in a conversation, as someone's picture: fetched
+/// first if this window has not kept it yet.
+fn picture_from_message(
+    ui: &Rc<Ui>,
+    whose: &str,
+    message: &str,
+    index: usize,
+    kept: &std::path::Path,
+) {
+    if kept.exists() {
+        return set_picture(ui, whose, &kept.display().to_string());
+    }
+    let _ = std::fs::create_dir_all(cache("pictures"));
+    let req = about(
+        "save-attachment",
+        whose,
+        json!({"id": message, "index": index, "to": kept}),
+    );
+    let (u, w, k) = (ui.clone(), whose.to_owned(), kept.to_path_buf());
+    glib::spawn_future_local(async move {
+        match ask(req).await {
+            Ok(_) => set_picture(&u, &w, &k.display().to_string()),
+            Err(e) => say(&u, &e, None),
+        }
+    });
+}
+
+/// One of this person's own pictures, as someone's: whose is asked.
+fn picture_for_whom(ui: &Rc<Ui>, path: &str) {
+    let people: Vec<Conversation> = ui
+        .state
+        .borrow()
+        .conversations
+        .iter()
+        .filter(|c| !c.is_group())
+        .cloned()
+        .collect();
+    let p = path.to_owned();
+    pick_people(
+        ui,
+        "Use as picture for…",
+        "Use",
+        false,
+        true,
+        people,
+        move |u, _, chosen| {
+            if let Some(c) = chosen.first() {
+                set_picture(u, &c.id, &p);
+            }
+        },
+    );
+}
+
+/// Picks a picture on this computer for the person shown.
+/// `CARDINAL_UI_PICK` names one instead, for tests.
+fn pick_picture(ui: &Rc<Ui>) {
+    let Some(id) = who(ui) else { return };
+    if let Some(path) = std::env::var_os("CARDINAL_UI_PICK") {
+        return set_picture(ui, &id, &path.to_string_lossy());
+    }
+    let dialog = gtk::FileDialog::new();
+    dialog.set_title("Their picture");
+    let filter = gtk::FileFilter::new();
+    filter.set_name(Some("Pictures"));
+    filter.add_mime_type("image/*");
+    let filters = gio::ListStore::new::<gtk::FileFilter>();
+    filters.append(&filter);
+    dialog.set_filters(Some(&filters));
+    if let Some(pictures) = glib::user_special_dir(glib::UserDirectory::Pictures) {
+        dialog.set_initial_folder(Some(&gio::File::for_path(pictures)));
+    }
+    let u = ui.clone();
+    dialog.open(Some(&ui.window), gio::Cancellable::NONE, move |r| {
+        if let Some(path) = r.ok().and_then(|f| f.path()) {
+            set_picture(&u, &id, &path.display().to_string());
+        }
+    });
+}
+
+/// Calls the person shown by the name they gave themselves again.
+fn clear_name(ui: &Rc<Ui>) {
+    let Some(id) = who(ui) else { return };
+    let ui = ui.clone();
+    glib::spawn_future_local(async move {
+        let req = json!({"cmd": "contact", "who": id, "name": ""});
+        if let Err(e) = ask(req).await {
+            say(&ui, &e, None);
+        }
+        refresh(&ui);
+    });
+}
+
+/// Changes the name this person gives themselves, on all their devices.
+fn change_me(ui: &Rc<Ui>) {
+    let now = ui.devices.you.widget_name().to_string();
+    let u = ui.clone();
+    ask_name(ui, "Your name", &now, "Change", move |new| {
+        let u = u.clone();
+        glib::spawn_future_local(async move {
+            if let Err(e) = ask(json!({"cmd": "me", "name": new})).await {
+                say(&u, &e, None);
+            }
+            refresh(&u);
+        });
+    });
+}
+
 fn regard(ui: &Rc<Ui>, setting: &'static str) {
     if ui.state.borrow().drawing {
         return;
@@ -4360,11 +4653,32 @@ fn finish_setup(ui: &Rc<Ui>) {
     });
 }
 
-/// Shows a code to type on a device already in use, and waits for it.
-fn join_devices(ui: &Rc<Ui>) {
+/// Asks what to call this device, offering the machine's name, before it
+/// is added to the person's others. Their own name is not asked again.
+fn name_this_device(ui: &Rc<Ui>) {
     let ui = ui.clone();
     glib::spawn_future_local(async move {
-        let shown = match ask(json!({"cmd": "pair-show"})).await {
+        let status = ask(json!({"cmd": "status"})).await.unwrap_or_default();
+        if ui.setup.device.text().is_empty() {
+            ui.setup
+                .device
+                .set_text(status["name"].as_str().unwrap_or_default());
+        }
+        ui.setup.steps.set_visible_child_name("device");
+        ui.setup.device.grab_focus();
+    });
+}
+
+/// Shows a code to type on a device already in use, and waits for it.
+fn join_devices(ui: &Rc<Ui>) {
+    let device = ui.setup.device.text().trim().to_owned();
+    let ui = ui.clone();
+    glib::spawn_future_local(async move {
+        let mut req = json!({"cmd": "pair-show"});
+        if !device.is_empty() {
+            req["device"] = json!(device);
+        }
+        let shown = match ask(req).await {
             Ok(v) => v,
             Err(e) => {
                 say(&ui, &e, None);
@@ -4439,7 +4753,13 @@ fn connect(ui: &Rc<Ui>) {
     let u = ui.clone();
     ui.setup
         .add_device
+        .connect_clicked(move |_| name_this_device(&u));
+    let u = ui.clone();
+    ui.setup
+        .show_code
         .connect_clicked(move |_| join_devices(&u));
+    let u = ui.clone();
+    ui.setup.device.connect_activate(move |_| join_devices(&u));
 
     let u = ui.clone();
     ui.people.connect_row_activated(move |_, r| {
@@ -4550,6 +4870,20 @@ fn connect(ui: &Rc<Ui>) {
     chat.name.connect_activate(move |_| rename(&u));
     let u = ui.clone();
     chat.rename.connect_clicked(move |_| rename(&u));
+    let u = ui.clone();
+    chat.clear_name.connect_clicked(move |_| clear_name(&u));
+    let u = ui.clone();
+    chat.set_picture.connect_clicked(move |_| pick_picture(&u));
+    let u = ui.clone();
+    chat.clear_picture.connect_clicked(move |_| {
+        if let Some(id) = who(&u) {
+            set_picture(&u, &id, "");
+        }
+    });
+    let u = ui.clone();
+    ui.devices
+        .change_you
+        .connect_clicked(move |_| change_me(&u));
     let u = ui.clone();
     chat.direct.connect_toggled(move |b| {
         if b.is_active() {
