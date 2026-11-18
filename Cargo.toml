@@ -7,6 +7,8 @@ license = "MIT OR Apache-2.0"
 
 [dependencies]
 gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
+# For a notification's category, which GLib has had since 2.70.
+gio = { version = "0.22", features = ["v2_70"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 async-channel = "2"

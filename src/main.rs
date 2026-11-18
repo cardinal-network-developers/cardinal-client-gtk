@@ -1,28 +1,62 @@
 //! Cardinal for the Linux desktop. A window on the Cardinal service: it draws
 //! what the service says and sends what the person asks for, and it decides
 //! nothing about what any of it means.
+//!
+//! It runs as a messaging app does: closing the window hides it, and it goes
+//! on telling of new messages and calls until Quit. Started again, it shows
+//! the window already running.
 
 mod call;
 mod camera;
 mod model;
+mod notices;
+mod notify;
 mod qr;
 mod service;
 mod thumbs;
 mod ui;
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gtk::prelude::*;
 use gtk::{gio, glib};
 
+pub const APP_ID: &str = "network.cardinal.Client";
+
 fn main() -> glib::ExitCode {
     let mut flags = gio::ApplicationFlags::empty();
-    // Beside a real one, or a second window on a test service.
-    if std::env::var_os("CARDINAL_SOCKET").is_some() {
+    // Beside a real one, or a second window on a test service; a test of
+    // starting twice asks to be the one.
+    if std::env::var_os("CARDINAL_SOCKET").is_some()
+        && std::env::var_os("CARDINAL_UI_UNIQUE").is_none()
+    {
         flags |= gio::ApplicationFlags::NON_UNIQUE;
     }
     let app = gtk::Application::builder()
-        .application_id("network.cardinal.Client")
+        .application_id(APP_ID)
         .flags(flags)
         .build();
-    app.connect_activate(ui::open);
-    app.run_with_args::<&str>(&[])
+    app.add_main_option(
+        "background",
+        glib::Char::from(0),
+        glib::OptionFlags::NONE,
+        glib::OptionArg::None,
+        "Start with no window, as at login",
+        None,
+    );
+    let hidden = Rc::new(Cell::new(false));
+    let h = hidden.clone();
+    app.connect_handle_local_options(move |app, options| {
+        if options.contains("background") {
+            // Already running: nothing to do, and no window to show.
+            if app.register(gio::Cancellable::NONE).is_ok() && app.is_remote() {
+                return std::ops::ControlFlow::Break(glib::ExitCode::SUCCESS);
+            }
+            h.set(true);
+        }
+        std::ops::ControlFlow::Continue(())
+    });
+    app.connect_activate(move |app| ui::activate(app, hidden.replace(false)));
+    app.run()
 }

@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 use crate::call::CallAudio;
 use crate::camera;
 use crate::model::{self, Conversation, FileEntry, Message};
+use crate::notices::{self, Notices};
 use crate::qr::{self, Qr};
 use crate::service::{self, ask, News};
 use crate::thumbs;
@@ -245,7 +246,10 @@ struct Setup {
 }
 
 struct Ui {
+    app: gtk::Application,
     window: gtk::ApplicationWindow,
+    /// What the desktop is told of new messages and calls.
+    notices: RefCell<Notices>,
     /// Above the page, while the call has stepped aside: who it is with,
     /// and the way back to it.
     call_bar: gtk::Box,
@@ -1767,8 +1771,30 @@ fn load_css() {
     }
 }
 
-/// Opens the window.
-pub fn open(app: &gtk::Application) {
+thread_local! {
+    /// The one window: started again, the program shows it.
+    static WINDOW: RefCell<Option<Rc<Ui>>> = const { RefCell::new(None) };
+}
+
+/// The program was started, or started again: shows the window, made the
+/// first time. Started at login (`hidden`), it watches with no window.
+pub fn activate(app: &gtk::Application, hidden: bool) {
+    if let Some(ui) = WINDOW.with(|w| w.borrow().clone()) {
+        ui.window.present();
+        return;
+    }
+    let ui = open(app);
+    WINDOW.with(|w| *w.borrow_mut() = Some(ui.clone()));
+    if !hidden {
+        ui.window.present();
+    }
+    // Otherwise the search box takes the keyboard, and looks asked for.
+    gtk::prelude::GtkWindowExt::set_focus(&ui.window, None::<&gtk::Widget>);
+    listen(ui);
+}
+
+/// Makes the window, and what goes with it.
+fn open(app: &gtk::Application) -> Rc<Ui> {
     load_css();
     follow_dark_preference();
 
@@ -1908,9 +1934,20 @@ pub fn open(app: &gtk::Application) {
         .default_height(720)
         .child(&split)
         .build();
-    window.set_titlebar(Some(&gtk::HeaderBar::new()));
+    let header = gtk::HeaderBar::new();
+    header.pack_end(&app_menu());
+    window.set_titlebar(Some(&header));
+    // Closed, it goes on watching, as a messaging app does; Quit ends it.
+    window.connect_close_request(|w| {
+        w.set_visible(false);
+        glib::Propagation::Stop
+    });
+    std::mem::forget(app.hold());
+    notices::ensure_desktop_entry(crate::APP_ID);
 
     let ui = Rc::new(Ui {
+        app: app.clone(),
+        notices: RefCell::new(Notices::new(app)),
         window,
         call_bar,
         call_bar_says,
@@ -1962,11 +1999,146 @@ pub fn open(app: &gtk::Application) {
         }),
     });
     connect(&ui);
+    app_actions(&ui);
     opening_view(&ui);
-    ui.window.present();
-    // Otherwise the search box takes the keyboard, and looks asked for.
-    gtk::prelude::GtkWindowExt::set_focus(&ui.window, None::<&gtk::Widget>);
-    listen(ui);
+    ui
+}
+
+/// The menu at the end of the title bar: Open at login, and Quit.
+fn app_menu() -> gtk::MenuButton {
+    let menu = gio::Menu::new();
+    menu.append(Some("Open at login"), Some("app.autostart"));
+    menu.append(Some("Quit"), Some("app.quit"));
+    let button = gtk::MenuButton::new();
+    button.set_icon_name("open-menu-symbolic");
+    button.set_tooltip_text(Some("Menu"));
+    button.update_property(&[Property::Label("Menu")]);
+    button.set_menu_model(Some(&menu));
+    button
+}
+
+/// What the menu and the notifications do. A notification's action names a
+/// conversation, or a call, as its target.
+fn app_actions(ui: &Rc<Ui>) {
+    let app = &ui.app;
+    let quit = gio::SimpleAction::new("quit", None);
+    let a = app.clone();
+    quit.connect_activate(move |_, _| a.quit());
+    app.add_action(&quit);
+    app.set_accels_for_action("app.quit", &["<Control>q"]);
+
+    let at_login = notices::autostart_path(crate::APP_ID).exists();
+    let autostart = gio::SimpleAction::new_stateful("autostart", None, &at_login.to_variant());
+    let u = ui.clone();
+    autostart.connect_change_state(move |a, v| {
+        let Some(on) = v.and_then(|v| v.get::<bool>()) else {
+            return;
+        };
+        match notices::set_autostart(crate::APP_ID, on) {
+            Ok(()) => a.set_state(&on.to_variant()),
+            Err(e) => say(&u, &format!("Could not change opening at login: {e}"), None),
+        }
+    });
+    app.add_action(&autostart);
+
+    let s = glib::VariantTy::STRING;
+    let show_window = gio::SimpleAction::new("show", None);
+    let u = ui.clone();
+    show_window.connect_activate(move |_, _| u.window.present());
+    app.add_action(&show_window);
+
+    let open_it = gio::SimpleAction::new("open", Some(s));
+    let u = ui.clone();
+    open_it.connect_activate(move |_, v| {
+        let Some(id) = v.and_then(|v| v.get::<String>()) else {
+            return;
+        };
+        u.window.present();
+        open_conversation(&u, &id);
+    });
+    app.add_action(&open_it);
+
+    let read = gio::SimpleAction::new("mark-read", Some(s));
+    let u = ui.clone();
+    read.connect_activate(move |_, v| {
+        let Some(id) = v.and_then(|v| v.get::<String>()) else {
+            return;
+        };
+        u.notices.borrow_mut().withdraw(&id);
+        let u = u.clone();
+        glib::spawn_future_local(async move {
+            let _ = ask(about("mark-read", &id, json!({}))).await;
+            refresh(&u);
+        });
+    });
+    app.add_action(&read);
+
+    let call_back = gio::SimpleAction::new("call-back", Some(s));
+    let u = ui.clone();
+    call_back.connect_activate(move |_, v| {
+        let Some(id) = v.and_then(|v| v.get::<String>()) else {
+            return;
+        };
+        u.window.present();
+        open_conversation(&u, &id);
+        start_call(&u);
+    });
+    app.add_action(&call_back);
+
+    // Answer and Decline name the call, so a notification left over from
+    // one that has ended does nothing to the next.
+    for (name, cmd) in [("answer", "call-answer"), ("decline", "call-end")] {
+        let act = gio::SimpleAction::new(name, Some(s));
+        let u = ui.clone();
+        act.connect_activate(move |_, v| {
+            let Some(call) = v.and_then(|v| v.get::<String>()) else {
+                return;
+            };
+            if cmd == "call-answer" {
+                u.notices.borrow_mut().declined = None;
+                u.window.present();
+            } else {
+                u.notices.borrow_mut().declined = Some(call.clone());
+            }
+            let u = u.clone();
+            glib::spawn_future_local(async move {
+                let now = ask(json!({"cmd": "call"})).await.unwrap_or_default();
+                if now["call"]["id"].as_str() == Some(call.as_str()) {
+                    if let Err(e) = ask(json!({"cmd": cmd})).await {
+                        say(&u, &e, None);
+                    }
+                }
+                refresh(&u);
+            });
+        });
+        app.add_action(&act);
+    }
+}
+
+/// Shows a conversation, by its id, once it is listed.
+fn open_conversation(ui: &Rc<Ui>, id: &str) {
+    ui.state.borrow_mut().call_aside = true;
+    if person(ui, id).is_some() {
+        show(ui, View::Chat(id.to_owned()));
+        ui.people.unselect_all();
+        let mut i = 0;
+        while let Some(r) = ui.people.row_at_index(i) {
+            if r.widget_name() == id {
+                ui.people.select_row(Some(&r));
+            }
+            i += 1;
+        }
+    } else {
+        ui_open_when_listed(ui, id.to_owned());
+    }
+}
+
+/// The conversation the person is looking at: on the screen, in front.
+fn focused(ui: &Ui) -> Option<String> {
+    let looking = ui.window.is_visible()
+        && (ui.window.is_active() || std::env::var_os("CARDINAL_UI_ALWAYS_ACTIVE").is_some());
+    let chat = ui.stack.visible_child_name().as_deref() == Some("chat");
+    looking.then(|| who(ui)).flatten().filter(|_| chat)
 }
 
 /// A test, or a link, may ask to start on a page.
@@ -2047,6 +2219,7 @@ fn listen(ui: Rc<Ui>) {
                     refresh(&ui);
                 }
                 News::Gone => {
+                    ui.notices.borrow_mut().forget();
                     ui.sync.set_text("");
                     gone(&ui).await;
                 }
@@ -2139,7 +2312,7 @@ fn device_asked_about(ui: &Ui, key: &str) {
 }
 
 /// A request about the conversation `id`: a person's, or a group's.
-fn about(cmd: &str, id: &str, mut fields: Value) -> Value {
+pub(crate) fn about(cmd: &str, id: &str, mut fields: Value) -> Value {
     let (key, value) = match id.strip_prefix(model::GROUP_ID) {
         Some(g) => ("group", g.to_owned()),
         None => ("who", id.to_owned()),
@@ -2285,6 +2458,8 @@ async fn load(ui: &Rc<Ui>) {
     }
     if let Ok(v) = ask(json!({"cmd": "call"})).await {
         draw_call(ui, &v["call"], &view);
+        let open = focused(ui);
+        ui.notices.borrow_mut().call(&v["call"], open.as_deref());
     }
     if let Ok(v) = ask(json!({"cmd": "conversations"})).await {
         let mut list: Vec<Conversation> =
@@ -2303,7 +2478,11 @@ async fn load(ui: &Rc<Ui>) {
         let intros: Vec<model::Introduction> =
             serde_json::from_value(intros["introductions"].clone()).unwrap_or_default();
         draw_waiting(ui, &list, offers, intros);
-        draw_people(ui, list);
+        draw_people(ui, list.clone());
+        if let Some(me) = status["identity"].as_str() {
+            let open = focused(ui);
+            notices::look(&ui.notices, me, &list, open.as_deref()).await;
+        }
     }
     match view {
         View::Nobody => {}
@@ -2487,8 +2666,7 @@ async fn load_chat(ui: &Rc<Ui>, id: &str) {
             .met
             .set_text(&met.map(|m| m.line()).unwrap_or_default());
     }
-    let looking = ui.window.is_active() || std::env::var_os("CARDINAL_UI_ALWAYS_ACTIVE").is_some();
-    if c.unread > 0 && looking {
+    if c.unread > 0 && focused(ui).as_deref() == Some(id) {
         let _ = ask(about("mark-read", id, json!({}))).await;
     }
 }
@@ -4785,9 +4963,23 @@ fn connect(ui: &Rc<Ui>) {
         .answer
         .connect_clicked(move |_| call_command(&u, "call-answer"));
     let u = ui.clone();
-    ui.calling
-        .end
-        .connect_clicked(move |_| call_command(&u, "call-end"));
+    ui.calling.end.connect_clicked(move |_| {
+        u.notices.borrow_mut().decline_here();
+        call_command(&u, "call-end")
+    });
+    // Back in front: what is open there has been seen. Only then, since a
+    // popover takes the focus from the window and gives it back, and a
+    // refresh would draw again what the popover was opened on.
+    let u = ui.clone();
+    ui.window.connect_is_active_notify(move |w| {
+        let Some(id) = focused(&u).filter(|_| w.is_active()) else {
+            return;
+        };
+        let unread = person(&u, &id).is_some_and(|c| c.unread > 0);
+        if unread || u.notices.borrow().tells_of(&id) {
+            refresh(&u);
+        }
+    });
     let u = ui.clone();
     ui.calling.mute.connect_toggled(move |b| {
         b.set_label(if b.is_active() { "Unmute" } else { "Mute" });

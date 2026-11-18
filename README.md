@@ -43,6 +43,40 @@ under `cardinal-gtk` in the user's data directory, and asks once about one
 that is new which groups to share it with. Opened for the first time, it
 notes what is there and asks about none of it.
 
+## As a messaging app
+
+Closing the window hides it; the program keeps running and watching, and
+Quit, in the menu at the end of the title bar or Ctrl+Q, ends it (the
+service goes on either way). Started again, from the desktop or the
+command line, the program already running shows its window. Open at login,
+in the same menu and off until chosen, writes
+`~/.config/autostart/network.cardinal.Client.desktop`, which starts it with
+`--background`: watching, with no window. The desktop names an
+application's notifications only by a desktop entry of its id, so where
+there is none the program writes one to `~/.local/share/applications`,
+pointing at itself.
+
+New messages and calls are told of through the desktop's notifications
+(`GNotification`: GNOME's own, a portal's, or any freedesktop notification
+server), by the Android app's rules. Each conversation has one
+notification, which a new message replaces: who wrote it ("Sam in Walk" in
+a group), the newest message, or "Sent a picture" or a file's name, and how
+many are new. Clicked, it opens the conversation; it offers Mark as read
+and Open. It goes when the conversation has nothing unread, whichever of
+the person's devices read it. Nothing is told of the person's own
+messages, of the conversation open in the window while the window is in
+front, or of a message told of before: those told of are kept in
+`cardinal-gtk/notices.json` in the user's config directory, so a restart
+tells nothing again. Started for the first time, and after setup, it notes
+what is there and tells of none of it, nor of anything written before then
+that comes in later. A call ringing is an urgent notification, "Sam is
+calling", with Answer and Decline, taken away when it stops ringing; one
+that rang here and was neither answered nor declined here is told of as
+missed, with Call back. GNOME plays no sound of its own for an
+application's notification, so where `canberra-gtk-play` is installed the
+sound theme's `message-new-instant` plays for a message, and
+`phone-incoming-call` while a call rings; without it, there is no sound.
+
 ## Tests
 
     cargo test             # the words a person sees
@@ -66,6 +100,10 @@ notes what is there and asks about none of it.
                            # your name changed under Your devices; a contact's name cleared
                            # to theirs; a picture from the conversation, and one from Files,
                            # used as theirs and shown in the list of people
+    scripts/notify.py      # closed, it keeps running; Sam's messages told of, replaced, marked
+                           # read from the notification, withdrawn when read elsewhere, none
+                           # for the conversation in front; started again it shows itself;
+                           # Open at login; a ring with Answer and Decline, and a missed call
     scripts/polish.py      # Files sorted, searched, dragged and moved; small pictures of
                            # pictures and PDFs; who added a file; renaming devices; a picture
                            # in a conversation; a photo taken (GStreamer's test source) and
@@ -73,7 +111,15 @@ notes what is there and asks about none of it.
                            # also from a call; and no Take a photo where no camera can be found
 
 The scripts run their own daemons in a temporary directory and never touch a
-person's own Cardinal. `CARDINAL_BIN` picks the daemon binary, and
+person's own Cardinal. Each runs on a session bus of its own
+(`dbus-run-session`, starting no services), so no notification reaches the
+desktop, and with no sound (`CARDINAL_UI_SOUND=none`; `notify.py` names a
+stand-in that notes what would play). `notify.py` owns
+`org.freedesktop.Notifications` on that bus with a stand-in server that
+shows nothing, notes each notification, and clicks an action with the
+`ActionInvoked` signal; it needs python3-gi for `/usr/bin/python3`. A window
+on a test service (`CARDINAL_SOCKET`) is one of many unless
+`CARDINAL_UI_UNIQUE` is set, as `notify.py` sets it to start it twice. `CARDINAL_BIN` picks the daemon binary, and
 `CARDINAL_TMP` where the temporary directory is made (`/tmp` if not given; it
 must be short, since a socket's path is). The ones that click need xdotool,
 unpacked under `../.tools/root`, and Xvfb. `refused.py` reads the window's

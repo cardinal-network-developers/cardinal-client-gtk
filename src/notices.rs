@@ -1,0 +1,404 @@
+//! New messages and calls, told of as any messaging app does: one
+//! notification for each conversation, which a new message replaces, and
+//! one for a call ringing, through `GNotification`, so the desktop's own
+//! notifications show them (GNOME's, a portal's, or any freedesktop
+//! notification server). What to show is decided in `notify`.
+//!
+//! The window keeps running when it is closed, so this goes on with no
+//! window on the screen.
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+
+use gtk::prelude::*;
+use gtk::{gio, glib};
+use serde_json::{json, Value};
+
+use crate::model::{Conversation, Message};
+use crate::notify::{self, Notice, Ring, Said, Talk, Told};
+use crate::service::ask;
+
+pub struct Notices {
+    app: gtk::Application,
+    /// Whose service this is, once it has an identity.
+    identity: Option<String>,
+    /// What each conversation was when last looked at.
+    seen: HashMap<String, String>,
+    /// What each conversation's notification shows, where there is one.
+    showing: HashMap<String, String>,
+    /// Missed calls told of, by conversation.
+    missed: HashSet<String>,
+    told: Told,
+    /// The call ringing here, until it is answered or ends.
+    rang: Option<Ring>,
+    /// A call this person declined here, which is then not missed.
+    pub declined: Option<String>,
+    /// The call whose notification is up.
+    ringing: Option<String>,
+    ring_sound: Option<Child>,
+}
+
+/// Where what has been told of is kept: the window's config directory.
+fn told_at() -> PathBuf {
+    glib::user_config_dir().join("cardinal-gtk/notices.json")
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+impl Notices {
+    pub fn new(app: &gtk::Application) -> Notices {
+        let told = std::fs::read_to_string(told_at())
+            .map(|t| Told::read(&t))
+            .unwrap_or_default();
+        Notices {
+            app: app.clone(),
+            identity: None,
+            seen: HashMap::new(),
+            showing: HashMap::new(),
+            missed: HashSet::new(),
+            told,
+            rang: None,
+            declined: None,
+            ringing: None,
+            ring_sound: None,
+        }
+    }
+
+    /// The service went away: what it said may no longer hold.
+    pub fn forget(&mut self) {
+        self.identity = None;
+        self.seen.clear();
+    }
+
+    fn keep(&self) {
+        let at = told_at();
+        if let Some(dir) = at.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(at, self.told.write());
+    }
+
+    /// Takes away what is said of a conversation: it was read, or is on the
+    /// screen now.
+    pub fn withdraw(&mut self, conversation: &str) {
+        if self.showing.remove(conversation).is_some() {
+            self.app
+                .withdraw_notification(&notify::message_id(conversation));
+        }
+        if self.missed.remove(conversation) {
+            self.app
+                .withdraw_notification(&notify::missed_id(conversation));
+        }
+    }
+
+    /// Whether a notification of this conversation is up.
+    pub fn tells_of(&self, conversation: &str) -> bool {
+        self.showing.contains_key(conversation) || self.missed.contains(conversation)
+    }
+
+    fn post(&mut self, t: &Talk, shown: &notify::Shown, alert: bool) {
+        let n = gio::Notification::new(&shown.title);
+        n.set_body(Some(&shown.body));
+        n.set_priority(gio::NotificationPriority::High);
+        n.set_category(Some("im.received"));
+        let target = t.id.to_variant();
+        n.set_default_action_and_target_value("app.open", Some(&target));
+        n.add_button_with_target_value("Mark as read", "app.mark-read", Some(&target));
+        n.add_button_with_target_value("Open", "app.open", Some(&target));
+        self.app
+            .send_notification(Some(&notify::message_id(&t.id)), &n);
+        self.showing.insert(t.id.clone(), shown.key.clone());
+        if alert {
+            let _ = sound("message-new-instant", false);
+        }
+    }
+
+    /// The call under way, as the service says it: rings while it rings,
+    /// and tells of one missed. `open` is the conversation in front.
+    pub fn call(&mut self, call: &Value, open: Option<&str>) {
+        let now = Ring::of(call);
+        let (rang, missed) = notify::missed_or_not(self.rang.take(), now, self.declined.as_deref());
+        match &rang {
+            Some(r) if self.ringing.as_deref() != Some(r.id.as_str()) => {
+                let n = gio::Notification::new(&notify::ringing_line(&r.name));
+                n.set_body(Some("Cardinal call"));
+                n.set_priority(gio::NotificationPriority::Urgent);
+                n.set_category(Some("call.incoming"));
+                n.set_default_action("app.show");
+                let target = r.id.to_variant();
+                n.add_button_with_target_value("Answer", "app.answer", Some(&target));
+                n.add_button_with_target_value("Decline", "app.decline", Some(&target));
+                self.app.send_notification(Some(notify::RING_ID), &n);
+                self.ringing = Some(r.id.clone());
+                self.stop_ringing_sound();
+                self.ring_sound = sound("phone-incoming-call", true);
+            }
+            Some(_) => {}
+            None => {
+                if self.ringing.take().is_some() {
+                    self.app.withdraw_notification(notify::RING_ID);
+                    self.declined = None;
+                }
+                self.stop_ringing_sound();
+            }
+        }
+        self.rang = rang;
+        if let Some(m) = missed.filter(|m| Some(m.conversation.as_str()) != open) {
+            let n = gio::Notification::new(&notify::missed_call_line(&m.name));
+            n.set_priority(gio::NotificationPriority::High);
+            n.set_category(Some("call.unanswered"));
+            let target = m.conversation.to_variant();
+            n.set_default_action_and_target_value("app.open", Some(&target));
+            n.add_button_with_target_value("Call back", "app.call-back", Some(&target));
+            self.app
+                .send_notification(Some(&notify::missed_id(&m.conversation)), &n);
+            self.missed.insert(m.conversation);
+        }
+    }
+
+    /// The window's own Decline: the call ringing is then not missed.
+    pub fn decline_here(&mut self) {
+        if let Some(r) = &self.rang {
+            self.declined = Some(r.id.clone());
+        }
+    }
+
+    fn stop_ringing_sound(&mut self) {
+        if let Some(mut c) = self.ring_sound.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+}
+
+/// Asks the service what each conversation holds, and tells of what is new.
+/// A conversation the same as last time is not asked again. `me` is whose
+/// service it is; `open`, the conversation in front, if any. A request this
+/// service does not know leaves things as they are.
+pub async fn look(
+    notices: &std::cell::RefCell<Notices>,
+    me: &str,
+    list: &[Conversation],
+    open: Option<&str>,
+) {
+    {
+        let mut n = notices.borrow_mut();
+        if n.identity.as_deref() != Some(me) {
+            n.identity = Some(me.to_owned());
+            n.seen.clear();
+        }
+    }
+    let (priming, primed_at) = {
+        let n = notices.borrow();
+        match n.told.primed.get(me) {
+            Some(at) => (false, *at),
+            None => (true, now_ms()),
+        }
+    };
+    let mut changed = priming;
+    for c in list {
+        let t = Talk::of(c);
+        let here = open == Some(t.id.as_str());
+        let seen = format!("{}|{here}", t.seen);
+        if notices.borrow().seen.get(&t.id) == Some(&seen) {
+            continue;
+        }
+        let messages: Vec<Said> = if t.unread == 0 {
+            Vec::new()
+        } else {
+            let Ok(v) = ask(crate::ui::about("messages", &t.id, json!({}))).await else {
+                continue;
+            };
+            let all: Vec<Message> =
+                serde_json::from_value(v["messages"].clone()).unwrap_or_default();
+            all.iter().map(notify::said_from).collect()
+        };
+        let mut n = notices.borrow_mut();
+        let key = Told::key(me, &t.id);
+        let told = n.told.told.get(&key).cloned().unwrap_or_default();
+        let showing = n.showing.get(&t.id).cloned();
+        let d = notify::decide(
+            &t,
+            &messages,
+            &told,
+            primed_at,
+            here,
+            priming,
+            showing.as_deref(),
+        );
+        match d.notice {
+            Notice::Withdraw => n.withdraw(&t.id),
+            Notice::Leave => {}
+            Notice::Show(s, alert) => n.post(&t, &s, alert),
+        }
+        if here {
+            n.withdraw(&t.id);
+        }
+        if d.told != told {
+            changed = true;
+            if d.told.is_empty() {
+                n.told.told.remove(&key);
+            } else {
+                n.told.told.insert(key, d.told);
+            }
+        }
+        n.seen.insert(t.id.clone(), seen);
+    }
+    let mut n = notices.borrow_mut();
+    // A conversation no longer listed, such as a group left, says nothing more.
+    let listed: HashSet<&str> = list.iter().map(|c| c.id.as_str()).collect();
+    let gone: Vec<String> = n
+        .showing
+        .keys()
+        .filter(|k| !listed.contains(k.as_str()))
+        .cloned()
+        .collect();
+    for g in gone {
+        n.withdraw(&g);
+    }
+    if priming {
+        n.told.primed.insert(me.to_owned(), primed_at);
+    }
+    if changed {
+        n.keep();
+    }
+}
+
+/// Plays a sound from the desktop's sound theme, where `canberra-gtk-play`
+/// is there to play it: GNOME plays none of its own for an application's
+/// notification. `CARDINAL_UI_SOUND` names another program for a test, or
+/// `none`. A ring plays on until it is stopped.
+fn sound(event: &str, ring: bool) -> Option<Child> {
+    let named = std::env::var("CARDINAL_UI_SOUND").ok();
+    let program = match named.as_deref() {
+        Some("none") => return None,
+        Some(p) if !p.is_empty() => PathBuf::from(p),
+        _ => {
+            let path = std::env::var_os("PATH")?;
+            std::env::split_paths(&path)
+                .map(|d| d.join("canberra-gtk-play"))
+                .find(|p| p.is_file())?
+        }
+    };
+    let mut cmd = Command::new(program);
+    cmd.args(["-i", event, "-d", "Cardinal"]);
+    if ring {
+        cmd.args(["-l", "40"]);
+    }
+    let child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    if ring {
+        return Some(child);
+    }
+    // Nothing waits on a short sound but this.
+    let mut child = child;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    None
+}
+
+/// Where the desktop finds this window as an application: GNOME shows
+/// notifications only of an application it can find by its id. Written
+/// once, where there is none, pointing at this program.
+pub fn ensure_desktop_entry(app_id: &str) {
+    let name = format!("{app_id}.desktop");
+    let mut dirs = vec![glib::user_data_dir()];
+    dirs.extend(glib::system_data_dirs());
+    if dirs
+        .iter()
+        .any(|d| d.join("applications").join(&name).exists())
+    {
+        return;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let at = glib::user_data_dir().join("applications");
+    let _ = std::fs::create_dir_all(&at);
+    let _ = std::fs::write(at.join(name), desktop_entry(&exe, false));
+}
+
+/// A desktop entry for this program; at login, it starts with no window.
+pub fn desktop_entry(exe: &std::path::Path, at_login: bool) -> String {
+    let exe = exe.to_string_lossy();
+    // The Exec key's quoting: a path with anything but plain characters in
+    // it is quoted, with its own quotes and backslashes escaped.
+    let plain = exe
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "/._-+".contains(c));
+    let exe = if plain {
+        exe.into_owned()
+    } else {
+        let escaped: String = exe
+            .chars()
+            .flat_map(|c| match c {
+                '"' | '`' | '$' | '\\' => vec!['\\', c],
+                '%' => vec!['%', '%'],
+                c => vec![c],
+            })
+            .collect();
+        format!("\"{escaped}\"")
+    };
+    let exec = if at_login {
+        format!("{exe} --background")
+    } else {
+        exe
+    };
+    format!(
+        "[Desktop Entry]\nType=Application\nName=Cardinal\nComment=Messages, calls and files with \
+         the people you know\nExec={exec}\nIcon=mail-send-receive\nTerminal=false\n\
+         Categories=Network;InstantMessaging;\nStartupNotify=true\n{}",
+        if at_login {
+            "X-GNOME-Autostart-enabled=true\n"
+        } else {
+            ""
+        }
+    )
+}
+
+/// Where the desktop looks for what to start at login.
+pub fn autostart_path(app_id: &str) -> PathBuf {
+    glib::user_config_dir()
+        .join("autostart")
+        .join(format!("{app_id}.desktop"))
+}
+
+/// Opens at login, or no longer.
+pub fn set_autostart(app_id: &str, on: bool) -> std::io::Result<()> {
+    let at = autostart_path(app_id);
+    if on {
+        if let Some(dir) = at.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(&at, desktop_entry(&std::env::current_exe()?, true))
+    } else {
+        match std::fs::remove_file(&at) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_entry_at_login_starts_hidden() {
+        let e = desktop_entry(std::path::Path::new("/opt/cardinal/cardinal-gtk"), true);
+        assert!(e.contains("\nExec=/opt/cardinal/cardinal-gtk --background\n"));
+        let e = desktop_entry(std::path::Path::new("/home/a b/cardinal-gtk"), false);
+        assert!(e.contains("\nExec=\"/home/a b/cardinal-gtk\"\n"));
+    }
+}

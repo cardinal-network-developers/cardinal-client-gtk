@@ -28,6 +28,42 @@ SIZE = "1120x720"
 # Where each run makes its temporary directory. Short, since a socket's path is.
 TMP = os.environ.get("CARDINAL_TMP", "/tmp")
 
+# A session bus of the run's own, which starts no services: the window posts
+# notifications and is one application on its bus, and neither may reach the
+# desktop of the person running the tests. Nor does a test window make a sound.
+BUS = """<busconfig>
+  <type>session</type>
+  <listen>unix:tmpdir={tmp}</listen>
+  <auth>EXTERNAL</auth>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+"""
+
+
+def private_bus():
+    """Runs this script again on a bus of its own, unless it already is."""
+    if os.environ.get("CARDINAL_PRIVATE_BUS") == "1":
+        # The bus has read its configuration by now.
+        shutil.rmtree(os.environ.pop("CARDINAL_BUS_CONF", "/nonexistent"), ignore_errors=True)
+        return
+    conf = Path(tempfile.mkdtemp(prefix="cb", dir=TMP)) / "bus.conf"
+    conf.write_text(BUS.format(tmp=TMP))
+    os.environ["CARDINAL_PRIVATE_BUS"] = "1"
+    os.environ["CARDINAL_BUS_CONF"] = str(conf.parent)
+    os.environ.setdefault("CARDINAL_UI_SOUND", "none")
+    # Nor is there an accessibility bus to look for on it.
+    os.environ.setdefault("GTK_A11Y", "none")
+    for v in ("WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS"):
+        os.environ.pop(v, None)
+    os.execvp("dbus-run-session", ["dbus-run-session", f"--config-file={conf}", "--", *sys.orig_argv])
+
+
+private_bus()
+
 
 def free_port():
     s = socket.socket()

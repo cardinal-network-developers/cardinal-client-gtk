@@ -133,6 +133,7 @@ version = "0.1.0"
 dependencies = [
  "async-channel",
  "cpal",
+ "gio",
  "gtk4",
  "hex",
  "libloading",
