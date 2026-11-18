@@ -153,6 +153,41 @@ def main():
         time.sleep(1)
         end = view(log)
         check(f"sending shows the end ({end})", end is not None and end[0] == 0)
+
+        # Scrolled back while writing, to someone who cannot be reached: what
+        # is sent waits, and the conversation still scrolls and still ends
+        # at the end.
+        ben.stop()
+        xdo("type", "--delay", "6", "d")
+        xdo("key", "shift+Return")
+        xdo("type", "--delay", "6", "e")
+        xdo("mousemove", *MESSAGES)
+        for _ in range(8):
+            xdo("click", 4)
+            time.sleep(0.1)
+        time.sleep(0.8)
+        up = view(log)
+        check(f"scrolling back while writing moves the end out of view ({up})", up is not None and up[0] > 200)
+        xdo("key", "Return")
+        mine = lambda: ana.ask({"cmd": "messages", "who": "Ben"})["messages"][-1]
+        until(lambda: mine()["text"] == "d\ne", "the message kept, to go later", 15)
+        time.sleep(1.5)
+        end = view(log)
+        shot("writing-5-waiting.png")
+        check(f"sending what must wait shows the end too ({end}, {mine()['state']})",
+              end is not None and end[0] == 0)
+        for _ in range(4):
+            xdo("click", 4)
+            time.sleep(0.1)
+        time.sleep(0.8)
+        again = view(log)
+        check(f"and the conversation still scrolls back ({again})", again is not None and again[0] > 100)
+        for _ in range(12):
+            xdo("click", 5)
+            time.sleep(0.1)
+        time.sleep(0.8)
+        down = view(log)
+        check(f"and forward to the end ({down})", down is not None and down[0] == 0)
         shot("writing-4-sent.png")
     finally:
         if client:

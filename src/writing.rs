@@ -8,6 +8,9 @@ use gtk::{gdk, glib, pango};
 
 /// How tall the box grows, in lines, before what is in it scrolls.
 pub const MOST_LINES: i32 = 6;
+/// Above and below what is written: one line is then about as tall as the
+/// buttons beside it.
+const PAD: i32 = 12;
 
 #[derive(Clone)]
 pub struct Writing {
@@ -22,15 +25,15 @@ impl Writing {
         let view = gtk::TextView::builder()
             .wrap_mode(gtk::WrapMode::WordChar)
             .accepts_tab(false)
-            .top_margin(8)
-            .bottom_margin(8)
+            .top_margin(PAD)
+            .bottom_margin(PAD)
             .left_margin(10)
             .right_margin(10)
             .build();
         view.update_property(&[Property::Label(label), Property::MultiLine(true)]);
         let metrics = view.pango_context().metrics(None, None);
         let line = (metrics.height() as f64 / pango::SCALE as f64).ceil() as i32;
-        let most = line.max(14) * MOST_LINES + 16;
+        let most = line.max(14) * MOST_LINES + 2 * PAD;
         let scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vscrollbar_policy(gtk::PolicyType::Automatic)
@@ -47,7 +50,7 @@ impl Writing {
                 let b = view.buffer();
                 let (y, h) = view.line_yrange(&b.end_iter());
                 let tall = y + h + view.top_margin() + view.bottom_margin();
-                scroll.set_min_content_height(tall.clamp(line + 16, most));
+                scroll.set_min_content_height(tall.clamp(line + 2 * PAD, most));
                 // All of it fits: none of it is to be scrolled past, as it
                 // was while the box was a line shorter.
                 if tall <= most {
@@ -64,6 +67,13 @@ impl Writing {
         view.vadjustment()
             .expect("a text view scrolls")
             .connect_upper_notify(move |_| f());
+        // One line to begin with, and then as tall as it has to be once shown.
+        scroll.set_min_content_height(line + 2 * PAD);
+        let f = fit.clone();
+        view.connect_map(move |_| {
+            let f = f.clone();
+            glib::idle_add_local_once(f);
+        });
         let f = fit.clone();
         view.buffer().connect_changed(move |_| {
             let f = f.clone();
@@ -81,6 +91,8 @@ impl Writing {
         widget.set_child(Some(&scroll));
         widget.add_overlay(&hint);
         widget.set_hexpand(true);
+        // Its own height, not the row's: as tall as what is written.
+        widget.set_valign(gtk::Align::End);
         let h = hint.clone();
         view.buffer()
             .connect_changed(move |b| h.set_visible(b.char_count() == 0));
