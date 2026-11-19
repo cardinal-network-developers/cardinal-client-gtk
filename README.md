@@ -56,6 +56,15 @@ application's notifications only by a desktop entry of its id, so where
 there is none the program writes one to `~/.local/share/applications`,
 pointing at itself.
 
+Share from Files, in the same menu and off until chosen, puts a script in
+`~/.local/share/nautilus/scripts`, so that Files offers "Share with
+Cardinal…" under Scripts in its right-click menu. It hands the chosen files
+to the window (`cardinal-gtk -- FILE…`), which asks who to share them with:
+with a message they are sent in it, which also puts them in the folder
+shared with that person; without one, files from elsewhere are copied into
+that folder and files already in the Cardinal folder shared from there, and
+the conversation shows nothing.
+
 New messages and calls are told of through the desktop's notifications
 (`GNotification`: GNOME's own, a portal's, or any freedesktop notification
 server), by the Android app's rules. Each conversation has one
@@ -86,6 +95,7 @@ sound theme's `message-new-instant` plays for a message, and
                            # one through the window's own sound code and a fake microphone
     scripts/messages.py    # react, reply, edit, take back and send files, by real clicks
     scripts/files.py       # a shared folder, open, keep, add, share, rename, delete, pictures
+    scripts/share_from_files.py  # Files' right-click Share with Cardinal…, with and without a message
     scripts/groups.py      # a group made, joined and talked in, an introduction, and what a
                            # group is told of an always-on device: asked first, kept, stopped,
                            # a new one offered to the groups, and asked about on refusing someone

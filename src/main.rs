@@ -26,7 +26,9 @@ use gtk::{gio, glib};
 pub const APP_ID: &str = "network.cardinal.Client";
 
 fn main() -> glib::ExitCode {
-    let mut flags = gio::ApplicationFlags::empty();
+    // Files given (from Files' right-click menu) are to be shared; the
+    // window already running is the one asked.
+    let mut flags = gio::ApplicationFlags::HANDLES_OPEN;
     // Beside a real one, or a second window on a test service; a test of
     // starting twice asks to be the one.
     if std::env::var_os("CARDINAL_SOCKET").is_some()
@@ -59,5 +61,9 @@ fn main() -> glib::ExitCode {
         std::ops::ControlFlow::Continue(())
     });
     app.connect_activate(move |app| ui::activate(app, hidden.replace(false)));
+    app.connect_open(|app, files, _| {
+        let paths = files.iter().filter_map(|f| f.path()).collect();
+        ui::share_files(app, paths);
+    });
     app.run()
 }

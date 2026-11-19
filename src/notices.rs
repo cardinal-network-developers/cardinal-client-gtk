@@ -411,9 +411,57 @@ pub fn set_autostart(app_id: &str, on: bool) -> std::io::Result<()> {
     }
 }
 
+/// The name the item has in Files' right-click menu, under Scripts.
+pub const FILES_ITEM: &str = "Share with Cardinal…";
+
+/// Where Files (Nautilus) looks for what its Scripts menu offers.
+pub fn files_item_path() -> PathBuf {
+    glib::user_data_dir()
+        .join("nautilus")
+        .join("scripts")
+        .join(FILES_ITEM)
+}
+
+/// The script Files runs with the chosen files: this window, given them,
+/// asks who to share them with.
+fn files_script(exe: &std::path::Path) -> String {
+    let exe = exe.to_string_lossy().replace('\'', "'\\''");
+    format!(
+        "#!/bin/sh\n# Put here by Cardinal's window (menu: Share from Files); taken away \
+         there too.\nexec '{exe}' -- \"$@\"\n"
+    )
+}
+
+/// Offers sharing in Files' right-click menu, or no longer.
+pub fn set_files_item(on: bool) -> std::io::Result<()> {
+    let at = files_item_path();
+    if on {
+        if let Some(dir) = at.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(&at, files_script(&std::env::current_exe()?))?;
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755))
+    } else {
+        match std::fs::remove_file(&at) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_files_script_hands_this_window_the_files_whatever_its_path() {
+        let s = files_script(std::path::Path::new("/opt/cardinal/cardinal-gtk"));
+        assert!(s.starts_with("#!/bin/sh\n"));
+        assert!(s.ends_with("\nexec '/opt/cardinal/cardinal-gtk' -- \"$@\"\n"));
+        let s = files_script(std::path::Path::new("/home/it's me/cardinal-gtk"));
+        assert!(s.contains("exec '/home/it'\\''s me/cardinal-gtk' -- "));
+    }
 
     #[test]
     fn an_entry_at_login_starts_hidden() {

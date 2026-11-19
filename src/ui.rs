@@ -2069,11 +2069,12 @@ fn copy_here(ui: &Rc<Ui>) {
     });
 }
 
-/// The menu at the end of the title bar: Open at login, Copy to your
-/// devices, and Quit.
+/// The menu at the end of the title bar: Open at login, Share from Files,
+/// Copy to your devices, and Quit.
 fn app_menu() -> gtk::MenuButton {
     let menu = gio::Menu::new();
     menu.append(Some("Open at login"), Some("app.autostart"));
+    menu.append(Some("Share from Files"), Some("app.files-item"));
     menu.append(Some("Copy to your devices"), Some("app.clip-copy"));
     menu.append(Some("Quit"), Some("app.quit"));
     let button = gtk::MenuButton::new();
@@ -2107,6 +2108,30 @@ fn app_actions(ui: &Rc<Ui>) {
         }
     });
     app.add_action(&autostart);
+
+    // Files' right-click menu, under Scripts, offers to share what is chosen.
+    let offered = notices::files_item_path().exists();
+    let files_item = gio::SimpleAction::new_stateful("files-item", None, &offered.to_variant());
+    let u = ui.clone();
+    files_item.connect_change_state(move |a, v| {
+        let Some(on) = v.and_then(|v| v.get::<bool>()) else {
+            return;
+        };
+        match notices::set_files_item(on) {
+            Ok(()) => {
+                a.set_state(&on.to_variant());
+                if on {
+                    let where_ = format!(
+                        "In Files, right-click what to share: Scripts, {}",
+                        notices::FILES_ITEM
+                    );
+                    say(&u, &where_, None);
+                }
+            }
+            Err(e) => say(&u, &format!("Could not change Files' menu: {e}"), None),
+        }
+    });
+    app.add_action(&files_item);
 
     // The clipboard shared by the person's devices: sent from the menu, put
     // here from a notification's Copy here.
@@ -3498,31 +3523,32 @@ fn move_into(ui: &Rc<Ui>, from: &str, folder: &str) {
 fn open_shared(ui: &Rc<Ui>, who: &str) {
     let (u, who) = (ui.clone(), who.to_owned());
     glib::spawn_future_local(async move {
-        let mut found = None;
-        if let Ok(top) = ask(json!({"cmd": "files", "path": ""})).await {
-            let top: Vec<FileEntry> =
-                serde_json::from_value(top["files"].clone()).unwrap_or_default();
-            for c in top.iter().filter(|e| e.category) {
-                let Ok(inside) = ask(json!({"cmd": "files", "path": c.name})).await else {
-                    continue;
-                };
-                let inside: Vec<FileEntry> =
-                    serde_json::from_value(inside["files"].clone()).unwrap_or_default();
-                if let Some(e) = inside
-                    .iter()
-                    .find(|e| e.who.as_deref() == Some(who.as_str()))
-                {
-                    found = Some(model::joined(&c.name, &e.name));
-                }
-            }
-        }
-        let Some(path) = found else {
+        let Some(path) = shared_folder(&who).await else {
             return say(&u, "There is no folder shared with them yet.", None);
         };
         show(&u, View::Files);
         u.state.borrow_mut().path = path;
         refresh(&u);
     });
+}
+
+/// The path of the folder shared with `who`, as the service lists each
+/// category's folders.
+async fn shared_folder(who: &str) -> Option<String> {
+    let mut found = None;
+    let top = ask(json!({"cmd": "files", "path": ""})).await.ok()?;
+    let top: Vec<FileEntry> = serde_json::from_value(top["files"].clone()).unwrap_or_default();
+    for c in top.iter().filter(|e| e.category) {
+        let Ok(inside) = ask(json!({"cmd": "files", "path": c.name})).await else {
+            continue;
+        };
+        let inside: Vec<FileEntry> =
+            serde_json::from_value(inside["files"].clone()).unwrap_or_default();
+        if let Some(e) = inside.iter().find(|e| e.who.as_deref() == Some(who)) {
+            found = Some(model::joined(&c.name, &e.name));
+        }
+    }
+    found
 }
 
 /// The rows of the folder, as sorted and searched now, from what the
@@ -4022,7 +4048,10 @@ fn file_popover(
         }
     }
     let (p, n) = (path.clone(), e.name.clone());
-    add("Share with…", Box::new(move |u| share_dialog(u, &p, &n)));
+    add(
+        "Share with…",
+        Box::new(move |u| share_dialog(u, Sharing::Folder(p.clone(), n.clone()))),
+    );
     let p = path.clone();
     add("Move to…", Box::new(move |u| move_dialog(u, &p)));
     let (f, n) = (folder.to_owned(), e.name.clone());
@@ -4315,8 +4344,87 @@ fn add_files(ui: &Rc<Ui>) {
 
 /// Picks someone to share a file with, and sends it to the folder shared
 /// with them, with a message if one is written.
-fn share_dialog(ui: &Rc<Ui>, path: &str, name: &str) {
-    let title = format!("Share {name}");
+/// What is being shared: a file or folder of the Cardinal folder, by its
+/// path there and name, or files on this computer's disk (from Files).
+#[derive(Clone)]
+enum Sharing {
+    Folder(String, String),
+    Disk(Vec<std::path::PathBuf>),
+}
+
+/// Files on this computer, handed to the window (from Files' right-click
+/// menu): the window comes forward and asks who to share them with.
+pub fn share_files(app: &gtk::Application, files: Vec<std::path::PathBuf>) {
+    activate(app, false);
+    let Some(ui) = WINDOW.with(|w| w.borrow().clone()) else {
+        return;
+    };
+    if !files.is_empty() {
+        share_dialog(&ui, Sharing::Disk(files));
+    }
+}
+
+/// Shares files from this computer's disk with `who`. With a message they
+/// go in it, which also puts them in the folder shared with them; without
+/// one, those already in the Cardinal folder are shared from there and the
+/// rest copied in, and the conversation shows nothing.
+async fn share_from_disk(
+    who: &str,
+    files: &[std::path::PathBuf],
+    text: &str,
+) -> Result<(), String> {
+    let status = ask(json!({"cmd": "status"})).await?;
+    let mount = status["mounted"].as_str().map(std::path::PathBuf::from);
+    let in_folder = |f: &std::path::Path| mount.as_deref().and_then(|m| model::in_folder(m, f));
+    let (folders, plain): (Vec<_>, Vec<_>) = files.iter().partition(|f| f.is_dir());
+    let mut inside = Vec::new();
+    let mut outside = Vec::new();
+    for f in &folders {
+        match in_folder(f) {
+            Some(p) => inside.push(p),
+            None => outside.push(f.to_string_lossy().into_owned()),
+        }
+    }
+    if text.is_empty() {
+        for f in &plain {
+            match in_folder(f) {
+                Some(p) => inside.push(p),
+                None => outside.push(f.to_string_lossy().into_owned()),
+            }
+        }
+    } else if !plain.is_empty() {
+        let attach: Vec<String> = plain
+            .iter()
+            .map(|f| f.to_string_lossy().into_owned())
+            .collect();
+        ask(json!({"cmd": "say", "who": who, "text": text, "attach": attach})).await?;
+    }
+    if !inside.is_empty() {
+        ask(json!({"cmd": "share", "who": who, "paths": inside})).await?;
+    }
+    if !outside.is_empty() {
+        let to = shared_folder(who)
+            .await
+            .ok_or("There is no folder shared with them yet.")?;
+        for f in outside {
+            ask(json!({"cmd": "put", "from": f, "to": to})).await?;
+        }
+    }
+    Ok(())
+}
+
+fn share_dialog(ui: &Rc<Ui>, what: Sharing) {
+    let title = match &what {
+        Sharing::Folder(_, name) => format!("Share {name}"),
+        Sharing::Disk(files) if files.len() == 1 => format!(
+            "Share {}",
+            files[0]
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        ),
+        Sharing::Disk(files) => format!("Share {} files", files.len()),
+    };
     let win = gtk::Window::builder()
         .title(&title)
         .transient_for(&ui.window)
@@ -4381,24 +4489,24 @@ fn share_dialog(ui: &Rc<Ui>, path: &str, name: &str) {
     list.connect_row_selected(move |_, r| b.set_sensitive(r.is_some()));
     let w = win.clone();
     cancel.connect_clicked(move |_| w.close());
-    let (u, w, l, m, path) = (
-        ui.clone(),
-        win.clone(),
-        list.clone(),
-        message.clone(),
-        path.to_owned(),
-    );
+    let (u, w, l, m) = (ui.clone(), win.clone(), list.clone(), message.clone());
     share.connect_clicked(move |_| {
         let Some(r) = l.selected_row() else { return };
         let who = r.widget_name().to_string();
         let shown = r.tooltip_text().map(|t| t.to_string()).unwrap_or_default();
         let text = m.text().trim().to_owned();
-        let (u, path) = (u.clone(), path.clone());
+        let (u, what) = (u.clone(), what.clone());
         w.close();
         glib::spawn_future_local(async move {
-            let req = json!({"cmd": "share", "who": who, "paths": [path], "text": text});
-            match ask(req).await {
-                Ok(_) => say(&u, &format!("Shared with {shown}"), None),
+            let done = match what {
+                Sharing::Folder(path, _) => {
+                    let req = json!({"cmd": "share", "who": who, "paths": [path], "text": text});
+                    ask(req).await.map(|_| ())
+                }
+                Sharing::Disk(files) => share_from_disk(&who, &files, &text).await,
+            };
+            match done {
+                Ok(()) => say(&u, &format!("Shared with {shown}"), None),
                 Err(e) => say(&u, &e, None),
             }
             refresh(&u);

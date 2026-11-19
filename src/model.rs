@@ -797,6 +797,20 @@ pub fn copies_line(status: &serde_json::Value) -> String {
     }
 }
 
+/// The path in the Cardinal folder of a file on this computer's disk, if
+/// it is in the folder mounted at `mount`: `People/Ana/beach.jpg`.
+pub fn in_folder(mount: &std::path::Path, file: &std::path::Path) -> Option<String> {
+    let rest = file.strip_prefix(mount).ok()?;
+    let parts: Vec<&str> = rest
+        .components()
+        .map(|c| match c {
+            std::path::Component::Normal(n) => n.to_str(),
+            _ => None,
+        })
+        .collect::<Option<_>>()?;
+    (!parts.is_empty()).then(|| parts.join("/"))
+}
+
 #[cfg(test)]
 mod tests {
     fn entry(name: &str, folder: bool, size: u64, time: u64) -> super::FileEntry {
@@ -853,6 +867,23 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_file_in_the_mounted_folder_is_named_as_the_folder_names_it() {
+        use std::path::Path;
+        let m = Path::new("/home/a/Cardinal");
+        assert_eq!(
+            in_folder(m, Path::new("/home/a/Cardinal/People/Ana/b.jpg")).as_deref(),
+            Some("People/Ana/b.jpg")
+        );
+        assert_eq!(
+            in_folder(m, Path::new("/home/a/Cardinal")),
+            None,
+            "the folder itself"
+        );
+        assert_eq!(in_folder(m, Path::new("/home/a/CardinalX/b.jpg")), None);
+        assert_eq!(in_folder(m, Path::new("/home/a/Documents/b.jpg")), None);
+    }
     use serde_json::json;
 
     fn at(y: i32, mo: i32, d: i32, h: i32, mi: i32) -> glib::DateTime {
