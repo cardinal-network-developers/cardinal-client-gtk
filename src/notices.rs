@@ -395,6 +395,20 @@ pub fn autostart_path(app_id: &str) -> PathBuf {
         .join(format!("{app_id}.desktop"))
 }
 
+/// Whether it opens at login: the entry is there, and nothing (the
+/// desktop's own startup settings) has turned it off in it.
+pub fn opens_at_login(app_id: &str) -> bool {
+    std::fs::read_to_string(autostart_path(app_id)).is_ok_and(|e| !turned_off(&e))
+}
+
+fn turned_off(entry: &str) -> bool {
+    entry.lines().any(|l| {
+        let l = l.replace(' ', "");
+        l.eq_ignore_ascii_case("Hidden=true")
+            || l.eq_ignore_ascii_case("X-GNOME-Autostart-enabled=false")
+    })
+}
+
 /// Opens at login, or no longer.
 pub fn set_autostart(app_id: &str, on: bool) -> std::io::Result<()> {
     let at = autostart_path(app_id);
@@ -461,6 +475,18 @@ mod tests {
         assert!(s.ends_with("\nexec '/opt/cardinal/cardinal-gtk' -- \"$@\"\n"));
         let s = files_script(std::path::Path::new("/home/it's me/cardinal-gtk"));
         assert!(s.contains("exec '/home/it'\\''s me/cardinal-gtk' -- "));
+    }
+
+    #[test]
+    fn an_entry_turned_off_by_the_desktop_is_off() {
+        assert!(!turned_off(&desktop_entry(
+            std::path::Path::new("/x"),
+            true
+        )));
+        assert!(turned_off("[Desktop Entry]\nExec=x\nHidden=true\n"));
+        assert!(turned_off(
+            "[Desktop Entry]\nX-GNOME-Autostart-enabled=false\n"
+        ));
     }
 
     #[test]

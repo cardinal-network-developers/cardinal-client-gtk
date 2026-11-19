@@ -2088,7 +2088,7 @@ fn app_menu(app: &gtk::Application) -> gtk::MenuButton {
         let app = app.clone();
         popover.connect_show(move |_| {
             let now = [
-                ("autostart", notices::autostart_path(crate::APP_ID).exists()),
+                ("autostart", notices::opens_at_login(crate::APP_ID)),
                 ("files-item", notices::files_item_path().exists()),
             ];
             for (name, on) in now {
@@ -2114,7 +2114,7 @@ fn app_actions(ui: &Rc<Ui>) {
     app.add_action(&quit);
     app.set_accels_for_action("app.quit", &["<Control>q"]);
 
-    let at_login = notices::autostart_path(crate::APP_ID).exists();
+    let at_login = notices::opens_at_login(crate::APP_ID);
     let autostart = gio::SimpleAction::new_stateful("autostart", None, &at_login.to_variant());
     let u = ui.clone();
     autostart.connect_change_state(move |a, v| {
