@@ -76,6 +76,9 @@ struct State {
     /// person is asked once which groups to share each with.
     new_devices: Vec<model::AlwaysOn>,
     whose: String,
+    /// The last call that ended, as first seen: one that ends while the
+    /// window looks is told of, not one from before.
+    ended: Option<Option<String>>,
     /// The groups ticked for a new always-on device, by device and group:
     /// news draws the question again, and must not undo a tick.
     ticked: std::collections::HashSet<(String, String)>,
@@ -1996,6 +1999,7 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
             refused: None,
             new_devices: Vec::new(),
             whose: String::new(),
+            ended: None,
             ticked: Default::default(),
         }),
     });
@@ -2507,6 +2511,17 @@ fn select_place(ui: &Ui, view: &View) {
 
 /// Shows a note for a moment, with a way back if there is one.
 fn say(ui: &Rc<Ui>, text: &str, undo: Option<String>) {
+    // `CARDINAL_UI_SAID` names a file each note is added to, for tests.
+    if let Some(log) = std::env::var_os("CARDINAL_UI_SAID") {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log)
+        {
+            let _ = writeln!(f, "{text}");
+        }
+    }
     ui.note_text.set_text(text);
     ui.note_undo.set_visible(undo.is_some());
     ui.state.borrow_mut().undo = undo;
@@ -2585,6 +2600,14 @@ async fn load(ui: &Rc<Ui>) {
     }
     if let Ok(v) = ask(json!({"cmd": "call"})).await {
         draw_call(ui, &v["call"], &view);
+        // A call this person made that met someone busy says so; any other
+        // ending is plain to see.
+        let ended = v["ended"]["id"].as_str().map(str::to_owned);
+        let before = ui.state.borrow_mut().ended.replace(ended.clone());
+        if before.is_some_and(|b| b != ended) && v["ended"]["how"] == "busy" {
+            let who = v["ended"]["name"].as_str().unwrap_or("They");
+            say(ui, &format!("{who} is on another call."), None);
+        }
         let open = focused(ui);
         ui.notices
             .borrow_mut()

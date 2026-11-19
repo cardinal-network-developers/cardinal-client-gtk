@@ -142,7 +142,10 @@ def main():
 
         heard_a = Path(root) / "ana.json"
         heard_s = Path(root) / "sam.json"
+        said = Path(root) / "ana-said.txt"
+        os.environ["CARDINAL_UI_SAID"] = str(said)
         a = Screen(":95", ana, 440, heard_a, f"person:{name}")
+        os.environ.pop("CARDINAL_UI_SAID")
         s = Screen(":96", sam, 660, heard_s, "person:Ana")
         screens = [a, s]
 
@@ -171,6 +174,25 @@ def main():
         check("Ana heard Sam's tone and not her own", tone(ra)[660] > 10 * tone(ra)[440])
         check("Sam heard Ana's tone and not his own", tone(rs)[440] > 10 * tone(rs)[660])
         check("hardly a frame was lost", ra["lost"] + rs["lost"] < 5)
+
+        # Sam on a call with Cy: Ana's call meets him busy, and her window says so.
+        cy = Person(root, "Cy")
+        people.append(cy)
+        cy.cli("init", "--yes", "--name", "Cy")
+        code = sam.ask({"cmd": "invite", "address": f"127.0.0.1:{sam.port}", "name": "Sam"})["code"]
+        cy.cli("accept", code, "--name", "Sam")
+        until(lambda: any(c["connected"] for c in cy.ask({"cmd": "contacts"})["contacts"]), "Cy meets Sam")
+        sam_at_cy = cy.ask({"cmd": "contacts"})["contacts"][0]["name"]
+        cy.ask({"cmd": "call-start", "who": sam_at_cy})
+        until(lambda: (sam.ask({"cmd": "call"})["call"] or {}).get("state") == "ringing", "Cy rings Sam", 10)
+        a.click(CALL_BUTTON)
+        until(lambda: (ana.ask({"cmd": "call"})["ended"] or {}).get("how") == "busy", "busy", 15)
+        until(lambda: said.exists() and f"{name} is on another call." in said.read_text(), "said so", 10)
+        a.shot("call-busy.png")
+        check("a call that meets someone on another call says they are", True)
+        check("and Sam's call with Cy goes on", (sam.ask({"cmd": "call"})["call"] or {}).get("state") == "ringing")
+        cy.ask({"cmd": "call-end"})
+        until(lambda: sam.ask({"cmd": "call"})["call"] is None, "Cy hangs up", 10)
         for screen in screens:
             screen.close()
 
