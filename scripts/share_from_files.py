@@ -131,6 +131,20 @@ def main():
         check("a file of the Cardinal folder is shared from there",
               names(ana, "People/Bo").count("notes.txt") == 1 and "notes.txt" in names(ana, ""))
 
+        (elsewhere / "real.txt").write_text("real text\n")
+        (elsewhere / "link.txt").symlink_to(elsewhere / "real.txt")
+        share(script, env, [elsewhere / "link.txt"])
+        until(lambda: "real.txt" in names(bo, "People/Ana"), "what the link leads to, with Bo", 20)
+        got = next(f for f in bo.ask({"cmd": "files", "path": "People/Ana"})["files"] if f["name"] == "real.txt")
+        check("a link is shared as what it leads to", got.get("size") == 10)
+
+        (elsewhere / "album").mkdir()
+        (elsewhere / "album" / "a.txt").write_text("a\n")
+        share(script, env, [elsewhere / "album"], "the album")
+        until(lambda: any(m["text"] == "the album" for m in bo_saw()), "the album's message", 20)
+        until(lambda: "album" in names(bo, "People/Ana"), "the album in the folder", 20)
+        check("a message with only a folder is still said, and the folder is there", True)
+
         set_item(False)
         until(lambda: not script.exists(), "the item gone", 10)
         check("turned off, the item is gone from Files' menu", not script.exists())

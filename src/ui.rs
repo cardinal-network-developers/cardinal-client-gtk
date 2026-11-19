@@ -4375,8 +4375,29 @@ async fn share_from_disk(
 ) -> Result<(), String> {
     let status = ask(json!({"cmd": "status"})).await?;
     let mount = status["mounted"].as_str().map(std::path::PathBuf::from);
+    // Each by its true name, links followed, off the main thread (a file in
+    // the Cardinal folder is asked of the service): a link is shared as
+    // what it leads to, and the folder is known however it was reached.
+    let given = files.to_vec();
+    let (mount, found) = gio::spawn_blocking(move || {
+        let real = |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_owned());
+        let mount = mount.map(|m| real(&m));
+        let found: Vec<(std::path::PathBuf, bool)> = given
+            .iter()
+            .map(|f| {
+                let f = real(f);
+                let dir = f.is_dir();
+                (f, dir)
+            })
+            .collect();
+        (mount, found)
+    })
+    .await
+    .map_err(|_| "Those files could not be looked at.".to_owned())?;
     let in_folder = |f: &std::path::Path| mount.as_deref().and_then(|m| model::in_folder(m, f));
-    let (folders, plain): (Vec<_>, Vec<_>) = files.iter().partition(|f| f.is_dir());
+    let (folders, plain): (Vec<_>, Vec<_>) = found.into_iter().partition(|(_, dir)| *dir);
+    let folders: Vec<_> = folders.into_iter().map(|(f, _)| f).collect();
+    let plain: Vec<_> = plain.into_iter().map(|(f, _)| f).collect();
     let mut inside = Vec::new();
     let mut outside = Vec::new();
     for f in &folders {
@@ -4392,7 +4413,8 @@ async fn share_from_disk(
                 None => outside.push(f.to_string_lossy().into_owned()),
             }
         }
-    } else if !plain.is_empty() {
+    } else {
+        // With a message it is sent, with whatever files there are.
         let attach: Vec<String> = plain
             .iter()
             .map(|f| f.to_string_lossy().into_owned())

@@ -60,7 +60,7 @@ JOIN_NOT_SHARING = (155, 281)
 KEEP_SHARING = (90, 197)
 STOP_SHARING = (222, 197)
 # In About a group of five that this person does not manage.
-SHARE_HERE = (805, 340)
+SHARE_HERE = (805, 357)
 # Remove from group, beside the first member who is not this person.
 REMOVE_FIRST = (1018, 178)
 # An always-on device that is new: the first group to tick, and Share.
