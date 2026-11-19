@@ -29,6 +29,7 @@ OUT = Path(out_arg or scene.HERE / "shots")
 # Dialogs open at the screen's corner, with no window manager here.
 SHARE_SEARCH = (190, 70)
 SHARE_MESSAGE = (190, 383)
+MENU = (970, 27)
 APP = ("network.cardinal.Client", "/network/cardinal/Client")
 results = []
 
@@ -48,6 +49,14 @@ def set_item(on):
                     "--method", "org.gtk.Actions.SetState", "files-item",
                     "<true>" if on else "<false>", "{}"],
                    check=True, capture_output=True, timeout=10)
+
+
+def item_state():
+    """Whether the menu's Share from Files says it is on."""
+    out = subprocess.run(["gdbus", "call", "--session", "--dest", APP[0], "--object-path", APP[1],
+                          "--method", "org.gtk.Actions.Describe", "files-item"],
+                         capture_output=True, text=True, timeout=10).stdout
+    return "[<true>]" in out
 
 
 def share(script, env, files, message=None):
@@ -144,6 +153,15 @@ def main():
         until(lambda: any(m["text"] == "the album" for m in bo_saw()), "the album's message", 20)
         until(lambda: "album" in names(bo, "People/Ana"), "the album in the folder", 20)
         check("a message with only a folder is still said, and the folder is there", True)
+
+        # Taken away outside the window: its menu says so when opened.
+        script.unlink()
+        click(MENU)
+        time.sleep(0.8)
+        key("Escape")
+        check("the menu says what is there when it opens, not what was", not item_state())
+        set_item(True)
+        until(script.exists, "the item back", 10)
 
         set_item(False)
         until(lambda: not script.exists(), "the item gone", 10)

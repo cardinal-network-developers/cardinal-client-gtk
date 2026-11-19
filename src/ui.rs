@@ -1936,7 +1936,7 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
         .child(&split)
         .build();
     let header = gtk::HeaderBar::new();
-    header.pack_end(&app_menu());
+    header.pack_end(&app_menu(app));
     window.set_titlebar(Some(&header));
     // Closed, it goes on watching, as a messaging app does; Quit ends it.
     window.connect_close_request(|w| {
@@ -2071,7 +2071,7 @@ fn copy_here(ui: &Rc<Ui>) {
 
 /// The menu at the end of the title bar: Open at login, Share from Files,
 /// Copy to your devices, and Quit.
-fn app_menu() -> gtk::MenuButton {
+fn app_menu(app: &gtk::Application) -> gtk::MenuButton {
     let menu = gio::Menu::new();
     menu.append(Some("Open at login"), Some("app.autostart"));
     menu.append(Some("Share from Files"), Some("app.files-item"));
@@ -2082,6 +2082,25 @@ fn app_menu() -> gtk::MenuButton {
     button.set_tooltip_text(Some("Menu"));
     button.update_property(&[Property::Label("Menu")]);
     button.set_menu_model(Some(&menu));
+    // What is there now, not when the window started: either can be
+    // changed outside it.
+    if let Some(popover) = button.popover() {
+        let app = app.clone();
+        popover.connect_show(move |_| {
+            let now = [
+                ("autostart", notices::autostart_path(crate::APP_ID).exists()),
+                ("files-item", notices::files_item_path().exists()),
+            ];
+            for (name, on) in now {
+                if let Some(a) = app
+                    .lookup_action(name)
+                    .and_then(|a| a.downcast::<gio::SimpleAction>().ok())
+                {
+                    a.set_state(&on.to_variant());
+                }
+            }
+        });
+    }
     button
 }
 
