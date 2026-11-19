@@ -4663,14 +4663,9 @@ fn rename_device(ui: &Rc<Ui>, key: &str, name: &str) {
         let (u, key) = (u.clone(), key.clone());
         glib::spawn_future_local(async move {
             let req = json!({"cmd": "device-rename", "device": key, "name": new});
-            match ask(req).await {
-                Err(e) if e.contains("unknown command") => say(
-                    &u,
-                    "This version of Cardinal cannot rename devices. Update it to rename one.",
-                    None,
-                ),
-                Err(e) => say(&u, &e, None),
-                Ok(_) => {}
+            // An older service says it is older (service::said).
+            if let Err(e) = ask(req).await {
+                say(&u, &e, None);
             }
             refresh(&u);
         });
