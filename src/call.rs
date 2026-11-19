@@ -40,6 +40,8 @@ const SILENT: f32 = 1e-4;
 /// (`clients.md`), once speech has been gone for `HANGOVER` frames.
 const VOICE: f32 = 0.003;
 const HANGOVER: u32 = 20;
+/// How much playing a delay is watched over before any of it is let go.
+const WATCH: usize = RATE as usize;
 
 /// What the call page says when this computer's sound goes wrong.
 pub const NO_MICROPHONE: &str =
@@ -83,6 +85,52 @@ impl Jitter {
 }
 
 type Samples = Arc<Mutex<VecDeque<f32>>>;
+
+/// Keeps a call's delay short. Sound is held against frames that come
+/// unevenly; but after a stall the frames held up come all at once, and
+/// without this they would be played that late for the rest of the call.
+/// Over each second of playing, the least that was held is cushion that was
+/// never needed: past the hold and a frame more, it goes.
+pub struct Lag {
+    keep: usize,
+    least: Option<usize>,
+    taken: usize,
+}
+
+impl Default for Lag {
+    /// For the speakers: the hold is kept.
+    fn default() -> Lag {
+        Lag::keeping(HOLD_FRAMES * FRAME)
+    }
+}
+
+impl Lag {
+    /// Keeping `keep` samples as cushion.
+    pub fn keeping(keep: usize) -> Lag {
+        Lag {
+            keep,
+            least: None,
+            taken: 0,
+        }
+    }
+
+    /// The speakers took `took` samples, leaving `held`: how many to let go
+    /// from the front.
+    pub fn after(&mut self, held: usize, took: usize) -> usize {
+        self.least = Some(self.least.map_or(held, |l| l.min(held)));
+        self.taken += took;
+        if self.taken < WATCH {
+            return 0;
+        }
+        let least = self.least.take().unwrap_or(0);
+        self.taken = 0;
+        if least > self.keep + FRAME {
+            least - self.keep
+        } else {
+            0
+        }
+    }
+}
 
 /// Puts each voice of a group call into the sound to be played, at its own
 /// place, summed with the others: the speakers take from the front, and
@@ -290,18 +338,20 @@ fn open_output(from: Samples, played: Arc<AtomicU64>) -> Result<cpal::Stream, St
     let mut at = 0.0f32;
     let mut last = 0.0f32;
     let mut started = false;
+    let mut lag = Lag::default();
     let give = move |data: &mut [f32]| {
         let mut from = from.lock().unwrap_or_else(|e| e.into_inner());
         if !started && from.len() >= HOLD_FRAMES * FRAME {
             started = true;
         }
+        let mut took = 0;
         for out in data.chunks_mut(channels) {
             if started {
                 at += step;
                 while at >= 1.0 {
                     at -= 1.0;
                     if let Some(s) = from.pop_front() {
-                        played.fetch_add(1, Ordering::Relaxed);
+                        took += 1;
                         last = s;
                     } else {
                         last = 0.0;
@@ -310,8 +360,16 @@ fn open_output(from: Samples, played: Arc<AtomicU64>) -> Result<cpal::Stream, St
             }
             out.fill(last);
         }
+        if started {
+            let late = lag.after(from.len(), took).min(from.len());
+            from.drain(..late);
+            took += late;
+        }
+        // What was let go counts as played, so the mixer's places still hold.
+        played.fetch_add(took as u64, Ordering::Relaxed);
         if from.is_empty() {
             started = false;
+            lag = Lag::default();
         }
     };
     let c = &config.config();
@@ -486,6 +544,9 @@ fn run(
     let mut pcm = vec![0f32; FRAME];
     let begin = Instant::now();
     let mut listened = Instant::now();
+    // The microphone's clock may run ahead of this one: what it gets ahead by
+    // goes, rather than delaying the call.
+    let mut ahead = Lag::keeping(FRAME);
     while !stop.load(Ordering::Relaxed) {
         if test.is_none() && listened.elapsed() >= LISTEN_EVERY {
             listened = Instant::now();
@@ -518,6 +579,8 @@ fn run(
                 for s in pcm.iter_mut() {
                     *s = from.pop_front().unwrap_or(0.0);
                 }
+                let late = ahead.after(from.len(), FRAME).min(from.len());
+                from.drain(..late);
             }
         }
         tick += 1;
@@ -641,6 +704,34 @@ mod tests {
         let mut j = Jitter::default();
         j.push(5, vec![5]);
         assert!(j.push(4, vec![4]).is_empty());
+    }
+
+    /// Plays `seconds` with `held` samples waiting each time the speakers
+    /// take a frame, and gives how much was let go.
+    fn let_go(held: impl Fn(usize) -> usize, seconds: usize) -> usize {
+        let mut lag = Lag::default();
+        (0..seconds * 50).map(|n| lag.after(held(n), FRAME)).sum()
+    }
+
+    #[test]
+    fn a_standing_delay_goes_within_a_second() {
+        // A stall left a second waiting, and it stays: all but the hold goes.
+        assert_eq!(let_go(|_| RATE as usize, 1), RATE as usize - HOLD_FRAMES * FRAME);
+    }
+
+    #[test]
+    fn uneven_arrival_keeps_its_cushion() {
+        // Sometimes nearly dry, sometimes a quarter second ahead: nothing goes.
+        assert_eq!(let_go(|n| if n % 25 == 0 { FRAME / 2 } else { 12 * FRAME }, 5), 0);
+        // A hold and a little more is no delay to speak of.
+        assert_eq!(let_go(|_| (HOLD_FRAMES + 1) * FRAME, 5), 0);
+    }
+
+    #[test]
+    fn a_microphone_ahead_keeps_one_frame() {
+        let mut lag = Lag::keeping(FRAME);
+        let gone: usize = (0..50).map(|_| lag.after(5 * FRAME, FRAME)).sum();
+        assert_eq!(gone, 4 * FRAME);
     }
 
     #[test]
