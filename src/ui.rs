@@ -2005,10 +2005,76 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
     ui
 }
 
-/// The menu at the end of the title bar: Open at login, and Quit.
+/// What a password manager marks its copies with, to be kept off other devices.
+const SENSITIVE: [&str; 2] = [
+    "x-kde-passwordManagerHint",
+    "org.nspasteboard.ConcealedType",
+];
+
+/// Sends what is on this computer's clipboard to the person's other devices.
+fn copy_to_devices(ui: &Rc<Ui>) {
+    let clipboard = WidgetExt::display(&ui.window).clipboard();
+    let formats = clipboard.formats();
+    if SENSITIVE.iter().any(|m| formats.contain_mime_type(m)) {
+        say(
+            ui,
+            "That was copied from a password manager: it stays on this computer.",
+            None,
+        );
+        return;
+    }
+    let ui = ui.clone();
+    glib::spawn_future_local(async move {
+        let text = match clipboard.read_text_future().await {
+            Ok(Some(t)) if !t.is_empty() => t.to_string(),
+            _ => return say(&ui, "There is no text on the clipboard.", None),
+        };
+        match ask(json!({"cmd": "clip-copy", "text": text})).await {
+            Ok(v) => {
+                let said = match v["devices"].as_u64().unwrap_or(0) {
+                    0 => "None of your other devices is online.".to_owned(),
+                    1 => "Copied to your other device.".to_owned(),
+                    n => format!("Copied to your {n} other devices."),
+                };
+                say(&ui, &said, None);
+            }
+            Err(e) => say(&ui, &e, None),
+        }
+    });
+}
+
+/// Puts the copy from another device on this computer's clipboard. The
+/// window comes forward first: a desktop gives the clipboard only to a
+/// window in front.
+fn copy_here(ui: &Rc<Ui>) {
+    ui.window.present();
+    let ui = ui.clone();
+    glib::spawn_future_local(async move {
+        match ask(json!({"cmd": "clip"})).await {
+            Ok(c) => match c["text"].as_str() {
+                Some(text) => {
+                    WidgetExt::display(&ui.window).clipboard().set_text(text);
+                    ui.app.withdraw_notification(crate::notify::CLIP_ID);
+                    let from = c["from"].as_str().unwrap_or("your other device");
+                    say(&ui, &format!("Copied here, from {from}."), None);
+                }
+                None => say(
+                    &ui,
+                    "That copy is more than ten minutes old, and gone.",
+                    None,
+                ),
+            },
+            Err(e) => say(&ui, &e, None),
+        }
+    });
+}
+
+/// The menu at the end of the title bar: Open at login, Copy to your
+/// devices, and Quit.
 fn app_menu() -> gtk::MenuButton {
     let menu = gio::Menu::new();
     menu.append(Some("Open at login"), Some("app.autostart"));
+    menu.append(Some("Copy to your devices"), Some("app.clip-copy"));
     menu.append(Some("Quit"), Some("app.quit"));
     let button = gtk::MenuButton::new();
     button.set_icon_name("open-menu-symbolic");
@@ -2041,6 +2107,18 @@ fn app_actions(ui: &Rc<Ui>) {
         }
     });
     app.add_action(&autostart);
+
+    // The clipboard shared by the person's devices: sent from the menu, put
+    // here from a notification's Copy here.
+    let clip_copy = gio::SimpleAction::new("clip-copy", None);
+    let u = ui.clone();
+    clip_copy.connect_activate(move |_, _| copy_to_devices(&u));
+    app.add_action(&clip_copy);
+    app.set_accels_for_action("app.clip-copy", &["<Control><Shift>c"]);
+    let clip_here = gio::SimpleAction::new("clip-here", None);
+    let u = ui.clone();
+    clip_here.connect_activate(move |_, _| copy_here(&u));
+    app.add_action(&clip_here);
 
     let s = glib::VariantTy::STRING;
     let show_window = gio::SimpleAction::new("show", None);
@@ -2456,6 +2534,10 @@ async fn load(ui: &Rc<Ui>) {
     let shown = ui.stack.visible_child_name();
     if matches!(shown.as_deref(), Some("away" | "setup")) {
         show_current(ui, &view);
+    }
+    // A copy on another of the person's devices (a service before 0.1.18 has none).
+    if let Ok(c) = ask(json!({"cmd": "clip"})).await {
+        ui.notices.borrow_mut().clip(&c);
     }
     if let Ok(v) = ask(json!({"cmd": "call"})).await {
         draw_call(ui, &v["call"], &view);

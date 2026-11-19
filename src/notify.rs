@@ -181,6 +181,35 @@ pub fn missed_id(conversation: &str) -> String {
 
 pub const RING_ID: &str = "ring";
 
+/// The notification of a copy made on another of the person's devices.
+pub const CLIP_ID: &str = "clip";
+
+/// What a copy from another device is told of as: where, and the start of it.
+pub fn clip_told(from: &str, text: &str) -> (String, String) {
+    let first = text
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
+    let mut preview: String = first.chars().take(80).collect();
+    if first.chars().count() > 80 || text.trim().lines().count() > 1 {
+        preview.push('…');
+    }
+    (format!("Copied on {from}"), preview)
+}
+
+/// Whether a copy is to be told of: one made on another device, as the
+/// service says, not told of already. `told` is the last one told of.
+pub fn clip_is_news(
+    clip: &serde_json::Value,
+    told: Option<&(String, String)>,
+) -> Option<(String, String)> {
+    let text = clip["text"].as_str()?;
+    let from = clip["from"].as_str()?;
+    let now = (from.to_owned(), text.to_owned());
+    (clip["here"] == false && told != Some(&now)).then_some(now)
+}
+
 /// What a ringing call says.
 pub fn ringing_line(name: &str) -> String {
     format!("{name} is calling")
@@ -485,6 +514,27 @@ mod tests {
         // How another call ended says nothing of this one.
         let ended = json!({"id": "c0", "how": "answered_elsewhere"});
         assert!(missed_or_not(rang, None, None, &ended).1.is_some());
+    }
+
+    #[test]
+    fn a_copy_from_another_device_is_told_of_once_by_where_and_its_start() {
+        let clip = json!({"text": "first line\nsecond", "from": "Saint Joseph", "here": false});
+        let new = clip_is_news(&clip, None).unwrap();
+        let told = clip_told(&new.0, &new.1);
+        assert_eq!(
+            told,
+            (
+                "Copied on Saint Joseph".to_owned(),
+                "first line…".to_owned()
+            )
+        );
+        assert_eq!(clip_is_news(&clip, Some(&new)), None, "once");
+        let mine = json!({"text": "x", "from": "carbonite", "here": true});
+        assert_eq!(clip_is_news(&mine, None), None, "not one's own");
+        assert_eq!(clip_is_news(&json!({"text": null}), None), None);
+        let long = "x".repeat(100);
+        assert_eq!(clip_told("a", &long).1.chars().count(), 81);
+        assert_eq!(clip_told("a", "short").1, "short");
     }
 
     #[test]

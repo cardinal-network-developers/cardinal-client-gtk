@@ -37,6 +37,8 @@ pub struct Notices {
     /// The call whose notification is up.
     ringing: Option<String>,
     ring_sound: Option<Child>,
+    /// The last copy from another device told of.
+    clip: Option<(String, String)>,
 }
 
 /// Where what has been told of is kept: the window's config directory.
@@ -67,6 +69,7 @@ impl Notices {
             declined: None,
             ringing: None,
             ring_sound: None,
+            clip: None,
         }
     }
 
@@ -122,6 +125,22 @@ impl Notices {
     /// The call under way, as the service says it: rings while it rings,
     /// and tells of one missed. `ended` is how the last call ended, and
     /// `open` the conversation in front.
+    /// A copy made on another of the person's devices: told of once, with
+    /// Copy here, which puts it on this computer's clipboard. `clip` is the
+    /// service's `clip`.
+    pub fn clip(&mut self, clip: &Value) {
+        let Some(new) = notify::clip_is_news(clip, self.clip.as_ref()) else {
+            return;
+        };
+        let (title, body) = notify::clip_told(&new.0, &new.1);
+        let n = gio::Notification::new(&title);
+        n.set_body(Some(&body));
+        n.set_default_action("app.clip-here");
+        n.add_button("Copy here", "app.clip-here");
+        self.app.send_notification(Some(notify::CLIP_ID), &n);
+        self.clip = Some(new);
+    }
+
     pub fn call(&mut self, call: &Value, ended: &Value, open: Option<&str>) {
         let now = Ring::of(call);
         let declined = self.declined.as_deref();
