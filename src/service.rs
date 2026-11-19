@@ -114,7 +114,29 @@ fn call(req: &Value) -> Result<Value, String> {
     let reply: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
     match reply["ok"].as_bool() {
         Some(true) => Ok(reply),
-        _ => Err(reply["error"].as_str().unwrap_or("no answer").to_owned()),
+        _ => Err(said(reply["error"].as_str().unwrap_or("no answer"))),
+    }
+}
+
+/// What the service said, for a person: a request the service does not know
+/// means the service is older than this window, which a person can fix.
+fn said(error: &str) -> String {
+    if error.starts_with("unknown command") {
+        "The Cardinal service on this computer is older than this window. Update it \
+         (cardinal update) to do this."
+            .to_owned()
+    } else {
+        error.to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_request_an_older_service_does_not_know_is_said_plainly() {
+        assert!(super::said("unknown command \"clip-copy\"")
+            .starts_with("The Cardinal service on this computer is older"));
+        assert_eq!(super::said("Ana is not listed"), "Ana is not listed");
     }
 }
 
