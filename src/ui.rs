@@ -4834,7 +4834,8 @@ fn share_dialog(ui: &Rc<Ui>, what: Sharing) {
 /// A wait in words: "3 days", "5 hours", "20 minutes".
 fn wait_words(secs: u64) -> String {
     let (n, unit) = match secs {
-        0..=3599 => (secs.div_ceil(60).max(1), "minute"),
+        0..=59 => (secs.max(1), "second"),
+        60..=3599 => (secs.div_ceil(60), "minute"),
         _ if secs.is_multiple_of(86_400) => (secs / 86_400, "day"),
         3600..=172_799 => (secs.div_ceil(3600), "hour"),
         _ => (secs.div_ceil(86_400), "day"),
