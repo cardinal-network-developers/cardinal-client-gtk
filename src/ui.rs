@@ -262,6 +262,20 @@ struct Setup {
     said: gtk::Label,
     code: gtk::Label,
     joining: gtk::Label,
+    /// Lost every device: guardians help the person back.
+    lost: gtk::Button,
+    help_code: gtk::Entry,
+    sheet_address: gtk::Entry,
+    sheet_key: gtk::Entry,
+    recover_start: gtk::Button,
+    /// The short code the person reads to each guardian.
+    fingerprint: gtk::Label,
+    another_code: gtk::Entry,
+    another: gtk::Button,
+    recover_finish: gtk::Button,
+    recover_said: gtk::Label,
+    new_words: gtk::Grid,
+    recovered: gtk::Button,
 }
 
 struct Ui {
@@ -1739,7 +1753,89 @@ fn build_setup() -> (gtk::ScrolledWindow, Setup) {
     start.append(&begin);
     let add_device = gtk::Button::with_label("I already use Cardinal on another device");
     start.append(&add_device);
+    let lost = gtk::Button::with_label("I lost my devices, and my guardians can help");
+    lost.add_css_class("flat");
+    start.append(&lost);
     steps.add_named(&start, Some("start"));
+
+    // Lost every device and the words: guardians give the person back.
+    let asking = column(10);
+    asking.set_size_request(480, -1);
+    asking.append(&label("Back with your guardians' help", &["title-2"]));
+    let how = label(
+        "Ask one of your guardians for a help code. You also need your recovery \
+         sheet: the address and key of your always-on device.",
+        &["dim-label"],
+    );
+    how.set_wrap(true);
+    asking.append(&how);
+    let help_code = gtk::Entry::new();
+    help_code.set_placeholder_text(Some("cardinal-help:…"));
+    help_code.update_property(&[Property::Label("A guardian's help code")]);
+    asking.append(&help_code);
+    let sheet_address = gtk::Entry::new();
+    sheet_address.set_placeholder_text(Some("Address on your sheet, like 203.0.113.5:7171"));
+    sheet_address.update_property(&[Property::Label("The address on your recovery sheet")]);
+    asking.append(&sheet_address);
+    let sheet_key = gtk::Entry::new();
+    sheet_key.set_placeholder_text(Some("Key on your sheet"));
+    sheet_key.update_property(&[Property::Label("The key on your recovery sheet")]);
+    asking.append(&sheet_key);
+    let recover_start = gtk::Button::with_label("Start");
+    recover_start.add_css_class("suggested-action");
+    asking.append(&recover_start);
+    let recover_said = label("", &["dim-label"]);
+    recover_said.set_wrap(true);
+    asking.append(&recover_said);
+    steps.add_named(&asking, Some("recover"));
+
+    let reading = column(10);
+    reading.set_size_request(480, -1);
+    reading.append(&label("Read this to each guardian", &["title-2"]));
+    let read_how = label(
+        "By voice or face to face, so they know it is you. Each of them agrees with \
+         it; after the wait you chose, they confirm, and then you finish here.",
+        &["dim-label"],
+    );
+    read_how.set_wrap(true);
+    reading.append(&read_how);
+    let fingerprint = label("", &["title-1", "mono"]);
+    fingerprint.set_selectable(true);
+    reading.append(&fingerprint);
+    reading.append(&label("Another guardian's help code", &["heading"]));
+    let another_line = row(8);
+    let another_code = gtk::Entry::new();
+    another_code.set_hexpand(true);
+    another_code.update_property(&[Property::Label("Another guardian's help code")]);
+    let another = gtk::Button::with_label("Add");
+    another_line.append(&another_code);
+    another_line.append(&another);
+    reading.append(&another_line);
+    let recover_finish = gtk::Button::with_label("Finish");
+    recover_finish.add_css_class("suggested-action");
+    reading.append(&recover_finish);
+    steps.add_named(&reading, Some("reading"));
+
+    let back = column(14);
+    back.set_size_request(520, -1);
+    back.append(&label(
+        "You are back. Write down your new words",
+        &["title-2"],
+    ));
+    back.append(&label(
+        "Your old 24 words no longer work. These are the only way back in if you \
+         lose all your devices again. They will not be shown again.",
+        &[],
+    ));
+    let new_words = gtk::Grid::new();
+    new_words.set_column_spacing(28);
+    new_words.set_row_spacing(6);
+    new_words.set_column_homogeneous(true);
+    back.append(&new_words);
+    let recovered = gtk::Button::with_label("I have written them down");
+    recovered.add_css_class("suggested-action");
+    back.append(&recovered);
+    steps.add_named(&back, Some("recovered"));
 
     let words_page = column(14);
     words_page.set_size_request(520, -1);
@@ -1827,6 +1923,18 @@ fn build_setup() -> (gtk::ScrolledWindow, Setup) {
         said,
         code,
         joining,
+        lost,
+        help_code,
+        sheet_address,
+        sheet_key,
+        recover_start,
+        fingerprint,
+        another_code,
+        another,
+        recover_finish,
+        recover_said,
+        new_words,
+        recovered,
     };
     (s, setup)
 }
@@ -2646,6 +2754,13 @@ async fn load(ui: &Rc<Ui>) {
     let Ok(status) = ask(json!({"cmd": "status"})).await else {
         return;
     };
+    // Back with guardians' help, the person is shown their new words before
+    // anything else, though the device is theirs again already.
+    let on_new_words = ui.stack.visible_child_name().as_deref() == Some("setup")
+        && ui.setup.steps.visible_child_name().as_deref() == Some("recovered");
+    if on_new_words {
+        return;
+    }
     if status["identity"].is_null() {
         ui.stack.set_visible_child_name("setup");
         ui.side.set_visible(false);
@@ -5238,6 +5353,107 @@ fn choose_guardians(ui: &Rc<Ui>) {
     win.present();
 }
 
+/// The setup page's way back with guardians: a help code and the sheet's
+/// key start it; the code to read out is shown; more guardians' codes take
+/// the same recovery to them; Finish brings the person back, with new words.
+fn connect_recovering(ui: &Rc<Ui>) {
+    let s = &ui.setup;
+    let u = ui.clone();
+    s.lost.connect_clicked(move |_| {
+        u.setup.recover_said.set_text("");
+        u.setup.steps.set_visible_child_name("recover");
+        // One already under way on this device goes on from where it was.
+        let u = u.clone();
+        glib::spawn_future_local(async move {
+            let now = ask(json!({"cmd": "recover"})).await.unwrap_or_default();
+            if now["under_way"] == true {
+                let print = now["fingerprint"].as_str().unwrap_or("");
+                u.setup.fingerprint.set_text(print);
+                u.setup.steps.set_visible_child_name("reading");
+            }
+        });
+    });
+    let u = ui.clone();
+    s.recover_start.connect_clicked(move |_| {
+        let s = &u.setup;
+        let req = json!({
+            "cmd": "recover-via",
+            "code": s.help_code.text().trim(),
+            "key": s.sheet_key.text().trim(),
+        });
+        s.recover_said.set_text("Reaching your guardian's device…");
+        let u = u.clone();
+        glib::spawn_future_local(async move {
+            match ask(req).await {
+                Ok(v) => {
+                    u.setup
+                        .fingerprint
+                        .set_text(v["fingerprint"].as_str().unwrap_or(""));
+                    u.setup.recover_said.set_text("");
+                    u.setup.steps.set_visible_child_name("reading");
+                }
+                Err(e) => u.setup.recover_said.set_text(&e),
+            }
+        });
+    });
+    let u = ui.clone();
+    s.another.connect_clicked(move |_| {
+        let s = &u.setup;
+        let req = json!({
+            "cmd": "recover-via",
+            "code": s.another_code.text().trim(),
+            "key": s.sheet_key.text().trim(),
+        });
+        let u = u.clone();
+        glib::spawn_future_local(async move {
+            match ask(req).await {
+                Ok(_) => {
+                    u.setup.another_code.set_text("");
+                    say(&u, "That guardian has it too.", None);
+                }
+                Err(e) => say(&u, &e, None),
+            }
+        });
+    });
+    let u = ui.clone();
+    s.recover_finish.connect_clicked(move |_| {
+        let s = &u.setup;
+        let req = json!({
+            "cmd": "recover-finish",
+            "at": s.sheet_address.text().trim(),
+            "key": s.sheet_key.text().trim(),
+        });
+        let u = u.clone();
+        glib::spawn_future_local(async move {
+            match ask(req).await {
+                Ok(v) => {
+                    let words: Vec<String> = v["words"]
+                        .as_str()
+                        .unwrap_or("")
+                        .split_whitespace()
+                        .map(str::to_owned)
+                        .collect();
+                    let grid = &u.setup.new_words;
+                    while let Some(c) = grid.first_child() {
+                        grid.remove(&c);
+                    }
+                    for (i, w) in words.iter().enumerate() {
+                        let cell = label(&format!("{}. {w}", i + 1), &["mono"]);
+                        grid.attach(&cell, (i / 8) as i32, (i % 8) as i32, 1, 1);
+                    }
+                    u.setup.steps.set_visible_child_name("recovered");
+                }
+                Err(e) => say(&u, &e, None),
+            }
+        });
+    });
+    let u = ui.clone();
+    s.recovered.connect_clicked(move |_| {
+        u.setup.steps.set_visible_child_name("start");
+        refresh(&u);
+    });
+}
+
 fn draw_devices(ui: &Rc<Ui>, status: &Value) {
     draw_guardians(ui);
     let mut copies = vec![model::copies_line(status)];
@@ -5777,6 +5993,7 @@ fn add_device(ui: &Rc<Ui>) {
 fn connect(ui: &Rc<Ui>) {
     let u = ui.clone();
     ui.setup.begin.connect_clicked(move |_| begin_setup(&u));
+    connect_recovering(ui);
     let u = ui.clone();
     ui.setup.written.connect_clicked(move |_| {
         // Off the screen before they are asked for.

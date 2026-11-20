@@ -30,8 +30,8 @@ DISPLAY = ":93"
 results = []
 
 # Where things are in a 1120x720 window with Yaru, no window manager.
-NAME_FIELD = (560, 390)
-FIRST_DEVICE = (560, 438)
+NAME_FIELD = (560, 366)
+FIRST_DEVICE = (560, 414)
 WRITTEN_DOWN = (560, 516)
 FIRST_WORD = (560, 343)
 SECOND_WORD = (560, 416)
