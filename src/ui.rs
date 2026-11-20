@@ -102,6 +102,11 @@ struct CallPage {
     sound: RefCell<Option<CallAudio>>,
     /// Their video, and this person's, while there is some.
     theirs: gtk::Picture,
+    /// Where their video goes: the room for it, kept from the moment a call
+    /// with video goes live, with their face in it until a picture comes,
+    /// so that nothing moves when it does.
+    stage: gtk::Overlay,
+    stage_face: gtk::Box,
     mine: gtk::Picture,
     camera: gtk::ToggleButton,
 }
@@ -1374,8 +1379,14 @@ fn build_call() -> (gtk::Overlay, CallPage) {
     let theirs = gtk::Picture::new();
     theirs.set_size_request(640, 360);
     theirs.set_can_shrink(true);
-    theirs.set_visible(false);
     theirs.set_widget_name("their-video");
+    let stage_face = row(0);
+    stage_face.set_halign(gtk::Align::Center);
+    stage_face.set_valign(gtk::Align::Center);
+    let stage = gtk::Overlay::new();
+    stage.set_child(Some(&theirs));
+    stage.add_overlay(&stage_face);
+    stage.set_visible(false);
     // What this person sends, small in a corner and outside the layout, so
     // that turning the camera on moves nothing under the pointer.
     let mine = gtk::Picture::new();
@@ -1385,7 +1396,7 @@ fn build_call() -> (gtk::Overlay, CallPage) {
     mine.set_margin_end(16);
     mine.set_margin_bottom(16);
     mine.set_widget_name("my-video");
-    page.append(&theirs);
+    page.append(&stage);
     page.append(&picture);
     page.append(&name);
     page.append(&standing);
@@ -1406,6 +1417,8 @@ fn build_call() -> (gtk::Overlay, CallPage) {
         with: RefCell::new(None),
         sound: RefCell::new(None),
         theirs,
+        stage,
+        stage_face,
         mine: mine.clone(),
         camera,
     };
@@ -2692,7 +2705,9 @@ fn draw_call(ui: &Rc<Ui>, call: &Value, view: &View) {
         c.mute.set_active(false);
         c.camera.set_active(false);
         c.camera.set_visible(false);
-        c.theirs.set_visible(false);
+        c.theirs.set_paintable(None::<&gtk::gdk::Paintable>);
+        c.stage.set_visible(false);
+        c.stage_face.set_visible(true);
         c.mine.set_visible(false);
         c.picture.set_visible(true);
         c.trouble.set_text("");
@@ -2702,6 +2717,12 @@ fn draw_call(ui: &Rc<Ui>, call: &Value, view: &View) {
         return;
     };
     show_face(&c.picture, &initial_of(name), call["picture"].as_str(), 112);
+    show_face(
+        &c.stage_face,
+        &initial_of(name),
+        call["picture"].as_str(),
+        112,
+    );
     c.name.set_text(name);
     let state = call["state"].as_str().unwrap_or_default();
     let seconds = call["seconds"].as_u64().unwrap_or(0);
@@ -2746,6 +2767,8 @@ fn draw_call(ui: &Rc<Ui>, call: &Value, view: &View) {
                     .is_some_and(|t| t.iter().any(|f| f.as_str() == Some(&video_format)));
             *c.sound.borrow_mut() = Some(CallAudio::start(group, video));
             if video {
+                c.stage.set_visible(true);
+                c.picture.set_visible(false);
                 show_video(ui);
             }
         }
@@ -2807,8 +2830,7 @@ fn show_video(ui: &Rc<Ui>) {
             .take()
         {
             c.theirs.set_paintable(Some(&texture(&f)));
-            c.theirs.set_visible(true);
-            c.picture.set_visible(false);
+            c.stage_face.set_visible(false);
         }
         let mine = video.mine.lock().unwrap_or_else(|e| e.into_inner()).take();
         match mine {

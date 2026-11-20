@@ -21,8 +21,8 @@ from call import Screen, CALL_BUTTON, ANSWER, check, results
 OUT = Path(out_arg or scene.HERE / "shots")
 call.OUT = OUT
 # Live, with video: Mute, Camera, End call, centred.
-CAMERA = (int(os.environ.get("CAMERA_X", "709")), int(os.environ.get("CAMERA_Y", "432")))
-END = (int(os.environ.get("END_X", "841")), int(os.environ.get("END_Y", "432")))
+CAMERA = (int(os.environ.get("CAMERA_X", "709")), int(os.environ.get("CAMERA_Y", "555")))
+END = (int(os.environ.get("END_X", "841")), int(os.environ.get("END_Y", "555")))
 
 
 def main():

@@ -33,7 +33,7 @@ CALL_BUTTON = (1047, 79)
 ANSWER = (644, 432)
 # Live, the row is Mute and End call, or with video (GStreamer here, and a
 # service that names formats) Mute, Camera and End call.
-END_PLAIN, END_BESIDE_CAMERA = (776, 432), (841, 432)
+END_PLAIN, END_BESIDE_CAMERA = (776, 432), (841, 555)
 
 
 def end_button(person):
