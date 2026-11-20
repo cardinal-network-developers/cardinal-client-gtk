@@ -31,7 +31,14 @@ TOOLS = scene.HERE.parent / ".tools/root"
 OUT = Path(out_arg or scene.HERE / "shots")
 CALL_BUTTON = (1047, 79)
 ANSWER = (644, 432)
-END_ONE = (776, 432)
+# Live, the row is Mute and End call, or with video (GStreamer here, and a
+# service that names formats) Mute, Camera and End call.
+END_PLAIN, END_BESIDE_CAMERA = (776, 432), (841, 432)
+
+
+def end_button(person):
+    taken = (person.ask({"cmd": "call"})["call"] or {}).get("taken") or []
+    return END_BESIDE_CAMERA if len(taken) > 1 else END_PLAIN
 results = []
 
 
@@ -161,7 +168,7 @@ def main():
         time.sleep(5)
         a.shot("call-3-live.png")
         check("the clock runs", (ana.ask({"cmd": "call"})["call"] or {}).get("seconds", 0) >= 3)
-        a.click(END_ONE)
+        a.click(end_button(ana))
         until(lambda: sam.ask({"cmd": "call"})["call"] is None, "hung up", 10)
         check("hanging up ends it on both sides", ana.ask({"cmd": "call"})["call"] is None)
         until(lambda: heard_a.exists() and heard_s.exists(), "reports", 10)
@@ -208,7 +215,7 @@ def main():
         until(lambda: (ana.ask({"cmd": "call"})["call"] or {}).get("state") == "live", "answered again", 10)
         time.sleep(5)
         a.shot("call-4-own-sound.png")
-        a.click(END_ONE)
+        a.click(end_button(ana))
         until(lambda: sam.ask({"cmd": "call"})["call"] is None, "hung up again", 10)
         until(heard_s.exists, "Sam's report", 10)
         rs = json.loads(heard_s.read_text())

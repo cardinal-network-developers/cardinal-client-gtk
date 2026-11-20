@@ -217,18 +217,44 @@ pub struct CallAudio {
     stop: Arc<AtomicBool>,
     muted: Arc<AtomicBool>,
     trouble: Troubles,
+    /// The call's video, where it has some.
+    pub video: Option<Arc<CallVideo>>,
+}
+
+/// The name a draft format goes by until its document is published
+/// (core `proposals/video.md`).
+pub fn draft_format(short: &str) -> String {
+    hex::encode(blake3::hash(format!("cardinal draft format: {short}").as_bytes()).as_bytes())
+}
+
+/// The draft names of the formats this window offers and takes.
+pub const VOICE_FORMAT: &str = "voice 1";
+pub const VIDEO_FORMAT: &str = "video vp8 1";
+
+/// A call's video: whether this person's camera is on, and the newest
+/// picture each way, for the window to show.
+#[derive(Default)]
+pub struct CallVideo {
+    pub camera: AtomicBool,
+    pub theirs: Mutex<Option<crate::camera::Frame>>,
+    pub mine: Mutex<Option<crate::camera::Frame>>,
+    pub trouble: Mutex<Option<String>>,
+    /// Pictures shown of theirs, and packets sent of this person's.
+    pub shown: AtomicU64,
+    pub sent: AtomicU64,
 }
 
 impl CallAudio {
     /// Starts sending and playing; in a group call, sending nothing while
     /// this person is silent.
-    pub fn start(group: bool) -> CallAudio {
+    pub fn start(group: bool, video: bool) -> CallAudio {
         let stop = Arc::new(AtomicBool::new(false));
         let muted = Arc::new(AtomicBool::new(false));
         let trouble = Troubles::default();
-        let (s, m, t) = (stop.clone(), muted.clone(), trouble.clone());
+        let video = video.then(|| Arc::new(CallVideo::default()));
+        let (s, m, t, v) = (stop.clone(), muted.clone(), trouble.clone(), video.clone());
         std::thread::spawn(move || {
-            if let Err(e) = run(&s, &m, &t, group) {
+            if let Err(e) = run(&s, &m, &t, group, v) {
                 eprintln!("call sound: {e}");
             }
         });
@@ -236,6 +262,7 @@ impl CallAudio {
             stop,
             muted,
             trouble,
+            video,
         }
     }
 
@@ -416,11 +443,53 @@ where
     )
 }
 
+/// Sends this person's camera while it is on, as `frame` lines of the video
+/// format, and keeps the picture it sends for the window.
+fn send_video(stop: &AtomicBool, video: &CallVideo, link: &Mutex<UnixStream>) {
+    let format = draft_format(VIDEO_FORMAT);
+    let mut camera: Option<crate::camera::VideoOut> = None;
+    while !stop.load(Ordering::Relaxed) {
+        if !video.camera.load(Ordering::Relaxed) {
+            camera = None;
+            *video.mine.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            std::thread::sleep(Duration::from_millis(100));
+            continue;
+        }
+        if camera.is_none() {
+            match crate::camera::VideoOut::start() {
+                Ok(c) => {
+                    camera = Some(c);
+                    *video.trouble.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                }
+                Err(e) => {
+                    *video.trouble.lock().unwrap_or_else(|e| e.into_inner()) = Some(e);
+                    video.camera.store(false, Ordering::Relaxed);
+                    continue;
+                }
+            }
+        }
+        let Some(c) = &camera else { continue };
+        if let Some(f) = c.preview() {
+            *video.mine.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
+        }
+        let Some(packet) = c.packet(Duration::from_millis(20)) else {
+            continue;
+        };
+        let line = json!({"frame": hex::encode(&packet), "format": format}).to_string() + "\n";
+        let mut l = link.lock().unwrap_or_else(|e| e.into_inner());
+        if l.write_all(line.as_bytes()).is_err() {
+            return;
+        }
+        video.sent.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
 fn run(
     stop: &Arc<AtomicBool>,
     muted: &AtomicBool,
     trouble: &Troubles,
     group: bool,
+    video: Option<Arc<CallVideo>>,
 ) -> Result<(), String> {
     let test = std::env::var("CARDINAL_UI_AUDIO").ok();
     let test: Option<(f32, String)> = test.and_then(|t| {
@@ -433,6 +502,12 @@ fn run(
     let mut link = UnixStream::connect(service::socket()).map_err(gone)?;
     writeln!(link, "{}", json!({"cmd": "call-media"})).map_err(gone)?;
     let incoming = link.try_clone().map_err(gone)?;
+    // Sound and video both write lines on the link, one whole line at a time.
+    let shared = Arc::new(Mutex::new(link.try_clone().map_err(gone)?));
+    let _video = video.clone().map(|v| {
+        let (stop, shared) = (stop.clone(), shared.clone());
+        std::thread::spawn(move || send_video(&stop, &v, &shared))
+    });
     incoming
         .set_read_timeout(Some(Duration::from_millis(200)))
         .map_err(gone)?;
@@ -471,7 +546,10 @@ fn run(
             played.clone(),
         );
         let testing = test.is_some();
+        let video = video.clone();
+        let video_format = draft_format(VIDEO_FORMAT);
         std::thread::spawn(move || {
+            let mut decoder: Option<crate::camera::VideoIn> = None;
             // Each voice of a group call is decoded apart, and mixed.
             let mut voices: std::collections::HashMap<String, (opus::Decoder, Jitter)> =
                 Default::default();
@@ -489,6 +567,31 @@ fn run(
                 let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else {
                     continue;
                 };
+                if let (Some(packet), Some(video)) = (v["frame"].as_str(), &video) {
+                    if v["format"].as_str() != Some(video_format.as_str()) {
+                        continue;
+                    }
+                    let Ok(packet) = hex::decode(packet) else {
+                        continue;
+                    };
+                    if decoder.is_none() {
+                        match crate::camera::VideoIn::start() {
+                            Ok(d) => decoder = Some(d),
+                            Err(e) => {
+                                *video.trouble.lock().unwrap_or_else(|e| e.into_inner()) = Some(e);
+                                continue;
+                            }
+                        }
+                    }
+                    if let Some(d) = &decoder {
+                        d.push(&packet);
+                        if let Some(f) = d.frame() {
+                            *video.theirs.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
+                            video.shown.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                    continue;
+                }
                 let Some(frame) = v["audio"].as_str().and_then(|h| hex::decode(h).ok()) else {
                     continue;
                 };
@@ -603,8 +706,9 @@ fn run(
             .map_err(|e| e.to_string())?;
         let mut frame = (seq - 1).to_be_bytes().to_vec();
         frame.extend_from_slice(&out[..n]);
-        let line = json!({"audio": hex::encode(&frame)});
-        if writeln!(link, "{line}").is_err() {
+        let line = json!({"audio": hex::encode(&frame)}).to_string() + "\n";
+        let mut l = shared.lock().unwrap_or_else(|e| e.into_inner());
+        if l.write_all(line.as_bytes()).is_err() {
             break;
         }
     }
@@ -618,6 +722,8 @@ fn run(
             .map(|t| json!({"hz": t, "strength": strength(&sound, *t)}))
             .collect();
         let report = json!({
+            "video_sent": video.as_ref().map(|v| v.sent.load(Ordering::Relaxed)),
+            "video_shown": video.as_ref().map(|v| v.shown.load(Ordering::Relaxed)),
             "sent": seq,
             "frames": heard.frames.load(Ordering::Relaxed),
             "lost": heard.lost.load(Ordering::Relaxed),
@@ -716,13 +822,19 @@ mod tests {
     #[test]
     fn a_standing_delay_goes_within_a_second() {
         // A stall left a second waiting, and it stays: all but the hold goes.
-        assert_eq!(let_go(|_| RATE as usize, 1), RATE as usize - HOLD_FRAMES * FRAME);
+        assert_eq!(
+            let_go(|_| RATE as usize, 1),
+            RATE as usize - HOLD_FRAMES * FRAME
+        );
     }
 
     #[test]
     fn uneven_arrival_keeps_its_cushion() {
         // Sometimes nearly dry, sometimes a quarter second ahead: nothing goes.
-        assert_eq!(let_go(|n| if n % 25 == 0 { FRAME / 2 } else { 12 * FRAME }, 5), 0);
+        assert_eq!(
+            let_go(|n| if n % 25 == 0 { FRAME / 2 } else { 12 * FRAME }, 5),
+            0
+        );
         // A hold and a little more is no delay to speak of.
         assert_eq!(let_go(|_| (HOLD_FRAMES + 1) * FRAME, 5), 0);
     }

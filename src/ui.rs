@@ -100,6 +100,10 @@ struct CallPage {
     with: RefCell<Option<String>>,
     /// The sound, while the call is live.
     sound: RefCell<Option<CallAudio>>,
+    /// Their video, and this person's, while there is some.
+    theirs: gtk::Picture,
+    mine: gtk::Picture,
+    camera: gtk::ToggleButton,
 }
 
 struct Chat {
@@ -1328,7 +1332,7 @@ fn build_chat() -> (gtk::Box, Chat) {
     (beside, chat)
 }
 
-fn build_call() -> (gtk::Box, CallPage) {
+fn build_call() -> (gtk::Overlay, CallPage) {
     let page = column(18);
     page.set_valign(gtk::Align::Center);
     page.set_halign(gtk::Align::Center);
@@ -1359,9 +1363,29 @@ fn build_call() -> (gtk::Box, CallPage) {
     let end = gtk::Button::with_label("End call");
     end.add_css_class("destructive-action");
     end.set_size_request(120, 44);
+    let camera = gtk::ToggleButton::with_label("Camera");
+    camera.set_size_request(120, 44);
+    camera.set_visible(false);
+    camera.set_tooltip_text(Some("Show them your camera"));
     buttons.append(&answer);
     buttons.append(&mute);
+    buttons.append(&camera);
     buttons.append(&end);
+    let theirs = gtk::Picture::new();
+    theirs.set_size_request(640, 360);
+    theirs.set_can_shrink(true);
+    theirs.set_visible(false);
+    theirs.set_widget_name("their-video");
+    // What this person sends, small in a corner and outside the layout, so
+    // that turning the camera on moves nothing under the pointer.
+    let mine = gtk::Picture::new();
+    mine.set_visible(false);
+    mine.set_halign(gtk::Align::End);
+    mine.set_valign(gtk::Align::End);
+    mine.set_margin_end(16);
+    mine.set_margin_bottom(16);
+    mine.set_widget_name("my-video");
+    page.append(&theirs);
     page.append(&picture);
     page.append(&name);
     page.append(&standing);
@@ -1381,8 +1405,14 @@ fn build_call() -> (gtk::Box, CallPage) {
         shared,
         with: RefCell::new(None),
         sound: RefCell::new(None),
+        theirs,
+        mine: mine.clone(),
+        camera,
     };
-    (page, call)
+    let over = gtk::Overlay::new();
+    over.set_child(Some(&page));
+    over.add_overlay(&mine);
+    (over, call)
 }
 
 fn build_files() -> (gtk::ScrolledWindow, Files) {
@@ -2231,7 +2261,7 @@ fn app_actions(ui: &Rc<Ui>) {
             glib::spawn_future_local(async move {
                 let now = ask(json!({"cmd": "call"})).await.unwrap_or_default();
                 if now["call"]["id"].as_str() == Some(call.as_str()) {
-                    if let Err(e) = ask(json!({"cmd": cmd})).await {
+                    if let Err(e) = ask(with_formats(json!({"cmd": cmd}))).await {
                         say(&u, &e, None);
                     }
                 }
@@ -2660,6 +2690,11 @@ fn draw_call(ui: &Rc<Ui>, call: &Value, view: &View) {
         c.with.borrow_mut().take();
         c.sound.borrow_mut().take();
         c.mute.set_active(false);
+        c.camera.set_active(false);
+        c.camera.set_visible(false);
+        c.theirs.set_visible(false);
+        c.mine.set_visible(false);
+        c.picture.set_visible(true);
         c.trouble.set_text("");
         if ui.stack.visible_child_name().as_deref() == Some("call") {
             show_current(ui, view);
@@ -2704,14 +2739,99 @@ fn draw_call(ui: &Rc<Ui>, call: &Value, view: &View) {
     }
     if state == "live" {
         if c.sound.borrow().is_none() {
-            *c.sound.borrow_mut() = Some(CallAudio::start(!call["group"].is_null()));
+            let video_format = crate::call::draft_format(crate::call::VIDEO_FORMAT);
+            let video = !group
+                && call["taken"]
+                    .as_array()
+                    .is_some_and(|t| t.iter().any(|f| f.as_str() == Some(&video_format)));
+            *c.sound.borrow_mut() = Some(CallAudio::start(group, video));
+            if video {
+                show_video(ui);
+            }
         }
+        c.camera
+            .set_visible(c.sound.borrow().as_ref().is_some_and(|s| s.video.is_some()));
         let trouble = c.sound.borrow().as_ref().and_then(CallAudio::trouble);
         c.trouble.set_text(trouble.unwrap_or_default());
         // The clock on the page has no news to wake it.
         let ui = ui.clone();
         glib::timeout_add_seconds_local_once(1, move || refresh(&ui));
     }
+}
+
+/// A picture at a quarter of its width and height, for the corner.
+fn quarter(f: &crate::camera::Frame) -> crate::camera::Frame {
+    let (w, h) = ((f.width / 4).max(1), (f.height / 4).max(1));
+    let stride = (w as usize * 3).div_ceil(4) * 4;
+    let mut data = vec![0u8; stride * h as usize];
+    for y in 0..h as usize {
+        for x in 0..w as usize {
+            let from = y * 4 * f.stride + x * 4 * 3;
+            let to = y * stride + x * 3;
+            if from + 3 <= f.data.len() {
+                data[to..to + 3].copy_from_slice(&f.data[from..from + 3]);
+            }
+        }
+    }
+    crate::camera::Frame {
+        width: w,
+        height: h,
+        stride,
+        data,
+    }
+}
+
+/// The call's pictures, about fifteen times a second while it has video.
+fn show_video(ui: &Rc<Ui>) {
+    let ui = ui.clone();
+    glib::timeout_add_local(std::time::Duration::from_millis(66), move || {
+        let c = &ui.calling;
+        let sound = c.sound.borrow();
+        let Some(video) = sound.as_ref().and_then(|s| s.video.clone()) else {
+            return glib::ControlFlow::Break;
+        };
+        drop(sound);
+        let texture = |f: &crate::camera::Frame| {
+            gtk::gdk::MemoryTexture::new(
+                f.width,
+                f.height,
+                gtk::gdk::MemoryFormat::R8g8b8,
+                &glib::Bytes::from(&f.data),
+                f.stride,
+            )
+        };
+        if let Some(f) = video
+            .theirs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            c.theirs.set_paintable(Some(&texture(&f)));
+            c.theirs.set_visible(true);
+            c.picture.set_visible(false);
+        }
+        let mine = video.mine.lock().unwrap_or_else(|e| e.into_inner()).take();
+        match mine {
+            Some(f) => {
+                c.mine.set_paintable(Some(&texture(&quarter(&f))));
+                c.mine.set_visible(true);
+            }
+            None if !video.camera.load(std::sync::atomic::Ordering::Relaxed) => {
+                c.mine.set_visible(false);
+            }
+            None => {}
+        }
+        if let Some(t) = video
+            .trouble
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            c.camera.set_active(false);
+            c.trouble.set_text(&t);
+        }
+        glib::ControlFlow::Continue
+    });
 }
 
 fn start_call(ui: &Rc<Ui>) {
@@ -2728,17 +2848,33 @@ fn start_call(ui: &Rc<Ui>) {
     }
     let ui = ui.clone();
     glib::spawn_future_local(async move {
-        if let Err(e) = ask(about("call-start", &id, json!({}))).await {
+        if let Err(e) = ask(with_formats(about("call-start", &id, json!({})))).await {
             say(&ui, &e, None);
         }
         refresh(&ui);
     });
 }
 
+/// What a call starts or is answered with: voice, and video where this
+/// computer can do it. Other commands are as they are.
+fn with_formats(mut v: Value) -> Value {
+    let calls = matches!(v["cmd"].as_str(), Some("call-start" | "call-answer"));
+    if calls && v.get("group").is_none() && video_here() {
+        v["format_names"] = json!([crate::call::VOICE_FORMAT, crate::call::VIDEO_FORMAT]);
+    }
+    v
+}
+
+/// Whether this computer can do video calls; asked once.
+fn video_here() -> bool {
+    static HERE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *HERE.get_or_init(crate::camera::video_present)
+}
+
 fn call_command(ui: &Rc<Ui>, cmd: &'static str) {
     let ui = ui.clone();
     glib::spawn_future_local(async move {
-        if let Err(e) = ask(json!({"cmd": cmd})).await {
+        if let Err(e) = ask(with_formats(json!({"cmd": cmd}))).await {
             say(&ui, &e, None);
         }
         refresh(&ui);
@@ -5214,6 +5350,19 @@ fn connect(ui: &Rc<Ui>) {
     ui.calling
         .answer
         .connect_clicked(move |_| call_command(&u, "call-answer"));
+    let u = ui.clone();
+    ui.calling.camera.connect_toggled(move |b| {
+        if let Some(v) = u
+            .calling
+            .sound
+            .borrow()
+            .as_ref()
+            .and_then(|s| s.video.clone())
+        {
+            v.camera
+                .store(b.is_active(), std::sync::atomic::Ordering::Relaxed);
+        }
+    });
     let u = ui.clone();
     ui.calling.end.connect_clicked(move |_| {
         u.notices.borrow_mut().decline_here();

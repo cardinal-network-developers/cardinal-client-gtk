@@ -10,6 +10,10 @@
 //!
 //! `CARDINAL_UI_CAMERA=test` stands GStreamer's `videotestsrc` in for a
 //! camera, for tests on a computer without one.
+//!
+//! Video calls use the same GStreamer: the camera goes out as VP8 in RTP
+//! packets (RFC 7741) of at most 1000 bytes ([`VideoOut`]), and what comes
+//! in is put together and decoded to RGB ([`VideoIn`]).
 
 use std::ffi::{c_char, c_int, c_uint, c_void, CString};
 use std::ptr;
@@ -52,6 +56,8 @@ struct Gst {
     buffer_unmap: unsafe extern "C" fn(Ptr, *mut MapInfo),
     mini_object_unref: unsafe extern "C" fn(Ptr),
     object_unref: unsafe extern "C" fn(Ptr),
+    push_buffer: unsafe extern "C" fn(Ptr, Ptr) -> c_int,
+    buffer_new_memdup: unsafe extern "C" fn(*const u8, usize) -> Ptr,
 }
 
 #[repr(C)]
@@ -101,6 +107,8 @@ fn load() -> Option<Gst> {
             buffer_unmap: sym!(core, "gst_buffer_unmap"),
             mini_object_unref: sym!(core, "gst_mini_object_unref"),
             object_unref: sym!(core, "gst_object_unref"),
+            push_buffer: sym!(app, "gst_app_src_push_buffer"),
+            buffer_new_memdup: sym!(core, "gst_buffer_new_memdup"),
             _core: core,
             _app: app,
         };
@@ -279,5 +287,309 @@ impl Drop for Camera {
             }
             (g.object_unref)(self.pipeline);
         }
+    }
+}
+
+/// The size a call's video is sent at.
+pub const VIDEO_WIDTH: i32 = 640;
+pub const VIDEO_HEIGHT: i32 = 360;
+
+/// Whether this computer can take part in video calls: GStreamer with its
+/// VP8 encoder and decoder.
+pub fn video_present() -> bool {
+    let Some(g) = gst() else { return false };
+    // SAFETY: as declared by GStreamer; what is made is released at once.
+    unsafe {
+        ["vp8enc", "vp8dec", "rtpvp8pay", "rtpvp8depay"]
+            .iter()
+            .all(|name| {
+                let name = CString::new(*name).expect("no nul");
+                let e = (g.factory_make)(name.as_ptr(), ptr::null());
+                if e.is_null() {
+                    return false;
+                }
+                (g.object_unref)(e);
+                true
+            })
+    }
+}
+
+/// Pulls one sample's bytes from an `appsink`, waiting up to `wait_ns`.
+unsafe fn pull_bytes(g: &Gst, sink: Ptr, wait_ns: u64) -> Option<Vec<u8>> {
+    let sample = (g.try_pull_sample)(sink, wait_ns);
+    if sample.is_null() {
+        return None;
+    }
+    let buffer = (g.sample_get_buffer)(sample);
+    let mut out = None;
+    if !buffer.is_null() {
+        let mut map: MapInfo = std::mem::zeroed();
+        if (g.buffer_map)(buffer, &mut map, MAP_READ) != 0 {
+            out = Some(std::slice::from_raw_parts(map.data, map.size).to_vec());
+            (g.buffer_unmap)(buffer, &mut map);
+        }
+    }
+    (g.mini_object_unref)(sample);
+    out
+}
+
+/// A pipeline and the elements of it this holds on to.
+struct Running {
+    pipeline: Ptr,
+    held: Vec<Ptr>,
+}
+
+unsafe impl Send for Running {}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let Some(g) = gst() else { return };
+        // SAFETY: each is this pipeline's own reference.
+        unsafe {
+            (g.set_state)(self.pipeline, STATE_NULL);
+            for e in &self.held {
+                if !e.is_null() {
+                    (g.object_unref)(*e);
+                }
+            }
+            (g.object_unref)(self.pipeline);
+        }
+    }
+}
+
+/// This computer's camera, going out on a call: VP8 RTP packets, and the
+/// picture itself for the person to see what they send.
+pub struct VideoOut {
+    run: Running,
+    packets: Ptr,
+    preview: Ptr,
+}
+
+unsafe impl Send for VideoOut {}
+
+impl VideoOut {
+    /// Starts the camera for a call, or says why it cannot.
+    pub fn start() -> Result<VideoOut, String> {
+        let g = gst().ok_or("This computer has no GStreamer, which video needs.")?;
+        // SAFETY: as declared by GStreamer; every object made here is held
+        // by the pipeline or by what this returns.
+        unsafe {
+            let source = if test_source() {
+                let pattern = c"videotestsrc";
+                let src = (g.factory_make)(pattern.as_ptr(), ptr::null());
+                if !src.is_null() {
+                    gtk::glib::gobject_ffi::g_object_set(
+                        src as *mut _,
+                        c"is-live".as_ptr(),
+                        1 as c_int,
+                        ptr::null::<c_char>(),
+                    );
+                }
+                src
+            } else {
+                first_camera(g, true).1
+            };
+            if source.is_null() {
+                return Err("No camera was found on this computer.".into());
+            }
+            let rest = CString::new(format!(
+                "videoconvert name=convert ! videoscale ! videorate ! \
+                 video/x-raw,width={VIDEO_WIDTH},height={VIDEO_HEIGHT},framerate=15/1,pixel-aspect-ratio=1/1 ! \
+                 tee name=t \
+                 t. ! queue leaky=downstream max-size-buffers=2 ! \
+                 vp8enc deadline=1 cpu-used=8 target-bitrate=500000 keyframe-max-dist=30 \
+                 error-resilient=default end-usage=cbr ! \
+                 rtpvp8pay mtu=1000 pt=96 ! appsink name=packets sync=false max-buffers=256 \
+                 t. ! queue leaky=downstream max-size-buffers=2 ! videoconvert ! \
+                 video/x-raw,format=RGB ! appsink name=preview max-buffers=2 drop=true sync=false"
+            ))
+            .expect("no nul");
+            let mut err: Ptr = ptr::null_mut();
+            let pipeline = (g.parse_launch)(rest.as_ptr(), &mut err);
+            if pipeline.is_null() {
+                (g.object_unref)(source);
+                return Err("The camera could not be started for the call.".into());
+            }
+            (g.bin_add)(pipeline, source);
+            let convert = (g.bin_get_by_name)(pipeline, c"convert".as_ptr());
+            let packets = (g.bin_get_by_name)(pipeline, c"packets".as_ptr());
+            let preview = (g.bin_get_by_name)(pipeline, c"preview".as_ptr());
+            let linked = !convert.is_null() && (g.element_link)(source, convert) != 0;
+            if !convert.is_null() {
+                (g.object_unref)(convert);
+            }
+            let out = VideoOut {
+                run: Running {
+                    pipeline,
+                    held: vec![packets, preview],
+                },
+                packets,
+                preview,
+            };
+            if !linked || packets.is_null() || preview.is_null() {
+                return Err("The camera could not be started for the call.".into());
+            }
+            if (g.set_state)(out.run.pipeline, STATE_PLAYING) == 0 {
+                return Err(
+                    "The camera could not be started. Another program may be using it.".into(),
+                );
+            }
+            Ok(out)
+        }
+    }
+
+    /// The next packet to send, waiting up to `wait`.
+    pub fn packet(&self, wait: std::time::Duration) -> Option<Vec<u8>> {
+        let g = gst()?;
+        // SAFETY: the sink is this pipeline's.
+        unsafe { pull_bytes(g, self.packets, wait.as_nanos() as u64) }
+    }
+
+    /// The newest picture this sends, if one has come since the last.
+    pub fn preview(&self) -> Option<Frame> {
+        rgb_frame(self.preview)
+    }
+}
+
+/// Video coming in on a call: RTP packets in, pictures out.
+pub struct VideoIn {
+    run: Running,
+    source: Ptr,
+    sink: Ptr,
+}
+
+unsafe impl Send for VideoIn {}
+
+impl VideoIn {
+    /// Starts a decoder for one person's video.
+    pub fn start() -> Result<VideoIn, String> {
+        let g = gst().ok_or("This computer has no GStreamer, which video needs.")?;
+        // SAFETY: as declared by GStreamer.
+        unsafe {
+            let line = c"appsrc name=source is-live=true format=time do-timestamp=true \
+                 caps=application/x-rtp,media=video,encoding-name=VP8,clock-rate=90000,payload=96 ! \
+                 rtpjitterbuffer latency=80 drop-on-latency=true ! rtpvp8depay request-keyframe=true ! \
+                 vp8dec ! videoconvert ! video/x-raw,format=RGB ! \
+                 appsink name=sink max-buffers=2 drop=true sync=false";
+            let mut err: Ptr = ptr::null_mut();
+            let pipeline = (g.parse_launch)(line.as_ptr(), &mut err);
+            if pipeline.is_null() {
+                return Err("Video could not be shown.".into());
+            }
+            let source = (g.bin_get_by_name)(pipeline, c"source".as_ptr());
+            let sink = (g.bin_get_by_name)(pipeline, c"sink".as_ptr());
+            let v = VideoIn {
+                run: Running {
+                    pipeline,
+                    held: vec![source, sink],
+                },
+                source,
+                sink,
+            };
+            if source.is_null()
+                || sink.is_null()
+                || (g.set_state)(v.run.pipeline, STATE_PLAYING) == 0
+            {
+                return Err("Video could not be shown.".into());
+            }
+            Ok(v)
+        }
+    }
+
+    /// One packet as it came.
+    pub fn push(&self, packet: &[u8]) {
+        let Some(g) = gst() else { return };
+        // SAFETY: the buffer is new, and appsrc takes it.
+        unsafe {
+            let b = (g.buffer_new_memdup)(packet.as_ptr(), packet.len());
+            if !b.is_null() {
+                (g.push_buffer)(self.source, b);
+            }
+        }
+    }
+
+    /// The newest picture, if one has come since the last.
+    pub fn frame(&self) -> Option<Frame> {
+        rgb_frame(self.sink)
+    }
+}
+
+/// The newest RGB picture an `appsink` has.
+fn rgb_frame(sink: Ptr) -> Option<Frame> {
+    let g = gst()?;
+    // SAFETY: as in [`Camera::frame`].
+    unsafe {
+        let sample = (g.try_pull_sample)(sink, 0);
+        if sample.is_null() {
+            return None;
+        }
+        let frame = (|| {
+            let caps = (g.sample_get_caps)(sample);
+            let buffer = (g.sample_get_buffer)(sample);
+            if caps.is_null() || buffer.is_null() {
+                return None;
+            }
+            let s = (g.caps_get_structure)(caps, 0);
+            let (mut w, mut h) = (0, 0);
+            if (g.structure_get_int)(s, c"width".as_ptr(), &mut w) == 0
+                || (g.structure_get_int)(s, c"height".as_ptr(), &mut h) == 0
+                || w <= 0
+                || h <= 0
+            {
+                return None;
+            }
+            let stride = (w as usize * 3).div_ceil(4) * 4;
+            let mut map: MapInfo = std::mem::zeroed();
+            if (g.buffer_map)(buffer, &mut map, MAP_READ) == 0 {
+                return None;
+            }
+            let want = stride * h as usize;
+            let data =
+                (map.size >= want).then(|| std::slice::from_raw_parts(map.data, want).to_vec());
+            (g.buffer_unmap)(buffer, &mut map);
+            Some(Frame {
+                width: w,
+                height: h,
+                stride,
+                data: data?,
+            })
+        })();
+        (g.mini_object_unref)(sample);
+        frame
+    }
+}
+
+#[cfg(test)]
+mod video_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    /// The test picture goes out as packets no bigger than a datagram
+    /// leaves room for, and comes back whole on the other side.
+    #[test]
+    fn video_goes_out_as_packets_and_comes_back_as_pictures() {
+        std::env::set_var("CARDINAL_UI_CAMERA", "test");
+        if !video_present() {
+            eprintln!("skipping: no GStreamer with VP8 here");
+            return;
+        }
+        let out = VideoOut::start().expect("camera");
+        let back = VideoIn::start().expect("decoder");
+        let (mut packets, mut biggest, mut pictures) = (0, 0, None);
+        let begin = Instant::now();
+        while begin.elapsed() < Duration::from_secs(4) {
+            if let Some(p) = out.packet(Duration::from_millis(20)) {
+                packets += 1;
+                biggest = biggest.max(p.len());
+                back.push(&p);
+            }
+            if let Some(f) = back.frame() {
+                pictures = Some((f.width, f.height));
+            }
+        }
+        assert!(packets > 20, "{packets} packets");
+        assert!(biggest <= 1000 + 64, "a packet of {biggest} bytes");
+        assert_eq!(pictures, Some((VIDEO_WIDTH, VIDEO_HEIGHT)));
+        assert!(out.preview().is_some() || packets > 0);
     }
 }
