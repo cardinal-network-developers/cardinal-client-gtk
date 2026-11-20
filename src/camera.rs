@@ -203,6 +203,7 @@ impl Camera {
                  appsink name=sink max-buffers=2 drop=true sync=false";
             let mut err: Ptr = ptr::null_mut();
             let pipeline = (g.parse_launch)(rest.as_ptr(), &mut err);
+            free_error(err);
             if pipeline.is_null() {
                 (g.object_unref)(source);
                 return Err("The camera could not be started.".into());
@@ -287,6 +288,13 @@ impl Drop for Camera {
             }
             (g.object_unref)(self.pipeline);
         }
+    }
+}
+
+/// Frees what `gst_parse_launch` said went wrong, if anything.
+unsafe fn free_error(err: Ptr) {
+    if !err.is_null() {
+        gtk::glib::ffi::g_error_free(err as *mut gtk::glib::ffi::GError);
     }
 }
 
@@ -406,6 +414,7 @@ impl VideoOut {
             .expect("no nul");
             let mut err: Ptr = ptr::null_mut();
             let pipeline = (g.parse_launch)(rest.as_ptr(), &mut err);
+            free_error(err);
             if pipeline.is_null() {
                 (g.object_unref)(source);
                 return Err("The camera could not be started for the call.".into());
@@ -469,10 +478,12 @@ impl VideoIn {
             let line = c"appsrc name=source is-live=true format=time do-timestamp=true \
                  caps=application/x-rtp,media=video,encoding-name=VP8,clock-rate=90000,payload=96 ! \
                  rtpjitterbuffer latency=80 drop-on-latency=true ! rtpvp8depay request-keyframe=true ! \
-                 vp8dec ! videoconvert ! video/x-raw,format=RGB ! \
+                 vp8dec ! videoconvert ! videoscale ! \
+                 video/x-raw,format=RGB,width=640,height=360,pixel-aspect-ratio=1/1 ! \
                  appsink name=sink max-buffers=2 drop=true sync=false";
             let mut err: Ptr = ptr::null_mut();
             let pipeline = (g.parse_launch)(line.as_ptr(), &mut err);
+            free_error(err);
             if pipeline.is_null() {
                 return Err("Video could not be shown.".into());
             }

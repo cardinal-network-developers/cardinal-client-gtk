@@ -550,6 +550,7 @@ fn run(
         let video_format = draft_format(VIDEO_FORMAT);
         std::thread::spawn(move || {
             let mut decoder: Option<crate::camera::VideoIn> = None;
+            let mut decoder_failed = false;
             // Each voice of a group call is decoded apart, and mixed.
             let mut voices: std::collections::HashMap<String, (opus::Decoder, Jitter)> =
                 Default::default();
@@ -574,10 +575,13 @@ fn run(
                     let Ok(packet) = hex::decode(packet) else {
                         continue;
                     };
-                    if decoder.is_none() {
+                    // Started once: one that fails is not tried again for
+                    // every packet.
+                    if decoder.is_none() && !decoder_failed {
                         match crate::camera::VideoIn::start() {
                             Ok(d) => decoder = Some(d),
                             Err(e) => {
+                                decoder_failed = true;
                                 *video.trouble.lock().unwrap_or_else(|e| e.into_inner()) = Some(e);
                                 continue;
                             }

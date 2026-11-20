@@ -2807,6 +2807,13 @@ fn quarter(f: &crate::camera::Frame) -> crate::camera::Frame {
 /// The call's pictures, about fifteen times a second while it has video.
 fn show_video(ui: &Rc<Ui>) {
     let ui = ui.clone();
+    // This call's video: a timer left from another call stops.
+    let mine = ui
+        .calling
+        .sound
+        .borrow()
+        .as_ref()
+        .and_then(|s| s.video.clone());
     glib::timeout_add_local(std::time::Duration::from_millis(66), move || {
         let c = &ui.calling;
         let sound = c.sound.borrow();
@@ -2814,6 +2821,12 @@ fn show_video(ui: &Rc<Ui>) {
             return glib::ControlFlow::Break;
         };
         drop(sound);
+        if !mine
+            .as_ref()
+            .is_some_and(|m| std::sync::Arc::ptr_eq(m, &video))
+        {
+            return glib::ControlFlow::Break;
+        }
         let texture = |f: &crate::camera::Frame| {
             gtk::gdk::MemoryTexture::new(
                 f.width,
@@ -2881,8 +2894,13 @@ fn start_call(ui: &Rc<Ui>) {
 /// computer can do it. Other commands are as they are.
 fn with_formats(mut v: Value) -> Value {
     let calls = matches!(v["cmd"].as_str(), Some("call-start" | "call-answer"));
-    if calls && v.get("group").is_none() && video_here() {
-        v["format_names"] = json!([crate::call::VOICE_FORMAT, crate::call::VIDEO_FORMAT]);
+    if calls && v.get("group").is_none() {
+        // Named always, so a window with no video says so: voice only.
+        v["format_names"] = if video_here() {
+            json!([crate::call::VOICE_FORMAT, crate::call::VIDEO_FORMAT])
+        } else {
+            json!([crate::call::VOICE_FORMAT])
+        };
     }
     v
 }
