@@ -62,6 +62,37 @@ whether to tell them, each one named to them with Take out, and the no
 the person gave (D75); the service answers what became of it (`named`),
 which the window says in words.
 
+## Guardians and recovery
+
+Guardians are on Your devices. A person asks contacts they trust to be
+guardians (`guardians-ask`); each accepts on their own device, under People
+you guard (`guarding-accept`). The first guardians are chosen with the 24
+words; a later change asks none, and waits for the guardians in office to
+confirm it (`pending`), which the page says until the service names the new
+ones. A recovery of the person's under way is a warning with "It is not me".
+
+For the people they guard, a guardian gives a recovery invitation, as text
+and a QR code (`guarding-invite`). A recovery of someone shows the five
+words its new device shows; Agree and, after the wait, Confirm first show
+the service's warning (`caution`), word for word, and go on only with "I
+understand" ticked and the five words typed as the person reads them.
+"Never confirm this one" is for a recovery the person says is not theirs,
+or a new device they lost; a second recovery is warned of in the service's
+words; a change of their guardians is confirmed the same way, without words.
+Someone whose guardians recovered them says so, quietly, under their name
+(`recovered`).
+
+On a new device, "I lost my devices, and my guardians can help" takes a
+guardian's invitation, then shows the five words to read out and how far it
+has come, as `recover` says: guardians in touch, asked, agreed, confirmed,
+in effect, and the account given back. Another guardian's invitation can be
+added, or, for one who is there, an invitation made on this device
+(`recover-invite`), which they take up under Add someone. Once it is in
+effect, it asks when the devices were lost (`lost_at`) and finishes; with
+no account given back yet, it asks plainly before going on without it. The
+new 24 words come next, then "Pair your other devices again", with the
+devices the account remembers.
+
 ## As a messaging app
 
 Closing the window hides it; the program keeps running and watching, and
@@ -143,6 +174,13 @@ sound theme's `message-new-instant` plays for a message, and
                            # in a conversation; a photo taken (GStreamer's test source) and
                            # one picked; a conversation and its shared folder, both ways,
                            # also from a call; and no Take a photo where no camera can be found
+    scripts/guardians.py   # asking, accepting, choosing guardians with the words, and changing
+                           # them: the change waits, a guardian confirms it after the warning
+    scripts/guarding.py    # a guardian's invitation read from its QR code; a recovery lost and
+                           # started over: It is not me, Never, the warning, wrong words refused,
+                           # agree and confirm after the wait
+    scripts/recovering.py  # a whole recovery from the welcome page through two guardians who
+                           # are strangers, with no host: new words, devices to pair again
 
 The scripts run their own daemons in a temporary directory and never touch a
 person's own Cardinal. Each runs on a session bus of its own
@@ -161,7 +199,10 @@ unless `CARDINAL_TEST_ROUTER_MAC` names one, and asks one only on loopback
 unpacked under `../.tools/root`, and Xvfb. `refused.py` reads the window's
 words from the selection, which needs python3-gi with GTK 4.
 `drive.py` reads the QR code off the screen as a camera would, with
-`cargo build --example read_qr`. `CARDINAL_UI_CAMERA=test` stands
+`cargo build --example read_qr`, as the guardian scripts do. Those click on
+words, not places: `CARDINAL_UI_PLACES` names a file where the window
+writes, twice a second, where each button, tick, box and drop-down is, by
+its words. `CARDINAL_UI_CAMERA=test` stands
 GStreamer's `videotestsrc` in for a camera. `polish.py` hides this
 computer's cameras from one window, in a user namespace (`unshare`), to see
 it offer no camera.
