@@ -36,6 +36,12 @@
   padding: 9px 18px;
   background-color: alpha(@theme_selected_bg_color, 0.15);
 }
+/* A question that waits and asks nothing of the person: no color of its own. */
+.quiet {
+  padding: 8px 18px;
+  background-color: alpha(currentColor, 0.04);
+  border-bottom: 1px solid alpha(currentColor, 0.12);
+}
 .toast {
   border-radius: 10px;
   padding: 6px 8px 6px 16px;

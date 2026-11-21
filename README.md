@@ -43,6 +43,25 @@ under `cardinal-gtk` in the user's data directory, and asks once about one
 that is new which groups to share it with. Opened for the first time, it
 notes what is there and asks about none of it.
 
+## Networks and settings
+
+Where the service says to ask (`network`, `ask`), a quiet line above the
+page asks "Is this your network?", with No and Yes; it waits, and left
+unanswered it is a no, as the service takes it (D76). The answer is the
+service's to keep, for all the person's devices. Settings, in the menu,
+says which network this is and whether it is the person's, with the same
+question as a switch; asking routers on the person's networks, for all
+their devices (`router`, `on`) and for this one (`this_device`); and "Let
+others see when I've read their messages" (`read-markers`), on unless
+turned off, shown only where the service can say.
+
+How a person is reached, under their name, says "Connected nearby, on this
+network" where the service says `nearby`. Where it says what they are told
+of the person's always-on devices (a person's `reach`), About them ends with
+whether to tell them, each one named to them with Take out, and the no
+the person gave (D75); the service answers what became of it (`named`),
+which the window says in words.
+
 ## As a messaging app
 
 Closing the window hides it; the program keeps running and watching, and
@@ -105,7 +124,12 @@ sound theme's `message-new-instant` plays for a message, and
     scripts/copies.py      # a second device still copying, counted, then missing pieces, as
                            # Your devices says it (screenshots to read)
     scripts/said.py        # a stand-in service: changes that could not be saved, and a yes
-                           # that waits for the always-on device; screenshots, nothing judged
+                           # that waits for the always-on device; someone nearby, with an
+                           # always-on device named to them; settings with read markers off;
+                           # screenshots, nothing judged
+    scripts/settings.py    # "Is this your network?" answered No and Yes; Settings from the
+                           # menu: the network marked and unmarked, routers off and on for all
+                           # devices and this one, read markers off (not seen as read) and on
     scripts/names.py       # set up with a person's name, the device named after the machine;
                            # your name changed under Your devices; a contact's name cleared
                            # to theirs; a picture from the conversation, and one from Files,
@@ -131,7 +155,9 @@ shows nothing, notes each notification, and clicks an action with the
 on a test service (`CARDINAL_SOCKET`) is one of many unless
 `CARDINAL_UI_UNIQUE` is set, as `notify.py` sets it to start it twice. `CARDINAL_BIN` picks the daemon binary, and
 `CARDINAL_TMP` where the temporary directory is made (`/tmp` if not given; it
-must be short, since a socket's path is). The ones that click need xdotool,
+must be short, since a socket's path is). A test service sees no router
+unless `CARDINAL_TEST_ROUTER_MAC` names one, and asks one only on loopback
+(`CARDINAL_TEST_GATEWAY`), so no real router is ever asked. The ones that click need xdotool,
 unpacked under `../.tools/root`, and Xvfb. `refused.py` reads the window's
 words from the selection, which needs python3-gi with GTK 4.
 `drive.py` reads the QR code off the screen as a camera would, with

@@ -32,6 +32,8 @@ enum View {
     Files,
     Devices,
     Add,
+    /// Network and messages settings.
+    Settings,
 }
 
 struct State {
@@ -75,6 +77,8 @@ struct State {
     /// Always-on devices that are new, and whose data they are: the
     /// person is asked once which groups to share each with.
     new_devices: Vec<model::AlwaysOn>,
+    /// Every always-on device of this person's, as last listed.
+    always_on: Vec<model::AlwaysOn>,
     whose: String,
     /// The last call that ended, as first seen: one that ends while the
     /// window looks is told of, not one from before.
@@ -146,6 +150,12 @@ struct Chat {
     hosts_only: gtk::CheckButton,
     no_introductions: gtk::CheckButton,
     told_nothing: gtk::Label,
+    /// Whether they are told where this person's always-on devices are
+    /// (D75), each one named to them, and what is said under it.
+    hosts: gtk::Box,
+    tell_where: gtk::CheckButton,
+    named_list: gtk::Box,
+    said_no: gtk::Label,
     refuse: gtk::Button,
     refuse_asks: gtk::Box,
     refuse_says: gtk::Label,
@@ -228,6 +238,18 @@ struct Devices {
     guarding: gtk::Box,
 }
 
+/// Network settings and the read-marker setting.
+struct SettingsPage {
+    network: gtk::Label,
+    router: gtk::Label,
+    mine_row: gtk::Box,
+    mine: gtk::Switch,
+    everywhere: gtk::Switch,
+    this_device: gtk::Switch,
+    read_markers_row: gtk::Box,
+    read_markers: gtk::Switch,
+}
+
 struct Add {
     hosts_only: gtk::CheckButton,
     address: gtk::Entry,
@@ -288,6 +310,10 @@ struct Ui {
     call_bar: gtk::Box,
     call_bar_says: gtk::Label,
     call_bar_back: gtk::Button,
+    /// Above the page, quietly: "Is this your network?" (D76).
+    network_bar: gtk::Box,
+    network_yes: gtk::Button,
+    network_no: gtk::Button,
     side: gtk::Box,
     search: gtk::SearchEntry,
     new_group: gtk::Button,
@@ -302,6 +328,7 @@ struct Ui {
     chat: Chat,
     files: Files,
     devices: Devices,
+    settings: SettingsPage,
     add: Add,
     setup: Setup,
     calling: CallPage,
@@ -1254,6 +1281,21 @@ fn build_chat() -> (gtk::Box, Chat) {
         "Only you see the name and picture you choose for them.",
         &["dim-label", "small"],
     ));
+    // Last, so that nothing above moves when it is shown: only where the
+    // service says what they are told, and there is something to tell.
+    let hosts = column(8);
+    hosts.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    hosts.append(&label("Your always-on devices", &["heading"]));
+    let tell_where = choice("");
+    hosts.append(&tell_where);
+    hosts.append(&label(model::TELL_WHERE_WHY, &["dim-label", "small"]));
+    let named_list = column(4);
+    hosts.append(&named_list);
+    let said_no = label(model::SAID_NO, &["dim-label", "small"]);
+    said_no.set_visible(false);
+    hosts.append(&said_no);
+    hosts.set_visible(false);
+    person.append(&hosts);
     side.append(&person);
     let group = column(14);
     group.append(&label("Members", &["heading"]));
@@ -1324,6 +1366,10 @@ fn build_chat() -> (gtk::Box, Chat) {
         hosts_only,
         no_introductions,
         told_nothing,
+        hosts,
+        tell_where,
+        named_list,
+        said_no,
         refuse,
         refuse_asks,
         refuse_says,
@@ -1632,6 +1678,63 @@ fn build_devices() -> (gtk::ScrolledWindow, Devices) {
             choose_guardians,
             recovering,
             guarding,
+        },
+    )
+}
+
+/// A setting that is on or off: its words, what it means, and the switch.
+fn switch_row(words: &str, why: &str) -> (gtk::Box, gtk::Switch) {
+    let line = row(18);
+    let said = column(2);
+    said.set_hexpand(true);
+    said.append(&label(words, &[]));
+    said.append(&label(why, &["dim-label", "small"]));
+    line.append(&said);
+    let switch = gtk::Switch::new();
+    switch.set_valign(gtk::Align::Center);
+    switch.update_property(&[Property::Label(words)]);
+    line.append(&switch);
+    (line, switch)
+}
+
+fn build_settings() -> (gtk::ScrolledWindow, SettingsPage) {
+    let (s, inner) = page();
+    inner.append(&label("Settings", &["title-2"]));
+    let net = column(10);
+    net.append(&label("This network", &["heading"]));
+    let network = label("", &[]);
+    net.append(&network);
+    let router = label("", &["dim-label", "small"]);
+    router.set_selectable(true);
+    net.append(&router);
+    let (mine_row, mine) = switch_row(model::MY_NETWORK, model::MY_NETWORK_WHY);
+    net.append(&mine_row);
+    inner.append(&net);
+    let asking = column(10);
+    asking.append(&label("Routers", &["heading"]));
+    let (all_row, everywhere) = switch_row(model::ASK_ROUTERS, model::ASK_ROUTERS_WHY);
+    asking.append(&all_row);
+    let (here_row, this_device) = switch_row(model::THIS_DEVICE_ASKS, model::THIS_DEVICE_ASKS_WHY);
+    asking.append(&here_row);
+    inner.append(&asking);
+    let messages = column(10);
+    messages.append(&label("Messages", &["heading"]));
+    let (read_markers_row, read_markers) = switch_row(model::READ_MARKERS, model::READ_MARKERS_OFF);
+    messages.append(&read_markers_row);
+    inner.append(&messages);
+    // A service that cannot turn them off shows nothing to turn off.
+    read_markers_row.set_visible(false);
+    (
+        s,
+        SettingsPage {
+            network,
+            router,
+            mine_row,
+            mine,
+            everywhere,
+            this_device,
+            read_markers_row,
+            read_markers,
         },
     )
 }
@@ -2038,6 +2141,7 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
     let (chat_page, chat) = build_chat();
     let (files_page, files) = build_files();
     let (devices_page, devices) = build_devices();
+    let (settings_page, settings) = build_settings();
     let (add_page, add) = build_add();
     let (setup_page, setup) = build_setup();
     let (call_page, calling) = build_call();
@@ -2059,6 +2163,7 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
     stack.add_named(&chat_page, Some("chat"));
     stack.add_named(&files_page, Some("files"));
     stack.add_named(&devices_page, Some("devices"));
+    stack.add_named(&settings_page, Some("settings"));
     stack.add_named(&add_page, Some("add"));
     stack.add_named(&away, Some("away"));
     stack.add_named(&setup_page, Some("setup"));
@@ -2091,7 +2196,24 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
     call_bar.append(&call_bar_says);
     call_bar.append(&call_bar_back);
     call_bar.set_visible(false);
+    // Quiet: it waits above the page, and asks nothing of the person.
+    // Unanswered is a no, as No is.
+    let network_bar = row(12);
+    network_bar.add_css_class("quiet");
+    let network_says = column(2);
+    network_says.set_hexpand(true);
+    network_says.append(&one_line(model::NETWORK_QUESTION, &["heading"]));
+    network_says.append(&label(model::NETWORK_WHY, &["dim-label", "small"]));
+    let network_no = gtk::Button::with_label("No");
+    let network_yes = gtk::Button::with_label("Yes");
+    network_no.set_valign(gtk::Align::Center);
+    network_yes.set_valign(gtk::Align::Center);
+    network_bar.append(&network_says);
+    network_bar.append(&network_no);
+    network_bar.append(&network_yes);
+    network_bar.set_visible(false);
     let paged = column(0);
+    paged.append(&network_bar);
     paged.append(&call_bar);
     paged.append(&stack);
     stack.set_vexpand(true);
@@ -2132,6 +2254,9 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
         call_bar,
         call_bar_says,
         call_bar_back,
+        network_bar,
+        network_yes,
+        network_no,
         side,
         search,
         new_group,
@@ -2145,6 +2270,7 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
         chat,
         files,
         devices,
+        settings,
         add,
         setup,
         calling,
@@ -2174,6 +2300,7 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
             gone: 0,
             refused: None,
             new_devices: Vec::new(),
+            always_on: Vec::new(),
             whose: String::new(),
             ended: None,
             ticked: Default::default(),
@@ -2253,6 +2380,7 @@ fn copy_here(ui: &Rc<Ui>) {
 /// Copy to your devices, and Quit.
 fn app_menu(app: &gtk::Application) -> gtk::MenuButton {
     let menu = gio::Menu::new();
+    menu.append(Some("Settings"), Some("app.settings"));
     menu.append(Some("Open at login"), Some("app.autostart"));
     menu.append(Some("Share from Files"), Some("app.files-item"));
     menu.append(Some("Copy to your devices"), Some("app.clip-copy"));
@@ -2293,6 +2421,13 @@ fn app_actions(ui: &Rc<Ui>) {
     quit.connect_activate(move |_, _| a.quit());
     app.add_action(&quit);
     app.set_accels_for_action("app.quit", &["<Control>q"]);
+    let settings = gio::SimpleAction::new("settings", None);
+    let u = ui.clone();
+    settings.connect_activate(move |_, _| {
+        u.window.present();
+        show(&u, View::Settings);
+    });
+    app.add_action(&settings);
 
     let at_login = notices::opens_at_login(crate::APP_ID);
     let autostart = gio::SimpleAction::new_stateful("autostart", None, &at_login.to_variant());
@@ -2450,6 +2585,7 @@ fn opening_view(ui: &Rc<Ui>) {
     match open.as_str() {
         "files" => show(ui, View::Files),
         "devices" => show(ui, View::Devices),
+        "settings" => show(ui, View::Settings),
         "add" => show(ui, View::Add),
         _ => {
             let about = open.strip_prefix("about:").map(|n| (n, true));
@@ -2593,6 +2729,7 @@ async fn look_for_new_devices(ui: &Rc<Ui>, status: &Value) {
     let mut s = ui.state.borrow_mut();
     s.whose = whose;
     s.new_devices = new;
+    s.always_on = now;
 }
 
 /// The person has answered about an always-on device that was new, or
@@ -2653,6 +2790,7 @@ fn show(ui: &Rc<Ui>, view: View) {
         View::Files => "files",
         View::Devices => "devices",
         View::Add => "add",
+        View::Settings => "settings",
     };
     ui.stack.set_visible_child_name(name);
     if name == "chat" {
@@ -2773,6 +2911,7 @@ async fn load(ui: &Rc<Ui>) {
     ui.not_saved.set_visible(not_saved.is_some());
     look_for_new_devices(ui, &status).await;
     let view = ui.state.borrow().view.clone();
+    draw_network(ui, &status, &view);
     let shown = ui.stack.visible_child_name();
     if matches!(shown.as_deref(), Some("away" | "setup")) {
         show_current(ui, &view);
@@ -2799,6 +2938,14 @@ async fn load(ui: &Rc<Ui>) {
     if let Ok(v) = ask(json!({"cmd": "conversations"})).await {
         let mut list: Vec<Conversation> =
             serde_json::from_value(v["conversations"].clone()).unwrap_or_default();
+        // A service that says nothing of what a person is told of the
+        // always-on devices is not taken to say "nothing".
+        for (c, raw) in list
+            .iter_mut()
+            .zip(v["conversations"].as_array().into_iter().flatten())
+        {
+            c.reach_said = raw.get("reach").is_some_and(Value::is_object);
+        }
         let groups = ask(json!({"cmd": "groups"})).await.unwrap_or_default();
         let theirs: Vec<Conversation> =
             serde_json::from_value(groups["groups"].clone()).unwrap_or_default();
@@ -2831,7 +2978,70 @@ async fn load(ui: &Rc<Ui>) {
             draw_devices(ui, &status)
         }
         View::Add => {}
+        View::Settings => {
+            let markers = ask(json!({"cmd": "read-markers"})).await.ok();
+            draw_settings(ui, &status, markers.as_ref());
+        }
     }
+}
+
+/// "Is this your network?", above the page, where the service says to
+/// ask; not on the settings page, which asks it too.
+fn draw_network(ui: &Rc<Ui>, status: &Value, view: &View) {
+    let n: model::Network = serde_json::from_value(status["network"].clone()).unwrap_or_default();
+    ui.network_bar.set_visible(n.ask && *view != View::Settings);
+}
+
+/// Network settings, as the service says them, and whether others see what
+/// this person has read, where the service can say (`read-markers`).
+fn draw_settings(ui: &Rc<Ui>, status: &Value, markers: Option<&Value>) {
+    let p = &ui.settings;
+    let n: model::Network = serde_json::from_value(status["network"].clone()).unwrap_or_default();
+    let r: model::Routers = serde_json::from_value(status["router"].clone()).unwrap_or_default();
+    p.network.set_text(&n.line());
+    let router = n.router.as_deref().map(|r| format!("Its router: {r}"));
+    p.router.set_text(router.as_deref().unwrap_or(""));
+    p.router.set_visible(router.is_some());
+    p.mine_row.set_visible(n.known);
+    ui.state.borrow_mut().drawing = true;
+    p.mine.set_active(n.mine);
+    p.everywhere.set_active(r.everywhere);
+    p.this_device.set_active(r.this_device);
+    let on = markers.and_then(|m| m["on"].as_bool());
+    p.read_markers_row.set_visible(on.is_some());
+    p.read_markers.set_active(on.unwrap_or(true));
+    ui.state.borrow_mut().drawing = false;
+}
+
+/// The person's answer to "Is this your network?", for every device of
+/// theirs.
+fn answer_network(ui: &Rc<Ui>, mine: bool) {
+    if ui.state.borrow().drawing {
+        return;
+    }
+    let ui = ui.clone();
+    glib::spawn_future_local(async move {
+        ui.network_bar.set_visible(false);
+        if let Err(e) = ask(json!({"cmd": "network", "mine": mine})).await {
+            say(&ui, &e, None);
+        }
+        refresh(&ui);
+    });
+}
+
+/// One of the switches of settings: routers, on every device or this one
+/// (`router`), or read markers (`read-markers`).
+fn set_switch(ui: &Rc<Ui>, req: Value) {
+    if ui.state.borrow().drawing {
+        return;
+    }
+    let ui = ui.clone();
+    glib::spawn_future_local(async move {
+        if let Err(e) = ask(req).await {
+            say(&ui, &e, None);
+        }
+        refresh(&ui);
+    });
 }
 
 /// Shows the call under way, or takes the page away when there is none.
@@ -3068,6 +3278,7 @@ fn show_current(ui: &Ui, view: &View) {
         View::Files => "files",
         View::Devices => "devices",
         View::Add => "add",
+        View::Settings => "settings",
     });
 }
 
@@ -3201,6 +3412,9 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
     ui.state.borrow_mut().drawing = true;
     chat.direct.set_active(c.trusted);
     chat.hosts_only.set_active(!c.trusted);
+    if !c.is_group() {
+        draw_hosts(ui, c);
+    }
     chat.no_introductions.set_active(!c.introductions);
     // A yes that waits is still the person's yes.
     chat.share_here
@@ -3224,6 +3438,74 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
         }
         *chat.shown.borrow_mut() = said;
     }
+}
+
+/// Whether a person is told where this person's always-on devices are,
+/// and each one named to them, with a way to take it out. Drawn while
+/// `drawing` is set.
+fn draw_hosts(ui: &Rc<Ui>, c: &Conversation) {
+    let chat = &ui.chat;
+    let have = !ui.state.borrow().always_on.is_empty();
+    let r = &c.reach;
+    let something = have || r.shared || r.waiting || r.said_no || !r.named.is_empty();
+    chat.hosts.set_visible(c.reach_said && something);
+    if let Some(l) = chat.tell_where.child().and_downcast::<gtk::Label>() {
+        l.set_text(&model::tell_where(&c.name));
+    }
+    chat.tell_where
+        .set_active((r.shared || r.waiting || !r.named.is_empty()) && !r.said_no);
+    chat.said_no.set_visible(r.said_no);
+    clear(&chat.named_list);
+    for device in &r.named {
+        let line = row(8);
+        let name = one_line(device, &[]);
+        name.set_hexpand(true);
+        line.append(&name);
+        let out = gtk::Button::with_label("Take out");
+        out.add_css_class("flat");
+        out.update_property(&[Property::Label(&format!("Take {device} out"))]);
+        let (u, device) = (ui.clone(), device.clone());
+        out.connect_clicked(move |_| take_out(&u, &device));
+        line.append(&out);
+        chat.named_list.append(&line);
+    }
+}
+
+/// The person says yes or no, for the one shown, to telling them where
+/// their always-on devices are (D75).
+fn tell_where(ui: &Rc<Ui>, yes: bool) {
+    if ui.state.borrow().drawing {
+        return;
+    }
+    let Some(id) = who(ui) else { return };
+    let setting = if yes { "name-hosts" } else { "no-hosts" };
+    let req = json!({"cmd": "contact", "who": id, "setting": setting});
+    hosts_request(ui, req, None);
+}
+
+/// Takes one always-on device out, for the one shown.
+fn take_out(ui: &Rc<Ui>, device: &str) {
+    let Some(id) = who(ui) else { return };
+    let req = json!({"cmd": "contact", "who": id, "setting": "no-host", "host": device});
+    hosts_request(ui, req, Some(device.to_owned()));
+}
+
+fn hosts_request(ui: &Rc<Ui>, req: Value, device: Option<String>) {
+    let Some(id) = who(ui) else { return };
+    let name = person(ui, &id).map(|c| c.name).unwrap_or_default();
+    let ui = ui.clone();
+    glib::spawn_future_local(async move {
+        match ask(req).await {
+            Ok(v) => {
+                let named = v["named"].as_str().unwrap_or_default();
+                if let Some(line) = model::named_line(named, &name, device.as_deref()) {
+                    say(&ui, &line, None);
+                }
+            }
+            Err(e) => say(&ui, &e, None),
+        }
+        refresh(&ui);
+    });
 }
 
 /// What waits for this person above the list of people until answered:
@@ -6145,6 +6427,32 @@ fn connect(ui: &Rc<Ui>) {
     let u = ui.clone();
     chat.share_here
         .connect_toggled(move |b| share_here(&u, b.is_active()));
+    let u = ui.clone();
+    chat.tell_where
+        .connect_toggled(move |b| tell_where(&u, b.is_active()));
+    let u = ui.clone();
+    ui.network_yes
+        .connect_clicked(move |_| answer_network(&u, true));
+    let u = ui.clone();
+    ui.network_no
+        .connect_clicked(move |_| answer_network(&u, false));
+    let u = ui.clone();
+    ui.settings
+        .mine
+        .connect_active_notify(move |s| answer_network(&u, s.is_active()));
+    let u = ui.clone();
+    ui.settings.everywhere.connect_active_notify(move |s| {
+        set_switch(&u, json!({"cmd": "router", "on": s.is_active()}))
+    });
+    let u = ui.clone();
+    ui.settings.this_device.connect_active_notify(move |s| {
+        let req = json!({"cmd": "router", "on": s.is_active(), "this_device": true});
+        set_switch(&u, req)
+    });
+    let u = ui.clone();
+    ui.settings.read_markers.connect_active_notify(move |s| {
+        set_switch(&u, json!({"cmd": "read-markers", "on": s.is_active()}))
+    });
     let u = ui.clone();
     chat.leave.connect_clicked(move |_| leave_group(&u));
     let u = ui.clone();

@@ -26,6 +26,10 @@ pub struct Conversation {
     pub connected: bool,
     #[serde(default)]
     pub relayed: bool,
+    /// Found on the local network: a session with one of their devices
+    /// there, not a tag seen alone (`hosts.md#local-discovery`, D74).
+    #[serde(default)]
+    pub nearby: bool,
     pub unread: u64,
     pub last: Option<Last>,
     /// A group's id, for a group.
@@ -39,9 +43,15 @@ pub struct Conversation {
     /// Anyone can read a group that is public, not only the people in it.
     #[serde(default)]
     pub public: bool,
-    /// What a group's people are told of this person's always-on device.
+    /// What a group's people are told of this person's always-on device;
+    /// for a person, what they are told of this person's always-on
+    /// devices (D75).
     #[serde(default)]
     pub reach: Reach,
+    /// For a person: the service said what they are told of this person's
+    /// always-on devices (`reach`), so that it can be shown.
+    #[serde(skip)]
+    pub reach_said: bool,
     /// Whether `name` is this person's own for them; `false` where it is
     /// the name they suggest for themselves (no petname). A service that
     /// does not say is taken to mean their own.
@@ -77,6 +87,12 @@ pub struct Reach {
     /// The person said yes, and this device keeps that until the always-on
     /// device can be reached.
     pub waiting: bool,
+    /// The person said no here, so their always-on devices do not name
+    /// themselves until they say yes again (D75).
+    pub said_no: bool,
+    /// For a person: the always-on devices of this person's named to them
+    /// now, by name, each of which can be taken out.
+    pub named: Vec<String>,
 }
 
 /// The answers to whether a group may see where the always-on device is.
@@ -146,6 +162,116 @@ pub fn waiting_line(group: &str) -> String {
          when it can."
     )
 }
+
+/// In About a person: whether they are told where this person's
+/// always-on devices are (D75).
+pub fn tell_where(name: &str) -> String {
+    format!("Tell {name} where your always-on devices are")
+}
+
+/// Under it.
+pub const TELL_WHERE_WHY: &str =
+    "Then their devices can find yours through them when you are not connected directly.";
+
+/// Under it, where the person said no.
+pub const SAID_NO: &str = "You said no. Your always-on devices stay out until you tick this again.";
+
+/// What is said of the person's answer about their always-on devices for
+/// someone, by what the service answers (`named`), or nothing where it
+/// says nothing known.
+pub fn named_line(named: &str, who: &str, device: Option<&str>) -> Option<String> {
+    let device = device.unwrap_or("That always-on device");
+    Some(match named {
+        "named" => format!("{who} can now find your devices through your always-on devices."),
+        "waiting" => format!(
+            "Your always-on device cannot be reached right now. {who} is told where it is as \
+             soon as it can be."
+        ),
+        "no host" => "You have no always-on device to tell them of.".to_owned(),
+        "none" => format!(
+            "{who} is no longer told where your always-on devices are. They stay out until you \
+             say yes again."
+        ),
+        "taken out" => {
+            format!("{device} is no longer named for {who}, and stays out until you say yes again.")
+        }
+        "not named" => {
+            format!("{device} was not named for {who}. It stays out until you say yes again.")
+        }
+        _ => return None,
+    })
+}
+
+/// The network this device is on, as the service says it (`network`,
+/// D76). The service says when to ask; the window only asks.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Network {
+    /// The device can tell which network it is on.
+    pub known: bool,
+    /// Its router's hardware address.
+    pub router: Option<String>,
+    /// What the person calls it.
+    pub name: Option<String>,
+    pub answered: bool,
+    pub mine: bool,
+    /// Ask "Is this your network?", quietly.
+    pub ask: bool,
+    /// This device asks routers at all.
+    pub routers: bool,
+}
+
+/// The quiet question, and what it is for.
+pub const NETWORK_QUESTION: &str = "Is this your network?";
+pub const NETWORK_WHY: &str = "If it is, your devices may ask its router to let the people you \
+     trust reach them here. Say no at someone else's.";
+
+impl Network {
+    /// What settings say of the network this device is on.
+    pub fn line(&self) -> String {
+        if !self.known {
+            return "This computer cannot tell which network it is on, so it never asks a \
+                    router."
+                .to_owned();
+        }
+        let which = match &self.name {
+            Some(n) if !n.trim().is_empty() => n.trim().to_owned(),
+            _ => "The network this computer is on".to_owned(),
+        };
+        match (self.answered, self.mine) {
+            (_, true) => format!("{which} is yours."),
+            (true, false) => format!("{which} is not yours."),
+            (false, false) => format!("{which}: you have not said whether it is yours."),
+        }
+    }
+}
+
+/// Whether this person's devices ask routers, as the service says it
+/// (`router`): the account's switch for all of them, and this device's.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Routers {
+    /// This device asks: both switches on.
+    pub on: bool,
+    pub this_device: bool,
+    pub everywhere: bool,
+}
+
+/// The words of network settings.
+pub const MY_NETWORK: &str = "This is my network";
+pub const MY_NETWORK_WHY: &str = "Your answer holds on all your devices. A network is known by \
+     its router, so a network that is not yours stays not yours wherever you take this device.";
+pub const ASK_ROUTERS: &str = "Ask routers on my networks";
+pub const ASK_ROUTERS_WHY: &str = "On your own networks only, and on all your devices: your \
+     devices ask the router to let the people you trust reach them, and tell those people the \
+     address it gives.";
+pub const THIS_DEVICE_ASKS: &str = "This device asks too";
+pub const THIS_DEVICE_ASKS_WHY: &str = "Off, this device never asks a router, wherever it is.";
+/// The words of the read-marker setting
+/// (`profiles.md`, "Read markers are the person's to give").
+pub const READ_MARKERS: &str = "Let others see when I've read their messages";
+pub const READ_MARKERS_OFF: &str = "When this is off, others won't see what you've read. You \
+     still see what they've read, where they let you.";
 
 /// A group where someone just refused still sees the always-on device's
 /// address, as the service says in answer to refusing them.
@@ -393,6 +519,7 @@ impl Conversation {
     /// How this device is in touch with them right now.
     pub fn connection(&self) -> &'static str {
         match (self.connected, self.relayed) {
+            (true, false) if self.nearby => "Connected nearby, on this network",
             (true, false) => "Connected directly",
             (true, true) => "Connected through an always-on device",
             (false, _) => "Not connected right now",
@@ -943,6 +1070,106 @@ mod tests {
         assert_eq!(c.connection(), "Connected through an always-on device");
         for word in ["host", "relay", "session"] {
             assert!(!c.connection().to_lowercase().contains(word));
+        }
+    }
+
+    #[test]
+    fn nearby_is_said_where_they_are_reached() {
+        let c = Conversation {
+            connected: true,
+            nearby: true,
+            ..Conversation::default()
+        };
+        assert_eq!(c.connection(), "Connected nearby, on this network");
+        let relayed = Conversation {
+            relayed: true,
+            ..c.clone()
+        };
+        assert_eq!(
+            relayed.connection(),
+            "Connected through an always-on device"
+        );
+        let gone = Conversation {
+            connected: false,
+            ..c
+        };
+        assert_eq!(gone.connection(), "Not connected right now");
+        let o: Conversation = serde_json::from_value(json!({"name": "Sam", "id": "ab",
+            "connected": true, "nearby": true,
+            "reach": {"shared": true, "said_no": false, "named": ["Saint Joseph"]}}))
+        .unwrap();
+        assert!(o.nearby && o.reach.shared && o.reach.named == ["Saint Joseph"]);
+        let old: Conversation = serde_json::from_value(json!({"name": "Sam", "id": "ab"})).unwrap();
+        assert!(!old.nearby && !old.reach.said_no && old.reach.named.is_empty());
+    }
+
+    #[test]
+    fn what_is_said_of_always_on_devices_for_a_person() {
+        for named in [
+            "named",
+            "waiting",
+            "no host",
+            "none",
+            "taken out",
+            "not named",
+        ] {
+            let s = named_line(named, "Sam", Some("Attic")).unwrap();
+            for word in ["host", "key", "session", "token", "identity", "router"] {
+                assert!(!s.to_lowercase().contains(word), "{s}");
+            }
+        }
+        assert_eq!(
+            named_line("taken out", "Sam", Some("Attic")).unwrap(),
+            "Attic is no longer named for Sam, and stays out until you say yes again."
+        );
+        assert_eq!(named_line("something new", "Sam", None), None);
+        assert_eq!(
+            tell_where("Sam"),
+            "Tell Sam where your always-on devices are"
+        );
+        assert!(!SAID_NO.contains("host") && !TELL_WHERE_WHY.contains("host"));
+    }
+
+    #[test]
+    fn the_network_is_said_as_the_service_says_it() {
+        let n: Network =
+            serde_json::from_value(json!({"known": true, "router": "aa:bb:cc:dd:ee:ff",
+            "name": null, "answered": false, "mine": false, "ask": true, "routers": true}))
+            .unwrap();
+        assert!(n.ask);
+        assert_eq!(
+            n.line(),
+            "The network this computer is on: you have not said whether it is yours."
+        );
+        let home = Network {
+            answered: true,
+            mine: true,
+            name: Some("Home".into()),
+            ..n.clone()
+        };
+        assert_eq!(home.line(), "Home is yours.");
+        let away = Network {
+            answered: true,
+            ..n.clone()
+        };
+        assert_eq!(away.line(), "The network this computer is on is not yours.");
+        let none: Network = serde_json::from_value(json!({"known": false, "mine": false,
+            "ask": false, "routers": true}))
+        .unwrap();
+        assert!(!none.ask && none.line().starts_with("This computer cannot tell"));
+        let r: Routers = serde_json::from_value(json!({"on": false, "this_device": false,
+            "everywhere": true, "named": []}))
+        .unwrap();
+        assert!(!r.on && !r.this_device && r.everywhere);
+        for s in [
+            NETWORK_WHY,
+            READ_MARKERS_OFF,
+            ASK_ROUTERS_WHY,
+            MY_NETWORK_WHY,
+        ] {
+            for word in ["host", "key", "session", "token", "identity", "marker"] {
+                assert!(!s.to_lowercase().contains(word), "{s}");
+            }
         }
     }
 
