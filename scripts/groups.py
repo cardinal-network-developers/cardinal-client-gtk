@@ -63,8 +63,6 @@ KEEP_SHARING = (90, 197)
 STOP_SHARING = (222, 197)
 # In About a group of five that this person does not manage.
 SHARE_HERE = (805, 357)
-# Remove from group, beside the first member who is not this person.
-REMOVE_FIRST = (1018, 178)
 # An always-on device that is new: the first group to tick, and Share.
 SHARE_DEVICE = (61, 215)
 # About a person: Refuse them, and the yes it asks for first.
@@ -325,17 +323,7 @@ def main():
         shot(OUT / "groups-4-members.png")
         if PROBE == "members":
             return 0
-        # Taking someone out is not built in the service yet. It says so in
-        # words, the window shows them, and nobody is taken out.
-        click(REMOVE_FIRST)
-        time.sleep(0.8)
-        shot(OUT / "groups-4b-remove.png")
-        no = ana.ask({"cmd": "group-remove", "group": group, "who": "Bo"})
-        check("the service says in words why nobody is taken out yet",
-              no.get("ok") is False and "cannot be taken out" in no.get("error", ""))
-        members = ana.ask({"cmd": "group-members", "group": group})["members"]
-        check("Remove from group takes nobody out, and the window goes on",
-              len(members) == 3 and not any(m.get("left") for m in members) and client.poll() is None)
+        # Taking someone out, and changing a role, are scripts/succession.py.
         click(ABOUT_OPEN)
 
         # Bo introduces Dee to Ana: it waits above the list until Ana says yes.

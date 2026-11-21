@@ -1,0 +1,349 @@
+#!/usr/bin/env python3
+"""A group that moves on, by real clicks: Ana, its owner, takes Bo out of
+Choir from About the group, after a dialog that says what it does. Cy's
+device follows by itself: the group carries on for him under its new id,
+with what it had, and he and Ana go on talking in it. Bo's Choir has ended,
+saying why, and he can write nothing more there. Then Ana lowers Cy to a
+reader in the same way, which moves the group on again, and Cy follows.
+Ana's window shows the group under its new id each time; Bo's shows it
+ended, kept to read; Cy's says quietly that it moved on. Judged by what the
+services hold. Same isolation as scene.py.
+
+    scripts/succession.py [shots-directory]
+
+SUCCESSION_PROBE stops it at a screenshot, for finding where things are:
+`members` at About the group, `menu` at what can be done about Bo,
+`dialog` at the dialog that asks first, `role` at the roles to choose from,
+`held` at what waits to be posted again.
+
+SUCCESSION_HELD=1 adds what is held back: Cy writes in Band while nobody
+else's device runs, Ana takes Bo out and adds Dee, and Cy's window offers
+Post again. It is not run by default: Cy's device can follow, and post
+again, before it has heard that Dee was added, and then nothing is held
+back (the service's to settle).
+"""
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+out_arg = sys.argv[1] if len(sys.argv) > 1 else None
+sys.argv = sys.argv[:1]
+import drive
+from drive import click, shot, type_text, key, xdo
+import scene
+from scene import CLIENT, Person, until
+
+OUT = Path(out_arg or scene.HERE / "shots")
+PROBE = os.environ.get("SUCCESSION_PROBE")
+FIRST_ROW = (150, 140)
+SECOND_ROW = (150, 194)
+# Post again, beside what waits under a group's name.
+POST_AGAIN = (1040, 125)
+ABOUT = (1085, 79)
+# In About a group: the middle of the first member's line, and the half
+# heights of a line with a menu beside it (anyone but this person, to its
+# owner) and of one without, six apart.
+FIRST_MEMBER = (1078, 154)
+HALF_WITH_MENU, HALF_PLAIN, GAP = 17, 14, 6
+# In the menu beside a member, from the menu: Change role…, then Take out
+# of the group….
+MENU_ROLE = (-78, 55)
+MENU_TAKE_OUT = (-50, 89)
+# The dialogs open at the screen's corner with no window manager here.
+DIALOG_YES = (340, 135)
+ROLE_READER = (28, 93)
+ROLE_YES = (343, 265)
+results = []
+
+
+def check(what, ok):
+    results.append((what, bool(ok)))
+    print(("PASS  " if ok else "FAIL  ") + what, flush=True)
+
+
+def meet(inviter, them, inviter_called, called):
+    code = inviter.ask({"cmd": "invite", "address": f"127.0.0.1:{inviter.port}", "name": inviter_called})["code"]
+    them.cli("accept", code, "--name", inviter_called)
+    until(lambda: any(c["name"] == them.name for c in inviter.ask({"cmd": "contacts"})["contacts"]),
+          f"{inviter.name} lists {them.name}")
+    who = next(c for c in inviter.ask({"cmd": "contacts"})["contacts"] if c["name"] == them.name)
+    inviter.ask({"cmd": "contact", "who": who["identity"], "name": called})
+
+
+def choir(p):
+    """Choir as p's service lists it, or None."""
+    return next((g for g in p.ask({"cmd": "groups"})["groups"] if g["name"] == "Choir"), None)
+
+
+def said(p, group):
+    r = p.ask({"cmd": "messages", "group": group})
+    return [(m.get("from"), m["text"]) for m in r.get("messages", [])]
+
+
+def menu_of(p, group, name):
+    """Where the menu beside a member is in About the group, from the
+    order the service lists who is in it, to its owner."""
+    members = [m for m in p.ask({"cmd": "group-members", "group": group})["members"] if not m.get("left")]
+    half = lambda m: HALF_PLAIN if m.get("you") else HALF_WITH_MENU
+    y = FIRST_MEMBER[1]
+    for before, m in zip(members, members[1:] + [None]):
+        if before["name"] == name:
+            return (FIRST_MEMBER[0], y)
+        y += half(before) + GAP + half(m)
+    raise SystemExit(f"{name} is not in it")
+
+
+def in_menu(menu, item):
+    return (menu[0] + item[0], menu[1] + item[1])
+
+
+def role_of(p, group, name):
+    members = p.ask({"cmd": "group-members", "group": group}).get("members", [])
+    return next((m["role"] for m in members if m["name"] == name), None)
+
+
+class Window:
+    """This client on the virtual display, on one person's service."""
+
+    def __init__(self, root, p, said_log):
+        env = {**os.environ, "DISPLAY": drive.DISPLAY, "GDK_BACKEND": "x11", "GSK_RENDERER": "cairo",
+               "CARDINAL_SOCKET": str(p.sock), "NO_AT_BRIDGE": "1",
+               "XDG_DATA_HOME": str(Path(root) / f"data-{p.name}"), "GTK_THEME": "Yaru",
+               "CARDINAL_UI_ALWAYS_ACTIVE": "1", "XDG_CACHE_HOME": str(Path(root) / "cache"),
+               "CARDINAL_UI_SAID": str(said_log)}
+        env.pop("WAYLAND_DISPLAY", None)
+        self.proc = subprocess.Popen([CLIENT], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(2)
+        win = xdo("search", "--name", "^Cardinal$").split()
+        if win:
+            xdo("windowfocus", win[0])
+
+    def close(self):
+        alive = self.proc.poll() is None
+        self.proc.terminate()
+        try:
+            self.proc.wait(5)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+        time.sleep(0.5)
+        return alive
+
+
+def restart(p):
+    """Starts a person's service again, on what it kept."""
+    p.proc = subprocess.Popen(
+        [scene.BIN, "daemon", "--no-discovery", "--listen", f"127.0.0.1:{p.port}", "--mount", str(p.mount)],
+        env=p.env, stdout=open(p.home / "log", "ab"), stderr=subprocess.STDOUT)
+
+    def answers():
+        try:
+            return p.ask({"cmd": "status"}).get("ok") is not False
+        except OSError:
+            return False
+    until(answers, f"{p.name} starts again", 30)
+
+
+def held_back(root, ana, bo, cy, people):
+    """Cy writes in Band while nobody else's device is running. Ana then
+    takes Bo out and adds Dee to what took its place. Cy's device follows,
+    and holds back what it wrote, since Dee was not there then; his window
+    says so, and Post again posts it, which Dee then has."""
+    dee = Person(root, "Dee")
+    people.append(dee)
+    dee.cli("init", "--yes", "--name", "Dee")
+    until(lambda: dee.ask({"cmd": "status"}).get("mounted"), "Dee mounts")
+    meet(ana, dee, "Ana", "Dee")
+    band = ana.ask({"cmd": "group-create", "name": "Band", "people": ["Bo", "Cy"]})["group"]
+    for p in (bo, cy):
+        until(lambda: any(o["group"] == band for o in p.ask({"cmd": "groups"})["offers"]),
+              f"{p.name} is offered Band", 30)
+        p.ask({"cmd": "group-join", "group": band})
+    ana.ask({"cmd": "say", "group": band, "text": "band starts"})
+    until(lambda: ("Ana", "band starts") in said(cy, band), "cy has it", 30)
+    ana.stop()
+    bo.stop()
+    cy.ask({"cmd": "say", "group": band, "text": "written while away"})
+    cy.stop()
+    restart(ana)
+    out = ana.ask({"cmd": "group-remove", "group": band, "who": "Bo"})
+    check("the owner takes someone out with nobody else in touch", out.get("ok") is not False)
+    now = out["group"]
+    ana.ask({"cmd": "group-add", "group": now, "people": ["Dee"]})
+    until(lambda: any(o["group"] == now for o in dee.ask({"cmd": "groups"})["offers"]), "dee is offered Band", 30)
+    dee.ask({"cmd": "group-join", "group": now})
+    restart(cy)
+    band_of = lambda p: next((g for g in p.ask({"cmd": "groups"})["groups"] if g["name"] == "Band"), {})
+    try:
+        until(lambda: band_of(cy).get("held_back"), "cy's device holds back what it wrote", 60)
+    except SystemExit:
+        print("  cy:", band_of(cy), said(cy, now), "\n  ana:", band_of(ana), said(ana, now))
+        raise
+    check("what Cy wrote waits, since Dee was not there when he wrote it",
+          band_of(cy)["held_back"] == 1 and ("Ana", "written while away") not in said(ana, now)
+          and band_of(cy)["group"] == now)
+    window = Window(root, cy, root / "cy-said-2")
+    first = (cy.ask({"cmd": "groups"})["groups"] or [{}])[0].get("name")
+    click(FIRST_ROW if first == "Band" else SECOND_ROW)
+    time.sleep(1.5)
+    shot(OUT / "succession-9-held-back.png")
+    if PROBE == "held":
+        return window
+    click(POST_AGAIN)
+    until(lambda: any(t == "written while away" for _, t in said(dee, now)), "dee has it", 30)
+    check("Post again posts it, and Dee has it", band_of(cy).get("held_back") == 0)
+    time.sleep(1.5)
+    shot(OUT / "succession-10-posted.png")
+    check("Cy's window stays up", window.close())
+    return None
+
+
+def notes(log):
+    return log.read_text().splitlines() if log.exists() else []
+
+
+def main():
+    OUT.mkdir(parents=True, exist_ok=True)
+    root = Path(tempfile.mkdtemp(prefix="cgs", dir=scene.TMP))
+    people, xvfb, window = [], None, None
+    try:
+        ana, bo, cy = (Person(root, n) for n in ("Ana", "Bo", "Cy"))
+        people = [ana, bo, cy]
+        for p in people:
+            p.cli("init", "--yes", "--name", p.name)
+            until(lambda: p.ask({"cmd": "status"}).get("mounted"), f"{p.name} mounts")
+        meet(ana, bo, "Ana", "Bo")
+        meet(ana, cy, "Ana", "Cy")
+        first = ana.ask({"cmd": "group-create", "name": "Choir", "people": ["Bo", "Cy"]})["group"]
+        for p in (bo, cy):
+            until(lambda: p.ask({"cmd": "groups"})["offers"], f"{p.name} is offered Choir", 30)
+            p.ask({"cmd": "group-join", "group": first})
+        bo.ask({"cmd": "say", "group": first, "text": "bo was here"})
+        cy.ask({"cmd": "say", "group": first, "text": "cy was here"})
+        until(lambda: {("Bo", "bo was here"), ("Cy", "cy was here")} <= set(said(ana, first)),
+              "ana has what both wrote", 30)
+
+        xvfb = subprocess.Popen(["Xvfb", drive.DISPLAY, "-screen", "0", "1120x720x24", "-nolisten", "tcp"],
+                                stderr=subprocess.DEVNULL)
+        time.sleep(0.6)
+        ana_said = root / "ana-said"
+        window = Window(root, ana, ana_said)
+        click(FIRST_ROW)
+        time.sleep(0.8)
+        click(ABOUT)
+        time.sleep(1)
+        shot(OUT / "succession-1-members.png")
+        if PROBE == "members":
+            return 0
+        bo_menu = menu_of(ana, first, "Bo")
+        click(bo_menu)
+        time.sleep(0.8)
+        shot(OUT / "succession-2-menu.png")
+        if PROBE == "menu":
+            return 0
+        click(in_menu(bo_menu, MENU_TAKE_OUT))
+        time.sleep(0.8)
+        shot(OUT / "succession-3-take-out.png")
+        if PROBE == "dialog":
+            return 0
+        check("nothing changes before the dialog is answered", choir(ana)["group"] == first)
+        click(DIALOG_YES)
+        until(lambda: choir(ana)["group"] != first, "ana's Choir moves on", 30)
+        second = choir(ana)["group"]
+        g = choir(ana)
+        check("Take out moves the group on without Bo, and says it took the place of the old one",
+              g["was"] == first and g["members"] == 2)
+        check("the window says Bo is out, and goes on",
+              any("Bo is out of Choir" in n for n in notes(ana_said)) and window.proc.poll() is None)
+
+        until(lambda: (choir(cy) or {}).get("group") == second, "cy's device follows", 30)
+        check("Cy's device follows by itself, and the old id still finds the group",
+              choir(cy)["was"] == first and
+              cy.ask({"cmd": "messages", "group": first}).get("group") == second)
+        carried = said(cy, second)
+        check("what was said before carries on in it",
+              any(text == "bo was here" for _, text in carried) and ("Cy", "cy was here") not in carried
+              and ("You", "cy was here") in carried or print("  cy has:", carried))
+        cy.ask({"cmd": "say", "group": second, "text": "still singing"})
+        until(lambda: ("Cy", "still singing") in said(ana, second), "ana hears cy in the new group", 30)
+        ana.ask({"cmd": "say", "group": second, "text": "me too"})
+        until(lambda: ("Ana", "me too") in said(cy, second), "cy hears ana", 30)
+        check("Ana and Cy go on talking in it", True)
+
+        until(lambda: (choir(bo) or {}).get("ended"), "bo is told", 30)
+        g = choir(bo)
+        check("Bo's Choir has ended, saying why", g["group"] == first and "left out" in g["ended"])
+        no = bo.ask({"cmd": "say", "group": first, "text": "anyone?"})
+        check("Bo can write nothing more in it", no.get("ok") is False)
+        check("Bo does not have what was said after", ("Cy", "still singing") not in said(bo, first))
+        time.sleep(2)
+        shot(OUT / "succession-4-moved-on.png")
+
+        # Lowering Cy to a reader: the owner's, and the group moves on again.
+        cy_menu = menu_of(ana, second, "Cy")
+        click(cy_menu)
+        time.sleep(0.8)
+        click(in_menu(cy_menu, MENU_ROLE))
+        time.sleep(0.8)
+        shot(OUT / "succession-5-role.png")
+        if PROBE == "role":
+            return 0
+        click(ROLE_READER)
+        time.sleep(0.3)
+        click(ROLE_YES)
+        until(lambda: choir(ana)["group"] != second, "ana's Choir moves on again", 30)
+        third = choir(ana)["group"]
+        check("a lower role moves the group on", choir(ana)["was"] == second)
+        check("Cy is a reader in it", role_of(ana, third, "Cy") == "reader")
+        check("the window says so",
+              any("Cy is now a reader in Choir" in n for n in notes(ana_said)))
+        until(lambda: (choir(cy) or {}).get("group") == third, "cy's device follows again", 30)
+        check("Cy's device follows the lowering, and sees himself a reader",
+              role_of(cy, third, "You") == "reader")
+        # The service takes a reader's message, and it counts for nothing
+        # with the others; the window offers no field to write it in.
+        cy.ask({"cmd": "say", "group": third, "text": "can I?"})
+        ana.ask({"cmd": "say", "group": third, "text": "after"})
+        until(lambda: ("Ana", "after") in said(cy, third), "cy hears ana after", 30)
+        time.sleep(2)
+        check("what a reader writes reaches nobody", ("Cy", "can I?") not in said(ana, third))
+        time.sleep(2)
+        shot(OUT / "succession-6-reader.png")
+        check("Ana's window stays up", window.close())
+
+        # Bo's window: Choir ended, kept to read.
+        window = Window(root, bo, root / "bo-said")
+        click(FIRST_ROW)
+        time.sleep(1.5)
+        shot(OUT / "succession-7-ended.png")
+        check("Bo's window shows the ended group", window.close())
+
+        # Cy's window: the quiet note.
+        window = Window(root, cy, root / "cy-said")
+        click(FIRST_ROW)
+        time.sleep(1.5)
+        shot(OUT / "succession-8-followed.png")
+        check("Cy's window shows the group carried on", window.close())
+        window = None
+        if os.environ.get("SUCCESSION_HELD") == "1":
+            window = held_back(root, ana, bo, cy, people)
+    finally:
+        if window:
+            window.close()
+        if xvfb:
+            xvfb.terminate()
+        for p in people:
+            p.stop()
+        time.sleep(0.3)
+        shutil.rmtree(root, ignore_errors=True)
+    failed = [w for w, ok in results if not ok]
+    print(f"{len(results) - len(failed)} passed, {len(failed)} failed")
+    return 1 if failed or not results else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -129,6 +129,17 @@ struct Chat {
     /// Under the name of someone their guardians recovered, as the service
     /// says it.
     recovered: gtk::Label,
+    /// Under a group's name: that it moved on, ended, or holds back what
+    /// this person wrote, as the service says.
+    moves: gtk::Box,
+    /// The field and what is above it: not shown where nothing can be
+    /// written.
+    compose: gtk::Box,
+    /// In its place for a reader, who cannot write.
+    reading: gtk::Label,
+    /// This person's role in the group shown, by its id, as the service
+    /// last listed its members.
+    my_role: RefCell<(String, String)>,
     empty: gtk::Label,
     scroller: gtk::ScrolledWindow,
     messages: gtk::Box,
@@ -1240,10 +1251,19 @@ fn build_chat() -> (gtk::Box, Chat) {
     body.append(&head);
     body.append(&public);
     body.append(&recovered);
+    let moves = column(6);
+    margins(&moves, 0, 12);
+    moves.set_margin_bottom(8);
+    moves.set_visible(false);
+    body.append(&moves);
     body.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     body.append(&scroller);
     body.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     body.append(&compose);
+    let reading = label("", &["dim-label"]);
+    margins(&reading, 14, 14);
+    reading.set_visible(false);
+    body.append(&reading);
 
     let side = column(14);
     margins(&side, 14, 18);
@@ -1391,6 +1411,10 @@ fn build_chat() -> (gtk::Box, Chat) {
         standing,
         public,
         recovered,
+        moves,
+        compose,
+        reading,
+        my_role: RefCell::new((String::new(), String::new())),
         empty,
         scroller,
         messages,
@@ -3503,7 +3527,15 @@ fn draw_people(ui: &Rc<Ui>, list: Vec<Conversation>) {
         return;
     }
     ui.people.remove_all();
-    let active = who(ui);
+    // A group open here that moved on is open under its new id.
+    let mut active = who(ui);
+    // It is the same group: About it stays as it was.
+    if let Some(now) = active.as_deref().and_then(|id| model::moved_to(&list, id)) {
+        let about = ui.chat.about.is_active();
+        show(ui, View::Chat(now.clone()));
+        ui.chat.about.set_active(about);
+        active = Some(now);
+    }
     for c in &list {
         let r = person_row(c);
         ui.people.append(&r);
@@ -3598,9 +3630,14 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
     if c.is_group() {
         chat.recovered.set_visible(false);
     }
-    chat.add_people.set_visible(c.admin);
+    chat.add_people.set_visible(c.admin && c.open());
     chat.public.set_visible(c.public);
     chat.public.set_text(&model::public_line(&c.name));
+    draw_moves(ui, c);
+    // A group that ended here is kept to read, and nothing more.
+    draw_writing(ui, c);
+    chat.call.set_visible(c.open());
+    chat.leave.set_visible(c.open());
     let about_what = if c.is_group() {
         "About this group"
     } else {
@@ -3666,6 +3703,68 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
         }
         *chat.shown.borrow_mut() = said;
     }
+}
+
+/// The field to write in, or in its place, for a reader, that they cannot
+/// write; nothing in a group that ended here.
+fn draw_writing(ui: &Rc<Ui>, c: &Conversation) {
+    let chat = &ui.chat;
+    let reader = {
+        let (id, role) = &*chat.my_role.borrow();
+        *id == c.id && role == "reader"
+    };
+    chat.compose.set_visible(c.open() && !reader);
+    chat.reading.set_text(&model::reader_line(&c.name));
+    chat.reading.set_visible(c.open() && reader);
+}
+
+/// Under a group's name, in the service's terms: that it moved on and
+/// carries on here, or ended here and why; what this person wrote before
+/// it moved on that waits, with Post again, or was not posted; and changes
+/// of theirs that did not take.
+fn draw_moves(ui: &Rc<Ui>, c: &Conversation) {
+    let moves = &ui.chat.moves;
+    clear(moves);
+    // Its owner moved it on, and needs no note of that.
+    let owner = {
+        let (id, role) = &*ui.chat.my_role.borrow();
+        *id == c.id && role == "owner"
+    };
+    let lines = [
+        c.ended_line(),
+        c.moved_line().filter(|_| !owner),
+        c.did_not_stand_line(),
+        c.not_posted_line(),
+    ];
+    let mut any = false;
+    for line in lines.into_iter().flatten() {
+        moves.append(&label(&line, &["dim-label", "small"]));
+        any = true;
+    }
+    if let (Some(line), Some(group)) = (c.held_back_line(), c.group.clone()) {
+        let waits = row(8);
+        let says = label(&line, &["small"]);
+        says.set_hexpand(true);
+        waits.append(&says);
+        let again = gtk::Button::with_label(model::POST_AGAIN);
+        again.set_valign(gtk::Align::Center);
+        let u = ui.clone();
+        again.connect_clicked(move |b| {
+            b.set_sensitive(false);
+            let (u, group) = (u.clone(), group.clone());
+            glib::spawn_future_local(async move {
+                let req = json!({"cmd": "group-post-again", "group": group});
+                if let Err(e) = ask(req).await {
+                    say(&u, &e, None);
+                }
+                refresh(&u);
+            });
+        });
+        waits.append(&again);
+        moves.append(&waits);
+        any = true;
+    }
+    moves.set_visible(any);
 }
 
 /// Whether a person is told where this person's always-on devices are,
@@ -3918,7 +4017,9 @@ fn draw_new_devices(ui: &Rc<Ui>, groups: &[Conversation]) {
         share.connect_clicked(move |_| {
             let changes: Vec<(String, bool)> = ticks
                 .iter()
-                .filter_map(|(t, g, r)| model::device_share(r, t.is_active()).map(|s| (g.clone(), s)))
+                .filter_map(|(t, g, r)| {
+                    model::device_share(r, t.is_active()).map(|s| (g.clone(), s))
+                })
                 .collect();
             let (u, key) = (u.clone(), key.clone());
             glib::spawn_future_local(async move {
@@ -3952,6 +4053,17 @@ fn draw_members(ui: &Rc<Ui>, c: &Conversation, members: &[model::Member]) {
     let list = &ui.chat.members;
     clear(list);
     let Some(group) = c.group.clone() else { return };
+    // What this person may do about each is what their role is in it, and
+    // nothing in a group that ended for them.
+    let mine = members
+        .iter()
+        .find(|m| m.you)
+        .map(|m| m.role.as_str())
+        .filter(|_| c.open())
+        .unwrap_or("");
+    *ui.chat.my_role.borrow_mut() = (c.id.clone(), mine.to_owned());
+    draw_writing(ui, c);
+    draw_moves(ui, c);
     // The service goes on listing someone who has left, and says so of
     // them. They are not in it, so they are not shown among its members.
     for m in members.iter().filter(|m| !m.left) {
@@ -3960,6 +4072,8 @@ fn draw_members(ui: &Rc<Ui>, c: &Conversation, members: &[model::Member]) {
         let mut name = m.name.clone();
         if m.role == "owner" || m.role == "admin" {
             name = format!("{name} · Admin");
+        } else if m.role == "reader" {
+            name = format!("{name} · Reader");
         }
         let n = one_line(&name, &[]);
         n.set_hexpand(true);
@@ -3981,21 +4095,14 @@ fn draw_members(ui: &Rc<Ui>, c: &Conversation, members: &[model::Member]) {
             });
             line.append(&meet);
         }
-        if c.admin && !m.you {
-            let out = gtk::Button::with_label("Remove from group");
-            out.add_css_class("flat");
-            let req = json!({"cmd": "group-remove", "group": group, "who": m.name});
-            let u = ui.clone();
-            out.connect_clicked(move |_| {
-                let (u, req) = (u.clone(), req.clone());
-                glib::spawn_future_local(async move {
-                    if let Err(e) = ask(req).await {
-                        say(&u, &e, None);
-                    }
-                    refresh(&u);
-                });
-            });
-            line.append(&out);
+        let roles = if m.you {
+            Vec::new()
+        } else {
+            model::roles_offered(mine, &m.role)
+        };
+        let out = model::may_take_out(mine, &m.role, m.you);
+        if out || !roles.is_empty() {
+            line.append(&member_menu(ui, c, &group, m, out, roles));
         }
         list.append(&line);
     }
@@ -4003,6 +4110,186 @@ fn draw_members(ui: &Rc<Ui>, c: &Conversation, members: &[model::Member]) {
     if let Some(left) = model::left_line(members) {
         list.append(&label(&left, &["dim-label", "small"]));
     }
+}
+
+/// What this person may do about one member of a group: take them out of
+/// it, or change their role, each asked first in a dialog.
+fn member_menu(
+    ui: &Rc<Ui>,
+    c: &Conversation,
+    group: &str,
+    m: &model::Member,
+    out: bool,
+    roles: Vec<&'static str>,
+) -> gtk::MenuButton {
+    let menu = gtk::MenuButton::new();
+    menu.set_icon_name("view-more-symbolic");
+    menu.add_css_class("flat");
+    menu.set_valign(gtk::Align::Center);
+    let says = format!("What to do about {}", m.name);
+    menu.set_tooltip_text(Some(&says));
+    menu.update_property(&[Property::Label(&says)]);
+    let pop = gtk::Popover::new();
+    let items = column(0);
+    let (name, who, role) = (c.name.clone(), m.name.clone(), m.role.clone());
+    if !roles.is_empty() {
+        let b = menu_item("Change role…", "system-users-symbolic");
+        let (u, p, g, name, who, role) = (
+            ui.clone(),
+            pop.clone(),
+            group.to_owned(),
+            name.clone(),
+            who.clone(),
+            role.clone(),
+        );
+        b.connect_clicked(move |_| {
+            p.popdown();
+            change_role(&u, &g, &name, &who, &role, &roles);
+        });
+        items.append(&b);
+    }
+    if out {
+        let b = menu_item("Take out of the group…", "list-remove-symbolic");
+        let (u, p, g) = (ui.clone(), pop.clone(), group.to_owned());
+        b.connect_clicked(move |_| {
+            p.popdown();
+            take_out_of_group(&u, &g, &name, &who);
+        });
+        items.append(&b);
+    }
+    pop.set_child(Some(&items));
+    menu.set_popover(Some(&pop));
+    menu
+}
+
+/// A small dialog over the window: a heading, what is said, what is put
+/// under it, and Cancel beside the answer, which `act` carries out. The
+/// dialog closes when the answer is given.
+fn asking(
+    ui: &Rc<Ui>,
+    title: &str,
+    says: &str,
+    under: Option<&gtk::Widget>,
+    answer: &str,
+    destructive: bool,
+    act: impl Fn() + 'static,
+) {
+    let win = gtk::Window::builder()
+        .title(title)
+        .transient_for(&ui.window)
+        .modal(true)
+        .default_width(400)
+        .build();
+    let col = column(12);
+    margins(&col, 16, 16);
+    col.append(&label(title, &["heading"]));
+    col.append(&label(says, &[]));
+    if let Some(w) = under {
+        col.append(w);
+    }
+    let buttons = row(8);
+    buttons.set_halign(gtk::Align::End);
+    let cancel = gtk::Button::with_label("Cancel");
+    let yes = gtk::Button::with_label(answer);
+    yes.add_css_class(if destructive {
+        "destructive-action"
+    } else {
+        "suggested-action"
+    });
+    buttons.append(&cancel);
+    buttons.append(&yes);
+    col.append(&buttons);
+    win.set_child(Some(&col));
+    let w = win.clone();
+    cancel.connect_clicked(move |_| w.close());
+    let w = win.clone();
+    yes.connect_clicked(move |_| {
+        act();
+        w.close();
+    });
+    win.present();
+}
+
+/// Asks before taking someone out of a group, saying what it does, and
+/// sends it. The service's answer is said as it gives it.
+fn take_out_of_group(ui: &Rc<Ui>, group: &str, name: &str, who: &str) {
+    let req = json!({"cmd": "group-remove", "group": group, "who": who});
+    let done = model::taken_out_line(who, name);
+    let u = ui.clone();
+    asking(
+        ui,
+        &model::take_out_title(who, name),
+        &model::take_out_says(who, name),
+        None,
+        model::TAKE_OUT,
+        true,
+        move || send_change(&u, req.clone(), done.clone()),
+    );
+}
+
+/// Asks which role to give someone in a group, among those this person
+/// may give, and sends it.
+fn change_role(ui: &Rc<Ui>, group: &str, name: &str, who: &str, now: &str, roles: &[&str]) {
+    let choices = column(8);
+    let mut first: Option<gtk::CheckButton> = None;
+    let picked = Rc::new(RefCell::new(now.to_owned()));
+    for (role, called, what) in model::ROLES.iter().filter(|r| roles.contains(&r.0)) {
+        let b = gtk::CheckButton::with_label(&format!("{called}: {what}"));
+        b.set_widget_name(role);
+        if let Some(f) = &first {
+            b.set_group(Some(f));
+        } else {
+            first = Some(b.clone());
+        }
+        b.set_active(*role == now);
+        let (p, role) = (picked.clone(), role.to_string());
+        b.connect_toggled(move |b| {
+            if b.is_active() {
+                *p.borrow_mut() = role.clone();
+            }
+        });
+        choices.append(&b);
+    }
+    if roles.contains(&"reader") {
+        choices.append(&label(model::LOWER_ROLE_SAYS, &["dim-label", "small"]));
+    }
+    let (u, group, name, who, now) = (
+        ui.clone(),
+        group.to_owned(),
+        name.to_owned(),
+        who.to_owned(),
+        now.to_owned(),
+    );
+    asking(
+        ui,
+        &model::role_title(&who, &name),
+        &format!("What may {who} do in {name}?"),
+        Some(choices.upcast_ref()),
+        model::CHANGE_ROLE,
+        false,
+        move || {
+            let role = picked.borrow().clone();
+            if role == now {
+                return;
+            }
+            let req = json!({"cmd": "group-role", "group": group, "who": who, "role": role});
+            send_change(&u, req, model::role_changed_line(&who, &role, &name));
+        },
+    );
+}
+
+/// Sends a change to who is in a group, and says `done` once it is made,
+/// or the service's words where it is not. A group that moved on is
+/// followed to its new id when the list is drawn.
+fn send_change(ui: &Rc<Ui>, req: Value, done: String) {
+    let u = ui.clone();
+    glib::spawn_future_local(async move {
+        match ask(req).await {
+            Ok(_) => say(&u, &done, None),
+            Err(e) => say(&u, &e, None),
+        }
+        refresh(&u);
+    });
 }
 
 /// A dialog that picks people: with a name above them for a new group, or

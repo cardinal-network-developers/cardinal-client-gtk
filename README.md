@@ -62,6 +62,28 @@ whether to tell them, each one named to them with Take out, and the no
 the person gave (D75); the service answers what became of it (`named`),
 which the window says in words.
 
+## Groups that move on
+
+Nobody is taken out of a group in place: its owner moves it on, to one that
+carries on without them, and everyone else's devices follow by themselves.
+In About a group, the menu beside a member has Take out of the group…
+(for its owner) and Change role… (reader, member or admin; an admin may
+only give a higher one, and a lower one is the owner's and moves the group
+on too). Each asks first, says what it does, and sends `group-remove` or
+`group-role`; whatever the service says against it is shown as it says it.
+A group open in the window is followed to its new id (`was`), with About
+it as it was.
+
+Under a group's name, quietly: that it moved on (not to its owner); that it has ended here,
+with the service's reason (`ended`), when the person was taken out, and is
+then kept to read, with no field to write in and no call; what this device
+held back from it (`held_back`), with Post again (`group-post-again`); what
+was not posted again since the person's role no longer allows it
+(`not_posted`); and the person's own changes that did not take
+(`did_not_stand`). A reader sees, in place of the field, that they can read
+the group and not write in it. The service does not say who moved a group
+on, or whom it left out, so neither does the window.
+
 ## Guardians and recovery
 
 Guardians are on Your devices. A person asks contacts they trust to be
@@ -155,6 +177,8 @@ sound theme's `message-new-instant` plays for a message, and
     scripts/groups.py      # a group made, joined and talked in, an introduction, and what a
                            # group is told of an always-on device: asked first, kept, stopped,
                            # a new one offered to the groups, and asked about on refusing someone
+    scripts/succession.py  # the owner takes someone out by clicks: the others follow and keep
+                           # talking, the one taken out sees it ended; a role lowered the same way
     scripts/refused.py     # data another version wrote, or that cannot be read: said in words,
                            # and nothing changed; a service still starting, and data that
                            # cannot be locked

@@ -63,6 +63,26 @@ pub struct Conversation {
     /// The picture this person sees for them: a file on this computer.
     #[serde(default)]
     pub picture: Option<String>,
+    /// For a group that moved on: the id it had before, as the service
+    /// says it (`was`).
+    #[serde(default)]
+    pub was: Option<String>,
+    /// For a group that ended here with nothing in its place: why, in the
+    /// service's words. It is kept, to read.
+    #[serde(default)]
+    pub ended: Option<String>,
+    /// How much of what this device wrote before the group moved on waits
+    /// to be posted again, since someone is in it now who was not then.
+    #[serde(default)]
+    pub held_back: u64,
+    /// How much of it was not posted again: this person's role there no
+    /// longer allows it.
+    #[serde(default)]
+    pub not_posted: u64,
+    /// Changes this person made to the group that did not stand, since
+    /// another was made at the same time.
+    #[serde(default)]
+    pub did_not_stand: Vec<String>,
 }
 
 /// What the people in a group are told of where this person's always-on
@@ -434,6 +454,219 @@ pub fn left_line(members: &[Member]) -> Option<String> {
     (!names.is_empty()).then(|| format!("Left the group: {}", names.join(", ")))
 }
 
+/// "1 thing" or "3 things".
+fn things(n: u64) -> String {
+    match n {
+        1 => "1 thing".to_owned(),
+        n => format!("{n} things"),
+    }
+}
+
+impl Conversation {
+    /// Whether this person can still write here: not in a group that has
+    /// ended for them, which is kept only to read.
+    pub fn open(&self) -> bool {
+        self.ended.is_none()
+    }
+
+    /// A quiet note in a group that moved on and carries on here. The
+    /// service says only that it did, not who changed what.
+    pub fn moved_line(&self) -> Option<String> {
+        (self.was.is_some() && self.open()).then(|| {
+            format!(
+                "{} moved on: its owner took someone out of it, or changed what someone may do \
+                 there. It carries on here with what it had.",
+                self.name
+            )
+        })
+    }
+
+    /// Why a group ended here, and that it stays to read.
+    pub fn ended_line(&self) -> Option<String> {
+        let why = self.ended.as_deref()?.trim().trim_end_matches('.');
+        Some(format!(
+            "{} has ended: {why}. What was written here until then stays, to read. Nothing new \
+             can be written here.",
+            self.name
+        ))
+    }
+
+    /// What this device wrote before the group moved on and holds back,
+    /// for the person to post again or not.
+    pub fn held_back_line(&self) -> Option<String> {
+        let n = self.held_back;
+        (n > 0 && self.open()).then(|| {
+            let (waits, it) = if n == 1 {
+                ("is", "it")
+            } else {
+                ("are", "them")
+            };
+            format!(
+                "{} you wrote before {} moved on {waits} waiting: someone is in it now who was \
+                 not when you wrote {it}. Post again, and they will see {it} too.",
+                things(n),
+                self.name
+            )
+        })
+    }
+
+    /// What this device wrote before the group moved on that was not
+    /// posted again, since this person's role there no longer allows it.
+    pub fn not_posted_line(&self) -> Option<String> {
+        let n = self.not_posted;
+        (n > 0 && self.open()).then(|| {
+            let was = if n == 1 { "was" } else { "were" };
+            format!(
+                "{} you wrote before {} moved on {was} not posted again: your role in it no \
+                 longer allows it.",
+                things(n),
+                self.name
+            )
+        })
+    }
+
+    /// Changes this person made to the group that did not take, since
+    /// another was made at the same time and stands instead.
+    pub fn did_not_stand_line(&self) -> Option<String> {
+        let n = self.did_not_stand.len();
+        (n > 0).then(|| {
+            let (what, it) = if n == 1 {
+                ("A change you made".to_owned(), "it")
+            } else {
+                (format!("{n} changes you made"), "them")
+            };
+            format!(
+                "{what} to who is in {} did not take: another change was made at the same \
+                 time, and that one stands. Look at who is in it now, and make {it} again if \
+                 you still want to.",
+                self.name
+            )
+        })
+    }
+}
+
+/// The id under which a conversation is listed now, where `id` is a
+/// group's old one that it moved on from and is no longer listed; nothing
+/// where it is listed as it is, or is gone.
+pub fn moved_to(list: &[Conversation], id: &str) -> Option<String> {
+    if list.iter().any(|c| c.id == id) {
+        return None;
+    }
+    let old = id.strip_prefix(GROUP_ID)?;
+    // Each successor names only the one before it: one that moved on
+    // twice while the window was away is not found, and the window shows
+    // nobody, as for a group that is gone.
+    let next = list.iter().find(|c| c.was.as_deref() == Some(old))?;
+    Some(next.id.clone())
+}
+
+/// Posts again what waits ([`Conversation::held_back_line`]).
+pub const POST_AGAIN: &str = "Post again";
+
+/// The roles in a group, as the service names them, with what each is
+/// called and what it may do.
+pub const ROLES: [(&str, &str, &str); 3] = [
+    ("reader", "Reader", "Can read, and cannot write"),
+    ("member", "Member", "Can read and write"),
+    ("admin", "Admin", "Can also add people and rename the group"),
+];
+
+/// What a role is called, from the service's name for it.
+pub fn role_name(role: &str) -> &'static str {
+    match role {
+        "owner" => "Owner",
+        "admin" => "Admin",
+        "reader" => "Reader",
+        _ => "Member",
+    }
+}
+
+/// The roles this person may give a member, from this person's role and
+/// theirs: the owner any, an admin only a higher one than they have; the
+/// owner's own, nobody. Empty: there is nothing to change.
+pub fn roles_offered(mine: &str, theirs: &str) -> Vec<&'static str> {
+    let rank = |r: &str| match r {
+        "owner" => 3,
+        "admin" => 2,
+        "reader" => 0,
+        _ => 1,
+    };
+    if theirs == "owner" {
+        return Vec::new();
+    }
+    let offered: Vec<&'static str> = match mine {
+        "owner" => ROLES.iter().map(|r| r.0).collect(),
+        "admin" => ROLES
+            .iter()
+            .map(|r| r.0)
+            .filter(|r| rank(r) > rank(theirs))
+            .collect(),
+        _ => Vec::new(),
+    };
+    // Only another role than theirs is a change.
+    if offered.iter().all(|r| *r == theirs) {
+        return Vec::new();
+    }
+    offered
+}
+
+/// Whether this person may take someone out of a group: its owner alone,
+/// and not themselves, nor the owner.
+pub fn may_take_out(mine: &str, theirs: &str, them_you: bool) -> bool {
+    mine == "owner" && theirs != "owner" && !them_you
+}
+
+/// Above taking someone out of a group.
+pub fn take_out_title(who: &str, group: &str) -> String {
+    format!("Take {who} out of {group}?")
+}
+
+/// What taking someone out of a group does, said before it is done.
+pub fn take_out_says(who: &str, group: &str) -> String {
+    format!(
+        "{group} carries on without {who}, for everyone else. {who} keeps what they already \
+         have from it, and will not see anything new. They are told the group ended for them."
+    )
+}
+
+/// The answer that takes them out.
+pub const TAKE_OUT: &str = "Take out";
+
+/// Said once they are out.
+pub fn taken_out_line(who: &str, group: &str) -> String {
+    format!("{who} is out of {group}. It carries on without them.")
+}
+
+/// Above changing someone's role in a group.
+pub fn role_title(who: &str, group: &str) -> String {
+    format!("{who}'s role in {group}")
+}
+
+/// Under the roles: what a lower one does.
+pub const LOWER_ROLE_SAYS: &str = "A lower role moves the group on, as taking someone out does: \
+    everyone's devices follow by themselves, and the group carries on as it was.";
+
+/// In place of the field, for a reader.
+pub fn reader_line(group: &str) -> String {
+    format!("You can read {group}, and not write in it.")
+}
+
+/// The answer that changes it.
+pub const CHANGE_ROLE: &str = "Change";
+
+/// Said once a role is changed.
+pub fn role_changed_line(who: &str, role: &str, group: &str) -> String {
+    format!("{who} is now {} in {group}.", a_role(role))
+}
+
+fn a_role(role: &str) -> String {
+    match role {
+        "admin" => "an admin".to_owned(),
+        "owner" => "the owner".to_owned(),
+        r => format!("a {}", role_name(r).to_lowercase()),
+    }
+}
+
 /// What a group that anyone can read says of itself.
 pub fn public_line(group: &str) -> String {
     format!("Anyone can read what is written in {group}, not only the people in it.")
@@ -521,7 +754,9 @@ impl Conversation {
 
     /// The line under a name.
     pub fn standing(&self) -> String {
-        if self.is_group() {
+        if self.ended.is_some() {
+            "Ended".to_owned()
+        } else if self.is_group() {
             people(self.members)
         } else if self.trusted {
             "Trusted".to_owned()
@@ -1626,5 +1861,146 @@ mod tests {
         );
         assert!(!c("Ana", Some(false), None).is_own());
         assert!(c("Ana", None, None).is_own());
+    }
+
+    #[test]
+    fn a_group_says_how_it_moved_on_ended_or_holds_back() {
+        let all = json!({"groups": [
+            {"group": "bb", "name": "Choir", "members": 2, "was": "aa", "ended": null,
+             "held_back": 2, "not_posted": 1, "did_not_stand": ["cc"]},
+            {"group": "dd", "name": "Club", "members": 3, "was": null,
+             "ended": "you were left out of what took its place",
+             "held_back": 0, "not_posted": 0, "did_not_stand": []},
+            {"group": "ee", "name": "Band", "members": 3}
+        ]});
+        let groups: Vec<Conversation> = serde_json::from_value(all["groups"].clone()).unwrap();
+        let list: Vec<Conversation> = groups.into_iter().map(Conversation::of_group).collect();
+        let (choir, club, band) = (&list[0], &list[1], &list[2]);
+        assert_eq!(choir.was.as_deref(), Some("aa"));
+        assert!(choir.open() && !club.open() && band.open());
+        assert_eq!(
+            choir.moved_line().unwrap(),
+            "Choir moved on: its owner took someone out of it, or changed what someone may do \
+             there. It carries on here with what it had."
+        );
+        assert_eq!(
+            choir.held_back_line().unwrap(),
+            "2 things you wrote before Choir moved on are waiting: someone is in it now who was \
+             not when you wrote them. Post again, and they will see them too."
+        );
+        assert_eq!(
+            choir.not_posted_line().unwrap(),
+            "1 thing you wrote before Choir moved on was not posted again: your role in it no \
+             longer allows it."
+        );
+        assert!(choir
+            .did_not_stand_line()
+            .unwrap()
+            .starts_with("A change you made to who is"));
+        assert_eq!(choir.standing(), "2 people");
+        // Ended: why, in the service's words, and kept to read.
+        assert_eq!(
+            club.ended_line().unwrap(),
+            "Club has ended: you were left out of what took its place. What was written here \
+             until then stays, to read. Nothing new can be written here."
+        );
+        assert_eq!(club.standing(), "Ended");
+        assert!(club.moved_line().is_none());
+        // A service that says none of it says nothing.
+        for line in [
+            band.moved_line(),
+            band.ended_line(),
+            band.held_back_line(),
+            band.not_posted_line(),
+            band.did_not_stand_line(),
+        ] {
+            assert!(line.is_none());
+        }
+        // A group that ended holds nothing back to post.
+        let ended_holding = Conversation {
+            held_back: 1,
+            not_posted: 1,
+            ..club.clone()
+        };
+        assert!(ended_holding.held_back_line().is_none());
+        assert!(ended_holding.not_posted_line().is_none());
+        let one = Conversation {
+            held_back: 1,
+            did_not_stand: vec!["a".into(), "b".into()],
+            ..band.clone()
+        };
+        assert!(one
+            .held_back_line()
+            .unwrap()
+            .starts_with("1 thing you wrote before Band moved on is"));
+        assert!(one
+            .did_not_stand_line()
+            .unwrap()
+            .starts_with("2 changes you made to who is in Band"));
+        for s in [
+            choir.moved_line(),
+            choir.held_back_line(),
+            club.ended_line(),
+        ] {
+            for word in ["space", "succe", "key", "epoch", "identity"] {
+                assert!(!s.clone().unwrap().to_lowercase().contains(word));
+            }
+        }
+    }
+
+    #[test]
+    fn a_group_open_under_its_old_id_is_found_under_its_new_one() {
+        let g = |id: &str, was: Option<&str>| {
+            Conversation::of_group(Conversation {
+                group: Some(id.into()),
+                was: was.map(Into::into),
+                ..Conversation::default()
+            })
+        };
+        let list = vec![g("bb", Some("aa")), g("cc", None)];
+        assert_eq!(moved_to(&list, "g:aa").as_deref(), Some("g:bb"));
+        assert_eq!(moved_to(&list, "g:bb"), None);
+        assert_eq!(moved_to(&list, "g:zz"), None);
+        assert_eq!(moved_to(&list, "someone"), None);
+    }
+
+    #[test]
+    fn roles_offered_are_the_ones_this_person_may_give() {
+        assert_eq!(
+            roles_offered("owner", "member"),
+            ["reader", "member", "admin"]
+        );
+        assert_eq!(
+            roles_offered("owner", "admin"),
+            ["reader", "member", "admin"]
+        );
+        assert!(roles_offered("owner", "owner").is_empty());
+        assert_eq!(roles_offered("admin", "reader"), ["member", "admin"]);
+        assert_eq!(roles_offered("admin", "member"), ["admin"]);
+        assert!(roles_offered("admin", "admin").is_empty());
+        assert!(roles_offered("member", "reader").is_empty());
+        assert!(roles_offered("", "member").is_empty());
+        assert!(may_take_out("owner", "admin", false));
+        assert!(!may_take_out("owner", "owner", true));
+        assert!(!may_take_out("admin", "member", false));
+        assert_eq!(role_name("reader"), "Reader");
+        assert_eq!(
+            reader_line("Choir"),
+            "You can read Choir, and not write in it."
+        );
+        assert_eq!(
+            role_changed_line("Bo", "reader", "Choir"),
+            "Bo is now a reader in Choir."
+        );
+        assert_eq!(
+            role_changed_line("Bo", "admin", "Choir"),
+            "Bo is now an admin in Choir."
+        );
+        assert_eq!(take_out_title("Bo", "Choir"), "Take Bo out of Choir?");
+        assert_eq!(
+            take_out_says("Bo", "Choir"),
+            "Choir carries on without Bo, for everyone else. Bo keeps what they already have \
+             from it, and will not see anything new. They are told the group ended for them."
+        );
     }
 }
