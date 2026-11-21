@@ -87,10 +87,6 @@ struct State {
     /// by device and group: news draws the question again, and must not
     /// undo a tick.
     ticked: std::collections::HashMap<(String, String), bool>,
-    /// What the service said when this person asked to change their
-    /// guardians and the change waits for the guardians in office: it does
-    /// not say so again later.
-    changing: Option<Value>,
 }
 
 /// The page a call takes over.
@@ -242,9 +238,12 @@ struct Devices {
     guardians: gtk::Label,
     ask_guardians: gtk::Button,
     choose_guardians: gtk::Button,
-    /// A change of guardians this person asked for, waiting for the
-    /// guardians in office.
-    changing: gtk::Label,
+    /// Who was asked and has not answered, and who accepted and can be
+    /// chosen.
+    ready: gtk::Label,
+    /// Each change of guardians under way, waiting for the guardians in
+    /// office.
+    changing: gtk::Box,
     /// A recovery of this person's identity under way, if any.
     recovering: gtk::Box,
     /// The people this person guards, and those who asked them to.
@@ -305,6 +304,9 @@ struct Setup {
     lost: gtk::Button,
     recover_invitation: gtk::Entry,
     recover_start: gtk::Button,
+    /// A guardian beside the person: an invitation made here, before any
+    /// guardian's was used.
+    here_first: gtk::Button,
     recover_said: gtk::Label,
     recover_back: gtk::Button,
     /// The five words the person reads to each guardian, and how far the
@@ -314,6 +316,7 @@ struct Setup {
     /// Shown once the recovery is in effect: when the devices were lost,
     /// and Finish.
     finishing: gtk::Box,
+    lost_part: gtk::Box,
     lost_when: gtk::DropDown,
     recover_finish: gtk::Button,
     finish_said: gtk::Label,
@@ -1698,8 +1701,10 @@ fn build_devices() -> (gtk::ScrolledWindow, Devices) {
     guardians.set_wrap(true);
     guardians.set_xalign(0.0);
     guard.append(&guardians);
-    let changing = label("", &["dim-label"]);
-    changing.set_visible(false);
+    let ready = label("", &["dim-label"]);
+    ready.set_visible(false);
+    guard.append(&ready);
+    let changing = column(6);
     guard.append(&changing);
     let buttons = row(8);
     let ask_guardians = gtk::Button::with_label("Ask someone to be a guardian…");
@@ -1725,6 +1730,7 @@ fn build_devices() -> (gtk::ScrolledWindow, Devices) {
             guardians,
             ask_guardians,
             choose_guardians,
+            ready,
             changing,
             recovering,
             guarding,
@@ -1933,6 +1939,11 @@ fn build_setup() -> (gtk::ScrolledWindow, Setup) {
     let recover_start = gtk::Button::with_label("Start");
     recover_start.add_css_class("suggested-action");
     asking.append(&recover_start);
+    let here_first = gtk::Button::with_label("A guardian is here with me…");
+    here_first.set_tooltip_text(Some(
+        "Make an invitation on this device, for a guardian beside you to take up",
+    ));
+    asking.append(&here_first);
     let recover_said = label("", &["dim-label"]);
     recover_said.set_wrap(true);
     recover_said.set_max_width_chars(WORDS_WIDE);
@@ -1963,7 +1974,9 @@ fn build_setup() -> (gtk::ScrolledWindow, Setup) {
     let progress = column(4);
     reading.append(&progress);
     let finishing = column(8);
-    finishing.append(&label("When did you lose your devices?", &["heading"]));
+    // Asked only where the recovery removes devices.
+    let lost_part = column(8);
+    lost_part.append(&label("When did you lose your devices?", &["heading"]));
     let lost_how = label(
         "What they wrote before then is kept. Anything written with them after that \
          is set aside, since someone else may have them now.",
@@ -1971,10 +1984,11 @@ fn build_setup() -> (gtk::ScrolledWindow, Setup) {
     );
     lost_how.set_wrap(true);
     lost_how.set_max_width_chars(WORDS_WIDE);
-    finishing.append(&lost_how);
+    lost_part.append(&lost_how);
     let lost_when = gtk::DropDown::from_strings(&LOST_WHEN.map(|(w, _)| w));
     lost_when.update_property(&[Property::Label("When did you lose your devices?")]);
-    finishing.append(&lost_when);
+    lost_part.append(&lost_when);
+    finishing.append(&lost_part);
     let recover_finish = gtk::Button::with_label("Finish");
     recover_finish.add_css_class("suggested-action");
     finishing.append(&recover_finish);
@@ -2138,11 +2152,13 @@ fn build_setup() -> (gtk::ScrolledWindow, Setup) {
         lost,
         recover_invitation,
         recover_start,
+        here_first,
         recover_said,
         recover_back,
         fingerprint,
         progress,
         finishing,
+        lost_part,
         lost_when,
         recover_finish,
         finish_said,
@@ -2423,7 +2439,6 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
             whose: String::new(),
             ended: None,
             ticked: Default::default(),
-            changing: None,
         }),
     });
     connect(&ui);
@@ -5489,8 +5504,14 @@ fn draw_guardians(ui: &Rc<Ui>) {
         if let Some(o) = said.as_object_mut() {
             o.remove("now_ms");
         }
-        let changing = ui.state.borrow().changing.clone();
-        let drawn = json!([mine, said, waits_shown(&theirs, now), changing]).to_string();
+        let local_now = glib::real_time() as u64 / 1000;
+        let drawn = json!([
+            mine,
+            said,
+            waits_shown(&theirs, now),
+            own_waits_shown(&mine, local_now)
+        ])
+        .to_string();
         if *ui.devices.drawn.borrow() == drawn {
             return;
         }
@@ -5583,32 +5604,24 @@ fn draw_mine(ui: &Rc<Ui>, mine: &Value) {
     } else {
         "Change guardians…"
     });
-    // A change this person asked for is theirs until their guardians in
-    // office confirm it: then the service names the new ones.
-    let changing = ui.state.borrow().changing.clone();
-    let waiting = changing.filter(|c| {
-        let mut asked = strings(&c["names"]);
-        let mut now = names.clone();
-        asked.sort();
-        now.sort();
-        asked != now
-    });
-    match &waiting {
-        Some(c) => {
-            d.changing.set_text(&format!(
-                "You asked to change your guardians to {}, any {} of them after {}. Your \
-                 guardians now confirm it, each {wait} after their device sees it; until \
-                 then they stay your guardians.",
-                and_list(&strings(&c["names"])),
-                c["threshold"].as_u64().unwrap_or(0),
-                c["delay_text"].as_str().unwrap_or(""),
-            ));
-            d.changing.set_visible(true);
-        }
-        None => {
-            ui.state.borrow_mut().changing = None;
-            d.changing.set_visible(false);
-        }
+    // Who was asked, and who can be chosen now, as the service says.
+    let (asked, ready) = (strings(&mine["asked"]), strings(&mine["ready"]));
+    let mut said = Vec::new();
+    if !ready.is_empty() {
+        said.push(format!(
+            "Accepted, and can be chosen: {}.",
+            and_list(&ready)
+        ));
+    }
+    if !asked.is_empty() {
+        said.push(format!("Asked, with no answer yet: {}.", and_list(&asked)));
+    }
+    d.ready.set_text(&said.join(" "));
+    d.ready.set_visible(!said.is_empty());
+    clear(&d.changing);
+    let now = glib::real_time() as u64 / 1000;
+    for c in mine["changes"].as_array().into_iter().flatten() {
+        draw_own_change(ui, c, now);
     }
     clear(&d.recovering);
     if mine["frozen"] == true {
@@ -5720,11 +5733,17 @@ fn draw_guarding(ui: &Rc<Ui>, theirs: &Value, now: u64) {
         line.append(&accept);
         d.guarding.append(&line);
     }
+    let named = strings(&theirs["named_in_change"]);
     for name in accepted {
-        d.guarding.append(&label(
-            &format!("You accepted guarding {name}. They have not chosen you yet."),
-            &["dim-label"],
-        ));
+        let words = if named.contains(&name) {
+            format!(
+                "You accepted guarding {name}, and they named you in a change of their \
+                 guardians, which waits for their guardians now to confirm it."
+            )
+        } else {
+            format!("You accepted guarding {name}. They have not chosen you yet.")
+        };
+        d.guarding.append(&label(&words, &["dim-label"]));
     }
     for g in &people {
         draw_guarded(ui, g, now);
@@ -5897,7 +5916,7 @@ fn draw_recovery(ui: &Rc<Ui>, col: &gtk::Box, name: &str, threshold: u64, r: &Va
         let go = gtk::Button::with_label(act.button());
         go.add_css_class("suggested-action");
         let (u, n, caution) = (ui.clone(), name.to_owned(), r["caution"].clone());
-        go.connect_clicked(move |_| heed(&u, act, &n, caution.as_str()));
+        go.connect_clicked(move |_| heed(&u, act, &n, caution.as_str(), None));
         buttons.append(&go);
     }
     let never = gtk::Button::with_label("Never confirm this one…");
@@ -5954,7 +5973,8 @@ fn draw_change(ui: &Rc<Ui>, col: &gtk::Box, name: &str, ch: &Value, now: u64) {
         go.set_halign(gtk::Align::Start);
         go.add_css_class("suggested-action");
         let (u, n, caution) = (ui.clone(), name.to_owned(), ch["caution"].clone());
-        go.connect_clicked(move |_| heed(&u, Heed::Change, &n, caution.as_str()));
+        let print = ch["fingerprint"].as_str().map(str::to_owned);
+        go.connect_clicked(move |_| heed(&u, Heed::Change, &n, caution.as_str(), print.as_deref()));
         col.append(&go);
     }
 }
@@ -6002,7 +6022,7 @@ fn typed_words(text: &str) -> usize {
 
 /// Shows the service's warning, asks for "I understand", and for a
 /// recovery the five words the person reads out; then does it.
-fn heed(ui: &Rc<Ui>, act: Heed, name: &str, caution: Option<&str>) {
+fn heed(ui: &Rc<Ui>, act: Heed, name: &str, caution: Option<&str>, change: Option<&str>) {
     let win = gtk::Window::builder()
         .title(act.title(name))
         .transient_for(&ui.window)
@@ -6071,12 +6091,19 @@ fn heed(ui: &Rc<Ui>, act: Heed, name: &str, caution: Option<&str>) {
         understood.clone(),
         error.clone(),
     );
+    let change = change.map(str::to_owned);
     go.connect_clicked(move |_| {
         let understood = und.is_active();
         let req = match act {
-            Heed::Change => json!({
-                "cmd": "guarding-confirm-change", "who": n, "understood": understood,
-            }),
+            Heed::Change => {
+                let mut r = json!({
+                    "cmd": "guarding-confirm-change", "who": n, "understood": understood,
+                });
+                if let Some(c) = &change {
+                    r["fingerprint"] = json!(c);
+                }
+                r
+            }
             _ => json!({
                 "cmd": if act == Heed::Endorse { "guarding-endorse" } else { "guarding-confirm" },
                 "who": n,
@@ -6253,6 +6280,8 @@ fn ask_guardians(ui: &Rc<Ui>) {
     done.connect_clicked(move |_| w.close());
     let (u, l) = (ui.clone(), list.clone());
     glib::spawn_future_local(async move {
+        let mine = ask(json!({"cmd": "guardians"})).await.unwrap_or_default();
+        let (asked, ready) = (strings(&mine["asked"]), strings(&mine["ready"]));
         let people = trusted_contacts().await;
         if people.is_empty() {
             l.append(&label(
@@ -6267,6 +6296,14 @@ fn ask_guardians(ui: &Rc<Ui>) {
             line.append(&who);
             let asking = gtk::Button::with_label("Ask");
             asking.update_property(&[Property::Label(&format!("Ask {name}"))]);
+            // What the service says of them already.
+            if ready.contains(&name) {
+                asking.set_label("Accepted");
+                asking.set_sensitive(false);
+            } else if asked.contains(&name) {
+                asking.set_label("Asked");
+                asking.set_sensitive(false);
+            }
             let u = u.clone();
             asking.connect_clicked(move |b| {
                 let (u, b, n) = (u.clone(), b.clone(), name.clone());
@@ -6383,13 +6420,27 @@ fn choose_guardians(ui: &Rc<Ui>) {
             wd.set_visible(false);
             st.set_label("Ask them to confirm");
         }
+        let (asked, ready) = (strings(&mine["asked"]), strings(&mine["ready"]));
         let people = trusted_contacts().await;
         for name in &people {
+            let line = row(8);
             let check = gtk::CheckButton::with_label(name);
             check.set_active(now.contains(name));
             let f = f.clone();
             check.connect_toggled(move |_| f());
-            l.append(&check);
+            line.append(&check);
+            // Only someone who accepted can be named: the service says who.
+            let note = if ready.contains(name) {
+                "accepted"
+            } else if asked.contains(name) {
+                "asked, no answer yet"
+            } else if now.contains(name) {
+                "your guardian now: kept, they accept again"
+            } else {
+                "not asked yet"
+            };
+            line.append(&label(note, &["dim-label", "small"]));
+            l.append(&line);
             ch.borrow_mut().push((name.clone(), check));
         }
         if people.is_empty() {
@@ -6432,7 +6483,6 @@ fn choose_guardians(ui: &Rc<Ui>) {
                 Ok(v) => {
                     w.close();
                     if v["pending"] == true {
-                        ui_changing(&u, v);
                         say(&u, "Your guardians are asked to confirm the change.", None);
                     } else {
                         say(&u, "Your guardians are chosen.", None);
@@ -6447,9 +6497,74 @@ fn choose_guardians(ui: &Rc<Ui>) {
     win.present();
 }
 
-/// Keeps what the service said of a change of guardians that waits.
-fn ui_changing(ui: &Rc<Ui>, said: Value) {
-    ui.state.borrow_mut().changing = Some(said);
+/// A change of this person's guardians under way, as the service says it,
+/// with "It is not me".
+fn draw_own_change(ui: &Rc<Ui>, c: &Value, now: u64) {
+    let d = &ui.devices;
+    let when = match c["waits_until_ms"].as_u64() {
+        Some(t) if t > now => format!(
+            "They can confirm it in about {}.",
+            wait_words((t - now).div_ceil(1000))
+        ),
+        _ => "They can confirm it now.".to_owned(),
+    };
+    d.changing.append(&label(
+        &format!(
+            "A change of your guardians to {}, any {} of them, waits for your guardians: \
+             {} of the {} needed confirmed. {when} Until then your guardians stay as they \
+             are.",
+            and_list(&strings(&c["names"])),
+            c["threshold"].as_u64().unwrap_or(0),
+            c["confirmed"].as_u64().unwrap_or(0),
+            c["needed"].as_u64().unwrap_or(0),
+        ),
+        &["dim-label"],
+    ));
+    if c["objected"] == true {
+        d.changing.append(&label(
+            "You said it is not you, so your guardians wait twice as long.",
+            &["dim-label"],
+        ));
+        return;
+    }
+    let object = gtk::Button::with_label("It is not me");
+    object.set_halign(gtk::Align::Start);
+    object.add_css_class("destructive-action");
+    object.set_tooltip_text(Some("If you did not ask for this change"));
+    let (u, print) = (
+        ui.clone(),
+        c["fingerprint"].as_str().unwrap_or("").to_owned(),
+    );
+    object.connect_clicked(move |_| {
+        let (u, print) = (u.clone(), print.clone());
+        glib::spawn_future_local(async move {
+            let req = json!({"cmd": "guardians-object", "fingerprint": print});
+            match ask(req).await {
+                Ok(_) => say(
+                    &u,
+                    "Your guardians now wait twice as long. Tell them it is not you.",
+                    None,
+                ),
+                Err(e) => say(&u, &e, None),
+            }
+            draw_guardians(&u);
+        });
+    });
+    d.changing.append(&object);
+}
+
+/// The waits of this person's own changes, in words, as of `now`.
+fn own_waits_shown(mine: &Value, now: u64) -> Vec<String> {
+    mine["changes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| c["waits_until_ms"].as_u64())
+        .map(|t| match t > now {
+            true => wait_words((t - now).div_ceil(1000)),
+            false => "over".to_owned(),
+        })
+        .collect()
 }
 
 /// How wide, in characters, the words of the recovery pages grow.
@@ -6554,10 +6669,11 @@ fn draw_progress(ui: &Rc<Ui>, v: &Value) {
         s.progress.append(&line);
     }
     s.finishing.set_visible(in_effect);
+    let lost = v["lost_devices"].as_array().is_some_and(|l| !l.is_empty());
+    s.lost_part.set_visible(lost);
     s.another_code.set_sensitive(!in_effect);
     s.another.set_sensitive(!in_effect);
-    s.invite_here
-        .set_sensitive(!in_effect && !v["identity"].is_null());
+    s.invite_here.set_sensitive(!in_effect);
     *s.held.borrow_mut() = n("held");
 }
 
@@ -6617,7 +6733,8 @@ fn show_new_words(ui: &Rc<Ui>, v: &Value) {
 fn finish_recovery(ui: &Rc<Ui>, without_account: bool) {
     let s = &ui.setup;
     let mut req = json!({"cmd": "recover-finish"});
-    if let Some(at) = lost_at(s.lost_when.selected()) {
+    let asked = s.lost_part.is_visible();
+    if let Some(at) = lost_at(s.lost_when.selected()).filter(|_| asked) {
         req["lost_at"] = json!(at);
     }
     if without_account {
@@ -6682,6 +6799,47 @@ fn ask_without_account(ui: &Rc<Ui>) {
     });
     closes_on_escape(&win);
     win.present();
+}
+
+/// An invitation made on the new device for a guardian beside the person.
+/// From the first page, it starts the recovery first: the guardian's device
+/// then says whom it is for.
+fn invite_guardian_here(ui: &Rc<Ui>, first: bool) {
+    let u = ui.clone();
+    glib::spawn_future_local(async move {
+        let said = |e: &str| match first {
+            true => u.setup.recover_said.set_text(e),
+            false => u.setup.finish_said.set_text(e),
+        };
+        if first {
+            if let Err(e) = ask(json!({"cmd": "recover-start"})).await {
+                said(&e);
+                return;
+            }
+        }
+        match ask(json!({"cmd": "recover-invite"})).await {
+            Ok(v) => {
+                if first {
+                    u.setup.recover_said.set_text("");
+                    u.setup.finish_said.set_text("");
+                    if let Ok(now) = ask(json!({"cmd": "recover"})).await {
+                        draw_progress(&u, &now);
+                    }
+                    u.setup.steps.set_visible_child_name("reading");
+                }
+                show_invitation(
+                    &u,
+                    "For a guardian here",
+                    "For a guardian here with you",
+                    "They take it up in Cardinal, under Add someone, or by scanning it, and \
+                     choose whom it is for. Only someone who guards you can use it; anyone \
+                     else's device tells them so, and sends nothing back.",
+                    v["code"].as_str().unwrap_or(""),
+                );
+            }
+            Err(e) => said(&e),
+        }
+    });
 }
 
 /// The setup page's way back with guardians: a guardian's recovery
@@ -6762,23 +6920,11 @@ fn connect_recovering(ui: &Rc<Ui>) {
         });
     });
     let u = ui.clone();
-    s.invite_here.connect_clicked(move |_| {
-        let u = u.clone();
-        glib::spawn_future_local(async move {
-            match ask(json!({"cmd": "recover-invite"})).await {
-                Ok(v) => show_invitation(
-                    &u,
-                    "For a guardian here",
-                    "For a guardian here with you",
-                    "They take it up in Cardinal, under Add someone, or by scanning it. \
-                     Only someone who guards you can use it; anyone else's device tells \
-                     them so, and sends nothing back.",
-                    v["code"].as_str().unwrap_or(""),
-                ),
-                Err(e) => u.setup.finish_said.set_text(&e),
-            }
-        });
-    });
+    s.invite_here
+        .connect_clicked(move |_| invite_guardian_here(&u, false));
+    let u = ui.clone();
+    s.here_first
+        .connect_clicked(move |_| invite_guardian_here(&u, true));
     let u = ui.clone();
     s.recover_finish.connect_clicked(move |_| {
         // What the service said last: no guardian gave the account back yet.
@@ -7238,9 +7384,72 @@ fn use_invitation(ui: &Rc<Ui>) {
                 ui.add.said.set_text("Connected.");
                 refresh(&ui);
             }
+            // A new device's invitation made before it knew whom it
+            // recovers: the guardian says whom, of those they guard.
+            Err(e) if e.contains("say whom") => {
+                ui.add.said.set_text(&e);
+                ask_whom(&ui, &code);
+            }
             Err(e) => ui.add.said.set_text(&e),
         }
     });
+}
+
+/// Whom a new device's recovery invitation is for, of those this person
+/// guards, as their contacts call them; then takes it up for them.
+fn ask_whom(ui: &Rc<Ui>, code: &str) {
+    let win = gtk::Window::builder()
+        .title("Whom is this for?")
+        .transient_for(&ui.window)
+        .modal(true)
+        .default_width(420)
+        .build();
+    let col = column(10);
+    margins(&col, 16, 16);
+    col.append(&label("Whom is this for?", &["heading"]));
+    col.append(&label(
+        "This is the new device of someone you guard, here with you. Choose who they \
+         are. Their device then shows five words for them to read to you.",
+        &["dim-label"],
+    ));
+    let list = column(6);
+    col.append(&list);
+    let cancel = gtk::Button::with_label("Cancel");
+    cancel.set_halign(gtk::Align::End);
+    col.append(&cancel);
+    win.set_child(Some(&col));
+    let w = win.clone();
+    cancel.connect_clicked(move |_| w.close());
+    let (u, w, l, code) = (ui.clone(), win.clone(), list.clone(), code.to_owned());
+    glib::spawn_future_local(async move {
+        let theirs = ask(json!({"cmd": "guarding"})).await.unwrap_or_default();
+        for g in theirs["guarding"].as_array().into_iter().flatten() {
+            let name = g["name"].as_str().unwrap_or("").to_owned();
+            let pick = gtk::Button::with_label(&name);
+            let (u, w, code) = (u.clone(), w.clone(), code.clone());
+            pick.connect_clicked(move |_| {
+                let (u, w, code, name) = (u.clone(), w.clone(), code.clone(), name.clone());
+                glib::spawn_future_local(async move {
+                    let req = json!({"cmd": "accept", "code": code, "for": name});
+                    match ask(req).await {
+                        Ok(_) => {
+                            w.close();
+                            u.add.accept.set_text("");
+                            u.add.said.set_text(&format!(
+                                "That is {name}'s new device. Their recovery is under People \
+                                 you guard, on Your devices."
+                            ));
+                            refresh(&u);
+                        }
+                        Err(e) => u.add.said.set_text(&e),
+                    }
+                });
+            });
+            l.append(&pick);
+        }
+    });
+    closes_on_escape(&win);
+    win.present();
 }
 
 fn begin_setup(ui: &Rc<Ui>) {

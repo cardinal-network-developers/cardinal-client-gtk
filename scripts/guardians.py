@@ -6,7 +6,9 @@ shows the request and he accepts there; Cy and Di accept through the
 service. Ana's first guardians, Bo and Cy, are named through the service
 with a 4 s wait, so that a change can be confirmed in the test. Ana then
 changes them in the window to Bo and Di, asking no words: the service says
-the change waits, and her page says so. Bo's window shows the change and its
+the change waits, and her page says so, from the service, also in a window
+opened again. Her page and the choosing dialog say whom she asked and who
+accepted; Bo's service says she named him in the change. Bo's window shows the change and its
 wait, and after it Confirm the change, with the service's warning and "I
 understand", which must be ticked first. Cy confirms through the service,
 and Ana's guardians are Bo and Di. Last, Bo chooses Ana as his own guardian
@@ -194,6 +196,10 @@ def main():
         check("Ana asks Di in the window, and Di's device shows it",
               until_true(lambda: "Ana" in di.ask({"cmd": "guarding"})["asked"], 30))
         check("Cy, not asked, is not told", "Ana" not in cy.ask({"cmd": "guarding"})["asked"])
+        check("Ana's service says whom she asked",
+              sorted(ana.ask({"cmd": "guardians"})["asked"]) == sorted([name_for(ana, bo), name_for(ana, di)]))
+        time.sleep(6)
+        a.shot("guardians-3b-ana-asked-shown.png")
 
         # Bo sees the request in his window and accepts it there.
         tap(b, "Accept")
@@ -205,6 +211,14 @@ def main():
         for g in (cy, di):
             r = g.ask({"cmd": "guarding-accept", "who": "Ana"})
             check(f"{g.name} accepts through the service", r.get("persona"))
+        check("Ana's service says who is ready to be chosen",
+              until_true(lambda: len(ana.ask({"cmd": "guardians"})["ready"]) == 3, 30))
+        time.sleep(6)
+        a.shot("guardians-4b-ana-ready.png")
+        tap(a, "Choose guardians…")
+        time.sleep(1)
+        a.shot("guardians-4c-ana-choose-ready.png")
+        tap(a, "Cancel", "Choose guardians")
 
         # Her first guardians, through the service, with a short wait.
         r = name_guardians(ana, [bo, cy], words_of(said["Ana"]))
@@ -230,7 +244,17 @@ def main():
               until_true(lambda: guarded(bo, ana)["changes"], 30))
         to_bottom(b)
         b.shot("guardians-7-bo-change-wait.png")
-        time.sleep(1.5)
+        check("Bo's service says Ana named him in a change",
+              "Ana" in bo.ask({"cmd": "guarding"}).get("named_in_change", []))
+        check("Ana's service shows the change waiting",
+              until_true(lambda: ana.ask({"cmd": "guardians"})["changes"], 20))
+        # Shown from the service, so a window opened again shows it too.
+        a.close()
+        screens.remove(a)
+        a = window(":91", ana, root, "devices")
+        screens.append(a)
+        check("her window, opened again, shows the change and It is not me",
+              until_true(lambda: found(a, "It is not me"), 15))
         a.shot("guardians-8-ana-change-waits.png")
         check("her guardians are still Bo and Cy meanwhile",
               sorted(ana.ask({"cmd": "guardians"})["names"]) == sorted([name_for(ana, bo), name_for(ana, cy)]))

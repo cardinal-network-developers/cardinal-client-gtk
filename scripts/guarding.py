@@ -8,7 +8,9 @@ confirm the first. Then he agrees to the second: the service's warning, "I
 understand", and the five words the new device shows; words that are not
 the ones shown are refused, in the service's words. Cy agrees through the
 service; after the wait Bo confirms in the window, Cy through the service,
-and the recovery is in effect. No camera, no microphone; same isolation as
+and the recovery is in effect. Bo and Cy give back no account (the
+service's CARDINAL_TEST_GIVE_NO_ACCOUNT), so the new device's window, opened
+then, asks before going on without it. No camera, no microphone; same isolation as
 scene.py.
 
     scripts/guarding.py [shots-directory]
@@ -48,7 +50,12 @@ def main():
     root = tempfile.mkdtemp(prefix="cr", dir=scene.TMP)
     everyone, screens = [], []
     try:
-        (ana, bo, cy), said = people(root, "Ana", "Bo", "Cy")
+        (ana,), said = people(root, "Ana")
+        # Bo and Cy give back no account in a recovery (a test hook of the
+        # service's), so the new device must ask before going on without.
+        os.environ["CARDINAL_TEST_GIVE_NO_ACCOUNT"] = "1"
+        (bo, cy), _ = people(root, "Bo", "Cy")
+        os.environ.pop("CARDINAL_TEST_GIVE_NO_ACCOUNT")
         everyone = [ana, bo, cy]
         meet(ana, bo)
         meet(ana, cy)
@@ -166,28 +173,25 @@ def main():
         b.shot("guarding-12-bo-done.png")
 
         # The second device's window, opened now, goes on where the recovery
-        # is. No guardian holds Ana's account here (she and they were never
-        # in touch as contacts after naming them): Finish asks first.
+        # is. No guardian gave Ana's account back: Finish asks first.
         b.close()
         screens.remove(b)
         n = window(":94", second, root, "")
         screens.append(n)
         until(lambda: found(n, "Finish"), "the second device's window offers to finish", 20)
         n.shot("guarding-13-second-in-effect.png")
-        if second.ask({"cmd": "recover"})["held"] == 0:
-            tap(n, "Finish")
-            until(lambda: found(n, "Go on without my account"), "it asks first", 10)
-            n.shot("guarding-14-second-asks.png")
-            check("with no account given back, Finish asks before going on without it",
-                  second.ask({"cmd": "status"}).get("identity") is None)
-            tap(n, "Go on without my account")
-            check("going on without it makes the device Ana's",
-                  until_true(lambda: second.ask({"cmd": "status"}).get("identity")
-                             == ana.ask({"cmd": "status"})["identity"], 60))
-            until(lambda: found(n, "I have written them down"), "the new words are shown", 20)
-            n.shot("guarding-15-second-new-words.png")
-        else:
-            print("a guardian gave the account back: Finish asks nothing", flush=True)
+        check("no guardian gave the account back", second.ask({"cmd": "recover"})["held"] == 0)
+        tap(n, "Finish")
+        until(lambda: found(n, "Go on without my account"), "it asks first", 10)
+        n.shot("guarding-14-second-asks.png")
+        check("with no account given back, Finish asks before going on without it",
+              second.ask({"cmd": "status"}).get("identity") is None)
+        tap(n, "Go on without my account")
+        check("going on without it makes the device Ana's",
+              until_true(lambda: second.ask({"cmd": "status"}).get("identity")
+                         == ana.ask({"cmd": "status"})["identity"], 60))
+        until(lambda: found(n, "I have written them down"), "the new words are shown", 20)
+        n.shot("guarding-15-second-new-words.png")
     except Probe:
         pass
     finally:

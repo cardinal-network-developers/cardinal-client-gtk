@@ -6,10 +6,11 @@ Ana's one device asks Bo and Cy to guard her; they accept, she names them
 (2 of 2, 4 s wait), and each holds a sealed copy of her account. Bo and Cy
 are not each other's contacts. Her device is then gone for good. A new
 device's window, from its welcome page ("I lost my devices, and my guardians
-can help"), takes up Bo's recovery invitation, read from the QR code in Bo's
-window, and shows the five words to read out and how far the recovery has
-come. Cy is there in person: the new device's window makes an invitation,
-and Cy's window takes it up under Add someone. Bo agrees and confirms in his
+can help"), makes an invitation for Cy, who is there in person, before it
+knows whom it recovers; Cy's window takes it up under Add someone and asks
+whom it is for. The window shows the five words to read out and how far the
+recovery has come, and adds Bo's recovery invitation, read from the QR code
+in Bo's window. Bo agrees and confirms in his
 window, with the five words; Cy through the service. The new device's window
 says when it is in effect and the account is back, asks when the devices
 were lost, and Finish makes the device Ana's: new words, then "Pair your
@@ -19,7 +20,7 @@ microphone; same isolation as scene.py.
 
     scripts/recovering.py [shots-directory]
 
-GUARD_PROBE stops at a screenshot: `reading`, `here`, `finish`, `words`.
+GUARD_PROBE stops at a screenshot: `here`, `reading`, `finish`, `words`.
 """
 import sys
 import tempfile
@@ -81,50 +82,53 @@ def main():
         screens = [n, b]
         n.shot("recovering-1-welcome.png")
 
-        # Bo gives an invitation; the new device's window takes it up.
-        tap(b, "Recovery invitation…")
-        time.sleep(1.5)
-        b.shot("recovering-2-bo-invitation.png")
-        codes = drive.read_qr(OUT / "recovering-2-bo-invitation.png")
-        tap(b, "Done", "Recovery invitation")
+        # Cy is there in person, before any invitation: the new device's
+        # window makes one, and Cy's window takes it up, saying whom for.
         tap(n, LOST)
         time.sleep(0.8)
-        n.shot("recovering-3-asking.png")
-        tap(n, "cardinal:…")
-        n.xdo("type", "--delay", "2", codes[0])
-        tap(n, "Start")
-        check("the new device's window starts the recovery with Bo's invitation",
-              until_true(lambda: new.ask({"cmd": "recover"}).get("under_way"), 30))
-        fp = new.ask({"cmd": "recover"})["fingerprint"]
-        print("fingerprint", fp, flush=True)
-        check("the fingerprint is five words", len(fp.split()) == 5)
-        until(lambda: new.ask({"cmd": "recover"}).get("asked"), "Bo's device proposes it", 60)
-        time.sleep(2)
-        probe("reading", n)
-        n.shot("recovering-4-read-these-words.png")
-
-        # Cy is there: the new device makes an invitation, Cy's window takes it.
-        tap(n, "Make an invitation for a guardian here…")
+        n.shot("recovering-2-asking.png")
+        tap(n, "A guardian is here with me…")
         time.sleep(1.5)
         probe("here", n)
-        n.shot("recovering-5-for-a-guardian-here.png")
-        here = drive.read_qr(OUT / "recovering-5-for-a-guardian-here.png")
-        check("the new device's window makes an invitation for a guardian there",
+        n.shot("recovering-3-for-a-guardian-here.png")
+        here = drive.read_qr(OUT / "recovering-3-for-a-guardian-here.png")
+        check("from the start, the new device's window makes an invitation for a guardian there",
               len(here) == 1 and here[0].startswith("cardinal:"))
+        check("it does not know whom it recovers yet", new.ask({"cmd": "recover"}).get("identity") is None)
         tap(n, "Done", "For a guardian here")
         c = window(":95", cy, root, "add")
         screens.append(c)
         tap(c, "cardinal:")
         c.xdo("type", "--delay", "2", here[0])
         tap(c, "Connect")
-        check("Cy's window takes it up, and the new device is in touch with both",
-              until_true(lambda: new.ask({"cmd": "recover"})["guardians"] == 2, 60))
+        tap(c, "Ana", "Whom is this for?")
+        check("Cy's window asks whom it is for, and the new device learns it is Ana",
+              until_true(lambda: (new.ask({"cmd": "recover"}).get("identity") or "").startswith(ana_id), 60))
         time.sleep(1)
-        c.shot("recovering-6-cy-took-it-up.png")
+        c.shot("recovering-4-cy-took-it-up.png")
         check("for Cy it is no new contact",
               not any("recovery" in x["name"].lower() for x in cy.ask({"cmd": "contacts"})["contacts"]))
         c.close()
         screens.remove(c)
+        until(lambda: new.ask({"cmd": "recover"}).get("asked"), "Cy's device proposes it", 60)
+        fp = new.ask({"cmd": "recover"})["fingerprint"]
+        print("fingerprint", fp, flush=True)
+        check("the fingerprint is five words", len(fp.split()) == 5)
+        time.sleep(2)
+        probe("reading", n)
+        n.shot("recovering-5-read-these-words.png")
+
+        # Bo, elsewhere, gives an invitation; the new device adds it.
+        tap(b, "Recovery invitation…")
+        time.sleep(1.5)
+        b.shot("recovering-6-bo-invitation.png")
+        codes = drive.read_qr(OUT / "recovering-6-bo-invitation.png")
+        tap(b, "Done", "Recovery invitation")
+        tap(n, "cardinal:…")
+        n.xdo("type", "--delay", "2", codes[0])
+        tap(n, "Add")
+        check("Bo's invitation, added in the window, puts the new device in touch with both",
+              until_true(lambda: new.ask({"cmd": "recover"})["guardians"] == 2, 60))
         until(lambda: shown(cy, ana).get("fingerprint") == fp, "Cy's device sees it", 60)
         until(lambda: shown(bo, ana).get("fingerprint") == fp, "Bo's device sees it", 60)
 
