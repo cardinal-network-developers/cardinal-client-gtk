@@ -303,10 +303,12 @@ def main():
               any("Cy is now a reader in Choir" in n for n in notes(ana_said)))
         until(lambda: (choir(cy) or {}).get("group") == third, "cy's device follows again", 30)
         check("Cy's device follows the lowering, and sees himself a reader",
-              role_of(cy, third, "You") == "reader")
-        # The service takes a reader's message, and it counts for nothing
-        # with the others; the window offers no field to write it in.
-        cy.ask({"cmd": "say", "group": third, "text": "can I?"})
+              (choir(cy) or {}).get("role") == "reader")
+        # The service refuses a reader's message, saying so; the window
+        # offers no field to write it in.
+        no = cy.ask({"cmd": "say", "group": third, "text": "can I?"})
+        check("a reader's message is refused, saying why",
+              no.get("ok") is False and "reader" in (no.get("error") or ""))
         ana.ask({"cmd": "say", "group": third, "text": "after"})
         until(lambda: ("Ana", "after") in said(cy, third), "cy hears ana after", 30)
         time.sleep(2)
