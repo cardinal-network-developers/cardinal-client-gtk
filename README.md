@@ -55,6 +55,19 @@ their devices (`router`, `on`) and for this one (`this_device`); and "Let
 others see when I've read their messages" (`read-markers`), on unless
 turned off, shown only where the service can say.
 
+Bluetooth (`carriers/ble.md`, D74) is optional, and last in Settings: two
+switches, "Bluetooth: find people nearby with no network" and "Also while
+Cardinal is closed", the second shown with the first on, set the service's
+mode (`bluetooth`): `off`, `open` (on while Cardinal is open) or `always`.
+The page asks the service each time it is shown, so that why the radio
+cannot be used (`why_not`) is said under the switches in the service's
+words, even while off: on Linux, for one, that BlueZ is to keep the
+computer's address private (`Privacy = device` in
+`/etc/bluetooth/main.conf`) and how. The words are the phone's too.
+"While Cardinal is open" means while this window is shown: its watch
+connection says `"window": true` then, and watches again without it when
+the window is hidden, and with it when shown (`service::Watching`).
+
 How a person is reached, under their name, says "Connected nearby, on this
 network" where the service says `nearby`. Where it says what they are told
 of the person's always-on devices (a person's `reach`), About them ends with
@@ -190,7 +203,9 @@ sound theme's `message-new-instant` plays for a message, and
                            # screenshots, nothing judged
     scripts/settings.py    # "Is this your network?" answered No and Yes; Settings from the
                            # menu: the network marked and unmarked, routers off and on for all
-                           # devices and this one, read markers off (not seen as read) and on
+                           # devices and this one, read markers off (not seen as read) and on;
+                           # Bluetooth's two switches set the mode, why it cannot be used read
+                           # off the page; run only where the service has no radio to use
     scripts/names.py       # set up with a person's name, the device named after the machine;
                            # your name changed under Your devices; a contact's name cleared
                            # to theirs; a picture from the conversation, and one from Files,

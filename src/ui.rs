@@ -274,6 +274,13 @@ struct SettingsPage {
     this_device: gtk::Switch,
     read_markers_row: gtk::Box,
     read_markers: gtk::Switch,
+    /// Bluetooth (D74): shown where the service has it.
+    bluetooth: gtk::Box,
+    nearby: gtk::Switch,
+    closed_too_row: gtk::Box,
+    closed_too: gtk::Switch,
+    /// Why it cannot be used, or that it is on.
+    bluetooth_said: gtk::Label,
 }
 
 struct Add {
@@ -1805,6 +1812,19 @@ fn build_settings() -> (gtk::ScrolledWindow, SettingsPage) {
     inner.append(&messages);
     // A service that cannot turn them off shows nothing to turn off.
     read_markers_row.set_visible(false);
+    // Below the rest, so that what was there stays where it was.
+    let bluetooth = column(10);
+    bluetooth.append(&label("Bluetooth", &["heading"]));
+    let (nearby_row, nearby) = switch_row(model::BLUETOOTH, model::BLUETOOTH_WHY);
+    bluetooth.append(&nearby_row);
+    let (closed_too_row, closed_too) =
+        switch_row(model::BLUETOOTH_CLOSED, model::BLUETOOTH_CLOSED_WHY);
+    bluetooth.append(&closed_too_row);
+    let bluetooth_said = label("", &["dim-label", "small"]);
+    bluetooth_said.set_selectable(true);
+    bluetooth.append(&bluetooth_said);
+    inner.append(&bluetooth);
+    bluetooth.set_visible(false);
     (
         s,
         SettingsPage {
@@ -1816,6 +1836,11 @@ fn build_settings() -> (gtk::ScrolledWindow, SettingsPage) {
             this_device,
             read_markers_row,
             read_markers,
+            bluetooth,
+            nearby,
+            closed_too_row,
+            closed_too,
+            bluetooth_said,
         },
     )
 }
@@ -2808,7 +2833,10 @@ fn listen(ui: Rc<Ui>) {
         }
         glib::ControlFlow::Continue
     });
-    let news = service::listen();
+    // "On while Cardinal is open" is on while this window is shown.
+    let (news, watching) = service::listen(ui.window.is_visible());
+    ui.window
+        .connect_visible_notify(move |w| watching.set_shown(w.is_visible()));
     glib::spawn_future_local(async move {
         while let Ok(n) = news.recv().await {
             match n {
@@ -3220,7 +3248,13 @@ async fn load(ui: &Rc<Ui>) {
         View::Add => {}
         View::Settings => {
             let markers = ask(json!({"cmd": "read-markers"})).await.ok();
-            draw_settings(ui, &status, markers.as_ref());
+            // Asked of the radio, so that why it cannot be used is said
+            // before it is turned on; a service without it, as status says.
+            let bluetooth = match ask(json!({"cmd": "bluetooth"})).await {
+                Ok(b) => Some(b),
+                Err(_) => status.get("bluetooth").cloned(),
+            };
+            draw_settings(ui, &status, markers.as_ref(), bluetooth.as_ref());
         }
     }
 }
@@ -3234,7 +3268,7 @@ fn draw_network(ui: &Rc<Ui>, status: &Value, view: &View) {
 
 /// Network settings, as the service says them, and whether others see what
 /// this person has read, where the service can say (`read-markers`).
-fn draw_settings(ui: &Rc<Ui>, status: &Value, markers: Option<&Value>) {
+fn draw_settings(ui: &Rc<Ui>, status: &Value, markers: Option<&Value>, bluetooth: Option<&Value>) {
     let p = &ui.settings;
     let n: model::Network = serde_json::from_value(status["network"].clone()).unwrap_or_default();
     let r: model::Routers = serde_json::from_value(status["router"].clone()).unwrap_or_default();
@@ -3250,6 +3284,16 @@ fn draw_settings(ui: &Rc<Ui>, status: &Value, markers: Option<&Value>) {
     let on = markers.and_then(|m| m["on"].as_bool());
     p.read_markers_row.set_visible(on.is_some());
     p.read_markers.set_active(on.unwrap_or(true));
+    let b: model::Bluetooth = bluetooth
+        .and_then(|b| serde_json::from_value(b.clone()).ok())
+        .unwrap_or_default();
+    p.bluetooth.set_visible(!b.mode.is_empty());
+    p.nearby.set_active(b.nearby());
+    p.closed_too.set_active(b.closed_too());
+    p.closed_too_row.set_visible(b.nearby());
+    let said = b.line();
+    p.bluetooth_said.set_text(said.as_deref().unwrap_or(""));
+    p.bluetooth_said.set_visible(said.is_some());
     ui.state.borrow_mut().drawing = false;
 }
 
@@ -3270,7 +3314,7 @@ fn answer_network(ui: &Rc<Ui>, mine: bool) {
 }
 
 /// One of the switches of settings: routers, on every device or this one
-/// (`router`), or read markers (`read-markers`).
+/// (`router`), read markers (`read-markers`), or Bluetooth (`bluetooth`).
 fn set_switch(ui: &Rc<Ui>, req: Value) {
     if ui.state.borrow().drawing {
         return;
@@ -8051,6 +8095,17 @@ fn connect(ui: &Rc<Ui>) {
     let u = ui.clone();
     ui.settings.read_markers.connect_active_notify(move |s| {
         set_switch(&u, json!({"cmd": "read-markers", "on": s.is_active()}))
+    });
+    // Bluetooth's two switches make one of three modes (D74).
+    let u = ui.clone();
+    ui.settings.nearby.connect_active_notify(move |s| {
+        let mode = model::bluetooth_mode(s.is_active(), u.settings.closed_too.is_active());
+        set_switch(&u, json!({"cmd": "bluetooth", "mode": mode}))
+    });
+    let u = ui.clone();
+    ui.settings.closed_too.connect_active_notify(move |s| {
+        let mode = model::bluetooth_mode(true, s.is_active());
+        set_switch(&u, json!({"cmd": "bluetooth", "mode": mode}))
     });
     let u = ui.clone();
     chat.leave.connect_clicked(move |_| leave_group(&u));

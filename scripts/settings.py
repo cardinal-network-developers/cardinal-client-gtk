@@ -8,11 +8,17 @@ quiet notice; Cy says Yes. In Settings, opened from the menu, Ana's network
 is marked hers and not again, asking routers is turned off and on for all
 her devices and for this one, and read markers are turned off: Ben then
 does not see that she read what he wrote, and does once they are on again.
-Same isolation as scene.py.
+Bluetooth's two switches set the service's mode, off, `open` (on while
+Cardinal is open) and `always`. This computer is not to use a real radio,
+so the part is run only where the service says its radio cannot be used
+(`available: false`), and the page is to say why in the service's words,
+read off the window from the selection (python3-gi with GTK 4, as in
+refused.py). Same isolation as scene.py.
 
     scripts/settings.py [shots-directory]
 """
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -38,7 +44,13 @@ MY_NETWORK = (1066, 229)
 ASK_ROUTERS = (1066, 333)
 THIS_DEVICE = (1066, 389)
 READ_MARKERS = (1066, 477)
+BLUETOOTH = (1066, 565)
+BLUETOOTH_CLOSED = (1066, 617)
+# The line under the switches, with the second one shown, and without.
+BLUETOOTH_SAID = (500, 662)
+BLUETOOTH_SAID_OFF = (500, 610)
 FIRST_ROW = (150, 140)
+CLOSE = (1096, 23)  # the title bar's close button: the window hides, and keeps running
 FILES = (69, 572)
 
 
@@ -70,6 +82,97 @@ def router(p):
 def last_state(ben, text):
     said = ben.ask({"cmd": "messages", "who": "Ana"})["messages"]
     return next((m.get("state") for m in said if m["text"] == text), None)
+
+
+READ_SELECTION = """
+import gi
+gi.require_version("Gdk", "4.0")
+gi.require_version("Gtk", "4.0")
+from gi.repository import Gdk, GLib, Gtk
+Gtk.init()
+loop = GLib.MainLoop()
+def got(clipboard, result):
+    try:
+        print(clipboard.read_text_finish(result) or "")
+    finally:
+        loop.quit()
+Gdk.Display.get_default().get_primary_clipboard().read_text_async(None, got)
+GLib.timeout_add_seconds(5, loop.quit)
+loop.run()
+"""
+
+
+def said_at(screen, at):
+    """What the page says there, marked and read from the selection, on one
+    line; None where the selection cannot be read here."""
+    screen.click(at)
+    screen.xdo("key", "ctrl+a")
+    time.sleep(0.4)
+    env = {**os.environ, "DISPLAY": screen.display, "GDK_BACKEND": "x11"}
+    env.pop("WAYLAND_DISPLAY", None)
+    r = subprocess.run(["/usr/bin/python3", "-c", READ_SELECTION], env=env,
+                       capture_output=True, text=True, timeout=30)
+    return None if r.returncode else " ".join(r.stdout.split())
+
+
+def plainly(why):
+    """The service's reason as the window says it: a sentence of its own."""
+    why = " ".join(why.split())
+    why = why[:1].upper() + why[1:]
+    return why if why.endswith(".") else why + "."
+
+
+def bluetooth(a, ana):
+    """Bluetooth's two switches, judged by Ana's service (D74). Only where
+    the service says its radio cannot be used: the switches then set the
+    mode, and nothing reaches a radio."""
+    bt = lambda: ana.ask({"cmd": "bluetooth"})
+    b = bt()
+    print("Ana's Bluetooth:", {k: b.get(k) for k in ("mode", "on", "radio", "available", "why_not")}, flush=True)
+    check("Bluetooth is off until it is turned on", b.get("mode") == "off" and b.get("on") is False)
+    if b.get("available") is not False:
+        check("this computer's radio could be used, so Bluetooth is not turned on here", False)
+        print("  the service said:", b)
+        return
+    check("with no radio to use, the service says why", bool(b.get("why_not")))
+    a.click(MENU)
+    time.sleep(0.8)
+    a.click(MENU_SETTINGS)
+    time.sleep(1.5)
+    a.shot("settings-8-bluetooth-off.png")
+    said = said_at(a, BLUETOOTH_SAID_OFF)
+    want = "Bluetooth can't be used now. " + plainly(b["why_not"])
+    if said is None:
+        print("the selection cannot be read here (python3-gi with GTK 4): the words are not checked")
+    else:
+        check("the page says why it cannot be used, in the service's words, while off", said == want)
+        if said != want:
+            print(f"  said: {said!r}\n  want: {want!r}")
+    a.click(BLUETOOTH)
+    until(lambda: bt()["mode"] == "open", "on while open", 10)
+    check("the first switch: on while Cardinal is open", bt()["mode"] == "open")
+    check("the window is shown, and says so on its watch", bt().get("windows", 0) >= 1)
+    check("and nothing is on, with no radio to use", bt()["on"] is False)
+    time.sleep(1)
+    a.shot("settings-9-bluetooth-open.png")
+    a.click(BLUETOOTH_CLOSED)
+    until(lambda: bt()["mode"] == "always", "on while closed too", 10)
+    check("the second switch: also while Cardinal is closed", bt()["mode"] == "always")
+    time.sleep(1)
+    a.shot("settings-10-bluetooth-always.png")
+    said = said_at(a, BLUETOOTH_SAID)
+    if said is not None:
+        check("still saying why it cannot be used", said == want)
+    a.click(BLUETOOTH_CLOSED)
+    until(lambda: bt()["mode"] == "open", "the second off", 10)
+    check("the second off again: on while open", bt()["mode"] == "open")
+    a.click(BLUETOOTH)
+    until(lambda: bt()["mode"] == "off", "off", 10)
+    check("the first off: Bluetooth off", bt()["mode"] == "off")
+    # Closed (hidden), the window no longer watches as shown.
+    a.click(CLOSE)
+    until(lambda: bt().get("windows") == 0, "the window closed", 10)
+    check("closed, the window no longer counts as open", bt().get("windows") == 0)
 
 
 def main():
@@ -158,6 +261,7 @@ def main():
             a.click(FIRST_ROW)
             until(lambda: last_state(ben, "and this?") == "read", "Ben sees it read", 20)
             check("on again, Ben sees what she read", True)
+        bluetooth(a, ana)
         a.close()
         screens = []
 

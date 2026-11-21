@@ -293,6 +293,90 @@ pub const READ_MARKERS: &str = "Let others see when I've read their messages";
 pub const READ_MARKERS_OFF: &str = "When this is off, others won't see what you've read. You \
      still see what they've read, where they let you.";
 
+/// Bluetooth on this computer, as the service says it (`bluetooth`,
+/// `carriers/ble.md`, D74). Two switches and three states: off; on while
+/// Cardinal is open (`open`, while a window is shown); on while it is
+/// closed too (`always`).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Bluetooth {
+    /// `off`, `open` or `always`; empty where the service has no Bluetooth.
+    pub mode: String,
+    pub on: bool,
+    /// Whether the radio can be used; `None` where it has not been asked.
+    pub available: Option<bool>,
+    /// Why it cannot be used, in the service's words.
+    pub why_not: Option<String>,
+    /// What stopped it last, where something did.
+    pub error: Option<String>,
+}
+
+impl Bluetooth {
+    /// The first switch: on while Cardinal is open, or always.
+    pub fn nearby(&self) -> bool {
+        self.mode == "open" || self.mode == "always"
+    }
+
+    /// The second: also while Cardinal is closed.
+    pub fn closed_too(&self) -> bool {
+        self.mode == "always"
+    }
+
+    /// What is said under the switches, plainly; `None` where nothing is.
+    pub fn line(&self) -> Option<String> {
+        let some = |s: &Option<String>| {
+            s.as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(sentence)
+        };
+        if let Some(why) = some(&self.why_not) {
+            return Some(format!("Bluetooth can't be used now. {why}"));
+        }
+        if !self.nearby() {
+            return None;
+        }
+        if let Some(e) = some(&self.error) {
+            return Some(format!(
+                "Bluetooth stopped. {e} It is tried again by itself."
+            ));
+        }
+        self.on.then(|| BLUETOOTH_ON.to_owned())
+    }
+}
+
+/// The mode the two switches make: the second means nothing with the first off.
+pub fn bluetooth_mode(nearby: bool, closed_too: bool) -> &'static str {
+    match (nearby, closed_too) {
+        (false, _) => "off",
+        (true, false) => "open",
+        (true, true) => "always",
+    }
+}
+
+/// A message from the service as a sentence of its own.
+fn sentence(s: &str) -> String {
+    let mut c = s.chars();
+    let mut out: String = match c.next() {
+        Some(f) => f.to_uppercase().chain(c).collect(),
+        None => String::new(),
+    };
+    if !out.ends_with('.') {
+        out.push('.');
+    }
+    out
+}
+
+/// The words of the Bluetooth settings, as on the phone.
+pub const BLUETOOTH: &str = "Bluetooth: find people nearby with no network";
+pub const BLUETOOTH_WHY: &str = "Your own devices, and the people you trust, are found when they \
+     are in range, with no network at all. On while Cardinal is open.";
+pub const BLUETOOTH_CLOSED: &str = "Also while Cardinal is closed";
+pub const BLUETOOTH_CLOSED_WHY: &str = "Keeps looking with the window closed, and with no window \
+     at all, as long as the Cardinal service runs.";
+pub const BLUETOOTH_ON: &str =
+    "On now: your devices and the people you trust are found when they are in range.";
+
 /// A group where someone just refused still sees the always-on device's
 /// address, as the service says in answer to refusing them.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
@@ -2002,5 +2086,67 @@ mod tests {
             "Choir carries on without Bo, for everyone else. Bo keeps what they already have \
              from it, and will not see anything new. They are told the group ended for them."
         );
+    }
+
+    #[test]
+    fn bluetooth_two_switches_three_states_and_why_not_said_plainly() {
+        assert_eq!(bluetooth_mode(false, false), "off");
+        assert_eq!(bluetooth_mode(false, true), "off");
+        assert_eq!(bluetooth_mode(true, false), "open");
+        assert_eq!(bluetooth_mode(true, true), "always");
+        for mode in ["off", "open", "always"] {
+            let b = Bluetooth {
+                mode: mode.into(),
+                ..Bluetooth::default()
+            };
+            assert_eq!(bluetooth_mode(b.nearby(), b.closed_too()), mode);
+        }
+        // What the laptop says, with no radio: why, even while off.
+        let none: Bluetooth = serde_json::from_value(json!({"mode": "off", "on": false,
+            "windows": 1, "radio": null, "available": false,
+            "why_not": "no Bluetooth here: no adapter", "error": null, "psm": null}))
+        .unwrap();
+        assert_eq!(none.available, Some(false));
+        assert_eq!(
+            none.line().as_deref(),
+            Some("Bluetooth can't be used now. No Bluetooth here: no adapter.")
+        );
+        let private: Bluetooth = serde_json::from_value(json!({"mode": "open",
+            "available": false, "why_not": "this computer's Bluetooth would send its fixed \
+            address, by which anyone could follow it: set `Privacy = device` under [General] in \
+            /etc/bluetooth/main.conf and restart Bluetooth (`systemctl restart bluetooth`)"}))
+        .unwrap();
+        let line = private.line().unwrap();
+        assert!(
+            line.starts_with("Bluetooth can't be used now. This computer's"),
+            "{line}"
+        );
+        assert!(
+            line.contains("Privacy = device") && line.ends_with(")."),
+            "{line}"
+        );
+        let on: Bluetooth =
+            serde_json::from_value(json!({"mode": "always", "on": true, "available": true}))
+                .unwrap();
+        assert!(on.nearby() && on.closed_too());
+        assert_eq!(on.line().as_deref(), Some(BLUETOOTH_ON));
+        let stopped: Bluetooth = serde_json::from_value(json!({"mode": "open",
+            "available": true, "error": "cannot scan: busy"}))
+        .unwrap();
+        assert_eq!(
+            stopped.line().as_deref(),
+            Some("Bluetooth stopped. Cannot scan: busy. It is tried again by itself.")
+        );
+        // Off, with nothing against it, and a service without Bluetooth: nothing said.
+        let off: Bluetooth =
+            serde_json::from_value(json!({"mode": "off", "available": true})).unwrap();
+        assert_eq!(off.line(), None);
+        assert_eq!(Bluetooth::default().line(), None);
+        assert!(!Bluetooth::default().nearby());
+        for s in [BLUETOOTH_WHY, BLUETOOTH_CLOSED_WHY] {
+            for word in ["host", "key", "session", "token", "identity", "tag"] {
+                assert!(!s.to_lowercase().contains(word), "{s}");
+            }
+        }
     }
 }
