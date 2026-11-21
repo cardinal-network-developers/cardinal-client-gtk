@@ -87,6 +87,11 @@ class Person:
             "CARDINAL_HOME": str(self.home),
             "CARDINAL_SOCKET": str(self.sock),
             "HOME": str(self.home),
+            # No real router is looked at or asked: none is seen unless a
+            # test names one, and a router asked is on loopback, where
+            # nothing answers.
+            "CARDINAL_TEST_ROUTER_MAC": os.environ.get("CARDINAL_TEST_ROUTER_MAC", "none"),
+            "CARDINAL_TEST_GATEWAY": os.environ.get("CARDINAL_TEST_GATEWAY", "127.0.0.1:9"),
         }
         self.proc = subprocess.Popen(
             [BIN, "daemon", "--no-discovery", "--listen", f"127.0.0.1:{self.port}", "--mount", str(self.mount)],

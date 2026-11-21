@@ -42,6 +42,10 @@ FIRST_DEVICE = (560, 414)
 WRITTEN_DOWN = (560, 516)
 FIRST_WORD = (560, 343)
 SECOND_WORD = (560, 416)
+MENU = (970, 27)
+MENU_SETTINGS = (900, 78)
+# Where no network can be told, settings have no "This is my network".
+READ_MARKERS_SWITCH = (1066, 385)
 
 
 def xdo(*args):
@@ -283,6 +287,25 @@ def main():
         time.sleep(1)
         shot(out / "drive-news.png")
         check("news arrives with nobody asking", ana.ask({"cmd": "conversations"})["conversations"][0]["name"] == "Sam")
+
+        # No network is seen here (scene.py), so nothing asks about one, and
+        # nothing above the page moved what was clicked before.
+        check("no network seen, nothing asked", ana.ask({"cmd": "network"})["ask"] is False)
+        click(MENU)
+        time.sleep(0.6)
+        click(MENU_SETTINGS)
+        time.sleep(1)
+        shot(out / "drive-settings.png")
+        markers = ana.ask({"cmd": "read-markers"})
+        if markers.get("ok") is False:
+            check("no read-marker switch where the service has none", True)
+        else:
+            click(READ_MARKERS_SWITCH)
+            until(lambda: ana.ask({"cmd": "read-markers"})["on"] is False, "read markers off", 10)
+            check("Settings, from the menu, turns read markers off", True)
+            click(READ_MARKERS_SWITCH)
+            until(lambda: ana.ask({"cmd": "read-markers"})["on"] is True, "read markers on", 10)
+            check("and on", True)
 
         ana.proc.terminate()
         ana.proc.wait(10)

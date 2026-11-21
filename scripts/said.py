@@ -2,7 +2,9 @@
 """What the window says of things a real service is hard to bring to on
 purpose: changes in the folder that could not be saved, some of them
 undone, and a yes that
-waits for an always-on device that cannot be reached. A stand-in answers
+waits for an always-on device that cannot be reached; someone found on the
+local network, with an always-on device named to them and one a no keeps
+out, under "Is this your network?"; and settings with read markers off. A stand-in answers
 the window here, not a service, and nothing is judged: the screenshots are
 for a person to read. Same isolation as scene.py.
 
@@ -32,13 +34,21 @@ CHOIR = {"group": "cd34", "name": "Choir", "members": 3, "public": False, "admin
          "introductions": False, "unread": 0, "last": None,
          "reach": {"shared": False, "ask": False, "who": ["Eve"], "what": ["203.0.113.9:7171"],
                    "added": [], "public": False, "waiting": True}}
+SAM = {"id": "5a11", "name": "Sam", "trusted": True, "introductions": True, "connected": True,
+       "relayed": False, "nearby": True, "unread": 0, "last": None,
+       "reach": {"shared": True, "said_no": False, "named": ["Attic"]}}
+NETWORK = {"known": True, "router": "02:00:5e:00:00:01", "name": None, "answered": False,
+           "mine": False, "ask": True, "routers": True}
 SAYS = {
     "hello": {"api": 1, "version": "stand-in"},
-    "status": {"identity": "stand-in", "not_saved": 3, "not_saved_undone": 1, "devices": []},
-    "conversations": {"conversations": []},
+    "status": {"identity": "stand-in", "not_saved": 3, "not_saved_undone": 1, "devices": [],
+               "network": NETWORK,
+               "router": {"on": True, "this_device": True, "everywhere": True, "network": NETWORK}},
+    "conversations": {"conversations": [SAM]},
+    "read-markers": {"on": False},
     "groups": {"groups": [CHOIR], "offers": []},
     "introductions": {"introductions": []},
-    "recovery-sheet": {"hosts": []},
+    "recovery-sheet": {"hosts": [{"name": "Attic", "key": "a771c"}, {"name": "Shed", "key": "5bed"}]},
     "call": {"call": None},
     "messages": {"messages": []},
     "group-members": {"members": [{"name": "You", "you": True, "role": "member"},
@@ -85,14 +95,29 @@ def main():
                "XDG_DATA_HOME": str(root / "data"), "XDG_CACHE_HOME": str(root / "cache"),
                "CARDINAL_UI_ALWAYS_ACTIVE": "1", "CARDINAL_UI_OPEN": "about:Choir"}
         env.pop("WAYLAND_DISPLAY", None)
-        client = subprocess.Popen([CLIENT], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        time.sleep(3)
-        win = xdo("search", "--name", "^Cardinal$").split()
-        if win:
-            xdo("windowfocus", win[0])
-        shot(OUT / "said-not-saved-and-waiting.png")
-        print(OUT / "said-not-saved-and-waiting.png")
-        return 0 if client.poll() is None else 1
+        ok = True
+        for opening, picture in (("about:Choir", "said-not-saved-and-waiting.png"),
+                                 ("about:Sam", "said-nearby-and-named.png"),
+                                 ("settings", "said-settings-read-markers-off.png")):
+            client = subprocess.Popen([CLIENT], env={**env, "CARDINAL_UI_OPEN": opening},
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            time.sleep(3)
+            win = xdo("search", "--name", "^Cardinal$").split()
+            if win:
+                xdo("windowfocus", win[0])
+            if opening == "about:Sam":
+                # What Sam is told of the always-on devices is last in About.
+                xdo("mousemove", 946, 400)
+                for _ in range(12):
+                    xdo("click", 5)
+                time.sleep(0.5)
+            shot(OUT / picture)
+            print(OUT / picture)
+            ok = ok and client.poll() is None
+            client.terminate()
+            client.wait(5)
+        client = None
+        return 0 if ok else 1
     finally:
         if client:
             client.terminate()
