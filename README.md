@@ -87,15 +87,21 @@ on too). Each asks first, says what it does, and sends `group-remove` or
 A group open in the window is followed to its new id (`was`), with About
 it as it was.
 
-Under a group's name, quietly: that it moved on (not to its owner); that it has ended here,
-with the service's reason (`ended`), when the person was taken out, and is
-then kept to read, with no field to write in and no call; what this device
-held back from it (`held_back`), with Post again (`group-post-again`); what
-was not posted again since the person's role no longer allows it
-(`not_posted`); and the person's own changes that did not take
-(`did_not_stand`). A reader sees, in place of the field, that they can read
-the group and not write in it. The service does not say who moved a group
-on, or whom it left out, so neither does the window.
+Under a group's name, quietly: who moved it on and what that changed
+("Ana took Bo out of Choir", "Ana made you a reader in Choir"), from
+`moved`, with OK (`group-moved-seen`), until the person has seen it or the
+service drops it; a service that gives no `moved` and no `role` gets a
+line that says only that it moved on (not to its owner). That it has
+ended here, with the service's reason (`ended`), when the person was taken
+out, and is then kept to read, with no field to write in and no call; what
+this device held back from it (`held_back`), with Post again
+(`group-post-again`); what was not posted again since the person's role no
+longer allows it (`not_posted`); and each of the person's own changes that
+did not take, one line each (`did_not_stand_changes`, or one line for
+`did_not_stand` from an older service). A reader (`role` in `groups`) sees,
+in place of the field, that they can read the group and not write in it.
+Members taken out are listed beneath the others, apart from those who
+left.
 
 ## Guardians and recovery
 
@@ -115,7 +121,8 @@ understand" ticked and the five words typed as the person reads them.
 "Never confirm this one" is for a recovery the person says is not theirs,
 or a new device they lost; a second recovery is warned of in the service's
 words; a change of their guardians is confirmed the same way, without words,
-and one that names them says so (`named_in_change`).
+and one that names them says so (`named_in_change`, which the service lists
+apart from `accepted`).
 Someone whose guardians recovered them says so, quietly, under their name
 (`recovered`).
 

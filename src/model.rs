@@ -83,6 +83,85 @@ pub struct Conversation {
     /// another was made at the same time.
     #[serde(default)]
     pub did_not_stand: Vec<String>,
+    /// What each of those would have changed, where the service says.
+    #[serde(default)]
+    pub did_not_stand_changes: Vec<Change>,
+    /// Who moved the group here and what that changed, until the person
+    /// says they have seen it (`group-moved-seen`) or a week has gone.
+    #[serde(default)]
+    pub moved: Option<Moved>,
+    /// This person's role in a group (`owner`, `admin`, `member`,
+    /// `reader`), where the service says it.
+    #[serde(default)]
+    pub role: Option<String>,
+}
+
+/// What moving a group on changed: who was taken out, and whose role
+/// changed, by the names this person sees.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Change {
+    pub group: String,
+    pub taken_out: Vec<String>,
+    pub roles: Vec<RoleChange>,
+}
+
+/// One member's role before and after.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct RoleChange {
+    pub name: String,
+    pub from: String,
+    pub to: String,
+}
+
+/// Who moved a group on, when by their clock, and what it changed.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Moved {
+    pub by: String,
+    pub at: Option<u64>,
+    pub seen: Option<u64>,
+    pub taken_out: Vec<String>,
+    pub roles: Vec<RoleChange>,
+}
+
+/// "Bo", "Bo and Cy", "Bo, Cy and Dee".
+fn and_list(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// A name as it goes in the middle of a sentence: the service calls this
+/// person "You".
+fn named(name: &str) -> String {
+    if name == "You" {
+        "you".to_owned()
+    } else {
+        name.to_owned()
+    }
+}
+
+/// What moving a group on did, each as done ("took Bo out of Choir") or
+/// as doing ("taking Bo out of Choir").
+fn changes(taken_out: &[String], roles: &[RoleChange], group: &str, doing: bool) -> Vec<String> {
+    let (take, make) = if doing {
+        ("taking", "making")
+    } else {
+        ("took", "made")
+    };
+    let mut out = Vec::new();
+    if !taken_out.is_empty() {
+        let who: Vec<String> = taken_out.iter().map(|n| named(n)).collect();
+        out.push(format!("{take} {} out of {group}", and_list(&who)));
+    }
+    for r in roles {
+        out.push(format!("{make} {} {}", named(&r.name), a_role(&r.to)));
+    }
+    out
 }
 
 /// What the people in a group are told of where this person's always-on
@@ -527,6 +606,25 @@ pub fn away_words(store: Option<&str>, status: Option<&str>) -> String {
     NOT_RUNNING.to_owned()
 }
 
+/// Those this person accepted to guard who have not chosen them yet, and
+/// those who named them in a change of their guardians that waits: the
+/// service lists the latter apart (`named_in_change`), not in `accepted`.
+pub fn accepted_guarding(accepted: &[String], named: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for name in accepted.iter().filter(|n| !named.contains(n)) {
+        out.push(format!(
+            "You accepted guarding {name}. They have not chosen you yet."
+        ));
+    }
+    for name in named {
+        out.push(format!(
+            "You accepted guarding {name}, and they named you in a change of their \
+             guardians, which waits for their guardians now to confirm it."
+        ));
+    }
+    out
+}
+
 /// What is said beneath a group's members of those who have left it, or
 /// nothing if nobody has.
 pub fn left_line(members: &[Member]) -> Option<String> {
@@ -553,10 +651,27 @@ impl Conversation {
         self.ended.is_none()
     }
 
-    /// A quiet note in a group that moved on and carries on here. The
-    /// service says only that it did, not who changed what.
+    /// A quiet note in a group that moved on and carries on here: who
+    /// moved it, and what that changed, as the service says, until the
+    /// person has seen it. A service that says only that it moved on
+    /// (no `role`, no `moved`) gets a note that says only that.
     pub fn moved_line(&self) -> Option<String> {
-        (self.was.is_some() && self.open()).then(|| {
+        if !self.open() {
+            return None;
+        }
+        if let Some(m) = &self.moved {
+            let did = changes(&m.taken_out, &m.roles, &self.name, false);
+            let by = if m.by.is_empty() { "Its owner" } else { &m.by };
+            let what = if did.is_empty() {
+                format!("{by} moved {} on.", self.name)
+            } else if m.taken_out.is_empty() {
+                format!("{by} {} in {}.", and_list(&did), self.name)
+            } else {
+                format!("{by} {}.", and_list(&did))
+            };
+            return Some(format!("{what} It carries on here with what it had."));
+        }
+        (self.was.is_some() && self.role.is_none()).then(|| {
             format!(
                 "{} moved on: its owner took someone out of it, or changed what someone may do \
                  there. It carries on here with what it had.",
@@ -609,6 +724,52 @@ impl Conversation {
         })
     }
 
+    /// Whether the note of how the group moved on, as the service says
+    /// it, waits for the person to say they have seen it.
+    pub fn moved_note(&self) -> bool {
+        self.moved.is_some() && self.open()
+    }
+
+    /// Whether the service says this person reads here and cannot write.
+    pub fn reader(&self) -> bool {
+        self.role.as_deref() == Some("reader")
+    }
+
+    /// Each change this person made to the group that did not take, one
+    /// line each, where the service says what they were; otherwise
+    /// [`Conversation::did_not_stand_line`].
+    pub fn did_not_stand_lines(&self) -> Vec<String> {
+        if self.did_not_stand_changes.is_empty() {
+            return self.did_not_stand_line().into_iter().collect();
+        }
+        self.did_not_stand_changes
+            .iter()
+            .map(|c| {
+                let doing = changes(&c.taken_out, &c.roles, &self.name, true);
+                if doing.is_empty() {
+                    format!(
+                        "A change you made to who is in {} did not take: another change was \
+                         made at the same time, and that one stands. Look at who is in it now, \
+                         and make it again if you still want to.",
+                        self.name
+                    )
+                } else {
+                    let mut what = and_list(&doing);
+                    if !c.taken_out.is_empty() && c.roles.is_empty() {
+                        // "taking Bo out of Choir" names the group already
+                    } else if c.taken_out.is_empty() {
+                        what = format!("{what} in {}", self.name);
+                    }
+                    format!(
+                        "A change you made did not take: {what}. Another change was made at \
+                         the same time, and that one stands. Make yours again if you still \
+                         want it."
+                    )
+                }
+            })
+            .collect()
+    }
+
     /// Changes this person made to the group that did not take, since
     /// another was made at the same time and stands instead.
     pub fn did_not_stand_line(&self) -> Option<String> {
@@ -643,6 +804,9 @@ pub fn moved_to(list: &[Conversation], id: &str) -> Option<String> {
     let next = list.iter().find(|c| c.was.as_deref() == Some(old))?;
     Some(next.id.clone())
 }
+
+/// Says the note of how a group moved on was seen (`group-moved-seen`).
+pub const MOVED_SEEN: &str = "OK";
 
 /// Posts again what waits ([`Conversation::held_back_line`]).
 pub const POST_AGAIN: &str = "Post again";
@@ -749,6 +913,17 @@ fn a_role(role: &str) -> String {
         "owner" => "the owner".to_owned(),
         r => format!("a {}", role_name(r).to_lowercase()),
     }
+}
+
+/// What is said beneath a group's members of those taken out of it, or
+/// nothing if nobody was.
+pub fn taken_out_members_line(members: &[Member]) -> Option<String> {
+    let names: Vec<&str> = members
+        .iter()
+        .filter(|m| m.taken_out)
+        .map(|m| &*m.name)
+        .collect();
+    (!names.is_empty()).then(|| format!("Taken out of the group: {}", names.join(", ")))
 }
 
 /// What a group that anyone can read says of itself.
@@ -952,6 +1127,10 @@ pub struct Member {
     /// They have left: the service goes on listing them, and says so.
     #[serde(default)]
     pub left: bool,
+    /// Taken out when the group moved on: listed by the name the others
+    /// saw, not having left.
+    #[serde(default)]
+    pub taken_out: bool,
 }
 
 /// How two people met, as the service keeps it.
@@ -2148,5 +2327,94 @@ mod tests {
                 assert!(!s.to_lowercase().contains(word), "{s}");
             }
         }
+    }
+
+    #[test]
+    fn a_group_says_who_moved_it_and_what_changed() {
+        let all = json!({"groups": [
+            {"group": "bb", "name": "Choir", "members": 2, "was": "aa", "role": "member",
+             "moved": {"by": "Ana", "at": 1, "seen": 2, "taken_out": ["Bo"],
+                       "roles": [{"name": "You", "from": "member", "to": "reader"}]},
+             "did_not_stand": ["c1", "c2"],
+             "did_not_stand_changes": [
+                {"group": "c1", "taken_out": ["Dee"], "roles": []},
+                {"group": "c2", "taken_out": [], "roles": [{"name": "Cy", "from": "admin", "to": "member"}]}
+             ]},
+            {"group": "dd", "name": "Club", "members": 2, "was": "cc", "role": "reader", "moved": null},
+            {"group": "ee", "name": "Band", "members": 2, "was": "ff", "role": "owner",
+             "moved": {"by": "You", "taken_out": ["Bo", "Cy", "Dee"], "roles": []}}
+        ]});
+        let list: Vec<Conversation> = serde_json::from_value(all["groups"].clone()).unwrap();
+        let (choir, club, band) = (&list[0], &list[1], &list[2]);
+        assert_eq!(
+            choir.moved_line().unwrap(),
+            "Ana took Bo out of Choir and made you a reader. It carries on here with what it had."
+        );
+        assert!(choir.moved_note() && !choir.reader());
+        assert_eq!(
+            band.moved_line().unwrap(),
+            "You took Bo, Cy and Dee out of Band. It carries on here with what it had."
+        );
+        let lowered = Conversation {
+            moved: Some(Moved {
+                by: "Ana".into(),
+                roles: vec![RoleChange {
+                    name: "You".into(),
+                    from: "member".into(),
+                    to: "reader".into(),
+                }],
+                ..Moved::default()
+            }),
+            ..club.clone()
+        };
+        assert_eq!(
+            lowered.moved_line().unwrap(),
+            "Ana made you a reader in Club. It carries on here with what it had."
+        );
+        // Seen, or a service that has the role: no note at all.
+        assert!(club.moved_line().is_none() && !club.moved_note() && club.reader());
+        assert_eq!(
+            choir.did_not_stand_lines(),
+            [
+                "A change you made did not take: taking Dee out of Choir. Another change was made \
+                 at the same time, and that one stands. Make yours again if you still want it.",
+                "A change you made did not take: making Cy a member in Choir. Another change was \
+                 made at the same time, and that one stands. Make yours again if you still want it.",
+            ]
+        );
+        // An older service: ids alone, one line for them all.
+        let older = Conversation {
+            did_not_stand_changes: Vec::new(),
+            ..choir.clone()
+        };
+        assert_eq!(older.did_not_stand_lines().len(), 1);
+        assert!(older.did_not_stand_lines()[0].starts_with("2 changes you made"));
+        // Whoever was taken out is listed apart, not as having left.
+        let members: Vec<Member> = serde_json::from_value(json!([
+            {"name": "You", "role": "owner", "you": true},
+            {"name": "Bo", "role": "taken out", "taken_out": true, "left": false},
+            {"name": "Cy", "role": "member", "left": true}
+        ]))
+        .unwrap();
+        assert_eq!(
+            taken_out_members_line(&members).unwrap(),
+            "Taken out of the group: Bo"
+        );
+        assert_eq!(left_line(&members).unwrap(), "Left the group: Cy");
+    }
+
+    #[test]
+    fn someone_who_named_this_person_in_a_change_is_said_so() {
+        let lines = accepted_guarding(&["Bo".into(), "Cy".into()], &["Cy".into(), "Dee".into()]);
+        assert_eq!(
+            lines,
+            [
+                "You accepted guarding Bo. They have not chosen you yet.",
+                "You accepted guarding Cy, and they named you in a change of their guardians, \
+                 which waits for their guardians now to confirm it.",
+                "You accepted guarding Dee, and they named you in a change of their guardians, \
+                 which waits for their guardians now to confirm it.",
+            ]
+        );
     }
 }

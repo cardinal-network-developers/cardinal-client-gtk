@@ -3753,9 +3753,9 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
 /// write; nothing in a group that ended here.
 fn draw_writing(ui: &Rc<Ui>, c: &Conversation) {
     let chat = &ui.chat;
-    let reader = {
+    let reader = c.reader() || {
         let (id, role) = &*chat.my_role.borrow();
-        *id == c.id && role == "reader"
+        c.role.is_none() && *id == c.id && role == "reader"
     };
     chat.compose.set_visible(c.open() && !reader);
     chat.reading.set_text(&model::reader_line(&c.name));
@@ -3769,19 +3769,55 @@ fn draw_writing(ui: &Rc<Ui>, c: &Conversation) {
 fn draw_moves(ui: &Rc<Ui>, c: &Conversation) {
     let moves = &ui.chat.moves;
     clear(moves);
-    // Its owner moved it on, and needs no note of that.
+    // Its owner moved it on, and needs no note that says only that.
     let owner = {
         let (id, role) = &*ui.chat.my_role.borrow();
-        *id == c.id && role == "owner"
+        c.role.as_deref() == Some("owner") || (*id == c.id && role == "owner")
     };
-    let lines = [
-        c.ended_line(),
-        c.moved_line().filter(|_| !owner),
-        c.did_not_stand_line(),
-        c.not_posted_line(),
-    ];
     let mut any = false;
-    for line in lines.into_iter().flatten() {
+    if let Some(line) = c.ended_line() {
+        moves.append(&label(&line, &["dim-label", "small"]));
+        any = true;
+    }
+    // Who moved it and what that changed, with OK, which the service
+    // keeps for every device of the person's.
+    match (c.moved_line(), c.group.clone()) {
+        (Some(line), Some(group)) if c.moved_note() => {
+            let note = row(8);
+            let says = label(&line, &["dim-label", "small"]);
+            says.set_hexpand(true);
+            note.append(&says);
+            let ok = gtk::Button::with_label(model::MOVED_SEEN);
+            ok.add_css_class("flat");
+            ok.set_valign(gtk::Align::Center);
+            ok.update_property(&[Property::Label(&format!("Seen: {line}"))]);
+            let u = ui.clone();
+            ok.connect_clicked(move |b| {
+                b.set_sensitive(false);
+                let (u, group) = (u.clone(), group.clone());
+                glib::spawn_future_local(async move {
+                    let req = json!({"cmd": "group-moved-seen", "group": group});
+                    if let Err(e) = ask(req).await {
+                        say(&u, &e, None);
+                    }
+                    refresh(&u);
+                });
+            });
+            note.append(&ok);
+            moves.append(&note);
+            any = true;
+        }
+        (Some(line), _) if !owner => {
+            moves.append(&label(&line, &["dim-label", "small"]));
+            any = true;
+        }
+        _ => {}
+    }
+    let lines = c
+        .did_not_stand_lines()
+        .into_iter()
+        .chain(c.not_posted_line());
+    for line in lines {
         moves.append(&label(&line, &["dim-label", "small"]));
         any = true;
     }
@@ -4101,16 +4137,17 @@ fn draw_members(ui: &Rc<Ui>, c: &Conversation, members: &[model::Member]) {
     // nothing in a group that ended for them.
     let mine = members
         .iter()
-        .find(|m| m.you)
+        .find(|m| m.you && !m.taken_out)
         .map(|m| m.role.as_str())
         .filter(|_| c.open())
         .unwrap_or("");
     *ui.chat.my_role.borrow_mut() = (c.id.clone(), mine.to_owned());
     draw_writing(ui, c);
     draw_moves(ui, c);
-    // The service goes on listing someone who has left, and says so of
-    // them. They are not in it, so they are not shown among its members.
-    for m in members.iter().filter(|m| !m.left) {
+    // The service goes on listing someone who has left, or was taken out
+    // when it moved on, and says so of them. They are not in it, so they
+    // are not shown among its members.
+    for m in members.iter().filter(|m| !m.left && !m.taken_out) {
         let line = row(8);
         line.append(&face(&initial_of(&m.name), m.picture.as_deref(), 28));
         let mut name = m.name.clone();
@@ -4153,6 +4190,9 @@ fn draw_members(ui: &Rc<Ui>, c: &Conversation, members: &[model::Member]) {
     // Beneath them, who has left.
     if let Some(left) = model::left_line(members) {
         list.append(&label(&left, &["dim-label", "small"]));
+    }
+    if let Some(out) = model::taken_out_members_line(members) {
+        list.append(&label(&out, &["dim-label", "small"]));
     }
 }
 
@@ -6021,7 +6061,10 @@ fn draw_guarding(ui: &Rc<Ui>, theirs: &Value, now: u64) {
     let d = &ui.devices;
     clear(&d.guarding);
     let asked = strings(&theirs["asked"]);
-    let accepted = strings(&theirs["accepted"]);
+    let accepted = model::accepted_guarding(
+        &strings(&theirs["accepted"]),
+        &strings(&theirs["named_in_change"]),
+    );
     let people = theirs["guarding"].as_array().cloned().unwrap_or_default();
     if asked.is_empty() && accepted.is_empty() && people.is_empty() {
         return;
@@ -6064,16 +6107,7 @@ fn draw_guarding(ui: &Rc<Ui>, theirs: &Value, now: u64) {
         line.append(&accept);
         d.guarding.append(&line);
     }
-    let named = strings(&theirs["named_in_change"]);
-    for name in accepted {
-        let words = if named.contains(&name) {
-            format!(
-                "You accepted guarding {name}, and they named you in a change of their \
-                 guardians, which waits for their guardians now to confirm it."
-            )
-        } else {
-            format!("You accepted guarding {name}. They have not chosen you yet.")
-        };
+    for words in accepted {
         d.guarding.append(&label(&words, &["dim-label"]));
     }
     for g in &people {

@@ -14,7 +14,8 @@ services hold. Same isolation as scene.py.
 SUCCESSION_PROBE stops it at a screenshot, for finding where things are:
 `members` at About the group, `menu` at what can be done about Bo,
 `dialog` at the dialog that asks first, `role` at the roles to choose from,
-`held` at what waits to be posted again.
+`held` at what waits to be posted again, `ok` at the note of how Choir
+moved on, in Cy's window.
 
 SUCCESSION_HELD=1 adds what is held back: Cy writes in Band while nobody
 else's device runs, Ana takes Bo out and adds Dee, and Cy's window offers
@@ -43,8 +44,10 @@ PROBE = os.environ.get("SUCCESSION_PROBE")
 FIRST_ROW = (150, 140)
 SECOND_ROW = (150, 194)
 # Post again, beside what waits under a group's name.
-POST_AGAIN = (1054, 151)
+POST_AGAIN = (1054, 168)
 ABOUT = (1085, 79)
+# OK beside the note of how a group moved on, under its name.
+MOVED_OK = (1077, 124)
 # In About a group: the middle of the first member's line, and the half
 # heights of a line with a menu beside it (anyone but this person, to its
 # owner) and of one without, six apart.
@@ -265,9 +268,15 @@ def main():
               choir(cy)["was"] == first and
               cy.ask({"cmd": "messages", "group": first}).get("group") == second)
         carried = said(cy, second)
-        check("what was said before carries on in it",
-              any(text == "bo was here" for _, text in carried) and ("Cy", "cy was here") not in carried
-              and ("You", "cy was here") in carried or print("  cy has:", carried))
+        check("what was said before carries on in it, Bo's by the name he had there",
+              ("Bo", "bo was here") in carried and ("You", "cy was here") in carried
+              or print("  cy has:", carried))
+        moved = choir(cy).get("moved") or {}
+        check("Cy is told who moved it and whom that took out",
+              moved.get("by") == "Ana" and moved.get("taken_out") == ["Bo"] or print("  moved:", moved))
+        out = [m for m in ana.ask({"cmd": "group-members", "group": second})["members"] if m.get("taken_out")]
+        check("Bo is listed as taken out, not as having left",
+              [m["name"] for m in out] == ["Bo"] and not out[0].get("left"))
         cy.ask({"cmd": "say", "group": second, "text": "still singing"})
         until(lambda: ("Cy", "still singing") in said(ana, second), "ana hears cy in the new group", 30)
         ana.ask({"cmd": "say", "group": second, "text": "me too"})
@@ -324,11 +333,23 @@ def main():
         shot(OUT / "succession-7-ended.png")
         check("Bo's window shows the ended group", window.close())
 
-        # Cy's window: the quiet note.
+        # Cy's window: the quiet note of who moved it and what changed, and
+        # OK, which clears it for him.
+        moved = choir(cy).get("moved") or {}
+        check("Cy is told Ana made him a reader",
+              moved.get("by") == "Ana" and [(r["name"], r["to"]) for r in moved.get("roles", [])]
+              == [("You", "reader")] or print("  moved:", moved))
         window = Window(root, cy, root / "cy-said")
         click(FIRST_ROW)
         time.sleep(1.5)
         shot(OUT / "succession-8-followed.png")
+        if PROBE == "ok":
+            return 0
+        click(MOVED_OK)
+        until(lambda: choir(cy).get("moved") is None, "the note is cleared", 15)
+        check("OK clears the note", True)
+        time.sleep(1.5)
+        shot(OUT / "succession-8b-seen.png")
         check("Cy's window shows the group carried on", window.close())
         window = None
         if os.environ.get("SUCCESSION_HELD") == "1":
