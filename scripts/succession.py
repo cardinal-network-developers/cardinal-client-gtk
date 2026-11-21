@@ -43,7 +43,7 @@ PROBE = os.environ.get("SUCCESSION_PROBE")
 FIRST_ROW = (150, 140)
 SECOND_ROW = (150, 194)
 # Post again, beside what waits under a group's name.
-POST_AGAIN = (1040, 125)
+POST_AGAIN = (1054, 151)
 ABOUT = (1085, 79)
 # In About a group: the middle of the first member's line, and the half
 # heights of a line with a menu beside it (anyone but this person, to its
