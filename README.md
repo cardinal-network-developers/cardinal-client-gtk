@@ -37,11 +37,11 @@ with as the service lists it; Open conversation in the folder goes back. A
 call stepped aside for this stays in a bar above the page, with Back to
 call. A group's files are not in the one folder yet, so a group has neither.
 
-The service says nothing when an always-on device is new, and shares it with
-no group by itself. So the window notes the always-on devices it has seen,
+The service says nothing when an always-on device is new, and shares it by
+itself only with groups where everyone else is the person's contact (D75). So the window notes the always-on devices it has seen,
 under `cardinal-gtk` in the user's data directory, and asks once about one
 that is new which groups to share it with. Opened for the first time, it
-notes what is there and asks about none of it.
+notes what is there and asks about none of it. A group it already names itself in comes ticked; unticked, Share stops it there.
 
 ## Networks and settings
 

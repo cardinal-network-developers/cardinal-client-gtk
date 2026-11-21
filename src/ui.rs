@@ -83,9 +83,10 @@ struct State {
     /// The last call that ended, as first seen: one that ends while the
     /// window looks is told of, not one from before.
     ended: Option<Option<String>>,
-    /// The groups ticked for a new always-on device, by device and group:
-    /// news draws the question again, and must not undo a tick.
-    ticked: std::collections::HashSet<(String, String)>,
+    /// The groups the person ticked or unticked for a new always-on device,
+    /// by device and group: news draws the question again, and must not
+    /// undo a tick.
+    ticked: std::collections::HashMap<(String, String), bool>,
 }
 
 /// The page a call takes over.
@@ -2709,8 +2710,8 @@ fn note_devices_seen(whose: &str, keys: &[String]) {
 }
 
 /// Finds the always-on devices that are new since this window last
-/// looked. The service says nothing of one being new, and shares it with
-/// no group by itself: the window asks once, when it is set up. A window
+/// looked. The service says nothing of one being new, and shares it by
+/// itself only where everyone else is the person's contact (D75): the window asks once, when it is set up. A window
 /// that has never looked notes what is there and asks about none of it.
 async fn look_for_new_devices(ui: &Rc<Ui>, status: &Value) {
     let whose = status["identity"].to_string();
@@ -2738,7 +2739,7 @@ fn device_asked_about(ui: &Ui, key: &str) {
     let whose = {
         let mut s = ui.state.borrow_mut();
         s.new_devices.retain(|d| d.key != key);
-        s.ticked.retain(|(d, _)| d != key);
+        s.ticked.retain(|(d, _), _| d != key);
         s.whose.clone()
     };
     let at = seen_devices_at(&whose);
@@ -3654,8 +3655,9 @@ fn say_if_waiting(ui: &Rc<Ui>, reply: &Value, group: &str) {
 }
 
 /// An always-on device that is new: which of the person's groups to share
-/// it with, each to tick and none ticked, asked once. With no group there
-/// is nothing to ask.
+/// it with, each to tick, asked once. A group it is shared with already
+/// comes ticked (D75), and unticked, Share stops it there. With no group
+/// there is nothing to ask.
 fn draw_new_devices(ui: &Rc<Ui>, groups: &[Conversation]) {
     let new = ui.state.borrow().new_devices.clone();
     let groups: Vec<&Conversation> = groups.iter().filter(|g| g.is_group()).collect();
@@ -3668,21 +3670,18 @@ fn draw_new_devices(ui: &Rc<Ui>, groups: &[Conversation]) {
         card.add_css_class("card");
         margins(&card, 8, 10);
         card.append(&label(&model::new_device_question(&d.name), &[]));
-        let mut ticks: Vec<(gtk::CheckButton, String)> = Vec::new();
+        let mut ticks: Vec<(gtk::CheckButton, String, model::Reach)> = Vec::new();
         for g in &groups {
             let tick = gtk::CheckButton::with_label(&g.name);
             let at = (d.key.clone(), g.group.clone().unwrap_or_default());
-            tick.set_active(ui.state.borrow().ticked.contains(&at));
+            let choice = ui.state.borrow().ticked.get(&at).copied();
+            tick.set_active(model::device_ticked(choice, &g.reach));
             let (u, a) = (ui.clone(), at.clone());
             tick.connect_toggled(move |t| {
-                let mut s = u.state.borrow_mut();
-                match t.is_active() {
-                    true => s.ticked.insert(a.clone()),
-                    false => s.ticked.remove(&a),
-                };
+                u.state.borrow_mut().ticked.insert(a.clone(), t.is_active());
             });
             card.append(&tick);
-            ticks.push((tick, at.1));
+            ticks.push((tick, at.1, g.reach.clone()));
         }
         card.append(&label(model::NEW_DEVICE_SEEN, &["dim-label", "small"]));
         let buttons = row(8);
@@ -3690,12 +3689,14 @@ fn draw_new_devices(ui: &Rc<Ui>, groups: &[Conversation]) {
         share.add_css_class("suggested-action");
         let (u, key) = (ui.clone(), d.key.clone());
         share.connect_clicked(move |_| {
-            let picked = ticks.iter().filter(|(t, _)| t.is_active());
-            let picked: Vec<String> = picked.map(|(_, g)| g.clone()).collect();
+            let changes: Vec<(String, bool)> = ticks
+                .iter()
+                .filter_map(|(t, g, r)| model::device_share(r, t.is_active()).map(|s| (g.clone(), s)))
+                .collect();
             let (u, key) = (u.clone(), key.clone());
             glib::spawn_future_local(async move {
-                for group in picked {
-                    let req = json!({"cmd": "group-reach", "group": group, "share": true});
+                for (group, share) in changes {
+                    let req = json!({"cmd": "group-reach", "group": group, "share": share});
                     match ask(req).await {
                         Ok(v) => say_if_waiting(&u, &v, &group),
                         Err(e) => say(&u, &e, None),

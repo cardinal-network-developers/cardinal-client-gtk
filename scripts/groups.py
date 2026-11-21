@@ -7,7 +7,9 @@ group is told of this person's always-on device: a group with someone in it
 they have not connected with asks first and is joined with either answer,
 someone new there is told of and sharing is kept or stopped, and the same
 choice is made later in About the group. An always-on device that is new is
-offered to her groups once, none ticked, and shared with the one she ticks.
+offered to her groups once, ticked where it is shared already: in Family,
+where everyone else is her contact, it names itself unasked (D75), and
+Share keeps it there.
 Someone who leaves a group is no longer counted in it. Refusing someone who
 is in a group that sees the address asks about that then, and Stop sharing
 it there empties what the group sees. Judged by what the services hold. Same isolation as
@@ -64,7 +66,6 @@ SHARE_HERE = (805, 357)
 # Remove from group, beside the first member who is not this person.
 REMOVE_FIRST = (1018, 178)
 # An always-on device that is new: the first group to tick, and Share.
-TICK_FIRST_GROUP = (39, 156)
 SHARE_DEVICE = (61, 215)
 # About a person: Refuse them, and the yes it asks for first.
 REFUSE = (947, 437)
@@ -121,19 +122,20 @@ def always_on(ana, bo, root, people):
     at = f"127.0.0.1:{ana.port}"
     hosted = ana.ask({"cmd": "host", "addresses": [at]})
     check("Ana has an always-on device", hosted.get("ok"))
-    # It is new: her groups are offered it once, none ticked, and it is
-    # shared with none until she picks.
+    # It is new: her groups are offered it once. Everyone else in Family
+    # is her contact, so it names itself there unasked (D75), and Family
+    # comes ticked, as the service says it is shared.
+    until(lambda: reach(ana, "Family")["shared"] is True, "the new device names itself in Family", 20)
+    check("a new always-on device names itself where everyone else is a contact", True)
     time.sleep(2.5)
     shot(OUT / "groups-6b-new-device.png")
     if PROBE == "device":
         raise SystemExit(0)
-    check("a new always-on device is shared with no group by itself",
-          reach(ana, "Family")["shared"] is False)
-    click(TICK_FIRST_GROUP)
-    time.sleep(0.4)
+    # Unticked, Share would stop it there: shared after Share, it was ticked.
     click(SHARE_DEVICE)
-    until(lambda: reach(ana, "Family")["shared"] is True, "ana shares the new device with Family", 20)
-    check("Share shares it with the group ticked", True)
+    time.sleep(3)
+    check("the question shows Family ticked, and Share keeps it shared",
+          reach(ana, "Family")["shared"] is True)
     time.sleep(1.5)
 
     def offered(name):

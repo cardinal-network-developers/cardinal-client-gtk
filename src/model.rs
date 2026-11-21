@@ -314,6 +314,20 @@ pub fn new_device_question(device: &str) -> String {
     format!("Share {device} with your groups?")
 }
 
+/// Whether a group is ticked for a new always-on device: as the person
+/// ticked it, where they did; else as the service says it is shared. A
+/// host names itself, unasked, where every other member is a contact
+/// (D75), so such a group comes ticked.
+pub fn device_ticked(choice: Option<bool>, reach: &Reach) -> bool {
+    choice.unwrap_or(reach.shared || reach.waiting)
+}
+
+/// What Share changes for a group: shares it where it is ticked and not
+/// shared, stops where it is shared and not ticked, and leaves the rest.
+pub fn device_share(reach: &Reach, ticked: bool) -> Option<bool> {
+    (ticked != (reach.shared || reach.waiting)).then_some(ticked)
+}
+
 /// The always-on devices that are new to this window: those `now` that
 /// `seen` does not hold. Nothing, where nothing was ever noted: a window
 /// opened for the first time cannot tell which of them is new, and asks
@@ -1366,6 +1380,18 @@ mod tests {
         assert_eq!(new_always_on(Some(&[]), &now), [nuc]);
         assert_eq!(new_always_on(Some(&["k1".to_owned()]), &now), []);
         assert_eq!(new_device_question("nuc"), "Share nuc with your groups?");
+        // A group already shared with comes ticked, and Share leaves it be.
+        let shared = Reach {
+            shared: true,
+            ..Reach::default()
+        };
+        let not = Reach::default();
+        assert!(device_ticked(None, &shared) && !device_ticked(None, &not));
+        assert!(!device_ticked(Some(false), &shared) && device_ticked(Some(true), &not));
+        assert_eq!(device_share(&shared, true), None);
+        assert_eq!(device_share(&shared, false), Some(false));
+        assert_eq!(device_share(&not, true), Some(true));
+        assert_eq!(device_share(&not, false), None);
         // An older service says nothing of it, and nothing is asked.
         let old: Offer =
             serde_json::from_value(json!({"group": "ab", "name": "Club", "from": "Ana"})).unwrap();
