@@ -33,7 +33,7 @@ results = []
 # Where things are in a 1120x720 window with Yaru, no window manager.
 CLOSE = (1096, 23)      # the title bar's close button
 MENU = (970, 27)        # the menu, before minimize and maximize
-AT_LOGIN = (1000, 78)   # Open at login, in it
+AT_LOGIN = (1000, 108)  # Open at login, in it, below Settings
 
 # A notification server that shows nothing. It notes what it is sent, one
 # JSON line each, and on Test.Invoke says an action was clicked.
