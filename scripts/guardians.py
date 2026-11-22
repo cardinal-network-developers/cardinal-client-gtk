@@ -11,7 +11,8 @@ opened again. Her page and the choosing dialog say whom she asked and who
 accepted; Bo's service says she named him in the change. Bo's window shows the change and its
 wait, and after it Confirm the change, with the service's warning and "I
 understand", which must be ticked first. Cy confirms through the service,
-and Ana's guardians are Bo and Di. Last, Bo chooses Ana as his own guardian
+and Ana's guardians are Bo and Di; Cy's service and window say Ana no
+longer needs him as a guardian. Last, Bo chooses Ana as his own guardian
 in the window, with his words. Judged by what the services hold. Same
 isolation as scene.py.
 
@@ -281,6 +282,17 @@ def main():
               until_true(lambda: sorted(ana.ask({"cmd": "guardians"})["names"]) == want, 60))
         time.sleep(6)
         a.shot("guardians-11-ana-changed.png")
+
+        # Cy, no longer named, is told so: his service lists Ana, and his
+        # window says it under People you guard (a screenshot to read).
+        check("Cy's service says Ana no longer needs him as a guardian",
+              until_true(lambda: [n["name"] for n in cy.ask({"cmd": "guarding"})["no_longer_needed"]]
+                         == ["Ana"], 60))
+        c = window(":93", cy, root, "devices")
+        screens.append(c)
+        time.sleep(4)
+        to_bottom(c)
+        c.shot("guardians-11b-cy-no-longer-needed.png")
 
         # Bo chooses Ana as his first guardian, in the window, with his words.
         ana.ask({"cmd": "guarding-accept", "who": "Bo"})

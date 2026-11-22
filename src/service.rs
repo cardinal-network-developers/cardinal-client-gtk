@@ -348,6 +348,58 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
+
+    /// A conversation is asked for back from the newest, a page at a time
+    /// before the oldest had, until there are enough.
+    #[test]
+    fn messages_are_asked_for_back_from_the_newest_until_enough() {
+        let (path, listener) = listening("back");
+        let serve = std::thread::spawn(move || {
+            let (s, _) = listener.accept().unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut asked = Vec::new();
+            // Six messages, ids 1 to 6: pages of two, back from the newest.
+            for page in 0..2u64 {
+                let r = Record::decode(&recv(&s).unwrap().unwrap()).unwrap();
+                asked.push(r.to_string());
+                let top = 6 - 2 * page;
+                let m = |id: u64| {
+                    cardinal_encoding::Value::Record(
+                        Record::new()
+                            .with(4, vec![id as u8])
+                            .with(11, format!("m{id}")),
+                    )
+                };
+                let reply = Record::new()
+                    .with(0, 0u64)
+                    .with(3, vec![m(top - 1), m(top)])
+                    .with(5, true)
+                    .with(6, vec![(top - 1) as u8]);
+                send(&s, &reply.encode()).unwrap();
+            }
+            asked
+        });
+        let s = connect(&path).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let req = named!({"cmd": "messages", "who": api::id("ab")});
+        let (v, older) = back_from_newest(&s, &req, 2, &|m| m.len() >= 3).unwrap();
+        let texts: Vec<&str> = v["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|m| m["text"].as_str())
+            .collect();
+        assert_eq!(texts, ["m3", "m4", "m5", "m6"]);
+        assert!(older, "two are older still");
+        assert_eq!(
+            serve.join().unwrap(),
+            [
+                "{0: 34, 1: h'ab', 4: 2}",
+                "{0: 34, 1: h'ab', 3: h'05', 4: 2}"
+            ]
+        );
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
 }
 
 /// Asks the service something, without holding up the window: its whole
@@ -381,42 +433,52 @@ pub async fn newest(
             status: api::MALFORMED,
             why: e.to_string(),
         };
-        let spec = api::request(req["cmd"].as_str().unwrap_or(""));
-        let list = match spec.map(|s| s.page) {
-            Some(api::Page::Before { list }) => list,
-            _ => return Err(gone(io::Error::other("that request does not page back"))),
-        };
         let s = connect(&socket()).map_err(gone)?;
         s.set_read_timeout(Some(ANSWER_WITHIN)).map_err(gone)?;
-        let mut asked = req.clone();
-        asked["limit"] = Value::Uint(limit.max(1));
-        let mut whole: Option<Value> = None;
-        let mut items: Vec<Value> = Vec::new();
-        for _ in 0..MOST_PAGES {
-            let mut page = exchange(&s, &asked)?;
-            let next = page["next"].clone();
-            let more = page["more"] == true && !next.is_null();
-            if let Value::List(mut older) = std::mem::take(&mut page[list]) {
-                older.append(&mut items);
-                items = older;
-            }
-            whole = Some(page);
-            if !more || enough(&items) {
-                let mut w = whole.unwrap_or_default();
-                w[list] = Value::List(items);
-                if let Some(m) = w.as_object_mut() {
-                    m.remove("more");
-                    m.remove("next");
-                }
-                return Ok((w, more));
-            }
-            asked["before"] = next;
-        }
-        Ok((whole.unwrap_or_default(), true))
+        back_from_newest(&s, &req, limit, &enough)
     };
     match gio::spawn_blocking(back).await {
         Ok(r) => r.map_err(|r| said(&r)),
         Err(_) => Err("the request failed".to_owned()),
+    }
+}
+
+/// [`newest`], on a connection.
+fn back_from_newest(
+    s: &Socket,
+    req: &Value,
+    limit: u64,
+    enough: &dyn Fn(&[Value]) -> bool,
+) -> Result<(Value, bool), api::Refused> {
+    let spec = api::request(req["cmd"].as_str().unwrap_or(""));
+    let Some(api::Page::Before { list }) = spec.map(|s| s.page) else {
+        return Err(api::Refused {
+            status: api::MALFORMED,
+            why: "that request does not page back from the newest".to_owned(),
+        });
+    };
+    let mut asked = req.clone();
+    asked["limit"] = Value::Uint(limit.max(1));
+    let mut items: Vec<Value> = Vec::new();
+    let mut pages = 0;
+    loop {
+        let mut page = exchange(s, &asked)?;
+        pages += 1;
+        let next = page["next"].clone();
+        let more = page["more"] == true && !next.is_null();
+        if let Value::List(mut older) = std::mem::take(&mut page[list]) {
+            older.append(&mut items);
+            items = older;
+        }
+        if !more || enough(&items) || pages >= MOST_PAGES {
+            page[list] = Value::List(items);
+            if let Some(m) = page.as_object_mut() {
+                m.remove("more");
+                m.remove("next");
+            }
+            return Ok((page, more));
+        }
+        asked["before"] = next;
     }
 }
 

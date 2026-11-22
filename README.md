@@ -238,7 +238,8 @@ sound theme's `message-new-instant` plays for a message, and
                            # one picked; a conversation and its shared folder, both ways,
                            # also from a call; and no Take a photo where no camera can be found
     scripts/guardians.py   # asking, accepting, choosing guardians with the words, and changing
-                           # them: the change waits, a guardian confirms it after the warning
+                           # them: the change waits, a guardian confirms it after the warning;
+                           # the guardian left out is told he is no longer needed
     scripts/guarding.py    # a guardian's invitation read from its QR code; a recovery lost and
                            # started over: It is not me, Never, the warning, wrong words refused,
                            # agree and confirm after the wait; no account given back
