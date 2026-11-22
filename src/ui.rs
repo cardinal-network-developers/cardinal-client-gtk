@@ -251,6 +251,9 @@ struct Devices {
     list: gtk::Box,
     code: gtk::Entry,
     add: gtk::Button,
+    /// The power the device added joins at, chosen here, on the side that
+    /// types the code: ticked, it can manage the person's other devices.
+    add_admin: gtk::CheckButton,
     said: gtk::Label,
     /// Who this person's guardians are, and what to do about them: ask
     /// someone, choose them, or change them.
@@ -1716,6 +1719,8 @@ fn build_devices() -> (gtk::ScrolledWindow, Devices) {
     line.append(&code);
     line.append(&add);
     adding.append(&line);
+    let add_admin = gtk::CheckButton::with_label(model::ADD_AS_ADMIN);
+    adding.append(&add_admin);
     let said = label("", &["dim-label"]);
     adding.append(&said);
     inner.append(&adding);
@@ -1768,6 +1773,7 @@ fn build_devices() -> (gtk::ScrolledWindow, Devices) {
             list,
             code,
             add,
+            add_admin,
             said,
             guardians,
             ask_guardians,
@@ -3299,6 +3305,7 @@ fn draw_settings(ui: &Rc<Ui>, status: &Value, markers: Option<&Value>, bluetooth
         .unwrap_or_default();
     p.bluetooth.set_visible(!b.mode.is_empty());
     p.nearby.set_active(b.nearby());
+    p.nearby.set_sensitive(!b.too_old);
     p.closed_too.set_active(b.closed_too());
     p.closed_too_row.set_visible(b.nearby());
     let said = b.line();
@@ -3670,6 +3677,16 @@ async fn load_chat(ui: &Rc<Ui>, id: &str) {
             .recovered
             .set_text(recovered.as_deref().unwrap_or(""));
         ui.chat.recovered.set_visible(recovered.is_some());
+        // Guardians this device had not seen before the recovery came: no
+        // longer quiet, so that the person checks with them another way.
+        let new_guardians = theirs.is_some_and(|x| x["recovered_new_guardians"] == true);
+        if new_guardians {
+            ui.chat.recovered.remove_css_class("dim-label");
+            ui.chat.recovered.add_css_class("warning");
+        } else {
+            ui.chat.recovered.add_css_class("dim-label");
+            ui.chat.recovered.remove_css_class("warning");
+        }
     }
     if c.unread > 0 && focused(ui).as_deref() == Some(id) {
         let _ = ask(about("mark-read", id, named!({}))).await;
@@ -3818,13 +3835,22 @@ fn draw_moves(ui: &Rc<Ui>, c: &Conversation) {
             let ok = gtk::Button::with_label(model::MOVED_SEEN);
             ok.add_css_class("flat");
             ok.set_valign(gtk::Align::Center);
-            ok.update_property(&[Property::Label(&format!("Seen: {line}"))]);
+            let what = if c.confirm_move() { "OK" } else { "Seen" };
+            ok.update_property(&[Property::Label(&format!("{what}: {line}"))]);
             let u = ui.clone();
+            let confirm = c.confirm_move();
             ok.connect_clicked(move |b| {
                 b.set_sensitive(false);
                 let (u, group) = (u.clone(), group.clone());
                 glib::spawn_future_local(async move {
-                    let req = named!({"cmd": "group-moved-seen", "group": api::id(&group)});
+                    // The OK to a move another of their devices made keeps
+                    // it, whatever becomes of that device.
+                    let cmd = if confirm {
+                        "group-confirm-move"
+                    } else {
+                        "group-moved-seen"
+                    };
+                    let req = named!({"cmd": cmd, "group": api::id(&group)});
                     if let Err(e) = ask(req).await {
                         say(&u, &e, None);
                     }
@@ -7963,10 +7989,15 @@ fn join_devices(ui: &Rc<Ui>) {
             };
             match v["state"].as_str() {
                 Some("joining") => {
-                    let from = v["admin"].as_str().unwrap_or("your other device");
-                    ui.setup.joining.set_text(&format!("Waiting for {from}"));
+                    let line = model::joining_line(v["admin"].as_str(), v["power"].as_str());
+                    ui.setup.joining.set_text(&line);
                 }
                 Some("joined") => {
+                    // Said again past the page, which goes: joining may be
+                    // over before it was asked.
+                    if let Some(line) = model::joined_line(v["power"].as_str()) {
+                        say(&ui, line, None);
+                    }
                     refresh(&ui);
                     return;
                 }
@@ -7988,11 +8019,17 @@ fn add_device(ui: &Rc<Ui>) {
         return;
     }
     ui.devices.said.set_text("Adding");
+    let admin = ui.devices.add_admin.is_active();
     let ui = ui.clone();
     glib::spawn_future_local(async move {
-        match ask(named!({"cmd": "pair-type", "code": code})).await {
+        let mut req = named!({"cmd": "pair-type", "code": code});
+        if admin {
+            req["admin"] = named!(true);
+        }
+        match ask(req).await {
             Ok(v) => {
                 ui.devices.code.set_text("");
+                ui.devices.add_admin.set_active(false);
                 let name = v["name"].as_str().unwrap_or("The device");
                 ui.devices.said.set_text(&format!("{name} is added."));
                 refresh(&ui);

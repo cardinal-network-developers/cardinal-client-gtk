@@ -92,6 +92,11 @@ pub struct Conversation {
     /// says they have seen it (`group-moved-seen`) or a week has gone.
     #[serde(default)]
     pub moved: Option<Moved>,
+    /// While another of this person's devices moved the group and nothing
+    /// of theirs keeps that move yet: the earlier groups it left, which the
+    /// person's OK keeps (`group-confirm-move`).
+    #[serde(default)]
+    pub confirm: Vec<String>,
     /// This person's role in a group (`owner`, `admin`, `member`,
     /// `reader`), where the service says it.
     #[serde(default)]
@@ -126,6 +131,8 @@ pub struct Moved {
     pub seen: Option<u64>,
     pub taken_out: Vec<String>,
     pub roles: Vec<RoleChange>,
+    /// Which of this person's devices moved it, where one of theirs did.
+    pub device: Option<String>,
 }
 
 /// "Bo", "Bo and Cy", "Bo, Cy and Dee".
@@ -390,17 +397,57 @@ pub struct Bluetooth {
     pub why_not: Option<String>,
     /// What stopped it last, where something did.
     pub error: Option<String>,
+    /// This computer's radio cannot send the long (extended) advertisements
+    /// Cardinal needs: Bluetooth stays off, whatever the setting.
+    pub too_old: bool,
 }
 
+/// The choice, on the device typing the code, of the power the new one
+/// joins at (`pair-type`, `admin`).
+pub const ADD_AS_ADMIN: &str = "It can manage your other devices";
+
+/// What the new device says while it waits to join: whose device it waits
+/// for, and the power it will join at, as that device chose it
+/// (`pair-status`, `power`), before anything is signed.
+pub fn joining_line(admin: Option<&str>, power: Option<&str>) -> String {
+    let from = admin
+        .filter(|a| !a.trim().is_empty())
+        .unwrap_or("your other device");
+    match power {
+        Some("admin") => format!(
+            "Waiting for {from}. This device will join as an admin: it can manage your \
+             other devices."
+        ),
+        Some("device") => {
+            format!("Waiting for {from}. This device will join as one of your devices.")
+        }
+        _ => format!("Waiting for {from}"),
+    }
+}
+
+/// What is said once the new device has joined, of the power it joined at.
+pub fn joined_line(power: Option<&str>) -> Option<&'static str> {
+    match power {
+        Some("admin") => Some("This device joined as an admin: it can manage your other devices."),
+        Some("device") => Some("This device joined as one of your devices."),
+        _ => None,
+    }
+}
+
+/// What is said where the radio is too old (`too_old`).
+pub const BLUETOOTH_TOO_OLD: &str = "This computer's Bluetooth is too old for Cardinal to find \
+     people nearby. Wi-Fi and the internet still work.";
+
 impl Bluetooth {
-    /// The first switch: on while Cardinal is open, or always.
+    /// The first switch: on while Cardinal is open, or always. Off, and
+    /// not to be turned on, where the radio is too old.
     pub fn nearby(&self) -> bool {
-        self.mode == "open" || self.mode == "always"
+        !self.too_old && (self.mode == "open" || self.mode == "always")
     }
 
     /// The second: also while Cardinal is closed.
     pub fn closed_too(&self) -> bool {
-        self.mode == "always"
+        self.nearby() && self.mode == "always"
     }
 
     /// What is said under the switches, plainly; `None` where nothing is.
@@ -411,6 +458,9 @@ impl Bluetooth {
                 .filter(|s| !s.is_empty())
                 .map(sentence)
         };
+        if self.too_old {
+            return Some(BLUETOOTH_TOO_OLD.to_owned());
+        }
         if let Some(why) = some(&self.why_not) {
             return Some(format!("Bluetooth can't be used now. {why}"));
         }
@@ -611,7 +661,10 @@ pub fn not_saved_line(status: &crate::api::Value) -> Option<String> {
 /// What is said of each device meant to keep a copy of everything that
 /// does not count as one now, as the service says: one that has never
 /// passed a check is still copying, one that passed and now does not is
-/// missing pieces, and one that did not answer its last checks is said so.
+/// missing pieces, and one that has not answered lately is not heard from:
+/// silence confirms nothing and loses nothing (`unconfirmed`). A device
+/// that passed within the week counts, whatever it left unanswered since,
+/// and nothing is said of it.
 pub fn holder_lines(status: &crate::api::Value) -> Vec<String> {
     let empty = Vec::new();
     let holders = status["copies"]["holders"].as_array().unwrap_or(&empty);
@@ -620,7 +673,7 @@ pub fn holder_lines(status: &crate::api::Value) -> Vec<String> {
         let what = match h["state"].as_str()? {
             "copying" => "still copying",
             "missing" => "missing pieces",
-            "failed" => "did not answer its last checks",
+            "unconfirmed" => "not heard from lately, so not counted until it answers",
             _ => return None,
         };
         Some(format!("{name}: {what}"))
@@ -722,6 +775,9 @@ impl Conversation {
         if !self.open() {
             return None;
         }
+        if let Some(line) = self.confirm_line() {
+            return Some(line);
+        }
         if let Some(m) = &self.moved {
             let did = changes(&m.taken_out, &m.roles, &self.name, false);
             let by = if m.by.is_empty() { "Its owner" } else { &m.by };
@@ -791,6 +847,45 @@ impl Conversation {
     /// it, waits for the person to say they have seen it.
     pub fn moved_note(&self) -> bool {
         self.moved.is_some() && self.open()
+    }
+
+    /// Whether the OK to the note is the person's word that a move another
+    /// of their devices made stands (`group-confirm-move`), not only that
+    /// they saw it (`group-moved-seen`).
+    pub fn confirm_move(&self) -> bool {
+        self.moved_note() && !self.confirm.is_empty()
+    }
+
+    /// The question while a move another of this person's devices made
+    /// waits for their OK: "Your phone removed Cy from Garden club. OK?"
+    fn confirm_line(&self) -> Option<String> {
+        if !self.confirm_move() {
+            return None;
+        }
+        let m = self.moved.as_ref()?;
+        let by = match m.device.as_deref().map(str::trim) {
+            Some(d) if !d.is_empty() => format!("Your {d}"),
+            _ => "Another of your devices".to_owned(),
+        };
+        let mut did = Vec::new();
+        if !m.taken_out.is_empty() {
+            let who: Vec<String> = m.taken_out.iter().map(|n| named(n)).collect();
+            did.push(format!("removed {} from {}", and_list(&who), self.name));
+        }
+        for r in &m.roles {
+            did.push(format!(
+                "made {} {} in {}",
+                named(&r.name),
+                a_role(&r.to),
+                self.name
+            ));
+        }
+        let what = if did.is_empty() {
+            format!("moved {} on", self.name)
+        } else {
+            and_list(&did)
+        };
+        Some(format!("{by} {what}. OK?"))
     }
 
     /// Whether the service says this person reads here and cannot write.
@@ -2182,7 +2277,8 @@ mod tests {
             {"name": "laptop", "this": true, "state": "passed", "counted": true},
             {"name": "nuc", "state": "copying", "reason": "not held: 3 of 4"},
             {"name": "phone", "state": "missing", "reason": "not held"},
-            {"name": "old", "state": "failed", "reason": "did not answer 2 checks in a row (x)"},
+            {"name": "old", "state": "unconfirmed", "missed": 2, "reason": "did not answer (x)"},
+            {"name": "quiet", "state": "passed", "counted": true, "missed": 3},
             {"name": "away", "state": "stale"},
             {"name": "new", "state": "unchecked"}
         ]}});
@@ -2191,7 +2287,7 @@ mod tests {
             [
                 "nuc: still copying",
                 "phone: missing pieces",
-                "old: did not answer its last checks"
+                "old: not heard from lately, so not counted until it answers"
             ]
         );
         assert_eq!(holder_lines(&named!({})), Vec::<String>::new());
@@ -2201,7 +2297,7 @@ mod tests {
         );
         for l in holder_lines(&copies) {
             for word in [
-                "host", "key", "session", "token", "identity", "space", "chunk",
+                "host", "key", "session", "token", "identity", "space", "chunk", "lost", "fail",
             ] {
                 assert!(!l.to_lowercase().contains(word), "{l}");
             }
@@ -2456,11 +2552,68 @@ mod tests {
         assert_eq!(off.line(), None);
         assert_eq!(Bluetooth::default().line(), None);
         assert!(!Bluetooth::default().nearby());
-        for s in [BLUETOOTH_WHY, BLUETOOTH_CLOSED_WHY] {
+        // A radio too old for long advertisements: said in plain words in
+        // place of the service's, and the switches stay off whatever the mode.
+        let old: Bluetooth = api::from_value(named!({"mode": "always", "on": false,
+            "available": false, "too_old": true,
+            "why_not": "this device's Bluetooth cannot send the long (extended) advertisements"}))
+        .unwrap();
+        assert!(!old.nearby() && !old.closed_too());
+        assert_eq!(old.line().as_deref(), Some(BLUETOOTH_TOO_OLD));
+        for s in [BLUETOOTH_WHY, BLUETOOTH_CLOSED_WHY, BLUETOOTH_TOO_OLD] {
             for word in ["host", "key", "session", "token", "identity", "tag"] {
                 assert!(!s.to_lowercase().contains(word), "{s}");
             }
         }
+    }
+
+    #[test]
+    fn a_move_another_device_made_asks_for_an_ok() {
+        let all = named!({"groups": [
+            {"group": "bb", "name": "Garden club", "members": 2, "was": "aa", "role": "owner",
+             "confirm": ["aa"],
+             "moved": {"by": "You", "device": "phone", "taken_out": ["Cy"], "roles": []}},
+            {"group": "dd", "name": "Choir", "members": 2, "was": "cc", "role": "owner",
+             "confirm": ["cc"],
+             "moved": {"by": "You", "device": null, "taken_out": [],
+                       "roles": [{"name": "Bo", "from": "member", "to": "reader"}]}},
+            {"group": "ee", "name": "Band", "members": 2, "was": "ff", "role": "owner",
+             "confirm": [],
+             "moved": {"by": "You", "device": "phone", "taken_out": ["Cy"], "roles": []}}
+        ]});
+        let list: Vec<Conversation> = api::from_value(all["groups"].clone()).unwrap();
+        let (garden, choir, band) = (&list[0], &list[1], &list[2]);
+        assert!(garden.confirm_move());
+        assert_eq!(
+            garden.moved_line().unwrap(),
+            "Your phone removed Cy from Garden club. OK?"
+        );
+        assert_eq!(
+            choir.moved_line().unwrap(),
+            "Another of your devices made Bo a reader in Choir. OK?"
+        );
+        // Confirmed, or never to be: the OK only says it was seen.
+        assert!(!band.confirm_move() && band.moved_note());
+        assert_eq!(
+            band.moved_line().unwrap(),
+            "You took Cy out of Band. It carries on here with what it had."
+        );
+    }
+
+    #[test]
+    fn the_new_device_says_the_power_it_joins_at() {
+        assert_eq!(
+            joining_line(Some("laptop"), Some("admin")),
+            "Waiting for laptop. This device will join as an admin: it can manage your other \
+             devices."
+        );
+        assert_eq!(
+            joining_line(None, Some("device")),
+            "Waiting for your other device. This device will join as one of your devices."
+        );
+        assert_eq!(joining_line(Some("laptop"), None), "Waiting for laptop");
+        assert!(joined_line(Some("admin")).unwrap().contains("as an admin"));
+        assert_eq!(joined_line(None), None);
     }
 
     #[test]

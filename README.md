@@ -80,6 +80,11 @@ cannot be used (`why_not`) is said under the switches in the service's
 words, even while off: on Linux, for one, that BlueZ is to keep the
 computer's address private (`Privacy = device` in
 `/etc/bluetooth/main.conf`) and how. The words are the phone's too.
+Where the radio is too old for the long (extended) advertisements
+Cardinal needs (`too_old`), the page says so in plain words, "This
+computer's Bluetooth is too old for Cardinal to find people nearby. Wi-Fi
+and the internet still work.", and the switch stays off and cannot be
+turned on.
 "While Cardinal is open" means while this window is shown: its watch
 connection says `"window": true` then, and watches again without it when
 the window is hidden, and with it when shown (`service::Watching`).
@@ -106,7 +111,10 @@ it as it was.
 Under a group's name, quietly: who moved it on and what that changed
 ("Ana took Bo out of Choir", "Ana made you a reader in Choir"), from
 `moved`, with OK (`group-moved-seen`), until the person has seen it or the
-service drops it; a service that gives no `moved` and no `role` gets a
+service drops it. Where another of the person's own devices moved it, and
+nothing of theirs keeps that move yet (`confirm`), the note asks: "Your
+phone removed Cy from Garden club. OK?", naming the device (`device`), and
+OK is the person's word that the move stands (`group-confirm-move`); a service that gives no `moved` and no `role` gets a
 line that says only that it moved on (not to its owner). That it has
 ended here, with the service's reason (`ended`), when the person was taken
 out, and is then kept to read, with no field to write in and no call; what
@@ -120,6 +128,14 @@ Members taken out are listed beneath the others, apart from those who
 left.
 
 ## Guardians and recovery
+
+Your devices adds a device by the code it shows; the person typing it
+chooses there whether it joins as an admin ("It can manage your other
+devices", `pair-type` `admin`). The new device, waiting, says the power it
+will join at (`pair-status` `power`), and says it again once joined. It
+also says how many devices hold the person's files: a device that has not
+answered lately is not heard from and not counted until it answers
+(`unconfirmed`), and never said to be lost for being silent.
 
 Guardians are on Your devices. A person asks contacts they trust to be
 guardians (`guardians-ask`); each accepts on their own device, under People
@@ -140,7 +156,10 @@ words; a change of their guardians is confirmed the same way, without words,
 and one that names them says so (`named_in_change`, which the service lists
 apart from `accepted`).
 Someone whose guardians recovered them says so, quietly, under their name
-(`recovered`).
+(`recovered`, in the service's words): guardians they had chosen by a day
+this device saw (`recovered_seen`), or, where those guardians were new to
+this device when the recovery came (`recovered_new_guardians`), not
+quietly, a warning to check with them another way.
 
 On a new device, "I lost my devices, and my guardians can help" takes a
 guardian's invitation, or, for a guardian who is there, makes one at once
@@ -204,7 +223,8 @@ sound theme's `message-new-instant` plays for a message, and
 
     cargo test             # the words a person sees
     scripts/scene.py       # real daemons, screenshots in every theme
-    scripts/drive.py       # real clicks and keys, judged by the daemon's state
+    scripts/drive.py       # real clicks and keys, judged by the daemon's state; a new device
+                           # added from its welcome page, joining as an admin and saying so
     scripts/call.py        # a call between two windows, with a tone each way, then
                            # one through the window's own sound code and a fake microphone
     scripts/messages.py    # react, reply, edit, take back and send files, by real clicks
@@ -214,7 +234,8 @@ sound theme's `message-new-instant` plays for a message, and
                            # group is told of an always-on device: asked first, kept, stopped,
                            # a new one offered to the groups, and asked about on refusing someone
     scripts/succession.py  # the owner takes someone out by clicks: the others follow and keep
-                           # talking, the one taken out sees it ended; a role lowered the same way
+                           # talking, the one taken out sees it ended; a role lowered the same way;
+                           # the owner's second device asks for her OK, which keeps the move
     scripts/refused.py     # data another version wrote, or that cannot be read: said in words,
                            # and nothing changed; a service still starting, and data that
                            # cannot be locked
@@ -228,7 +249,8 @@ sound theme's `message-new-instant` plays for a message, and
                            # menu: the network marked and unmarked, routers off and on for all
                            # devices and this one, read markers off (not seen as read) and on;
                            # Bluetooth's two switches set the mode, why it cannot be used read
-                           # off the page; run only where the service has no radio to use
+                           # off the page; run only where the service has no radio to use; a
+                           # simulated radio too old, said plainly, its switch staying off
     scripts/names.py       # set up with a person's name, the device named after the machine;
                            # your name changed under Your devices; a contact's name cleared
                            # to theirs; a picture from the conversation, and one from Files,
