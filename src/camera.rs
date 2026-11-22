@@ -460,7 +460,8 @@ impl VideoOut {
     }
 }
 
-/// Video coming in on a call: RTP packets in, pictures out.
+/// Video coming in on a call: RTP packets in, pictures out at the shape
+/// they were sent, which a sender may have cut to what its receivers keep.
 pub struct VideoIn {
     run: Running,
     source: Ptr,
@@ -479,7 +480,7 @@ impl VideoIn {
                  caps=application/x-rtp,media=video,encoding-name=VP8,clock-rate=90000,payload=96 ! \
                  rtpjitterbuffer latency=80 drop-on-latency=true ! rtpvp8depay request-keyframe=true ! \
                  vp8dec ! videoconvert ! videoscale ! \
-                 video/x-raw,format=RGB,width=640,height=360,pixel-aspect-ratio=1/1 ! \
+                 video/x-raw,format=RGB,pixel-aspect-ratio=1/1 ! \
                  appsink name=sink max-buffers=2 drop=true sync=false";
             let mut err: Ptr = ptr::null_mut();
             let pipeline = (g.parse_launch)(line.as_ptr(), &mut err);

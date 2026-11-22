@@ -765,9 +765,10 @@ pub static ERROR_FIELDS: &[Field] = &[f!(2 "at" U), f!(3 "id" B)];
 pub static EVENTS: &[Request] = &[req!(1 "changed" (1 "seq" U) -> ())];
 
 /// The frames of a `call-media` connection, both ways: key 0 says which.
-/// `from`, the voice a frame of a group call is, comes only from the
-/// service.
+/// `from`, the voice a frame or viewport of a group call is, comes only
+/// from the service.
 pub static FRAMES: &[Request] = &[
     req!(1 "audio" (1 "audio" B, 3 "from" B) -> ()),
     req!(2 "frame" (1 "frame" B, 2 "format" B, 3 "from" B) -> ()),
+    req!(3 "viewport" (1 "width" U, 2 "height" U, 3 "from" B) -> ()),
 ];

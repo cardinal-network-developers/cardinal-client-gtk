@@ -697,6 +697,14 @@ pub enum Frame {
         format: Vec<u8>,
         from: Option<Vec<u8>>,
     },
+    /// The shape of the area a receiver shows video in
+    /// (`basics/video.md#viewports`): this window's own, going out, or a
+    /// receiver's, coming in.
+    Viewport {
+        width: u64,
+        height: u64,
+        from: Option<Vec<u8>>,
+    },
 }
 
 fn frame_kind(name: &str) -> &'static Request {
@@ -727,6 +735,21 @@ pub fn frame_message(f: &Frame) -> Vec<u8> {
             v.extend(from.as_deref().map(|b| ("from", b)));
             (frame_kind("frame"), v)
         }
+        Frame::Viewport {
+            width,
+            height,
+            from,
+        } => {
+            let kind = frame_kind("viewport");
+            let mut r = Record::new()
+                .with(0, kind.n)
+                .with(frame_field(kind, "width"), *width)
+                .with(frame_field(kind, "height"), *height);
+            if let Some(from) = from {
+                r.insert(frame_field(kind, "from"), from.clone());
+            }
+            return r.encode();
+        }
     };
     let mut r = Record::new().with(0, kind.n);
     for (name, b) in fields {
@@ -753,6 +776,18 @@ pub fn read_frame(msg: &[u8]) -> Option<Frame> {
             format: get("format")?.to_vec(),
             from,
         }),
+        "viewport" => {
+            let side = |name: &str| {
+                r.get(frame_field(kind, name))
+                    .and_then(Wire::as_uint)
+                    .filter(|n| (1..=u64::from(u16::MAX)).contains(n))
+            };
+            Some(Frame::Viewport {
+                width: side("width")?,
+                height: side("height")?,
+                from,
+            })
+        }
         _ => None,
     }
 }
@@ -1034,6 +1069,28 @@ mod tests {
             "{0: 1, 1: h'0000000105'}"
         );
         assert_eq!(read_frame(&msg), Some(a));
+        let v = Frame::Viewport {
+            width: 9,
+            height: 16,
+            from: None,
+        };
+        let msg = frame_message(&v);
+        assert_eq!(
+            Record::decode(&msg).unwrap().to_string(),
+            "{0: 3, 1: 9, 2: 16}"
+        );
+        assert_eq!(read_frame(&msg), Some(v));
+        let from = Frame::Viewport {
+            width: 16,
+            height: 9,
+            from: Some(vec![1; 8]),
+        };
+        assert_eq!(read_frame(&frame_message(&from)), Some(from));
+        // A side of nothing, or too big to be one, is no viewport.
+        let zero = Record::new().with(0, 3u64).with(1, 0u64).with(2, 9u64);
+        assert_eq!(read_frame(&zero.encode()), None);
+        let big = Record::new().with(0, 3u64).with(1, 70_000u64).with(2, 9u64);
+        assert_eq!(read_frame(&big.encode()), None);
         let changed = Record::new().with(0, 1u64).with(1, 4u64).encode();
         assert_eq!(decode_event(&changed), Ok(Some(4)));
     }

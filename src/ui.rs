@@ -113,7 +113,17 @@ struct CallPage {
     /// so that nothing moves when it does.
     stage: gtk::Overlay,
     stage_face: gtk::Box,
+    /// The call page, which fills the room while there is video.
+    page: gtk::Box,
+    /// The self-view: the picture this person sends, cut to what those who
+    /// see it keep, with in a group the part everyone keeps marked.
+    mine_view: gtk::Overlay,
     mine: gtk::Picture,
+    reticle: gtk::DrawingArea,
+    reticle_at: Rc<Cell<Option<crate::viewport::Crop>>>,
+    /// Whether their whole picture is shown, with bars, rather than filling
+    /// the room; the person's choice, by clicking it.
+    whole: Rc<Cell<bool>>,
     camera: gtk::ToggleButton,
 }
 
@@ -1558,10 +1568,36 @@ fn build_call() -> (gtk::Overlay, CallPage) {
     buttons.append(&mute);
     buttons.append(&camera);
     buttons.append(&end);
+    // Their picture fills the room it has, keeping its centre
+    // (`basics/video.md#viewports`); clicked, it shows whole, with bars of
+    // the window's own colour.
     let theirs = gtk::Picture::new();
-    theirs.set_size_request(640, 360);
+    theirs.set_size_request(240, 135);
     theirs.set_can_shrink(true);
+    theirs.set_content_fit(gtk::ContentFit::Cover);
+    theirs.set_hexpand(true);
+    theirs.set_vexpand(true);
     theirs.set_widget_name("their-video");
+    theirs.set_tooltip_text(Some("Click to see the whole picture"));
+    let whole = Rc::new(Cell::new(false));
+    let click = gtk::GestureClick::new();
+    {
+        let (whole, theirs) = (whole.clone(), theirs.clone());
+        click.connect_released(move |_, _, _, _| {
+            whole.set(!whole.get());
+            theirs.set_content_fit(if whole.get() {
+                gtk::ContentFit::Contain
+            } else {
+                gtk::ContentFit::Cover
+            });
+            theirs.set_tooltip_text(Some(if whole.get() {
+                "Click to fill the window"
+            } else {
+                "Click to see the whole picture"
+            }));
+        });
+    }
+    theirs.add_controller(click);
     let stage_face = row(0);
     stage_face.set_halign(gtk::Align::Center);
     stage_face.set_valign(gtk::Align::Center);
@@ -1569,15 +1605,37 @@ fn build_call() -> (gtk::Overlay, CallPage) {
     stage.set_child(Some(&theirs));
     stage.add_overlay(&stage_face);
     stage.set_visible(false);
-    // What this person sends, small in a corner and outside the layout, so
-    // that turning the camera on moves nothing under the pointer.
+    stage.set_overflow(gtk::Overflow::Hidden);
+    stage.add_css_class("picture");
+    // What this person sends, small in a corner of theirs and outside the
+    // layout, so that turning the camera on moves nothing under the pointer.
     let mine = gtk::Picture::new();
-    mine.set_visible(false);
-    mine.set_halign(gtk::Align::End);
-    mine.set_valign(gtk::Align::End);
-    mine.set_margin_end(16);
-    mine.set_margin_bottom(16);
+    mine.set_can_shrink(true);
+    mine.set_content_fit(gtk::ContentFit::Fill);
     mine.set_widget_name("my-video");
+    let reticle = gtk::DrawingArea::new();
+    reticle.set_can_target(false);
+    let reticle_at: Rc<Cell<Option<crate::viewport::Crop>>> = Rc::default();
+    {
+        let at = reticle_at.clone();
+        reticle.set_draw_func(move |_, cr, w, h| {
+            if let Some(r) = at.get() {
+                draw_reticle(cr, f64::from(w), f64::from(h), r);
+            }
+        });
+    }
+    let mine_view = gtk::Overlay::new();
+    mine_view.set_child(Some(&mine));
+    mine_view.add_overlay(&reticle);
+    mine_view.set_overflow(gtk::Overflow::Hidden);
+    mine_view.add_css_class("self-view");
+    mine_view.set_visible(false);
+    mine_view.set_halign(gtk::Align::End);
+    mine_view.set_valign(gtk::Align::End);
+    mine_view.set_margin_end(14);
+    mine_view.set_margin_bottom(14);
+    mine_view.set_can_target(false);
+    stage.add_overlay(&mine_view);
     page.append(&stage);
     page.append(&picture);
     page.append(&name);
@@ -1601,12 +1659,16 @@ fn build_call() -> (gtk::Overlay, CallPage) {
         theirs,
         stage,
         stage_face,
-        mine: mine.clone(),
+        page: page.clone(),
+        mine_view,
+        mine,
+        reticle,
+        reticle_at,
+        whole,
         camera,
     };
     let over = gtk::Overlay::new();
     over.set_child(Some(&page));
-    over.add_overlay(&mine);
     (over, call)
 }
 
@@ -3587,7 +3649,12 @@ fn draw_call(ui: &Rc<Ui>, call: &Value, view: &View) {
         c.theirs.set_paintable(None::<&gtk::gdk::Paintable>);
         c.stage.set_visible(false);
         c.stage_face.set_visible(true);
-        c.mine.set_visible(false);
+        c.mine_view.set_visible(false);
+        c.mine.set_paintable(None::<&gtk::gdk::Paintable>);
+        c.reticle_at.set(None);
+        c.whole.set(false);
+        c.theirs.set_content_fit(gtk::ContentFit::Cover);
+        fill_with_video(c, false);
         c.picture.set_visible(true);
         c.trouble.set_text("");
         if ui.stack.visible_child_name().as_deref() == Some("call") {
@@ -3648,6 +3715,7 @@ fn draw_call(ui: &Rc<Ui>, call: &Value, view: &View) {
             if video {
                 c.stage.set_visible(true);
                 c.picture.set_visible(false);
+                fill_with_video(c, true);
                 show_video(ui);
             }
         }
@@ -3661,14 +3729,36 @@ fn draw_call(ui: &Rc<Ui>, call: &Value, view: &View) {
     }
 }
 
-/// A picture at a quarter of its width and height, for the corner.
-fn quarter(f: &crate::camera::Frame) -> crate::camera::Frame {
-    let (w, h) = ((f.width / 4).max(1), (f.height / 4).max(1));
+/// The call page fills the room while it shows video, and is centred
+/// otherwise.
+fn fill_with_video(c: &CallPage, video: bool) {
+    let (align, margin) = if video {
+        (gtk::Align::Fill, 16)
+    } else {
+        (gtk::Align::Center, 0)
+    };
+    c.page.set_valign(align);
+    c.page.set_halign(align);
+    margins(&c.page, margin, margin);
+    c.page.set_margin_bottom(if video { 12 } else { 0 });
+}
+
+/// The part `crop` keeps of a picture, made `w` by `h`.
+fn cut(
+    f: &crate::camera::Frame,
+    crop: crate::viewport::Crop,
+    w: i32,
+    h: i32,
+) -> crate::camera::Frame {
+    let (left, top, cw, ch) = crop.pixels(f.width, f.height);
+    let (w, h) = (w.max(1), h.max(1));
     let stride = (w as usize * 3).div_ceil(4) * 4;
     let mut data = vec![0u8; stride * h as usize];
     for y in 0..h as usize {
+        let fy = top as usize + y * ch as usize / h as usize;
         for x in 0..w as usize {
-            let from = y * 4 * f.stride + x * 4 * 3;
+            let fx = left as usize + x * cw as usize / w as usize;
+            let from = fy * f.stride + fx * 3;
             let to = y * stride + x * 3;
             if from + 3 <= f.data.len() {
                 data[to..to + 3].copy_from_slice(&f.data[from..from + 3]);
@@ -3681,6 +3771,46 @@ fn quarter(f: &crate::camera::Frame) -> crate::camera::Frame {
         stride,
         data,
     }
+}
+
+/// The self-view's size for a picture of this shape, in a view of their
+/// picture `vw` by `vh`: small beside theirs, at most a third of it each way.
+fn self_view_size(w: i32, h: i32, vw: i32, vh: i32) -> (i32, i32) {
+    let aspect = f64::from(w.max(1)) / f64::from(h.max(1));
+    let most_w = (f64::from(vw) / 3.0).clamp(48.0, 224.0);
+    let most_h = (f64::from(vh) / 3.0).clamp(48.0, 150.0);
+    let (w, h) = if most_h * aspect > most_w {
+        (most_w, most_w / aspect)
+    } else {
+        (most_h * aspect, most_h)
+    };
+    (w.round() as i32, h.round() as i32)
+}
+
+/// A reticle around the centred part `r` of a self-view `w` by `h`: what
+/// everyone on a group call sees. Faint yellow corners, so that it guides
+/// without hiding the face.
+fn draw_reticle(cr: &gtk::cairo::Context, w: f64, h: f64, r: crate::viewport::Crop) {
+    let (rw, rh) = (w * r.width, h * r.height);
+    let (x, y) = ((w - rw) / 2.0, (h - rh) / 2.0);
+    let arm = (rw.min(rh) * 0.25).max(6.0);
+    cr.set_source_rgba(1.0, 0.84, 0.1, 0.8);
+    cr.set_line_width(2.0);
+    for (cx, cy, dx, dy) in [
+        (x, y, 1.0, 1.0),
+        (x + rw, y, -1.0, 1.0),
+        (x, y + rh, 1.0, -1.0),
+        (x + rw, y + rh, -1.0, -1.0),
+    ] {
+        cr.move_to(cx + dx * arm, cy);
+        cr.line_to(cx, cy);
+        cr.line_to(cx, cy + dy * arm);
+    }
+    let _ = cr.stroke();
+    cr.set_source_rgba(1.0, 0.84, 0.1, 0.25);
+    cr.set_line_width(1.0);
+    cr.rectangle(x, y, rw, rh);
+    let _ = cr.stroke();
 }
 
 /// The call's pictures, about fifteen times a second while it has video.
@@ -3706,6 +3836,22 @@ fn show_video(ui: &Rc<Ui>) {
         {
             return glib::ControlFlow::Break;
         }
+        // The shape their picture is shown in goes to them, so that they
+        // see what this person sees: the room it fills, or, shown whole,
+        // the picture's own shape.
+        let (vw, vh) = (c.theirs.width(), c.theirs.height());
+        let shown = c
+            .theirs
+            .paintable()
+            .map(|p| (p.intrinsic_width(), p.intrinsic_height()))
+            .filter(|(w, h)| *w > 0 && *h > 0);
+        let view = match (c.whole.get(), shown) {
+            (true, Some((w, h))) => crate::viewport::shape(w, h),
+            _ => crate::viewport::shape(vw, vh),
+        };
+        if view.is_some() && c.stage.is_visible() {
+            *video.view.lock().unwrap_or_else(|e| e.into_inner()) = view;
+        }
         let texture = |f: &crate::camera::Frame| {
             gtk::gdk::MemoryTexture::new(
                 f.width,
@@ -3725,15 +3871,50 @@ fn show_video(ui: &Rc<Ui>) {
             c.stage_face.set_visible(false);
         }
         let mine = video.mine.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let mut self_view = None;
         match mine {
             Some(f) => {
-                c.mine.set_paintable(Some(&texture(&quarter(&f))));
-                c.mine.set_visible(true);
+                // What those who see it keep of it, and what all of them do.
+                let crops = video
+                    .viewports
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .crops(f.width, f.height, std::time::Instant::now());
+                let union = crate::viewport::union(&crops);
+                let (_, _, cw, ch) = union.pixels(f.width, f.height);
+                let (w, h) = self_view_size(cw, ch, vw, vh);
+                c.mine.set_paintable(Some(&texture(&cut(&f, union, w, h))));
+                let at = crate::viewport::reticle(&crops);
+                if at != c.reticle_at.get() {
+                    c.reticle_at.set(at);
+                    c.reticle.queue_draw();
+                }
+                c.mine_view.set_visible(true);
+                self_view = Some((union, (w, h)));
             }
             None if !video.camera.load(std::sync::atomic::Ordering::Relaxed) => {
-                c.mine.set_visible(false);
+                c.mine_view.set_visible(false);
             }
             None => {}
+        }
+        // For a test's report: where and how the call was drawn.
+        if std::env::var_os("CARDINAL_UI_AUDIO").is_some() {
+            let mut drawn = video.drawn.lock().unwrap_or_else(|e| e.into_inner());
+            let origin = c.theirs.compute_bounds(&ui.window).map(|b| (b.x(), b.y()));
+            let (sx, sy) = ui.window.surface_transform();
+            drawn["view"] = serde_json::json!([vw, vh]);
+            if let Some((x, y)) = origin {
+                drawn["at"] = serde_json::json!([x as f64 + sx, y as f64 + sy]);
+            }
+            drawn["fill"] = serde_json::json!(!c.whole.get());
+            if let Some((w, h)) = shown {
+                drawn["theirs"] = serde_json::json!([w, h]);
+            }
+            if let Some((union, (w, h))) = self_view {
+                drawn["union"] = serde_json::json!([union.width, union.height]);
+                drawn["self_view"] = serde_json::json!([w, h]);
+                drawn["reticle"] = serde_json::json!(c.reticle_at.get().is_some());
+            }
         }
         if let Some(t) = video
             .trouble

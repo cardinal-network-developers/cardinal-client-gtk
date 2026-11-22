@@ -249,6 +249,21 @@ pub struct CallVideo {
     /// Pictures shown of theirs, and packets sent of this person's.
     pub shown: AtomicU64,
     pub sent: AtomicU64,
+    /// The shape of the area their video is shown in, as the window last
+    /// measured it, for the service to tell them (`basics/video.md`).
+    pub view: Mutex<Option<(u16, u16)>>,
+    /// The shapes those who see this person's video show it in.
+    pub viewports: Mutex<crate::viewport::Viewports>,
+    /// Viewports said, and heard; for tests.
+    pub views_sent: AtomicU64,
+    pub views_heard: AtomicU64,
+    /// How the window drew the call, for a test's report.
+    pub drawn: Mutex<serde_json::Value>,
+}
+
+/// Locks, through a panic elsewhere.
+fn hold<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 impl CallAudio {
@@ -455,7 +470,23 @@ where
 fn send_video(stop: &AtomicBool, video: &CallVideo, link: &Socket) {
     let format = draft_format_bytes(VIDEO_FORMAT);
     let mut camera: Option<crate::camera::VideoOut> = None;
+    let mut told: Option<(u16, u16)> = None;
     while !stop.load(Ordering::Relaxed) {
+        // This window's viewport, when it first has one and as it changes;
+        // the service says it again while the call lasts.
+        let view = *hold(&video.view);
+        if let Some((width, height)) = view.filter(|v| told != Some(*v)) {
+            let frame = Frame::Viewport {
+                width: width.into(),
+                height: height.into(),
+                from: None,
+            };
+            if service::send(link, &api::frame_message(&frame)).is_err() {
+                return;
+            }
+            told = view;
+            video.views_sent.fetch_add(1, Ordering::Relaxed);
+        }
         if !video.camera.load(Ordering::Relaxed) {
             camera = None;
             *video.mine.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -613,6 +644,19 @@ fn run(
                 };
                 let (frame, from) = match f {
                     Frame::Audio { audio, from } => (audio, from),
+                    Frame::Viewport {
+                        width,
+                        height,
+                        from,
+                    } => {
+                        if let (Some(video), Ok(w), Ok(h)) =
+                            (video.as_ref(), u16::try_from(width), u16::try_from(height))
+                        {
+                            hold(&video.viewports).set(from.as_deref(), (w, h), Instant::now());
+                            video.views_heard.fetch_add(1, Ordering::Relaxed);
+                        }
+                        continue;
+                    }
                     Frame::Other { frame, format, .. } => {
                         if let Some(video) = video.as_ref().filter(|_| format == video_format) {
                             show_frame(&frame, video, &mut decoder, &mut decoder_failed);
@@ -752,6 +796,11 @@ fn run(
         let report = json!({
             "video_sent": video.as_ref().map(|v| v.sent.load(Ordering::Relaxed)),
             "video_shown": video.as_ref().map(|v| v.shown.load(Ordering::Relaxed)),
+            "viewports_sent": video.as_ref().map(|v| v.views_sent.load(Ordering::Relaxed)),
+            "viewports_heard": video.as_ref().map(|v| v.views_heard.load(Ordering::Relaxed)),
+            "viewport": video.as_ref().and_then(|v| *hold(&v.view)),
+            "their_viewports": video.as_ref().map(|v| hold(&v.viewports).current(Instant::now())),
+            "drawn": video.as_ref().map(|v| hold(&v.drawn).clone()),
             "sent": seq,
             "frames": heard.frames.load(Ordering::Relaxed),
             "lost": heard.lost.load(Ordering::Relaxed),

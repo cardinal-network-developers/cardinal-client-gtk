@@ -33,7 +33,7 @@ CALL_BUTTON = (1047, 79)
 ANSWER = (644, 432)
 # Live, the row is Mute and End call, or with video (GStreamer here, and a
 # service that names formats) Mute, Camera and End call.
-END_PLAIN, END_BESIDE_CAMERA = (776, 432), (841, 555)
+END_PLAIN, END_BESIDE_CAMERA = (776, 432), (841, 566)
 
 
 def end_button(person):
@@ -84,13 +84,14 @@ pcm.!default {{
 
 
 class Screen:
-    def __init__(self, display, person, hz, report, opening, alsa=None):
+    def __init__(self, display, person, hz, report, opening, alsa=None, size="1120x720"):
         """With `alsa`, the window uses its own sound code against that
-        configuration; without, it sends a tone of `hz` and reports to `report`."""
+        configuration; without, it sends a tone of `hz` and reports to `report`.
+        `size` is the screen's; the window starts at its usual size."""
         self.display = display
         self.report = report
         self.errors = []
-        self.xvfb = subprocess.Popen(["Xvfb", display, "-screen", "0", "1120x720x24", "-nolisten", "tcp"],
+        self.xvfb = subprocess.Popen(["Xvfb", display, "-screen", "0", f"{size}x24", "-nolisten", "tcp"],
                                      stderr=subprocess.DEVNULL)
         time.sleep(0.6)
         env = {**os.environ, "DISPLAY": display, "GDK_BACKEND": "x11", "GSK_RENDERER": "cairo",
@@ -111,12 +112,20 @@ class Screen:
         subprocess.run([str(TOOLS / "usr/bin/xdotool"), *map(str, args)], env=env,
                        capture_output=True, timeout=10)
 
+    def resize(self, w, h):
+        """The window to `w` by `h`, as a person dragging its corner would."""
+        self.xdo("search", "--name", "^Cardinal$", "windowsize", "%@", w, h)
+        time.sleep(0.5)
+
     def click(self, at):
         self.xdo("mousemove", at[0], at[1], "click", 1)
         time.sleep(0.3)
 
-    def shot(self, name):
-        subprocess.run(["import", "-display", self.display, "-window", "root", str(OUT / name)], timeout=20)
+    def shot(self, name, size=None):
+        """The screen, or with `size` (w, h) its top left, where the window is."""
+        crop = ["-crop", f"{size[0]}x{size[1]}+0+0", "+repage"] if size else []
+        subprocess.run(["import", "-display", self.display, "-window", "root", *crop, str(OUT / name)],
+                       timeout=20)
 
     def close(self):
         self.client.terminate()
