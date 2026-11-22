@@ -75,8 +75,14 @@ def found(screen, words, window=None, sensitive=True):
 
 
 def tap(screen, words, window=None, nth=0, sensitive=True, secs=20):
-    """Clicks what shows `words`, scrolling the page to it if need be."""
+    """Clicks what shows `words`, scrolling the page to it if need be.
+
+    The window says where things are only twice a second, and its page
+    moves as what the service says comes in (a line more above, a section
+    redrawn): a place is clicked only once two of its reports, apart, agree
+    on it, so that the click does not land where the button was."""
     end = time.time() + secs
+    last = None
     while time.time() < end:
         hits = found(screen, words, window, sensitive)
         if len(hits) > nth:
@@ -85,11 +91,33 @@ def tap(screen, words, window=None, nth=0, sensitive=True, secs=20):
                 screen.xdo("mousemove", 700, 400)
                 screen.xdo("click", 5 if p["y"] >= 700 else 4)
                 time.sleep(0.6)
+                last = None
                 continue
-            screen.click((int(p["x"]), int(p["y"])))
+            at = (int(p["x"]), int(p["y"]))
+            if at != last:
+                last = at
+                time.sleep(0.5)
+                continue
+            if os.environ.get("TAP_TRACE"):
+                print(f"tap {words!r} at {at} {time.time():.2f}", flush=True)
+            screen.click(at)
             return
+        last = None
         time.sleep(0.2)
+    screen.shot(f"stopped-{screen.display[1:]}.png")
     raise SystemExit(f"nothing shows {words!r} on {screen.display}")
+
+
+def tap_open(screen, words, title, inside, secs=20):
+    """Clicks what shows `words` until the window titled `title` opens
+    (shows `inside`): a click the page moved away from is made again."""
+    for _ in range(3):
+        tap(screen, words, secs=secs)
+        if until_true(lambda: found(screen, inside, title), 5):
+            return
+        print(f"  {title!r} did not open; {words!r} again", flush=True)
+    screen.shot(f"stopped-{screen.display[1:]}.png")
+    raise SystemExit(f"{words!r} does not open {title!r} on {screen.display}")
 
 
 def to_bottom(screen):

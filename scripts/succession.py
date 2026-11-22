@@ -371,6 +371,10 @@ def main():
               set(g.get("confirm") or []) == {first, second} or print("  laptop's choir:", g))
         check("and names the phone as the device that moved it",
               (g.get("moved") or {}).get("device") == phone or print("  moved:", g.get("moved"), phone))
+        check("each move to confirm is listed, with the device that made it",
+              {m.get("group") for m in g.get("to_confirm") or []} == {first, second}
+              and all(m.get("device") == phone for m in g["to_confirm"])
+              or print("  to_confirm:", g.get("to_confirm")))
         check("the phone itself is asked nothing", not choir(ana).get("confirm"))
         window = Window(root, laptop, root / "laptop-said")
         click(FIRST_ROW)

@@ -36,7 +36,7 @@ import call
 from call import check
 import drive
 from guardians import (Probe, finish, found, guarded, meet, name_guardians, people, probe, tap,
-                       to_bottom, until_true, window, words_of)
+                       tap_open, to_bottom, until_true, window, words_of)
 
 OUT = Path(out_arg or scene.HERE / "shots")
 call.OUT = OUT
@@ -133,7 +133,7 @@ def main():
         until(lambda: shown(bo, ana).get("fingerprint") == fp, "Bo's device sees it", 60)
 
         # Bo agrees in the window, with the words read out; Cy through the service.
-        tap(b, "Agree…")
+        tap_open(b, "Agree…", AGREE, "I understand")
         tap(b, "I understand", AGREE)
         tap(b, "five words", AGREE)
         b.xdo("type", "--delay", "20", fp)
@@ -145,7 +145,7 @@ def main():
         until(lambda: new.ask({"cmd": "recover"})["endorsed"] == 2, "the new device sees both agreed", 60)
         time.sleep(2)
         n.shot("recovering-7-agreed.png")
-        tap(b, "Confirm…", secs=40)
+        tap_open(b, "Confirm…", CONFIRM, "I understand", secs=40)
         tap(b, "I understand", CONFIRM)
         tap(b, "five words", CONFIRM)
         b.xdo("type", "--delay", "20", fp)

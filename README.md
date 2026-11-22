@@ -112,9 +112,12 @@ Under a group's name, quietly: who moved it on and what that changed
 ("Ana took Bo out of Choir", "Ana made you a reader in Choir"), from
 `moved`, with OK (`group-moved-seen`), until the person has seen it or the
 service drops it. Where another of the person's own devices moved it, and
-nothing of theirs keeps that move yet (`confirm`), the note asks: "Your
-phone removed Cy from Garden club. OK?", naming the device (`device`), and
-OK is the person's word that the move stands (`group-confirm-move`); a service that gives no `moved` and no `role` gets a
+nothing of theirs keeps that move yet, the note asks about every such move
+(`to_confirm`), earliest first: "Your phone removed Cy from Garden club.
+OK?", naming the device of each (`device`), and OK is the person's word
+that those moves stand (`group-confirm-move` with `moves`, the groups they
+left, exactly those shown; one that arrives after the note is drawn is
+asked about again); a service that gives no `moved` and no `role` gets a
 line that says only that it moved on (not to its owner). That it has
 ended here, with the service's reason (`ended`), when the person was taken
 out, and is then kept to read, with no field to write in and no call; what
@@ -155,11 +158,13 @@ or a new device they lost; a second recovery is warned of in the service's
 words; a change of their guardians is confirmed the same way, without words,
 and one that names them says so (`named_in_change`, which the service lists
 apart from `accepted`).
-Someone whose guardians recovered them says so, quietly, under their name
-(`recovered`, in the service's words): guardians they had chosen by a day
-this device saw (`recovered_seen`), or, where those guardians were new to
-this device when the recovery came (`recovered_new_guardians`), not
-quietly, a warning to check with them another way.
+Someone whose guardians recovered them says so, quietly, under their name:
+guardians they had chosen by a day this device saw (`recovered_seen`, said
+in local time), after the guardians' wait (`recovered_delay`), or, where
+those guardians were new to this device when the recovery came
+(`recovered_new_guardians`), not quietly, a warning to check with them
+another way. A service without `recovered_delay` is shown in its own words
+(`recovered`).
 
 On a new device, "I lost my devices, and my guardians can help" takes a
 guardian's invitation, or, for a guardian who is there, makes one at once

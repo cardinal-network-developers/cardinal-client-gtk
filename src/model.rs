@@ -97,6 +97,11 @@ pub struct Conversation {
     /// person's OK keeps (`group-confirm-move`).
     #[serde(default)]
     pub confirm: Vec<String>,
+    /// Each of those moves, nearest first: the group it left (`group`),
+    /// the one it moved to (`to`), which device moved it and what it
+    /// changed (`to_confirm`). The OK names exactly those shown.
+    #[serde(default)]
+    pub to_confirm: Vec<Moved>,
     /// This person's role in a group (`owner`, `admin`, `member`,
     /// `reader`), where the service says it.
     #[serde(default)]
@@ -133,6 +138,10 @@ pub struct Moved {
     pub roles: Vec<RoleChange>,
     /// Which of this person's devices moved it, where one of theirs did.
     pub device: Option<String>,
+    /// In a move awaiting the person's OK: the group it left.
+    pub group: Option<String>,
+    /// In a move awaiting the person's OK: the group it moved to.
+    pub to: Option<String>,
 }
 
 /// "Bo", "Bo and Cy", "Bo, Cy and Dee".
@@ -741,6 +750,50 @@ pub fn no_longer_needed(name: &str) -> String {
     )
 }
 
+/// A wait, as the service says a guardians' delay: "3 days", "1 hour".
+pub fn delay_text(secs: u64) -> String {
+    let (n, unit) = match secs {
+        s if s % 86_400 == 0 && s > 0 => (s / 86_400, "day"),
+        s if s % 3600 == 0 && s > 0 => (s / 3600, "hour"),
+        s if s % 60 == 0 && s > 0 => (s / 60, "minute"),
+        s => (s, "second"),
+    };
+    format!("{n} {unit}{}", if n == 1 { "" } else { "s" })
+}
+
+/// A day, as `2026-11-21`, in this person's own time.
+pub fn local_day(ms: u64) -> Option<String> {
+    let t = glib::DateTime::from_unix_local((ms / 1000) as i64).ok()?;
+    t.format("%Y-%m-%d").ok().map(|s| s.to_string())
+}
+
+/// Under the name of someone their guardians recovered: the wait from the
+/// guardians' delay (`recovered_delay`) and the day from when this device
+/// first saw those guardians (`recovered_seen`), in local time. Without
+/// the delay (an older service) the service's own words (`recovered`).
+pub fn recovered_line(
+    name: &str,
+    text: Option<&str>,
+    seen: Option<u64>,
+    delay: Option<u64>,
+) -> Option<String> {
+    let text = text?;
+    let Some(delay) = delay else {
+        return Some(format!("{name} {text}"));
+    };
+    let wait = delay_text(delay);
+    Some(match seen.and_then(local_day) {
+        Some(day) => format!(
+            "{name} was recovered by guardians they had chosen by {day}, after {wait}. If in \
+             doubt, check with them in person."
+        ),
+        None => format!(
+            "{name} was recovered by guardians, after {wait}. These guardians were new to this \
+             device when the recovery came. Check with {name} another way."
+        ),
+    })
+}
+
 /// What is said beneath a group's members of those who have left it, or
 /// nothing if nobody has.
 pub fn left_line(members: &[Member]) -> Option<String> {
@@ -853,7 +906,19 @@ impl Conversation {
     /// of their devices made stands (`group-confirm-move`), not only that
     /// they saw it (`group-moved-seen`).
     pub fn confirm_move(&self) -> bool {
-        self.moved_note() && !self.confirm.is_empty()
+        self.moved_note() && !self.moves_to_confirm().is_empty()
+    }
+
+    /// The moves the OK confirms, by the group each left: those
+    /// `to_confirm` lists, as they are shown (a service without it: the
+    /// `confirm` list). One that arrives after the note is drawn is not
+    /// among them, and is asked about again.
+    pub fn moves_to_confirm(&self) -> Vec<String> {
+        if self.to_confirm.is_empty() {
+            return self.confirm.clone();
+        }
+        let ids = self.to_confirm.iter().filter_map(|m| m.group.clone());
+        ids.collect()
     }
 
     /// The question while a move another of this person's devices made
@@ -862,7 +927,23 @@ impl Conversation {
         if !self.confirm_move() {
             return None;
         }
-        let m = self.moved.as_ref()?;
+        // every move awaiting the OK, the earliest first, as each was made
+        let shown: Vec<&Moved> = if self.to_confirm.is_empty() {
+            self.moved.iter().collect()
+        } else {
+            self.to_confirm
+                .iter()
+                .filter(|m| m.group.is_some())
+                .rev()
+                .collect()
+        };
+        let said: Vec<String> = shown.iter().map(|m| self.move_said(m)).collect();
+        Some(format!("{} OK?", said.join(" ")))
+    }
+
+    /// One move another of this person's devices made: "Your phone removed
+    /// Cy from Garden club."
+    fn move_said(&self, m: &Moved) -> String {
         let by = match m.device.as_deref().map(str::trim) {
             Some(d) if !d.is_empty() => format!("Your {d}"),
             _ => "Another of your devices".to_owned(),
@@ -885,7 +966,7 @@ impl Conversation {
         } else {
             and_list(&did)
         };
-        Some(format!("{by} {what}. OK?"))
+        format!("{by} {what}.")
     }
 
     /// Whether the service says this person reads here and cannot write.
@@ -2068,7 +2149,10 @@ mod tests {
         let mut wrong = sheet_written(&key);
         wrong.replace_range(0..1, if wrong.starts_with('a') { "b" } else { "a" });
         assert_eq!(seen_key(&wrong), wrong);
-        assert_eq!(new_always_on(Some(&[wrong]), std::slice::from_ref(&attic)), [attic]);
+        assert_eq!(
+            new_always_on(Some(&[wrong]), std::slice::from_ref(&attic)),
+            [attic]
+        );
         assert_eq!(new_device_question("nuc"), "Share nuc with your groups?");
         // A group already shared with comes ticked, and Share leaves it be.
         let shared = Reach {
@@ -2598,6 +2682,59 @@ mod tests {
             band.moved_line().unwrap(),
             "You took Cy out of Band. It carries on here with what it had."
         );
+    }
+
+    #[test]
+    fn every_move_awaiting_an_ok_is_shown_and_only_those_are_sent() {
+        let all = named!({"groups": [
+            {"group": "cc", "name": "Garden club", "members": 2, "was": "bb", "role": "owner",
+             "confirm": ["bb", "aa"],
+             "moved": {"by": "You", "device": "laptop", "taken_out": [],
+                       "roles": [{"name": "Bo", "from": "member", "to": "reader"}]},
+             "to_confirm": [
+                {"group": "bb", "to": "cc", "by": "You", "device": "laptop", "taken_out": [],
+                 "roles": [{"name": "Bo", "from": "member", "to": "reader"}]},
+                {"group": "aa", "to": "bb", "by": "You", "device": "phone",
+                 "taken_out": ["Cy"], "roles": []}]}
+        ]});
+        let list: Vec<Conversation> = api::from_value(all["groups"].clone()).unwrap();
+        let garden = &list[0];
+        assert!(garden.confirm_move());
+        assert_eq!(
+            garden.moved_line().unwrap(),
+            "Your phone removed Cy from Garden club. Your laptop made Bo a reader in Garden \
+             club. OK?"
+        );
+        assert_eq!(garden.moves_to_confirm(), ["bb", "aa"]);
+    }
+
+    #[test]
+    fn a_recovery_says_its_wait_from_the_delay_and_its_day_locally() {
+        let seen = glib::DateTime::from_local(2026, 11, 21, 23, 30, 0.0).unwrap();
+        let ms = seen.to_unix() as u64 * 1000;
+        assert_eq!(
+            recovered_line(
+                "Ana",
+                Some("was recovered (UTC) ..."),
+                Some(ms),
+                Some(3 * 86_400)
+            )
+            .unwrap(),
+            "Ana was recovered by guardians they had chosen by 2026-11-21, after 3 days. If in \
+             doubt, check with them in person."
+        );
+        assert_eq!(
+            recovered_line("Ana", Some("x"), None, Some(3600)).unwrap(),
+            "Ana was recovered by guardians, after 1 hour. These guardians were new to this \
+             device when the recovery came. Check with Ana another way."
+        );
+        assert_eq!(
+            recovered_line("Ana", Some("was recovered."), None, None).unwrap(),
+            "Ana was recovered."
+        );
+        assert_eq!(recovered_line("Ana", None, Some(ms), Some(60)), None);
+        assert_eq!(delay_text(90), "90 seconds");
+        assert_eq!(delay_text(120), "2 minutes");
     }
 
     #[test]

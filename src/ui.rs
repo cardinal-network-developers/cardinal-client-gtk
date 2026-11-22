@@ -3669,10 +3669,15 @@ async fn load_chat(ui: &Rc<Ui>, id: &str) {
             .met
             .set_text(&met.map(|m| m.line()).unwrap_or_default());
         // Their guardians gave them back who they are: said once, quietly,
-        // in the service's words, under their name.
-        let recovered = theirs
-            .and_then(|x| x["recovered"].as_str())
-            .map(|r| format!("{} {r}", c.name));
+        // under their name, the wait and the day (local) from the fields.
+        let recovered = theirs.and_then(|x| {
+            model::recovered_line(
+                &c.name,
+                x["recovered"].as_str(),
+                x["recovered_seen"].as_u64(),
+                x["recovered_delay"].as_u64(),
+            )
+        });
         ui.chat
             .recovered
             .set_text(recovered.as_deref().unwrap_or(""));
@@ -3839,18 +3844,22 @@ fn draw_moves(ui: &Rc<Ui>, c: &Conversation) {
             ok.update_property(&[Property::Label(&format!("{what}: {line}"))]);
             let u = ui.clone();
             let confirm = c.confirm_move();
+            // exactly the moves this note shows: one that comes after it
+            // was drawn is not confirmed by this OK
+            let shown = c.moves_to_confirm();
             ok.connect_clicked(move |b| {
                 b.set_sensitive(false);
-                let (u, group) = (u.clone(), group.clone());
+                let (u, group, shown) = (u.clone(), group.clone(), shown.clone());
                 glib::spawn_future_local(async move {
                     // The OK to a move another of their devices made keeps
                     // it, whatever becomes of that device.
-                    let cmd = if confirm {
-                        "group-confirm-move"
+                    let req = if confirm {
+                        let moves: Vec<_> = shown.iter().map(|m| api::id(m)).collect();
+                        named!({"cmd": "group-confirm-move", "group": api::id(&group),
+                                "moves": moves})
                     } else {
-                        "group-moved-seen"
+                        named!({"cmd": "group-moved-seen", "group": api::id(&group)})
                     };
-                    let req = named!({"cmd": cmd, "group": api::id(&group)});
                     if let Err(e) = ask(req).await {
                         say(&u, &e, None);
                     }
