@@ -204,6 +204,10 @@ def main():
         b.shot("recovering-13-bo-sees-ana-recovered.png")
     except Probe:
         pass
+    except SystemExit as stopped:
+        # A step that never came (a button not shown, a wait timed out)
+        # fails the drive: finish's own exit would otherwise hide it.
+        check(f"stopped: {stopped.code}", False)
     finally:
         finish(screens, everyone)
 
