@@ -41,6 +41,11 @@ NAME_FIELD = (560, 366)
 FIRST_DEVICE = (560, 414)
 WRITTEN_DOWN = (560, 516)
 FIRST_WORD = (560, 343)
+# On the welcome page, "I already use Cardinal on another device"; then
+# the device's name, and Show the code.
+ANOTHER_DEVICE = (560, 462)
+THIS_DEVICE_NAME = (560, 397)
+SHOW_CODE = (560, 445)
 SECOND_WORD = (560, 416)
 MENU = (970, 27)
 MENU_SETTINGS = (900, 78)
@@ -125,6 +130,65 @@ def first_run(root, out, env):
         fresh.stop()
 
 
+def udp_ports(pid):
+    """The UDP ports a process has open on every address."""
+    r = subprocess.run(["ss", "-lunpH"], capture_output=True, text=True, timeout=10)
+    return {line.split()[3].rsplit(":", 1)[1] for line in r.stdout.splitlines()
+            if f"pid={pid}," in line and line.split()[3].startswith("0.0.0.0:")}
+
+
+def joining(root, out, env, ana):
+    """A new device of Ana's, from its welcome page, shows a code; Ana's
+    device types it and chooses that it joins as an admin. The new device
+    says the power it joins at, which its service then holds."""
+    new = Person(root, "Second")
+    said = Path(root) / "second-said"
+    client = subprocess.Popen([CLIENT], env={**env, "CARDINAL_SOCKET": str(new.sock),
+                                             "CARDINAL_UI_SAID": str(said)},
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        time.sleep(2)
+        win = xdo("search", "--name", "^Cardinal$").split()
+        if win:
+            xdo("windowfocus", win[0])
+        click(ANOTHER_DEVICE)
+        time.sleep(0.8)
+        click(THIS_DEVICE_NAME)
+        key("ctrl+a")
+        type_text("second")
+        before = udp_ports(new.proc.pid)
+        click(SHOW_CODE)
+        until(lambda: new.ask({"cmd": "pair-status"}).get("state") == "showing", "the code shows", 15)
+        code = new.ask({"cmd": "pair-status"})["code"]
+        time.sleep(0.5)
+        shot(out / "joining-1-code.png")
+        # The code's own port: new since Show the code, and not mDNS's.
+        ports = sorted(udp_ports(new.proc.pid) - before - {"5353"})
+        check("the new device's window shows a code to type", bool(code) and ports or print("  ports:", ports))
+        typer = subprocess.Popen([scene.BIN, "pair", code, "--admin", "--at", f"127.0.0.1:{ports[0]}"],
+                                 env=ana.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        seen = None
+        end = time.time() + 30
+        while time.time() < end and seen is None:
+            st = new.ask({"cmd": "pair-status"})
+            if st.get("state") in ("joining", "joined") and st.get("power"):
+                seen = st["power"]
+            time.sleep(0.05)
+        check("the new device's service says it joins as an admin, as the typing side chose", seen == "admin")
+        until(lambda: new.ask({"cmd": "status"}).get("identity"), "the new device joins", 30)
+        typer.wait(30)
+        until(lambda: said.exists() and "as an admin" in said.read_text(), "the window says the power", 10)
+        check("the new device's window says it joined as an admin", True)
+        time.sleep(0.5)
+        shot(out / "joining-2-joined.png")
+        mine = [d for d in new.ask({"cmd": "status"}).get("devices", []) if d.get("this")]
+        check("and it holds that power", mine and mine[0].get("power") == "admin")
+    finally:
+        client.terminate()
+        client.wait(5)
+        new.stop()
+
+
 def check(what, ok):
     results.append((what, bool(ok)))
     print(("PASS  " if ok else "FAIL  ") + what, flush=True)
@@ -183,6 +247,7 @@ def main():
                "CARDINAL_UI_ALWAYS_ACTIVE": "1"}
         env.pop("WAYLAND_DISPLAY", None)
         first_run(root, out, env)
+        joining(root, out, env, ana)
         client = subprocess.Popen([CLIENT], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
         time.sleep(2)
         win = xdo("search", "--name", "^Cardinal$").split()

@@ -6,8 +6,10 @@ with what it had, and he and Ana go on talking in it. Bo's Choir has ended,
 saying why, and he can write nothing more there. Then Ana lowers Cy to a
 reader in the same way, which moves the group on again, and Cy follows.
 Ana's window shows the group under its new id each time; Bo's shows it
-ended, kept to read; Cy's says quietly that it moved on. Judged by what the
-services hold. Same isolation as scene.py.
+ended, kept to read; Cy's says quietly that it moved on. Ana's second
+device follows too, and since another of her devices moved the group, its
+window asks for her OK, which keeps the move (`group-confirm-move`). Judged
+by what the services hold. Same isolation as scene.py.
 
     scripts/succession.py [shots-directory]
 
@@ -15,7 +17,8 @@ SUCCESSION_PROBE stops it at a screenshot, for finding where things are:
 `members` at About the group, `menu` at what can be done about Bo,
 `dialog` at the dialog that asks first, `role` at the roles to choose from,
 `held` at what waits to be posted again, `ok` at the note of how Choir
-moved on, in Cy's window.
+moved on, in Cy's window, `confirm` at the same note, asking for an OK, in
+the window of Ana's second device.
 
 SUCCESSION_HELD=1 adds what is held back: Cy writes in Band while nobody
 else's device runs, Ana takes Bo out and adds Dee, and Cy's window offers
@@ -34,6 +37,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 out_arg = sys.argv[1] if len(sys.argv) > 1 else None
 sys.argv = sys.argv[:1]
+import copies
 import drive
 from drive import click, shot, type_text, key, xdo
 import scene
@@ -221,6 +225,11 @@ def main():
             until(lambda: p.ask({"cmd": "status"}).get("mounted"), f"{p.name} mounts")
         meet(ana, bo, "Ana", "Bo")
         meet(ana, cy, "Ana", "Cy")
+        # A second device of Ana's, which holds what she holds.
+        laptop = Person(root, "AnaLaptop")
+        people.append(laptop)
+        copies.pair(ana, laptop)
+        until(lambda: laptop.ask({"cmd": "status"}).get("identity"), "ana's laptop joins", 30)
         first = ana.ask({"cmd": "group-create", "name": "Choir", "people": ["Bo", "Cy"]})["group"]
         for p in (bo, cy):
             until(lambda: p.ask({"cmd": "groups"})["offers"], f"{p.name} is offered Choir", 30)
@@ -351,6 +360,32 @@ def main():
         time.sleep(1.5)
         shot(OUT / "succession-8b-seen.png")
         check("Cy's window shows the group carried on", window.close())
+        window = None
+
+        # Ana's laptop: another of her devices moved Choir, so its window
+        # asks for her OK, which keeps the move whatever becomes of the phone.
+        until(lambda: (choir(laptop) or {}).get("group") == third, "ana's laptop follows", 60)
+        g = choir(laptop)
+        phone = ana.ask({"cmd": "status"}).get("name")
+        check("the laptop lists the moves the phone made, to confirm",
+              set(g.get("confirm") or []) == {first, second} or print("  laptop's choir:", g))
+        check("and names the phone as the device that moved it",
+              (g.get("moved") or {}).get("device") == phone or print("  moved:", g.get("moved"), phone))
+        check("the phone itself is asked nothing", not choir(ana).get("confirm"))
+        window = Window(root, laptop, root / "laptop-said")
+        click(FIRST_ROW)
+        time.sleep(1.5)
+        shot(OUT / "succession-8c-confirm.png")
+        if PROBE == "confirm":
+            return 0
+        click(MOVED_OK)
+        until(lambda: not (choir(laptop) or {}).get("confirm"), "the move is confirmed", 15)
+        check("OK confirms the move: nothing is left to confirm", True)
+        until(lambda: (choir(laptop) or {}).get("moved") is None, "the note is cleared", 15)
+        check("and the note is cleared", True)
+        time.sleep(1.5)
+        shot(OUT / "succession-8d-confirmed.png")
+        check("the laptop's window stays up", window.close())
         window = None
         if os.environ.get("SUCCESSION_HELD") == "1":
             window = held_back(root, ana, bo, cy, people)

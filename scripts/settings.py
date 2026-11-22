@@ -13,7 +13,10 @@ Cardinal is open) and `always`. This computer is not to use a real radio,
 so the part is run only where the service says its radio cannot be used
 (`available: false`), and the page is to say why in the service's words,
 read off the window from the selection (python3-gi with GTK 4, as in
-refused.py). Same isolation as scene.py.
+refused.py). Di's service has a simulated radio too old for the long
+advertisements Cardinal needs (CARDINAL_TEST_BLE_ETHER with
+CARDINAL_TEST_BLE_TOO_OLD, which reach no real radio): her page says so,
+and its switch stays off. Same isolation as scene.py.
 
     scripts/settings.py [shots-directory]
 """
@@ -175,6 +178,59 @@ def bluetooth(a, ana):
     check("closed, the window no longer counts as open", bt().get("windows") == 0)
 
 
+TOO_OLD = ("This computer's Bluetooth is too old for Cardinal to find people nearby. "
+           "Wi-Fi and the internet still work.")
+
+
+def too_old(root):
+    """Di's radio is too old: the page says so plainly, and the switch
+    stays off when clicked."""
+    ether = Path(root) / "ether"
+    ether.mkdir()
+    os.environ.update({"CARDINAL_TEST_BLE_ETHER": str(ether), "CARDINAL_TEST_BLE_TOO_OLD": "1"})
+    try:
+        di = person(root, "Di", "02:00:5e:00:00:03")
+    finally:
+        os.environ.pop("CARDINAL_TEST_BLE_ETHER", None)
+        os.environ.pop("CARDINAL_TEST_BLE_TOO_OLD", None)
+    d = None
+    try:
+        di.cli("init", "--yes", "--name", "Di")
+        until(lambda: di.ask({"cmd": "status"}).get("mounted"), "Di mounts")
+        # Answered already, so the page is laid out as Ana's was.
+        di.ask({"cmd": "network", "mine": False})
+        bt = lambda: di.ask({"cmd": "bluetooth"})
+        b = bt()
+        print("Di's Bluetooth:", {k: b.get(k) for k in ("mode", "on", "available", "too_old", "why_not")},
+              flush=True)
+        check("a radio too old says so", b.get("too_old") is True and b.get("available") is False)
+        d = Screen(":89", di, 440, Path(root) / "d.json", "")
+        time.sleep(2)
+        d.click(MENU)
+        time.sleep(0.8)
+        d.click(MENU_SETTINGS)
+        time.sleep(1.5)
+        d.shot("settings-11-bluetooth-too-old.png")
+        said = said_at(d, BLUETOOTH_SAID_OFF)
+        if said is None:
+            print("the selection cannot be read here (python3-gi with GTK 4): the words are not checked")
+        else:
+            check("the page says the radio is too old, plainly", said == TOO_OLD)
+            if said != TOO_OLD:
+                print(f"  said: {said!r}\n  want: {TOO_OLD!r}")
+        d.click(BLUETOOTH)
+        time.sleep(1.5)
+        check("the switch stays off", bt().get("mode") == "off" and bt().get("on") is False)
+        d.shot("settings-12-bluetooth-stays-off.png")
+    finally:
+        if d:
+            d.close()
+            for line in d.errors:
+                if "panicked" in line or "CRITICAL" in line:
+                    results.append((line, False))
+        di.stop()
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     root = tempfile.mkdtemp(prefix="ct", dir=scene.TMP)
@@ -275,6 +331,9 @@ def main():
         time.sleep(1)
         c.shot("settings-7-said-yes.png")
         check("Ana's answer was hers alone", network(ana)["mine"] is False)
+        c.close()
+        screens = []
+        too_old(root)
     finally:
         for screen in screens:
             screen.close()
