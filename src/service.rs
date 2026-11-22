@@ -34,9 +34,12 @@ pub fn socket() -> PathBuf {
     PathBuf::from(home).join(".local/share/cardinal/control.sock")
 }
 
-/// Whether anything is listening there at all, whatever it then answers.
+/// Whether anything is listening there at all, whatever it then answers:
+/// a service before this interface listens on a socket of a stream, which
+/// a socket of messages cannot reach.
 pub fn running() -> bool {
-    connect(&socket()).is_ok()
+    let path = socket();
+    connect(&path).is_ok() || std::os::unix::net::UnixStream::connect(&path).is_ok()
 }
 
 /// A connection to the service: a socket of messages, room in it for the
@@ -257,6 +260,26 @@ mod tests {
             why: "Ana is not listed".into(),
         };
         assert_eq!(said(&failed), "Ana is not listed");
+    }
+
+    /// A service older than this interface, on a socket of a stream, is
+    /// still a service running: one of another version.
+    #[test]
+    fn a_service_of_streams_is_running_all_the_same() {
+        let dir = std::env::temp_dir().join(format!("cardinal-gtk-old-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("s");
+        let _ = std::fs::remove_file(&path);
+        let _old = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        assert!(
+            connect(&path).is_err(),
+            "a socket of messages reaches no stream"
+        );
+        // No other test asks where the service is.
+        std::env::set_var("CARDINAL_SOCKET", &path);
+        assert!(running());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!running());
     }
 
     /// A service of messages at a path of its own, for a test.
