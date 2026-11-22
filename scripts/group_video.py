@@ -1,0 +1,303 @@
+#!/usr/bin/env python3
+"""A group video call of four (`basics/video.md#groups`). Each camera is
+GStreamer's test picture, a pattern of its own (CARDINAL_UI_CAMERA=test):
+no camera is opened. Sound is each window's test tone, as in call.py: no
+microphone either.
+
+Ana, Bo and Cy go live and turn their cameras on; Cy's window is made tall.
+Everyone speaking alike, each window shows the others in a grid. Bo and Cy
+mute: in Bo's window Ana, speaking, is large and asked for large, Cy small
+and asked for small, and the pictures come at those sizes. Ana pins Cy:
+Cy is large in her window though nobody speaks. Dee joins, with a window
+that shows no faces: it asks nobody for anything and is given no picture,
+while the others see her. Ana's self-view, cut to the union of what Bo and
+Cy keep, marks with the yellow reticle what both of them see.
+
+    scripts/group_video.py [shots-directory]
+"""
+import json
+import os
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+out_arg = sys.argv[1] if len(sys.argv) > 1 else None
+sys.argv = sys.argv[:1]
+import scene
+from scene import Person, until
+import call
+from call import Screen, check, results
+from video import pixels
+
+OUT = Path(out_arg or scene.HERE / "shots")
+call.OUT = OUT
+# The windows: a desktop's, and Cy's made tall.
+WIDE = (1400, 900)
+TALL = (760, 1000)
+SCREEN = "1600x1000"
+
+
+def meet(a, b):
+    """`a` invites `b`; each calls the other by their own name."""
+    code = a.ask({"cmd": "invite", "address": f"127.0.0.1:{a.port}", "name": a.name})["code"]
+    b.cli("accept", code, "--name", a.name)
+
+    def known():
+        for c in a.ask({"cmd": "contacts"})["contacts"]:
+            if b.name in (c.get("name"), c.get("suggested")) and c.get("connected"):
+                return c
+    until(known, f"{a.name} meets {b.name}")
+    c = known()
+    if c["name"] != b.name:
+        a.ask({"cmd": "contact", "who": c["id"], "name": b.name})
+
+
+def drawn(report):
+    """How a window draws the call now, as it writes it each second."""
+    try:
+        return json.loads(Path(str(report) + ".drawn").read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def button(report, which):
+    """Mute or Camera, in the row centred below the picture: from where the
+    window says the picture is drawn."""
+    d = drawn(report)
+    (x, y), (w, h) = d["at"], d["view"]
+    return (round(x + w / 2 + {"mute": -133, "camera": -1}[which]), round(y + h + 122))
+
+
+def camera_on(screen, report, name):
+    """Clicks Camera until the window shows what it sends."""
+    for _ in range(3):
+        screen.click(button(report, "camera"))
+        screen.xdo("mousemove", 5, 5)
+        end = time.time() + 6
+        while time.time() < end:
+            if drawn(report).get("self_view"):
+                return
+            time.sleep(0.2)
+    screen.shot(f"gv-camera-{name.lower()}-failed.png")
+    raise SystemExit(f"{name}'s camera did not come on")
+
+
+def faces(report):
+    return {f["voice"]: f for f in drawn(report).get("faces") or []}
+
+
+def click_face(screen, report, voice):
+    d = drawn(report)
+    x, y = d["at"]
+    r = faces(report)[voice]["rect"]
+    screen.click((round(x + r[0] + r[2] / 2), round(y + r[1] + r[3] / 2)))
+    screen.xdo("mousemove", 5, 5)
+
+
+def yellow(png, box):
+    """How many pixels of `box` are the reticle's yellow."""
+    rows = pixels(png, box)
+    return sum(1 for row in rows for (r, g, b) in row if r > 190 and 150 < g < 235 and b < 110)
+
+
+def main():
+    OUT.mkdir(parents=True, exist_ok=True)
+    os.environ["CARDINAL_UI_CAMERA"] = "test"
+    root = tempfile.mkdtemp(prefix="gv", dir=scene.TMP)
+    people, screens = [], []
+    try:
+        ana, bo, cy, dee = (Person(root, n) for n in ("Ana", "Bo", "Cy", "Dee"))
+        people = [ana, bo, cy, dee]
+        for p in people:
+            p.cli("init", "--yes", "--name", p.name)
+            until(lambda: p.ask({"cmd": "status"}).get("mounted"), f"{p.name} mounts")
+            p.ask({"cmd": "conditions", "plugged_in": False, "metered": False})
+        for i in range(4):
+            for j in range(i + 1, 4):
+                meet(people[i], people[j])
+        g = ana.ask({"cmd": "group-create", "name": "Family", "people": ["Bo", "Cy", "Dee"]})["group"]
+        for p in people[1:]:
+            until(lambda: p.ask({"cmd": "groups"})["offers"], f"{p.name} is offered the group")
+            p.ask({"cmd": "group-join", "group": g})
+        until(lambda: all(len(p.ask({"cmd": "group-members", "group": g})["members"]) == 4
+                          for p in people), "everyone sees everyone")
+
+        reports = {p.name: Path(root) / f"{p.name.lower()}.json" for p in people}
+        screen_of = {}
+        for p, display, hz, pattern in ((ana, ":171", 440, 0), (bo, ":172", 550, 18),
+                                        (cy, ":173", 660, 21), (dee, ":174", 770, 24)):
+            os.environ["CARDINAL_UI_CAMERA_PATTERN"] = str(pattern)
+            if p is dee:
+                # Dee's window shows no faces: it asks nobody for anything.
+                os.environ["CARDINAL_UI_FACES"] = "0"
+            screen_of[p.name] = Screen(display, p, hz, reports[p.name], "files", size=SCREEN)
+            os.environ.pop("CARDINAL_UI_FACES", None)
+        os.environ.pop("CARDINAL_UI_CAMERA_PATTERN", None)
+        a, b, c, d = (screen_of[n] for n in ("Ana", "Bo", "Cy", "Dee"))
+        screens = [a, b, c, d]
+
+        ana.ask({"cmd": "call-start", "group": g})
+        for p in (bo, cy):
+            until(lambda: (p.ask({"cmd": "call"})["call"] or {}).get("state") == "ringing",
+                  f"{p.name} is rung", 20)
+            p.ask({"cmd": "call-answer"})
+        until(lambda: all((p.ask({"cmd": "call"})["call"] or {}).get("state") == "live"
+                          for p in (ana, bo, cy)), "three are live", 20)
+        for s in (a, b, d):
+            s.resize(*WIDE)
+        c.resize(*TALL)
+        until(lambda: all(drawn(reports[n]).get("view") for n in ("Ana", "Bo", "Cy")),
+              "the call's video shows", 20)
+        time.sleep(1.5)
+        for n, s in (("Ana", a), ("Bo", b), ("Cy", c)):
+            camera_on(s, reports[n], n)
+        # Each learns the others' voices from their sound, and their pictures come.
+        until(lambda: all(len(faces(reports[n])) == 2 and
+                          all(f["picture"] for f in faces(reports[n]).values())
+                          for n in ("Ana", "Bo", "Cy")), "each shows two faces with pictures", 40)
+        time.sleep(3)
+        a.shot("gv-1-three-grid-ana.png", WIDE)
+        fa, fb, fc = (set(faces(reports[n])) for n in ("Ana", "Bo", "Cy"))
+        voice = {"Ana": (fb & fc).pop(), "Bo": (fa & fc).pop(), "Cy": (fa & fb).pop()}
+        print("voices", voice)
+        da = drawn(reports["Ana"])
+        print("ana, three speaking:", json.dumps(da.get("faces")), da.get("mode"))
+        check("three speaking alike: Ana's window shows Bo and Cy in a grid",
+              da.get("mode") == "Grid" and set(faces(reports["Ana"])) == {voice["Bo"], voice["Cy"]})
+        check("each face of two side by side is wide enough to be asked for large",
+              all(f["level"] == 2 and f["rect"][2] >= 480 for f in da["faces"]))
+        check("the faces of a grid are alike", len({tuple(f["rect"][2:]) for f in da["faces"]}) == 1)
+
+        # Bo and Cy mute: Ana has the floor in their windows.
+        mute_b, mute_c = button(reports["Bo"], "mute"), button(reports["Cy"], "mute")
+        b.click(mute_b)
+        c.click(mute_c)
+        b.xdo("mousemove", 5, 5)
+        c.xdo("mousemove", 5, 5)
+
+        def ana_large_for_bo():
+            f = faces(reports["Bo"])
+            big, small = f.get(voice["Ana"]), f.get(voice["Cy"])
+            return (drawn(reports["Bo"]).get("mode") == "Speaker" and big and small
+                    and big["level"] == 2 and small["level"] == 1
+                    and big["picture"] and small["picture"]
+                    and big["picture"][0] > 2 * small["picture"][0])
+        until(ana_large_for_bo, "Ana is large in Bo's window, at the large size", 30)
+        time.sleep(1.5)
+        b.shot("gv-2-three-speaker-bo.png", WIDE)
+        f = faces(reports["Bo"])
+        big, small = f[voice["Ana"]], f[voice["Cy"]]
+        print("bo, Ana speaking:", json.dumps(f))
+        check("in Bo's window Ana, speaking, is large and asked for large",
+              big["level"] == 2 and big["rect"][2] > 3 * small["rect"][2])
+        check("Cy is small below her, asked for small",
+              small["level"] == 1 and small["rect"][1] >= big["rect"][1] + big["rect"][3])
+        check("Ana's picture comes large (about 960 wide), Cy's small (about 320)",
+              big["picture"][0] > 600 and small["picture"][0] <= 340)
+
+        # Ana pins Cy: large in her window, though nobody speaks.
+        until(lambda: drawn(reports["Ana"]).get("mode") == "Grid", "nobody has the floor for Ana", 20)
+        click_face(a, reports["Ana"], voice["Cy"])
+
+        def cy_pinned():
+            f = faces(reports["Ana"])
+            cyf, bof = f.get(voice["Cy"]), f.get(voice["Bo"])
+            return (cyf and bof and cyf["pinned"] and cyf["level"] == 2 and bof["level"] == 1
+                    and cyf["rect"][2] > 3 * bof["rect"][2])
+        until(cy_pinned, "Cy pinned large in Ana's window", 10)
+        check("pinned, Cy is large in Ana's window and asked for large; Bo small", True)
+
+        # Dee joins, her window asking nothing of anyone.
+        until(lambda: (dee.ask({"cmd": "call"})["call"] or {}).get("state") == "ringing", "Dee is rung", 10)
+        dee.ask({"cmd": "call-answer"})
+        until(lambda: (dee.ask({"cmd": "call"})["call"] or {}).get("state") == "live", "Dee is live", 15)
+        time.sleep(2)
+        until(lambda: drawn(reports["Dee"]).get("view"), "Dee's call shows", 20)
+        time.sleep(1)
+        camera_on(d, reports["Dee"], "Dee")
+        until(lambda: (faces(reports["Ana"]).get(voice["Cy"]) or {}).get("pinned")
+              and len(faces(reports["Ana"])) == 3
+              and all(x["picture"] for x in faces(reports["Ana"]).values()),
+              "Ana sees three, Cy still pinned", 40)
+        time.sleep(3)
+        a.shot("gv-3-four-pinned-ana.png", WIDE)
+        da = drawn(reports["Ana"])
+        print("ana, four, Cy pinned:", json.dumps(da.get("faces")), "self-view", da.get("self_view"),
+              "at", da.get("self_view_at"), "on", da.get("on"), "reticle", da.get("reticle_at"))
+        dee_v = (set(faces(reports["Ana"])) - {voice["Bo"], voice["Cy"]}).pop()
+        voice["Dee"] = dee_v
+        fa = faces(reports["Ana"])
+        check("with four, Ana's window shows the other three, Cy pinned large, Bo and Dee small",
+              fa[voice["Cy"]]["level"] == 2 and fa[voice["Bo"]]["level"] == 1 and fa[dee_v]["level"] == 1)
+        check("Dee's picture reaches Ana, though Dee's window asks for none",
+              fa[dee_v]["picture"] is not None)
+        # The self-view: on the pinned face's corner, cut to the union, with the reticle.
+        on, at, sv = da.get("on"), da.get("self_view_at"), da.get("self_view")
+        cyr = fa[voice["Cy"]]["rect"]
+        check("Ana's self-view sits on the large face's lower right corner",
+              on == cyr and at and sv and abs(at[0] + sv[0] + 14 - (cyr[0] + cyr[2])) <= 1
+              and abs(at[1] + sv[1] + 14 - (cyr[1] + cyr[3])) <= 1)
+        check("Bo and Cy keep different shapes of Ana: the reticle is drawn", da.get("reticle") is True)
+        x0, y0 = [round(v) for v in da["at"]]
+        box = (x0 + at[0], y0 + at[1], sv[0], sv[1])
+        n = yellow(OUT / "gv-3-four-pinned-ana.png", box)
+        print("yellow pixels in Ana's self-view:", n)
+        check("and it shows: yellow corners in the self-view", n > 20)
+
+        # Unpinned, everyone speaking again: three in a grid for Ana.
+        click_face(a, reports["Ana"], voice["Cy"])
+        b.click(mute_b)
+        c.click(mute_c)
+        for s in (a, b, c):
+            s.xdo("mousemove", 5, 5)
+        until(lambda: drawn(reports["Ana"]).get("mode") == "Grid" and len(faces(reports["Ana"])) == 3
+              and not any(x["pinned"] for x in faces(reports["Ana"]).values()), "a grid of three", 30)
+        time.sleep(3)
+        a.shot("gv-4-four-grid-ana.png", WIDE)
+        b.shot("gv-5-four-bo.png", WIDE)
+        c.shot("gv-6-four-cy-tall.png", (TALL[0] + 40, TALL[1]))
+        d.shot("gv-7-four-dee-none.png", WIDE)
+        check("unpinned and everyone speaking, Ana's window is a grid of three", True)
+        dd = drawn(reports["Dee"])
+        check("Dee's window shows no faces", not dd.get("faces"))
+
+        for p in people:
+            p.ask({"cmd": "call-end"})
+        until(lambda: all(r.exists() for r in reports.values()), "reports", 20)
+        r = {n: json.loads(reports[n].read_text()) for n in reports}
+        for n in r:
+            gv = r[n].get("group_video") or {}
+            print(n, json.dumps({k: r[n].get(k) for k in ("video_sent", "video_shown", "frames", "lost")}),
+                  json.dumps(gv)[:600])
+        gd = r["Dee"]["group_video"]
+        check("a window asking none is given none: Dee was shown no picture",
+              r["Dee"]["video_shown"] == 0 and not gd["shown_of"])
+        check("and said no level", gd["levels_said"] == [])
+        check("Dee's own pictures went out to those who asked", (r["Dee"]["video_sent"] or 0) > 50)
+        ga, gb = r["Ana"]["group_video"], r["Bo"]["group_video"]
+        check("Ana was asked for both sizes, and sent both",
+              ga["sent_small"] > 50 and ga["sent_large"] > 50)
+        check("Bo was given Ana's large and Cy's small",
+              gb["shown_of"][voice["Ana"]][1] > 20 and gb["shown_of"][voice["Cy"]][0] > 20)
+        said = [(v, l) for v, l in ga["levels_said"] if v == voice["Cy"]]
+        check("Ana said Cy's level as it changed: large in the grid, small, large pinned",
+              [l for _, l in said][:1] == [2] and 2 in [l for _, l in said[1:]])
+        check("key pictures were asked for as sizes started", all(r[n]["group_video"]["keys_asked"] > 0
+                                                                 for n in ("Ana", "Bo", "Cy")))
+        check("and made when asked", sum(r[n]["group_video"]["keys_made"] for n in r) > 0)
+        tone = lambda rep: {int(t["hz"]): t["strength"] for t in rep["tones"]}
+        check("sound went on beside it: Bo heard Ana", tone(r["Bo"])[440] > 0.01)
+    finally:
+        for screen in screens:
+            screen.close()
+        for p in people:
+            p.stop()
+    failed = [w for w, ok in results if not ok]
+    print(f"\n{len(results) - len(failed)} passed, {len(failed)} failed")
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()

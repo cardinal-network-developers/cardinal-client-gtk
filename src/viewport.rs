@@ -134,6 +134,36 @@ impl Viewports {
     }
 }
 
+/// The part `crop` keeps of a picture, made `w` by `h`.
+pub fn cut(
+    f: &crate::camera::Frame,
+    crop: crate::viewport::Crop,
+    w: i32,
+    h: i32,
+) -> crate::camera::Frame {
+    let (left, top, cw, ch) = crop.pixels(f.width, f.height);
+    let (w, h) = (w.max(1), h.max(1));
+    let stride = (w as usize * 3).div_ceil(4) * 4;
+    let mut data = vec![0u8; stride * h as usize];
+    for y in 0..h as usize {
+        let fy = top as usize + y * ch as usize / h as usize;
+        for x in 0..w as usize {
+            let fx = left as usize + x * cw as usize / w as usize;
+            let from = fy * f.stride + fx * 3;
+            let to = y * stride + x * 3;
+            if from + 3 <= f.data.len() {
+                data[to..to + 3].copy_from_slice(&f.data[from..from + 3]);
+            }
+        }
+    }
+    crate::camera::Frame {
+        width: w,
+        height: h,
+        stride,
+        data,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -212,6 +242,44 @@ mod tests {
         assert_eq!(reticle(&[Crop::of(s, 9.0 / 16.0)]), None);
         assert_eq!(reticle(&[Crop::of(s, 1.0), Crop::of(s, 1.0)]), None);
         assert_eq!(reticle(&[]), None);
+    }
+
+    /// A household's group call: four receivers of one sender's picture,
+    /// each by its voice. The self-view shows the widest and the tallest
+    /// any of them keeps, the reticle what every one keeps; one gone, both
+    /// change with it.
+    #[test]
+    fn with_several_receivers_the_union_and_intersection_follow_each() {
+        let start = Instant::now();
+        let mut v = Viewports::default();
+        v.set(Some(&[1; 8]), (9, 19), start); // a phone upright
+        v.set(Some(&[2; 8]), (16, 10), start); // a laptop
+        v.set(Some(&[3; 8]), (1, 1), start); // a square face in a grid
+        v.set(Some(&[4; 8]), (21, 9), start); // a wide monitor
+        let crops = v.crops(960, 540, start);
+        assert_eq!(crops.len(), 4);
+        let s = 16.0 / 9.0;
+        let u = union(&crops);
+        // All the width (the wide monitor), all the height (the others).
+        assert!(near(u.width, 1.0) && near(u.height, 1.0));
+        let i = intersection(&crops);
+        assert!(near(i.width, (9.0 / 19.0) / s), "{i:?}");
+        assert!(near(i.height, s / (21.0 / 9.0)), "{i:?}");
+        let r = reticle(&crops).unwrap();
+        assert!(near(r.width, i.width) && near(r.height, i.height));
+        // The monitor and the phone gone: the laptop and the square remain.
+        let later = start + Duration::from_secs(6);
+        v.set(Some(&[2; 8]), (16, 10), later);
+        v.set(Some(&[3; 8]), (1, 1), later);
+        let crops = v.crops(960, 540, start + FORGET);
+        assert_eq!(crops.len(), 2);
+        let u = union(&crops);
+        assert!(near(u.width, 0.9) && near(u.height, 1.0));
+        let r = reticle(&crops).unwrap();
+        assert!(near(r.width, (9.0 / 16.0) / 0.9) && near(r.height, 1.0));
+        // A receiver saying again the same shape is still one receiver.
+        v.set(Some(&[3; 8]), (1, 1), later);
+        assert_eq!(v.crops(960, 540, later).len(), 2);
     }
 
     #[test]

@@ -125,6 +125,21 @@ struct CallPage {
     /// the room; the person's choice, by clicking it.
     whole: Rc<Cell<bool>>,
     camera: gtk::ToggleButton,
+    /// On a group call, the faces shown, each where the layout puts it
+    /// (`basics/video.md#groups`).
+    faces: gtk::Fixed,
+    tiles: RefCell<std::collections::HashMap<crate::faces::Voice, FaceTile>>,
+}
+
+/// One face of a group call: their newest picture, cut to fill it, or a
+/// face in its place until one comes; marked when pinned.
+struct FaceTile {
+    root: gtk::Overlay,
+    picture: gtk::Picture,
+    waiting: gtk::Image,
+    pin: gtk::Label,
+    rect: Cell<Option<(i32, i32, i32, i32)>>,
+    frame: RefCell<Option<crate::camera::Frame>>,
 }
 
 struct Chat {
@@ -1624,16 +1639,23 @@ fn build_call() -> (gtk::Overlay, CallPage) {
             }
         });
     }
+    // A group call's faces, laid out over the room; between two, none.
+    let faces = gtk::Fixed::new();
+    faces.set_halign(gtk::Align::Fill);
+    faces.set_valign(gtk::Align::Fill);
+    // Shown only on a group call, so that between two it takes no clicks
+    // from their picture.
+    faces.set_visible(false);
+    stage.add_overlay(&faces);
     let mine_view = gtk::Overlay::new();
     mine_view.set_child(Some(&mine));
     mine_view.add_overlay(&reticle);
     mine_view.set_overflow(gtk::Overflow::Hidden);
     mine_view.add_css_class("self-view");
     mine_view.set_visible(false);
-    mine_view.set_halign(gtk::Align::End);
-    mine_view.set_valign(gtk::Align::End);
-    mine_view.set_margin_end(14);
-    mine_view.set_margin_bottom(14);
+    // Placed on the picture's own corner as it is drawn (`place_self_view`).
+    mine_view.set_halign(gtk::Align::Start);
+    mine_view.set_valign(gtk::Align::Start);
     mine_view.set_can_target(false);
     stage.add_overlay(&mine_view);
     page.append(&stage);
@@ -1666,6 +1688,8 @@ fn build_call() -> (gtk::Overlay, CallPage) {
         reticle_at,
         whole,
         camera,
+        faces,
+        tiles: RefCell::default(),
     };
     let over = gtk::Overlay::new();
     over.set_child(Some(&page));
@@ -3355,6 +3379,19 @@ async fn load(ui: &Rc<Ui>) {
     }
     if let Ok(v) = ask(named!({"cmd": "call"})).await {
         draw_call(ui, &v["call"], &view);
+        // On a metered link a group call asks for small pictures at most.
+        let video = ui
+            .calling
+            .sound
+            .borrow()
+            .as_ref()
+            .and_then(|s| s.video.clone());
+        if let Some(video) = video {
+            video.metered.store(
+                status["conditions"]["metered"] == true,
+                std::sync::atomic::Ordering::Relaxed,
+            );
+        }
         // A call this person made that met someone busy says so; any other
         // ending is plain to see.
         let ended = v["ended"]["id"].as_str().map(str::to_owned);
@@ -3654,6 +3691,11 @@ fn draw_call(ui: &Rc<Ui>, call: &Value, view: &View) {
         c.reticle_at.set(None);
         c.whole.set(false);
         c.theirs.set_content_fit(gtk::ContentFit::Cover);
+        for (_, t) in c.tiles.borrow_mut().drain() {
+            c.faces.remove(&t.root);
+        }
+        c.theirs.set_can_target(true);
+        c.faces.set_visible(false);
         fill_with_video(c, false);
         c.picture.set_visible(true);
         c.trouble.set_text("");
@@ -3707,11 +3749,19 @@ fn draw_call(ui: &Rc<Ui>, call: &Value, view: &View) {
     if state == "live" {
         if c.sound.borrow().is_none() {
             let video_format = crate::call::draft_format(crate::call::VIDEO_FORMAT);
-            let video = !group
-                && call["taken"]
+            // Between two, video is what the call took; in a group, every
+            // window that can show it does (`basics/video.md#groups`).
+            let video = if group {
+                video_here()
+            } else {
+                call["taken"]
                     .as_array()
-                    .is_some_and(|t| t.iter().any(|f| f.as_str() == Some(&video_format)));
+                    .is_some_and(|t| t.iter().any(|f| f.as_str() == Some(&video_format)))
+            };
             *c.sound.borrow_mut() = Some(CallAudio::start(group, video));
+            // In a group the faces take clicks, each its own.
+            c.theirs.set_can_target(!group);
+            c.faces.set_visible(group);
             if video {
                 c.stage.set_visible(true);
                 c.picture.set_visible(false);
@@ -3743,36 +3793,6 @@ fn fill_with_video(c: &CallPage, video: bool) {
     c.page.set_margin_bottom(if video { 12 } else { 0 });
 }
 
-/// The part `crop` keeps of a picture, made `w` by `h`.
-fn cut(
-    f: &crate::camera::Frame,
-    crop: crate::viewport::Crop,
-    w: i32,
-    h: i32,
-) -> crate::camera::Frame {
-    let (left, top, cw, ch) = crop.pixels(f.width, f.height);
-    let (w, h) = (w.max(1), h.max(1));
-    let stride = (w as usize * 3).div_ceil(4) * 4;
-    let mut data = vec![0u8; stride * h as usize];
-    for y in 0..h as usize {
-        let fy = top as usize + y * ch as usize / h as usize;
-        for x in 0..w as usize {
-            let fx = left as usize + x * cw as usize / w as usize;
-            let from = fy * f.stride + fx * 3;
-            let to = y * stride + x * 3;
-            if from + 3 <= f.data.len() {
-                data[to..to + 3].copy_from_slice(&f.data[from..from + 3]);
-            }
-        }
-    }
-    crate::camera::Frame {
-        width: w,
-        height: h,
-        stride,
-        data,
-    }
-}
-
 /// The self-view's size for a picture of this shape, in a view of their
 /// picture `vw` by `vh`: small beside theirs, at most a third of it each way.
 fn self_view_size(w: i32, h: i32, vw: i32, vh: i32) -> (i32, i32) {
@@ -3785,6 +3805,220 @@ fn self_view_size(w: i32, h: i32, vw: i32, vh: i32) -> (i32, i32) {
         (most_h * aspect, most_h)
     };
     (w.round() as i32, h.round() as i32)
+}
+
+/// Where a picture `w` by `h` is drawn whole in a room `vw` by `vh`: as large
+/// as fits, centred, with bars of the window's colour beside it.
+fn contained(w: i32, h: i32, vw: i32, vh: i32) -> (i32, i32, i32, i32) {
+    let s = (f64::from(vw) / f64::from(w.max(1))).min(f64::from(vh) / f64::from(h.max(1)));
+    let (dw, dh) = (
+        (f64::from(w) * s).round() as i32,
+        (f64::from(h) * s).round() as i32,
+    );
+    ((vw - dw) / 2, (vh - dh) / 2, dw, dh)
+}
+
+/// The self-view, `size`, on the lower right corner of the picture drawn at
+/// `at` (left, top, width, height in the room), a little in from its edges.
+fn place_self_view(c: &CallPage, at: (i32, i32, i32, i32), size: (i32, i32)) {
+    const IN: i32 = 14;
+    let (x, y, w, h) = at;
+    let left = (x + w - size.0 - IN).max(0);
+    let top = (y + h - size.1 - IN).max(0);
+    if c.mine_view.margin_start() != left {
+        c.mine_view.set_margin_start(left);
+    }
+    if c.mine_view.margin_top() != top {
+        c.mine_view.set_margin_top(top);
+    }
+}
+
+/// How many faces this window shows at once: a desktop's six, or for tests
+/// `CARDINAL_UI_FACES`.
+fn faces_most() -> usize {
+    std::env::var("CARDINAL_UI_FACES")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(crate::faces::DESKTOP_FACES)
+}
+
+/// A face of a group call, waiting for its first picture. Clicked, it is
+/// pinned, always large, or let go.
+fn face_tile(ui: &Rc<Ui>, voice: &[u8]) -> FaceTile {
+    let picture = gtk::Picture::new();
+    picture.set_can_shrink(true);
+    picture.set_content_fit(gtk::ContentFit::Fill);
+    let waiting = gtk::Image::from_icon_name("avatar-default-symbolic");
+    waiting.set_pixel_size(48);
+    waiting.add_css_class("dim-label");
+    waiting.set_halign(gtk::Align::Center);
+    waiting.set_valign(gtk::Align::Center);
+    let pin = gtk::Label::new(Some("Pinned"));
+    pin.add_css_class("pin-badge");
+    pin.set_halign(gtk::Align::Start);
+    pin.set_valign(gtk::Align::Start);
+    pin.set_margin_start(8);
+    pin.set_margin_top(8);
+    pin.set_visible(false);
+    pin.set_can_target(false);
+    let root = gtk::Overlay::new();
+    root.set_child(Some(&picture));
+    root.add_overlay(&waiting);
+    root.add_overlay(&pin);
+    root.set_overflow(gtk::Overflow::Hidden);
+    root.add_css_class("face-tile");
+    root.set_tooltip_text(Some("Click to keep them large"));
+    let click = gtk::GestureClick::new();
+    {
+        let (ui, voice) = (ui.clone(), voice.to_vec());
+        click.connect_released(move |_, _, _, _| {
+            let video = ui
+                .calling
+                .sound
+                .borrow()
+                .as_ref()
+                .and_then(|s| s.video.clone());
+            if let Some(video) = video {
+                video
+                    .faces
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .pin(&voice);
+            }
+        });
+    }
+    root.add_controller(click);
+    FaceTile {
+        root,
+        picture,
+        waiting,
+        pin,
+        rect: Cell::new(None),
+        frame: RefCell::new(None),
+    }
+}
+
+/// Lays out a group call's faces in the room `vw` by `vh`, shows the
+/// newest picture of each, cut to fill its face, and sets the level asked
+/// of everyone and the viewport said. Gives where the self-view sits: the
+/// face on whose corner it goes.
+fn draw_faces(
+    ui: &Rc<Ui>,
+    video: &std::sync::Arc<crate::call::CallVideo>,
+    vw: i32,
+    vh: i32,
+) -> Option<(i32, i32, i32, i32)> {
+    use crate::faces::{LARGE, SMALL};
+    let c = &ui.calling;
+    if vw <= 1 || vh <= 1 {
+        return None;
+    }
+    let ceiling = if video.metered.load(std::sync::atomic::Ordering::Relaxed) {
+        SMALL
+    } else {
+        LARGE
+    };
+    let layout = video
+        .faces
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .layout(
+            f64::from(vw),
+            f64::from(vh),
+            faces_most(),
+            ceiling,
+            std::time::Instant::now(),
+        );
+    *video.levels.lock().unwrap_or_else(|e| e.into_inner()) = layout.levels();
+    let px = |r: &crate::faces::Rect| {
+        (
+            r.x.round() as i32,
+            r.y.round() as i32,
+            (r.w.round() as i32).max(1),
+            (r.h.round() as i32).max(1),
+        )
+    };
+    // The shape the largest face is drawn at is the viewport said.
+    if let Some(t) = layout.largest() {
+        let (_, _, w, h) = px(&t.rect);
+        if let Some(shape) = crate::viewport::shape(w, h) {
+            *video.view.lock().unwrap_or_else(|e| e.into_inner()) = Some(shape);
+        }
+    }
+    let mut fresh = std::mem::take(&mut *video.pictures.lock().unwrap_or_else(|e| e.into_inner()));
+    let mut tiles = c.tiles.borrow_mut();
+    tiles.retain(|voice, t| {
+        let keep = layout.tiles.iter().any(|x| &x.voice == voice);
+        if !keep {
+            c.faces.remove(&t.root);
+        }
+        keep
+    });
+    let mut report = Vec::new();
+    for tile in &layout.tiles {
+        let t = tiles.entry(tile.voice.clone()).or_insert_with(|| {
+            let t = face_tile(ui, &tile.voice);
+            c.faces.put(&t.root, 0.0, 0.0);
+            t
+        });
+        let rect = px(&tile.rect);
+        let (x, y, w, h) = rect;
+        let moved = t.rect.get() != Some(rect);
+        if moved {
+            t.root.set_size_request(w, h);
+            c.faces.move_(&t.root, f64::from(x), f64::from(y));
+            t.rect.set(Some(rect));
+        }
+        let came = match fresh.remove(&tile.voice) {
+            Some(f) => {
+                *t.frame.borrow_mut() = Some(f);
+                true
+            }
+            None => false,
+        };
+        if came || moved {
+            if let Some(f) = t.frame.borrow().as_ref() {
+                // Their picture fills the face, keeping its centre.
+                let crop = crate::viewport::Crop::of(
+                    f64::from(f.width) / f64::from(f.height.max(1)),
+                    f64::from(w) / f64::from(h),
+                );
+                let cut = crate::viewport::cut(f, crop, w, h);
+                t.picture.set_paintable(Some(&gdk::MemoryTexture::new(
+                    cut.width,
+                    cut.height,
+                    gdk::MemoryFormat::R8g8b8,
+                    &glib::Bytes::from(&cut.data),
+                    cut.stride,
+                )));
+                t.waiting.set_visible(false);
+            }
+        }
+        if t.pin.is_visible() != tile.pinned {
+            t.pin.set_visible(tile.pinned);
+            t.root.set_tooltip_text(Some(if tile.pinned {
+                "Click to let them go"
+            } else {
+                "Click to keep them large"
+            }));
+        }
+        report.push(serde_json::json!({
+            "voice": hex::encode(&tile.voice),
+            "rect": [x, y, w, h],
+            "level": tile.level,
+            "pinned": tile.pinned,
+            "picture": t.frame.borrow().as_ref().map(|f| [f.width, f.height]),
+        }));
+    }
+    c.stage_face.set_visible(layout.tiles.is_empty());
+    if std::env::var_os("CARDINAL_UI_AUDIO").is_some() {
+        let mut drawn = video.drawn.lock().unwrap_or_else(|e| e.into_inner());
+        drawn["faces"] = serde_json::json!(report);
+        drawn["mode"] = serde_json::json!(format!("{:?}", layout.mode));
+        drawn["hidden"] =
+            serde_json::json!(layout.hidden.iter().map(hex::encode).collect::<Vec<_>>());
+    }
+    layout.corner().map(|t| px(&t.rect))
 }
 
 /// A reticle around the centred part `r` of a self-view `w` by `h`: what
@@ -3823,6 +4057,7 @@ fn show_video(ui: &Rc<Ui>) {
         .borrow()
         .as_ref()
         .and_then(|s| s.video.clone());
+    let mut written = std::time::Instant::now();
     glib::timeout_add_local(std::time::Duration::from_millis(66), move || {
         let c = &ui.calling;
         let sound = c.sound.borrow();
@@ -3840,6 +4075,12 @@ fn show_video(ui: &Rc<Ui>) {
         // see what this person sees: the room it fills, or, shown whole,
         // the picture's own shape.
         let (vw, vh) = (c.theirs.width(), c.theirs.height());
+        // In a group, the faces, and the one the self-view sits on.
+        let on = if video.group {
+            draw_faces(&ui, &video, vw, vh)
+        } else {
+            None
+        };
         let shown = c
             .theirs
             .paintable()
@@ -3849,9 +4090,16 @@ fn show_video(ui: &Rc<Ui>) {
             (true, Some((w, h))) => crate::viewport::shape(w, h),
             _ => crate::viewport::shape(vw, vh),
         };
-        if view.is_some() && c.stage.is_visible() {
+        if view.is_some() && c.stage.is_visible() && !video.group {
             *video.view.lock().unwrap_or_else(|e| e.into_inner()) = view;
         }
+        // The picture as drawn, whose corner the self-view sits on: the room
+        // it fills, or shown whole, the part of it the picture takes.
+        let picture_at = match (on, c.whole.get(), shown) {
+            (Some(r), _, _) => r,
+            (None, true, Some((w, h))) => contained(w, h, vw, vh),
+            _ => (0, 0, vw, vh),
+        };
         let texture = |f: &crate::camera::Frame| {
             gtk::gdk::MemoryTexture::new(
                 f.width,
@@ -3882,8 +4130,10 @@ fn show_video(ui: &Rc<Ui>) {
                     .crops(f.width, f.height, std::time::Instant::now());
                 let union = crate::viewport::union(&crops);
                 let (_, _, cw, ch) = union.pixels(f.width, f.height);
-                let (w, h) = self_view_size(cw, ch, vw, vh);
-                c.mine.set_paintable(Some(&texture(&cut(&f, union, w, h))));
+                let (w, h) = self_view_size(cw, ch, picture_at.2, picture_at.3);
+                c.mine
+                    .set_paintable(Some(&texture(&crate::viewport::cut(&f, union, w, h))));
+                place_self_view(c, picture_at, (w, h));
                 let at = crate::viewport::reticle(&crops);
                 if at != c.reticle_at.get() {
                     c.reticle_at.set(at);
@@ -3914,6 +4164,20 @@ fn show_video(ui: &Rc<Ui>) {
                 drawn["union"] = serde_json::json!([union.width, union.height]);
                 drawn["self_view"] = serde_json::json!([w, h]);
                 drawn["reticle"] = serde_json::json!(c.reticle_at.get().is_some());
+                drawn["reticle_at"] =
+                    serde_json::json!(c.reticle_at.get().map(|r| [r.width, r.height]));
+                drawn["self_view_at"] =
+                    serde_json::json!([c.mine_view.margin_start(), c.mine_view.margin_top()]);
+                drawn["on"] = serde_json::json!(picture_at);
+            }
+            // While the call goes on, a test reads it beside its report, so
+            // that it can click a face where it is drawn.
+            if written.elapsed() >= std::time::Duration::from_secs(1) {
+                written = std::time::Instant::now();
+                let report = std::env::var("CARDINAL_UI_AUDIO").unwrap_or_default();
+                if let Some(file) = report.splitn(3, ':').nth(2) {
+                    let _ = std::fs::write(format!("{file}.drawn"), drawn.to_string());
+                }
             }
         }
         if let Some(t) = video

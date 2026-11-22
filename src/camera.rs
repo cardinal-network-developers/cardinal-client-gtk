@@ -58,6 +58,12 @@ struct Gst {
     object_unref: unsafe extern "C" fn(Ptr),
     push_buffer: unsafe extern "C" fn(Ptr, Ptr) -> c_int,
     buffer_new_memdup: unsafe extern "C" fn(*const u8, usize) -> Ptr,
+    structure_new_empty: unsafe extern "C" fn(*const c_char) -> Ptr,
+    event_new_custom: unsafe extern "C" fn(c_int, Ptr) -> Ptr,
+    element_send_event: unsafe extern "C" fn(Ptr, Ptr) -> c_int,
+    /// For tests, to see that the event type is the one meant.
+    #[cfg_attr(not(test), allow(dead_code))]
+    event_type_get_name: unsafe extern "C" fn(c_int) -> *const c_char,
 }
 
 #[repr(C)]
@@ -72,6 +78,9 @@ unsafe impl Send for Gst {}
 unsafe impl Sync for Gst {}
 
 const STATE_NULL: c_int = 1;
+/// `GST_EVENT_CUSTOM_DOWNSTREAM`: number 280, flowing downstream (2) and
+/// serialized (4), shifted as GStreamer makes event types.
+const EVENT_CUSTOM_DOWNSTREAM: c_int = (280 << 8) | 2 | 4;
 const STATE_PLAYING: c_int = 4;
 const MAP_READ: c_int = 1;
 
@@ -109,6 +118,10 @@ fn load() -> Option<Gst> {
             object_unref: sym!(core, "gst_object_unref"),
             push_buffer: sym!(app, "gst_app_src_push_buffer"),
             buffer_new_memdup: sym!(core, "gst_buffer_new_memdup"),
+            structure_new_empty: sym!(core, "gst_structure_new_empty"),
+            event_new_custom: sym!(core, "gst_event_new_custom"),
+            element_send_event: sym!(core, "gst_element_send_event"),
+            event_type_get_name: sym!(core, "gst_event_type_get_name"),
             _core: core,
             _app: app,
         };
@@ -365,6 +378,36 @@ impl Drop for Running {
     }
 }
 
+/// The camera for a call, as an element: GStreamer's test picture, live,
+/// for tests; its pattern from `CARDINAL_UI_CAMERA_PATTERN`, a number of
+/// `videotestsrc`'s, so that test people can be told apart.
+unsafe fn call_source(g: &Gst) -> Ptr {
+    if !test_source() {
+        return first_camera(g, true).1;
+    }
+    let src = (g.factory_make)(c"videotestsrc".as_ptr(), ptr::null());
+    if !src.is_null() {
+        gtk::glib::gobject_ffi::g_object_set(
+            src as *mut _,
+            c"is-live".as_ptr(),
+            1 as c_int,
+            ptr::null::<c_char>(),
+        );
+        let pattern = std::env::var("CARDINAL_UI_CAMERA_PATTERN")
+            .ok()
+            .and_then(|p| p.parse::<c_int>().ok());
+        if let Some(p) = pattern {
+            gtk::glib::gobject_ffi::g_object_set(
+                src as *mut _,
+                c"pattern".as_ptr(),
+                p,
+                ptr::null::<c_char>(),
+            );
+        }
+    }
+    src
+}
+
 /// This computer's camera, going out on a call: VP8 RTP packets, and the
 /// picture itself for the person to see what they send.
 pub struct VideoOut {
@@ -382,21 +425,7 @@ impl VideoOut {
         // SAFETY: as declared by GStreamer; every object made here is held
         // by the pipeline or by what this returns.
         unsafe {
-            let source = if test_source() {
-                let pattern = c"videotestsrc";
-                let src = (g.factory_make)(pattern.as_ptr(), ptr::null());
-                if !src.is_null() {
-                    gtk::glib::gobject_ffi::g_object_set(
-                        src as *mut _,
-                        c"is-live".as_ptr(),
-                        1 as c_int,
-                        ptr::null::<c_char>(),
-                    );
-                }
-                src
-            } else {
-                first_camera(g, true).1
-            };
+            let source = call_source(g);
             if source.is_null() {
                 return Err("No camera was found on this computer.".into());
             }
@@ -457,6 +486,175 @@ impl VideoOut {
     /// The newest picture this sends, if one has come since the last.
     pub fn preview(&self) -> Option<Frame> {
         rgb_frame(self.preview)
+    }
+}
+
+/// The size the camera is taken at on a group call, from which both sizes
+/// are cut (`basics/video.md#groups`).
+pub const GROUP_WIDTH: i32 = 960;
+pub const GROUP_HEIGHT: i32 = 540;
+
+/// This computer's camera on a group call, as plain pictures: each size is
+/// cut from them and encoded apart ([`Encoder`]).
+pub struct GroupCamera {
+    run: Running,
+    sink: Ptr,
+}
+
+unsafe impl Send for GroupCamera {}
+
+impl GroupCamera {
+    pub fn start() -> Result<GroupCamera, String> {
+        let g = gst().ok_or("This computer has no GStreamer, which video needs.")?;
+        // SAFETY: as declared by GStreamer; every object made here is held
+        // by the pipeline or by what this returns.
+        unsafe {
+            let source = call_source(g);
+            if source.is_null() {
+                return Err("No camera was found on this computer.".into());
+            }
+            let rest = CString::new(format!(
+                "videoconvert name=convert ! videoscale ! videorate ! \
+                 video/x-raw,format=RGB,width={GROUP_WIDTH},height={GROUP_HEIGHT},framerate=15/1,pixel-aspect-ratio=1/1 ! \
+                 appsink name=sink max-buffers=2 drop=true sync=false"
+            ))
+            .expect("no nul");
+            let mut err: Ptr = ptr::null_mut();
+            let pipeline = (g.parse_launch)(rest.as_ptr(), &mut err);
+            free_error(err);
+            if pipeline.is_null() {
+                (g.object_unref)(source);
+                return Err("The camera could not be started for the call.".into());
+            }
+            (g.bin_add)(pipeline, source);
+            let convert = (g.bin_get_by_name)(pipeline, c"convert".as_ptr());
+            let sink = (g.bin_get_by_name)(pipeline, c"sink".as_ptr());
+            let linked = !convert.is_null() && (g.element_link)(source, convert) != 0;
+            if !convert.is_null() {
+                (g.object_unref)(convert);
+            }
+            let cam = GroupCamera {
+                run: Running {
+                    pipeline,
+                    held: vec![sink],
+                },
+                sink,
+            };
+            if !linked || sink.is_null() {
+                return Err("The camera could not be started for the call.".into());
+            }
+            if (g.set_state)(cam.run.pipeline, STATE_PLAYING) == 0 {
+                return Err(
+                    "The camera could not be started. Another program may be using it.".into(),
+                );
+            }
+            Ok(cam)
+        }
+    }
+
+    /// The next picture, waiting up to `wait`.
+    pub fn frame(&self, wait: std::time::Duration) -> Option<Frame> {
+        rgb_frame_waiting(self.sink, wait.as_nanos() as u64)
+    }
+}
+
+/// One size of a group call's video: pictures in, of one shape, and VP8
+/// RTP packets out, an RTP stream of its own.
+pub struct Encoder {
+    run: Running,
+    source: Ptr,
+    encoder: Ptr,
+    packets: Ptr,
+    /// The shape it takes.
+    pub width: i32,
+    pub height: i32,
+}
+
+unsafe impl Send for Encoder {}
+
+impl Encoder {
+    /// An encoder of pictures `width` by `height` at `bitrate` bits a
+    /// second. Its first picture is a key picture.
+    pub fn start(width: i32, height: i32, bitrate: u32) -> Result<Encoder, String> {
+        let g = gst().ok_or("This computer has no GStreamer, which video needs.")?;
+        // SAFETY: as declared by GStreamer.
+        unsafe {
+            let line = CString::new(format!(
+                "appsrc name=source is-live=true format=time do-timestamp=true max-bytes=0 \
+                 caps=video/x-raw,format=RGB,width={width},height={height},framerate=15/1,pixel-aspect-ratio=1/1 ! \
+                 videoconvert ! queue leaky=downstream max-size-buffers=2 ! \
+                 vp8enc name=encoder deadline=1 cpu-used=8 target-bitrate={bitrate} keyframe-max-dist=60 \
+                 error-resilient=default end-usage=cbr ! \
+                 rtpvp8pay mtu=1000 pt=96 ! appsink name=packets sync=false max-buffers=256"
+            ))
+            .expect("no nul");
+            let mut err: Ptr = ptr::null_mut();
+            let pipeline = (g.parse_launch)(line.as_ptr(), &mut err);
+            free_error(err);
+            if pipeline.is_null() {
+                return Err("Video could not be sent.".into());
+            }
+            let source = (g.bin_get_by_name)(pipeline, c"source".as_ptr());
+            let encoder = (g.bin_get_by_name)(pipeline, c"encoder".as_ptr());
+            let packets = (g.bin_get_by_name)(pipeline, c"packets".as_ptr());
+            let e = Encoder {
+                run: Running {
+                    pipeline,
+                    held: vec![source, encoder, packets],
+                },
+                source,
+                encoder,
+                packets,
+                width,
+                height,
+            };
+            if source.is_null()
+                || encoder.is_null()
+                || packets.is_null()
+                || (g.set_state)(e.run.pipeline, STATE_PLAYING) == 0
+            {
+                return Err("Video could not be sent.".into());
+            }
+            Ok(e)
+        }
+    }
+
+    /// A picture of the encoder's shape to encode.
+    pub fn push(&self, f: &Frame) {
+        let Some(g) = gst() else { return };
+        if f.width != self.width || f.height != self.height {
+            return;
+        }
+        // SAFETY: the buffer is new, and appsrc takes it.
+        unsafe {
+            let b = (g.buffer_new_memdup)(f.data.as_ptr(), f.data.len());
+            if !b.is_null() {
+                (g.push_buffer)(self.source, b);
+            }
+        }
+    }
+
+    /// The next picture encoded is a key picture: GStreamer's
+    /// force-key-unit event, sent down into the encoder.
+    pub fn key(&self) -> bool {
+        let Some(g) = gst() else { return false };
+        // SAFETY: the structure goes to the event and the event to the
+        // element, each taking what it is given.
+        unsafe {
+            let s = (g.structure_new_empty)(c"GstForceKeyUnit".as_ptr());
+            if s.is_null() {
+                return false;
+            }
+            let event = (g.event_new_custom)(EVENT_CUSTOM_DOWNSTREAM, s);
+            !event.is_null() && (g.element_send_event)(self.encoder, event) != 0
+        }
+    }
+
+    /// A packet encoded, if one is ready.
+    pub fn packet(&self) -> Option<Vec<u8>> {
+        let g = gst()?;
+        // SAFETY: the sink is this pipeline's.
+        unsafe { pull_bytes(g, self.packets, 0) }
     }
 }
 
@@ -528,10 +726,15 @@ impl VideoIn {
 
 /// The newest RGB picture an `appsink` has.
 fn rgb_frame(sink: Ptr) -> Option<Frame> {
+    rgb_frame_waiting(sink, 0)
+}
+
+/// The next RGB picture of an `appsink`, waiting up to `wait_ns`.
+fn rgb_frame_waiting(sink: Ptr, wait_ns: u64) -> Option<Frame> {
     let g = gst()?;
     // SAFETY: as in [`Camera::frame`].
     unsafe {
-        let sample = (g.try_pull_sample)(sink, 0);
+        let sample = (g.try_pull_sample)(sink, wait_ns);
         if sample.is_null() {
             return None;
         }
@@ -603,5 +806,47 @@ mod video_tests {
         assert!(biggest <= 1000 + 64, "a packet of {biggest} bytes");
         assert_eq!(pictures, Some((VIDEO_WIDTH, VIDEO_HEIGHT)));
         assert!(out.preview().is_some() || packets > 0);
+    }
+
+    /// On a group call each size is its own encoder, of the shape cut for
+    /// it: pictures go in, and come back out of a decoder at that shape. A
+    /// key picture asked for is made.
+    #[test]
+    fn a_size_cut_for_a_group_comes_back_at_its_shape() {
+        std::env::set_var("CARDINAL_UI_CAMERA", "test");
+        if !video_present() {
+            eprintln!("skipping: no GStreamer with VP8 here");
+            return;
+        }
+        let g = gst().unwrap();
+        // SAFETY: GStreamer names its event types; a name is static.
+        let name =
+            unsafe { std::ffi::CStr::from_ptr((g.event_type_get_name)(EVENT_CUSTOM_DOWNSTREAM)) };
+        assert_eq!(name.to_str(), Ok("custom-downstream"));
+        let camera = GroupCamera::start().expect("camera");
+        let small = Encoder::start(176, 314, 150_000).expect("encoder");
+        let back = VideoIn::start().expect("decoder");
+        let crop = crate::viewport::Crop::of(16.0 / 9.0, 9.0 / 16.0);
+        let (mut shown, mut packets, mut keyed) = (None, 0, false);
+        let begin = Instant::now();
+        while begin.elapsed() < Duration::from_secs(4) {
+            if let Some(f) = camera.frame(Duration::from_millis(30)) {
+                assert_eq!((f.width, f.height), (GROUP_WIDTH, GROUP_HEIGHT));
+                small.push(&crate::viewport::cut(&f, crop, 176, 314));
+            }
+            while let Some(p) = small.packet() {
+                packets += 1;
+                back.push(&p);
+            }
+            if let Some(f) = back.frame() {
+                shown = Some((f.width, f.height));
+            }
+            if !keyed && begin.elapsed() > Duration::from_secs(2) {
+                keyed = small.key();
+            }
+        }
+        assert!(packets > 20, "{packets} packets");
+        assert!(keyed, "the encoder took the ask for a key picture");
+        assert_eq!(shown, Some((176, 314)));
     }
 }

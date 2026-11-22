@@ -8,7 +8,7 @@
 //! call sends a tone, and writes what it heard to `<file>`. Tests use this, so
 //! that they never open a microphone.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::f32::consts::PI;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -259,7 +259,43 @@ pub struct CallVideo {
     pub views_heard: AtomicU64,
     /// How the window drew the call, for a test's report.
     pub drawn: Mutex<serde_json::Value>,
+    /// Whether it is a group call's (`basics/video.md#groups`).
+    pub group: bool,
+    /// In a group: those on the call as heard, who speaks, who is pinned.
+    pub faces: Mutex<crate::faces::Faces>,
+    /// In a group: the newest picture of each, by voice.
+    pub pictures: Mutex<HashMap<Voice, crate::camera::Frame>>,
+    /// In a group: the level the window asks of each, as last laid out.
+    pub levels: Mutex<Vec<(Voice, u8)>>,
+    /// In a group: whether small and large of this person's are asked for,
+    /// and a key picture of either.
+    pub asked: Mutex<(bool, bool)>,
+    pub key_wanted: [AtomicBool; 2],
+    /// This device's link is metered: small at most.
+    pub metered: AtomicBool,
+    /// For tests: pictures shown of each voice, small and large; the
+    /// levels said; key pictures asked of others and made of this person's;
+    /// packets sent of each size.
+    pub shown_of: Mutex<BTreeMap<String, [u64; 2]>>,
+    pub levels_said: Mutex<Vec<(String, u8)>>,
+    pub keys_asked: AtomicU64,
+    pub keys_made: AtomicU64,
+    pub sent_of: [AtomicU64; 2],
 }
+
+/// A device on a group call, as the service names it.
+pub type Voice = Vec<u8>;
+
+/// The rate each size is sent at, in bits a second.
+const SMALL_RATE: u32 = 150_000;
+const LARGE_RATE: u32 = 900_000;
+/// A key picture is asked of a sender at most this often for each size.
+const KEY_EVERY: Duration = Duration::from_secs(1);
+/// A size of someone's not come for this long is let go.
+const STREAM_GONE: Duration = Duration::from_secs(5);
+/// A smaller size shows in place of a larger only once the larger has
+/// stopped for this long, so that the two do not take turns.
+const LARGER_FIRST: Duration = Duration::from_millis(500);
 
 /// Locks, through a panic elsewhere.
 fn hold<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -273,7 +309,12 @@ impl CallAudio {
         let stop = Arc::new(AtomicBool::new(false));
         let muted = Arc::new(AtomicBool::new(false));
         let trouble = Troubles::default();
-        let video = video.then(|| Arc::new(CallVideo::default()));
+        let video = video.then(|| {
+            Arc::new(CallVideo {
+                group,
+                ..CallVideo::default()
+            })
+        });
         let (s, m, t, v) = (stop.clone(), muted.clone(), trouble.clone(), video.clone());
         std::thread::spawn(move || {
             if let Err(e) = run(&s, &m, &t, group, v) {
@@ -468,24 +509,15 @@ where
 /// Sends this person's camera while it is on, as frames of the video
 /// format, and keeps the picture it sends for the window.
 fn send_video(stop: &AtomicBool, video: &CallVideo, link: &Socket) {
+    if video.group {
+        return send_group_video(stop, video, link);
+    }
     let format = draft_format_bytes(VIDEO_FORMAT);
     let mut camera: Option<crate::camera::VideoOut> = None;
     let mut told: Option<(u16, u16)> = None;
     while !stop.load(Ordering::Relaxed) {
-        // This window's viewport, when it first has one and as it changes;
-        // the service says it again while the call lasts.
-        let view = *hold(&video.view);
-        if let Some((width, height)) = view.filter(|v| told != Some(*v)) {
-            let frame = Frame::Viewport {
-                width: width.into(),
-                height: height.into(),
-                from: None,
-            };
-            if service::send(link, &api::frame_message(&frame)).is_err() {
-                return;
-            }
-            told = view;
-            video.views_sent.fetch_add(1, Ordering::Relaxed);
+        if tell_view(video, link, &mut told).is_err() {
+            return;
         }
         if !video.camera.load(Ordering::Relaxed) {
             camera = None;
@@ -517,12 +549,251 @@ fn send_video(stop: &AtomicBool, video: &CallVideo, link: &Socket) {
             frame: packet,
             format: format.clone(),
             from: None,
+            size: None,
         };
         if service::send(link, &api::frame_message(&frame)).is_err() {
             return;
         }
         video.sent.fetch_add(1, Ordering::Relaxed);
     }
+}
+
+/// This window's viewport, when it first has one and as it changes; the
+/// service says it again while the call lasts.
+fn tell_view(
+    video: &CallVideo,
+    link: &Socket,
+    told: &mut Option<(u16, u16)>,
+) -> std::io::Result<()> {
+    let view = *hold(&video.view);
+    if let Some((width, height)) = view.filter(|v| *told != Some(*v)) {
+        let frame = Frame::Viewport {
+            width: width.into(),
+            height: height.into(),
+            from: None,
+        };
+        service::send(link, &api::frame_message(&frame))?;
+        *told = view;
+        video.views_sent.fetch_add(1, Ordering::Relaxed);
+    }
+    Ok(())
+}
+
+/// Sends this person's camera on a group call (`basics/video.md#groups`):
+/// each size asked of it, cut to the union of what its receivers keep and
+/// encoded apart, a key picture when one is asked for; and the level this
+/// window asks of each sender, as it changes.
+fn send_group_video(stop: &AtomicBool, video: &CallVideo, link: &Socket) {
+    use crate::camera::{Encoder, GroupCamera};
+    let format = draft_format_bytes(VIDEO_FORMAT);
+    let mut camera: Option<GroupCamera> = None;
+    let mut encoders: [Option<Encoder>; 2] = [None, None];
+    let mut told: Option<(u16, u16)> = None;
+    let mut said: Vec<(Voice, u8)> = Vec::new();
+    let send = |f: &Frame| service::send(link, &api::frame_message(f));
+    while !stop.load(Ordering::Relaxed) {
+        if tell_view(video, link, &mut told).is_err() {
+            return;
+        }
+        let levels = hold(&video.levels).clone();
+        for (voice, level) in crate::faces::to_say(&mut said, &levels) {
+            hold(&video.levels_said).push((hex::encode(&voice), level));
+            let frame = Frame::Level {
+                level: level.into(),
+                from: voice,
+            };
+            if send(&frame).is_err() {
+                return;
+            }
+        }
+        if !video.camera.load(Ordering::Relaxed) {
+            camera = None;
+            encoders = [None, None];
+            *hold(&video.mine) = None;
+            std::thread::sleep(Duration::from_millis(50));
+            continue;
+        }
+        if camera.is_none() {
+            match GroupCamera::start() {
+                Ok(c) => {
+                    camera = Some(c);
+                    *hold(&video.trouble) = None;
+                }
+                Err(e) => {
+                    *hold(&video.trouble) = Some(e);
+                    video.camera.store(false, Ordering::Relaxed);
+                    continue;
+                }
+            }
+        }
+        let Some(c) = &camera else { continue };
+        if let Some(f) = c.frame(Duration::from_millis(10)) {
+            let (small, large) = *hold(&video.asked);
+            let crops = hold(&video.viewports).crops(f.width, f.height, Instant::now());
+            let union = crate::viewport::union(&crops);
+            let (_, _, cw, ch) = union.pixels(f.width, f.height);
+            for (i, wanted) in [small, large].into_iter().enumerate() {
+                let size = i as u8 + 1;
+                if !wanted {
+                    encoders[i] = None;
+                    continue;
+                }
+                let (w, h) = crate::faces::encoded_size(size, cw, ch);
+                let fits = encoders[i]
+                    .as_ref()
+                    .is_some_and(|e| (e.width, e.height) == (w, h));
+                if !fits {
+                    // A new stream, or a new shape: it begins with a key
+                    // picture of its own.
+                    let rate = if size == crate::faces::LARGE {
+                        LARGE_RATE
+                    } else {
+                        SMALL_RATE
+                    };
+                    encoders[i] = match Encoder::start(w, h, rate) {
+                        Ok(e) => Some(e),
+                        Err(e) => {
+                            *hold(&video.trouble) = Some(e);
+                            None
+                        }
+                    };
+                    video.key_wanted[i].store(false, Ordering::Relaxed);
+                }
+                if let Some(e) = &encoders[i] {
+                    if video.key_wanted[i].swap(false, Ordering::Relaxed) && e.key() {
+                        video.keys_made.fetch_add(1, Ordering::Relaxed);
+                    }
+                    e.push(&crate::viewport::cut(&f, union, w, h));
+                }
+            }
+            *hold(&video.mine) = Some(f);
+        }
+        for (i, e) in encoders.iter().enumerate() {
+            let Some(e) = e else { continue };
+            while let Some(packet) = e.packet() {
+                let frame = Frame::Other {
+                    frame: packet,
+                    format: format.clone(),
+                    from: None,
+                    size: Some(i as u64 + 1),
+                };
+                if send(&frame).is_err() {
+                    return;
+                }
+                video.sent.fetch_add(1, Ordering::Relaxed);
+                video.sent_of[i].fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+}
+
+/// One size of one sender's pictures coming in on a group call.
+struct Stream {
+    decoder: crate::camera::VideoIn,
+    /// The RTP sequence number of the last packet, to see one lost.
+    seq: Option<u16>,
+    key_asked: Option<Instant>,
+    came: Instant,
+}
+
+/// What a window keeps of the pictures coming in on a group call.
+#[derive(Default)]
+struct Incoming {
+    streams: HashMap<(Voice, u8), Stream>,
+    /// The size of each sender shown last, and when.
+    shown: HashMap<Voice, (u8, Instant)>,
+    failed: bool,
+}
+
+/// Whether an RTP packet whose sequence number is `seq`, after `last`, says
+/// that one between was lost: it comes later than the next, and not so
+/// much later that it is an old one arriving late.
+pub fn lost_between(last: u16, seq: u16) -> bool {
+    let ahead = seq.wrapping_sub(last);
+    ahead > 1 && ahead < 0x8000
+}
+
+/// A picture of someone's on a group call: decoded by a decoder for that
+/// sender and size, and shown; a key picture is asked for when a size
+/// starts or a packet of it was lost.
+fn group_picture(
+    packet: &[u8],
+    from: &[u8],
+    size: u8,
+    video: &CallVideo,
+    incoming: &mut Incoming,
+    link: &Socket,
+) {
+    let now = Instant::now();
+    hold(&video.faces).heard(from, now);
+    incoming
+        .streams
+        .retain(|_, s| now.saturating_duration_since(s.came) < STREAM_GONE);
+    let key = (from.to_vec(), size);
+    if !incoming.streams.contains_key(&key) {
+        if incoming.failed {
+            return;
+        }
+        match crate::camera::VideoIn::start() {
+            Ok(decoder) => {
+                incoming.streams.insert(
+                    key.clone(),
+                    Stream {
+                        decoder,
+                        seq: None,
+                        key_asked: None,
+                        came: now,
+                    },
+                );
+            }
+            Err(e) => {
+                incoming.failed = true;
+                *hold(&video.trouble) = Some(e);
+                return;
+            }
+        }
+    }
+    let stream = incoming.streams.get_mut(&key).expect("made");
+    stream.came = now;
+    let seq = (packet.len() >= 12).then(|| u16::from_be_bytes([packet[2], packet[3]]));
+    let lost = match (stream.seq, seq) {
+        (None, _) => true,
+        (Some(last), Some(seq)) => lost_between(last, seq),
+        _ => false,
+    };
+    if let Some(seq) = seq {
+        stream.seq = Some(seq);
+    }
+    let due = stream
+        .key_asked
+        .is_none_or(|at| now.saturating_duration_since(at) >= KEY_EVERY);
+    if lost && due {
+        stream.key_asked = Some(now);
+        let ask = Frame::Key {
+            from: Some(from.to_vec()),
+            size: size.into(),
+        };
+        if service::send(link, &api::frame_message(&ask)).is_ok() {
+            video.keys_asked.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    stream.decoder.push(packet);
+    let Some(f) = stream.decoder.frame() else {
+        return;
+    };
+    // A smaller size takes over from a larger one only once that stopped.
+    let shows = incoming
+        .shown
+        .get(from)
+        .is_none_or(|(had, at)| size >= *had || now.saturating_duration_since(*at) >= LARGER_FIRST);
+    if !shows {
+        return;
+    }
+    incoming.shown.insert(from.to_vec(), (size, now));
+    hold(&video.pictures).insert(from.to_vec(), f);
+    let mut shown = hold(&video.shown_of);
+    shown.entry(hex::encode(from)).or_default()[usize::from(size - 1)] += 1;
+    video.shown.fetch_add(1, Ordering::Relaxed);
 }
 
 /// Shows a frame of their camera. The decoder is started once: one that
@@ -625,7 +896,9 @@ fn run(
         let testing = test.is_some();
         let video = video.clone();
         let video_format = draft_format_bytes(VIDEO_FORMAT);
+        let asks = shared.clone();
         std::thread::spawn(move || {
+            let mut pictures = Incoming::default();
             let mut decoder: Option<crate::camera::VideoIn> = None;
             let mut decoder_failed = false;
             // Each voice of a group call is decoded apart, and mixed.
@@ -654,19 +927,52 @@ fn run(
                         {
                             hold(&video.viewports).set(from.as_deref(), (w, h), Instant::now());
                             video.views_heard.fetch_add(1, Ordering::Relaxed);
+                            if let Some(from) = from.as_deref().filter(|_| video.group) {
+                                hold(&video.faces).heard(from, Instant::now());
+                            }
                         }
                         continue;
                     }
-                    Frame::Other { frame, format, .. } => {
-                        if let Some(video) = video.as_ref().filter(|_| format == video_format) {
+                    Frame::Other {
+                        frame,
+                        format,
+                        from,
+                        size,
+                    } => {
+                        let Some(video) = video.as_ref().filter(|_| format == video_format) else {
+                            continue;
+                        };
+                        if !video.group {
                             show_frame(&frame, video, &mut decoder, &mut decoder_failed);
+                        } else if let (Some(from), Some(size @ 1..=2)) = (from, size) {
+                            group_picture(&frame, &from, size as u8, video, &mut pictures, &asks);
                         }
                         continue;
                     }
+                    Frame::Asked { small, large } => {
+                        if let Some(video) = video.as_ref() {
+                            *hold(&video.asked) = (small, large);
+                        }
+                        continue;
+                    }
+                    Frame::Key { from: None, size } => {
+                        if let (Some(video), 1..=2) = (video.as_ref(), size) {
+                            video.key_wanted[size as usize - 1].store(true, Ordering::Relaxed);
+                        }
+                        continue;
+                    }
+                    Frame::Key { .. } | Frame::Level { .. } => continue,
                 };
 
                 if frame.len() < 4 {
                     continue;
+                }
+                // In a group, sound comes only while someone speaks: each
+                // frame is twenty milliseconds of it.
+                if let (Some(video), Some(from)) = (video.as_ref(), from.as_deref()) {
+                    if video.group {
+                        hold(&video.faces).spoke(from, 0.02, Instant::now());
+                    }
                 }
                 let voice = from.map(hex::encode).unwrap_or_default();
                 if !voices.contains_key(&voice) {
@@ -801,6 +1107,15 @@ fn run(
             "viewport": video.as_ref().and_then(|v| *hold(&v.view)),
             "their_viewports": video.as_ref().map(|v| hold(&v.viewports).current(Instant::now())),
             "drawn": video.as_ref().map(|v| hold(&v.drawn).clone()),
+            "group_video": video.as_ref().filter(|v| v.group).map(|v| json!({
+                "shown_of": hold(&v.shown_of).clone(),
+                "levels_said": hold(&v.levels_said).clone(),
+                "keys_asked": v.keys_asked.load(Ordering::Relaxed),
+                "keys_made": v.keys_made.load(Ordering::Relaxed),
+                "asked": *hold(&v.asked),
+                "sent_small": v.sent_of[0].load(Ordering::Relaxed),
+                "sent_large": v.sent_of[1].load(Ordering::Relaxed),
+            })),
             "sent": seq,
             "frames": heard.frames.load(Ordering::Relaxed),
             "lost": heard.lost.load(Ordering::Relaxed),
@@ -921,6 +1236,16 @@ mod tests {
         let mut lag = Lag::keeping(FRAME);
         let gone: usize = (0..50).map(|_| lag.after(5 * FRAME, FRAME)).sum();
         assert_eq!(gone, 4 * FRAME);
+    }
+
+    #[test]
+    fn a_packet_lost_is_seen_by_its_number() {
+        assert!(!lost_between(7, 8));
+        assert!(lost_between(7, 9));
+        assert!(!lost_between(9, 7), "an old one late is no loss");
+        assert!(!lost_between(65535, 0));
+        assert!(lost_between(65534, 1));
+        assert!(!lost_between(5, 5));
     }
 
     #[test]

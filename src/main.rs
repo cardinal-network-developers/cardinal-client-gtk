@@ -12,6 +12,7 @@
 mod api;
 mod call;
 mod camera;
+mod faces;
 mod model;
 mod notices;
 mod notify;
