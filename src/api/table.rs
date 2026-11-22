@@ -613,7 +613,7 @@ pub static REQUESTS: &[Request] = &[
     req!(135 "pin" (1 "path" T) -> (2 "on_demand" BOOL, 3 "path" T)),
     req!(136 "unpin" (1 "path" T) -> (2 "on_demand" BOOL, 3 "path" T)),
     req!(137 "retention" (1 "mode" T) -> (2 "retention" T)),
-    req!(138 "keep-old" (1 "keep" T) -> (2 "keep" T)),
+    req!(138 "keep-old" (1 "keep" T, 2 "space" REF) -> (2 "keep" T)),
     req!(139 "free-space" (1 "dry_run" BOOL, 2 "unnamed" BOOL, 3 "delete" BOOL) -> (
         2 "bytes" U, 3 "deleted" BOOL, 4 "left" U, 5 "objects" U, 6 "only_here" {ONLY_HERE},
         7 "unchecked" BOOL, 8 "unsure" [T])),
@@ -765,10 +765,13 @@ pub static ERROR_FIELDS: &[Field] = &[f!(2 "at" U), f!(3 "id" B)];
 pub static EVENTS: &[Request] = &[req!(1 "changed" (1 "seq" U) -> ())];
 
 /// The frames of a `call-media` connection, both ways: key 0 says which.
-/// `from`, the voice a frame or viewport of a group call is, comes only
-/// from the service.
+/// `from` is the voice a frame of a group call is, from the service, or
+/// the sender a window's level or key picture is asked of.
 pub static FRAMES: &[Request] = &[
     req!(1 "audio" (1 "audio" B, 3 "from" B) -> ()),
-    req!(2 "frame" (1 "frame" B, 2 "format" B, 3 "from" B) -> ()),
+    req!(2 "frame" (1 "frame" B, 2 "format" B, 3 "from" B, 4 "size" U) -> ()),
     req!(3 "viewport" (1 "width" U, 2 "height" U, 3 "from" B) -> ()),
+    req!(4 "level" (1 "level" U, 3 "from" B) -> ()),
+    req!(5 "asked" (1 "small" BOOL, 2 "large" BOOL) -> ()),
+    req!(6 "key" (3 "from" B, 4 "size" U) -> ()),
 ];

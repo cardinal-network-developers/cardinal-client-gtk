@@ -691,11 +691,14 @@ pub enum Frame {
         audio: Vec<u8>,
         from: Option<Vec<u8>>,
     },
-    /// A frame of another format the call took, by its 32-byte name.
+    /// A frame of another format the call took, by its 32-byte name; in a
+    /// group, a picture with its `size`, 1 small or 2 large
+    /// (`basics/video.md#groups`).
     Other {
         frame: Vec<u8>,
         format: Vec<u8>,
         from: Option<Vec<u8>>,
+        size: Option<u64>,
     },
     /// The shape of the area a receiver shows video in
     /// (`basics/video.md#viewports`): this window's own, going out, or a
@@ -705,6 +708,14 @@ pub enum Frame {
         height: u64,
         from: Option<Vec<u8>>,
     },
+    /// In a group, the level this window asks of the sender `from`: 0 none,
+    /// 1 small, 2 large, a ceiling the service may not reach.
+    Level { level: u64, from: Vec<u8> },
+    /// In a group, which sizes of this window's own pictures are asked for.
+    Asked { small: bool, large: bool },
+    /// A key picture of `size`: going out, asked of the sender `from`;
+    /// coming in, without `from`, asked of this window's own.
+    Key { from: Option<Vec<u8>>, size: u64 },
 }
 
 fn frame_kind(name: &str) -> &'static Request {
@@ -730,10 +741,46 @@ pub fn frame_message(f: &Frame) -> Vec<u8> {
             frame,
             format,
             from,
+            size,
         } => {
-            let mut v = vec![("frame", &frame[..]), ("format", &format[..])];
-            v.extend(from.as_deref().map(|b| ("from", b)));
-            (frame_kind("frame"), v)
+            let kind = frame_kind("frame");
+            let mut r = Record::new()
+                .with(0, kind.n)
+                .with(frame_field(kind, "frame"), frame.clone())
+                .with(frame_field(kind, "format"), format.clone());
+            if let Some(from) = from {
+                r.insert(frame_field(kind, "from"), from.clone());
+            }
+            if let Some(size) = size {
+                r.insert(frame_field(kind, "size"), *size);
+            }
+            return r.encode();
+        }
+        Frame::Level { level, from } => {
+            let kind = frame_kind("level");
+            return Record::new()
+                .with(0, kind.n)
+                .with(frame_field(kind, "level"), *level)
+                .with(frame_field(kind, "from"), from.clone())
+                .encode();
+        }
+        Frame::Asked { small, large } => {
+            let kind = frame_kind("asked");
+            return Record::new()
+                .with(0, kind.n)
+                .with(frame_field(kind, "small"), u64::from(*small))
+                .with(frame_field(kind, "large"), u64::from(*large))
+                .encode();
+        }
+        Frame::Key { from, size } => {
+            let kind = frame_kind("key");
+            let mut r = Record::new()
+                .with(0, kind.n)
+                .with(frame_field(kind, "size"), *size);
+            if let Some(from) = from {
+                r.insert(frame_field(kind, "from"), from.clone());
+            }
+            return r.encode();
         }
         Frame::Viewport {
             width,
@@ -764,8 +811,12 @@ pub fn read_frame(msg: &[u8]) -> Option<Frame> {
     let r = Record::decode(msg).ok()?;
     let n = r.get(0)?.as_uint()?;
     let kind = FRAMES.iter().find(|f| f.n == n)?;
-    let get = |name: &str| r.get(frame_field(kind, name)).and_then(Wire::as_bytes);
+    // A field this kind of frame has, if the frame holds it.
+    let at = |name: &str| field(kind.args, name).and_then(|f| r.get(f.n));
+    let get = |name: &str| at(name).and_then(Wire::as_bytes);
     let from = get("from").map(<[u8]>::to_vec);
+    let uint = |name: &str| at(name).and_then(Wire::as_uint);
+    let flag = |name: &str| at(name).and_then(Wire::as_bool).unwrap_or(false);
     match kind.name {
         "audio" => Some(Frame::Audio {
             audio: get("audio")?.to_vec(),
@@ -775,6 +826,19 @@ pub fn read_frame(msg: &[u8]) -> Option<Frame> {
             frame: get("frame")?.to_vec(),
             format: get("format")?.to_vec(),
             from,
+            size: uint("size"),
+        }),
+        "level" => Some(Frame::Level {
+            level: uint("level")?,
+            from: from?,
+        }),
+        "asked" => Some(Frame::Asked {
+            small: flag("small"),
+            large: flag("large"),
+        }),
+        "key" => Some(Frame::Key {
+            from,
+            size: uint("size")?,
         }),
         "viewport" => {
             let side = |name: &str| {
@@ -1057,8 +1121,54 @@ mod tests {
             frame: vec![1, 2],
             format: vec![9; 32],
             from: Some(vec![7]),
+            size: None,
         };
         assert_eq!(read_frame(&frame_message(&f)), Some(f));
+        // In a group a picture has a size; levels, asks and keys go by the
+        // table too (`basics/video.md#groups`).
+        let picture = Frame::Other {
+            frame: vec![0x80, 1],
+            format: vec![9; 32],
+            from: None,
+            size: Some(2),
+        };
+        let msg = frame_message(&picture);
+        assert_eq!(
+            Record::decode(&msg).unwrap().to_string(),
+            format!("{{0: 2, 1: h'8001', 2: h'{}', 4: 2}}", "09".repeat(32))
+        );
+        assert_eq!(read_frame(&msg), Some(picture));
+        let level = Frame::Level {
+            level: 1,
+            from: vec![3; 8],
+        };
+        let msg = frame_message(&level);
+        assert_eq!(
+            Record::decode(&msg).unwrap().to_string(),
+            "{0: 4, 1: 1, 3: h'0303030303030303'}"
+        );
+        assert_eq!(read_frame(&msg), Some(level));
+        let asked = Record::new().with(0, 5u64).with(1, 1u64).with(2, 0u64);
+        assert_eq!(
+            read_frame(&asked.encode()),
+            Some(Frame::Asked {
+                small: true,
+                large: false
+            })
+        );
+        let key = Frame::Key {
+            from: Some(vec![3; 8]),
+            size: 1,
+        };
+        assert_eq!(read_frame(&frame_message(&key)), Some(key));
+        let theirs = Record::new().with(0, 6u64).with(4, 2u64);
+        assert_eq!(
+            read_frame(&theirs.encode()),
+            Some(Frame::Key {
+                from: None,
+                size: 2
+            })
+        );
         let a = Frame::Audio {
             audio: vec![0, 0, 0, 1, 5],
             from: None,
