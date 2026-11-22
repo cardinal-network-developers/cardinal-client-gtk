@@ -2884,7 +2884,7 @@ async fn gone(ui: &Rc<Ui>) {
         let why = gio::spawn_blocking(|| (service::why_gone(), service::why_not_answering()));
         let (store, status) = why.await.unwrap_or_default();
         ui.away
-            .set_text(&model::away_words(store.as_deref(), status.as_deref()));
+            .set_text(&model::away_words(store.as_ref(), status.as_deref()));
     }
     ui.stack.set_visible_child_name("away");
 }
@@ -2917,7 +2917,7 @@ async fn look_for_new_devices(ui: &Rc<Ui>, status: &Value) {
     };
     let now: Vec<model::AlwaysOn> = api::from_value(sheet["hosts"].clone()).unwrap_or_default();
     let seen = std::fs::read_to_string(seen_devices_at(&whose)).ok();
-    let seen: Option<Vec<String>> = seen.map(|s| s.lines().map(str::to_owned).collect());
+    let seen: Option<Vec<String>> = seen.as_deref().map(model::seen_keys);
     let new = model::new_always_on(seen.as_deref(), &now);
     if seen.is_none() {
         let keys: Vec<String> = now.iter().map(|d| d.key.clone()).collect();
@@ -2940,7 +2940,7 @@ fn device_asked_about(ui: &Ui, key: &str) {
     };
     let at = seen_devices_at(&whose);
     let mut keys: Vec<String> = std::fs::read_to_string(&at)
-        .map(|s| s.lines().map(str::to_owned).collect())
+        .map(|s| model::seen_keys(&s))
         .unwrap_or_default();
     if !keys.iter().any(|k| k == key) {
         keys.push(key.to_owned());

@@ -96,12 +96,13 @@ fn program() -> Option<PathBuf> {
 }
 
 /// What `cardinal store` says of the data the service would start on, as
-/// one line of JSON, asked when no service answers: a socket says nothing
-/// of why nothing listens on it. It starts nothing and changes nothing.
-/// Nothing, if it cannot be asked.
-pub fn why_gone() -> Option<String> {
+/// the record `cardinald --store` writes (`apps.md`, What the program
+/// says), asked when no service answers: a socket says nothing of why
+/// nothing listens on it. It starts nothing and changes nothing. Nothing,
+/// if it cannot be asked, or what it wrote is not that record.
+pub fn why_gone() -> Option<Value> {
     let (ok, said, _) = run("store")?;
-    ok.then_some(said)
+    ok.then(|| api::decode_program("--store", &said).ok())?
 }
 
 /// What `cardinal status` says when no service answers: that one is
@@ -114,9 +115,10 @@ pub fn why_not_answering() -> Option<String> {
 }
 
 /// Runs the `cardinal` command with one argument: whether it succeeded,
-/// and what it wrote to each stream. Nothing, if it cannot be asked about
+/// what it wrote to its standard output as it is, and to its standard
+/// error as text. Nothing, if it cannot be asked about
 /// the same Cardinal as the window, or takes too long.
-fn run(what: &str) -> Option<(bool, String, String)> {
+fn run(what: &str) -> Option<(bool, Vec<u8>, String)> {
     // The program works out its socket and its data as this window does
     // only when both are named, or neither: asked with one of them, it
     // would speak of some other Cardinal's data.
@@ -146,22 +148,18 @@ fn run(what: &str) -> Option<(bool, String, String)> {
         }
     }
     let out = child.wait_with_output().ok()?;
-    let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
-    Some((out.status.success(), text(&out.stdout), text(&out.stderr)))
+    let err = String::from_utf8_lossy(&out.stderr).into_owned();
+    Some((out.status.success(), out.stdout, err))
 }
 
 /// Sends a request on a connection and reads its reply.
 fn exchange(s: &Socket, req: &Value) -> Result<Value, api::Refused> {
-    let gone = |e: io::Error| api::Refused {
-        status: api::MALFORMED,
-        why: e.to_string(),
-    };
+    let gone = |e: io::Error| api::Refused::new(api::MALFORMED, e.to_string());
     let (spec, msg) = api::encode_request(req)?;
     send(s, &msg).map_err(gone)?;
-    let reply = recv(s).map_err(gone)?.ok_or_else(|| api::Refused {
-        status: api::MALFORMED,
-        why: "the service closed the connection".to_owned(),
-    })?;
+    let reply = recv(s)
+        .map_err(gone)?
+        .ok_or_else(|| api::Refused::new(api::MALFORMED, "the service closed the connection"))?;
     api::decode_reply(spec, &reply)
 }
 
@@ -170,17 +168,28 @@ fn exchange(s: &Socket, req: &Value) -> Result<Value, api::Refused> {
 /// connection, unless it names its own `limit`: then the one page is the
 /// answer, with `more` and `next`. What is refused says why for a person.
 fn call(req: &Value) -> Result<Value, api::Refused> {
-    let gone = |e: io::Error| api::Refused {
-        status: api::MALFORMED,
-        why: e.to_string(),
-    };
+    let gone = |e: io::Error| api::Refused::new(api::MALFORMED, e.to_string());
     let s = connect(&socket()).map_err(gone)?;
     s.set_read_timeout(Some(ANSWER_WITHIN)).map_err(gone)?;
     pages(&s, req).map_err(|r| api::Refused { why: said(&r), ..r })
 }
 
+/// Where to ask from to go on past an item too large for a message on its
+/// own, which error 4 names (`apps.md`, Pages): `after` one more than its
+/// place, or `before` its id. Nothing, where the error does not say.
+fn past(r: &api::Refused, before: bool) -> Option<Value> {
+    if r.status != api::TOO_LARGE {
+        return None;
+    }
+    match before {
+        false => r.at.map(|at| Value::Uint(at + 1)),
+        true => r.id.as_deref().map(api::id),
+    }
+}
+
 /// A request's whole answer on a connection, page by page where it comes
-/// in pages.
+/// in pages. An item too large for a message on its own is left out, and
+/// the rest is shown.
 fn pages(s: &Socket, req: &Value) -> Result<Value, api::Refused> {
     let paged = api::request(req["cmd"].as_str().unwrap_or(""))
         .filter(|spec| spec.page != api::Page::Whole && req.get("limit").is_none());
@@ -189,10 +198,19 @@ fn pages(s: &Socket, req: &Value) -> Result<Value, api::Refused> {
     };
     let lists = api::paged_lists(spec);
     let before = matches!(spec.page, api::Page::Before { .. });
+    let cursor = if before { "before" } else { "after" };
     let mut whole: Option<Value> = None;
     let mut asked = req.clone();
+    let mut left_out = 0;
     for _ in 0..MOST_PAGES {
-        let page = exchange(s, &asked)?;
+        let page = match exchange(s, &asked) {
+            Ok(page) => page,
+            Err(r) => {
+                asked[cursor] = past(&r, before).ok_or(r)?;
+                left_out += 1;
+                continue;
+            }
+        };
         let next = page["next"].clone();
         let more = page["more"] == true && !next.is_null();
         match whole.as_mut() {
@@ -218,7 +236,11 @@ fn pages(s: &Socket, req: &Value) -> Result<Value, api::Refused> {
         if !more {
             break;
         }
-        asked[if before { "before" } else { "after" }] = next;
+        asked[cursor] = next;
+    }
+    if left_out > 0 {
+        let cmd = req["cmd"].as_str().unwrap_or("");
+        eprintln!("cardinal-gtk: {left_out} of {cmd}'s items too large for a message left out");
     }
     let mut whole = whole.unwrap_or_default();
     if let Some(m) = whole.as_object_mut() {
@@ -250,15 +272,9 @@ mod tests {
 
     #[test]
     fn a_request_an_older_service_does_not_know_is_said_plainly() {
-        let unknown = api::Refused {
-            status: api::UNKNOWN_REQUEST,
-            why: "this service has no request 105".into(),
-        };
+        let unknown = api::Refused::new(api::UNKNOWN_REQUEST, "this service has no request 105");
         assert!(said(&unknown).starts_with("The Cardinal service on this computer is older"));
-        let failed = api::Refused {
-            status: 1,
-            why: "Ana is not listed".into(),
-        };
+        let failed = api::Refused::new(1, "Ana is not listed");
         assert_eq!(said(&failed), "Ana is not listed");
     }
 
@@ -372,6 +388,97 @@ mod tests {
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
+    /// An item too large for a message on its own is left out, and the
+    /// rest of the answer is asked for past it: after one more than its
+    /// place, or before its id.
+    #[test]
+    fn an_item_too_large_is_left_out_and_the_rest_shown() {
+        let (path, listener) = listening("large");
+        let serve = std::thread::spawn(move || {
+            let (s, _) = listener.accept().unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let member = |name: &str| {
+                cardinal_encoding::Value::Record(Record::new().with(5, name.to_owned()))
+            };
+            let mut asked = Vec::new();
+            let mut answer = |reply: Record| {
+                let r = Record::decode(&recv(&s).unwrap().unwrap()).unwrap();
+                asked.push(r.to_string());
+                send(&s, &reply.encode()).unwrap();
+            };
+            answer(
+                Record::new()
+                    .with(0, 0u64)
+                    .with(3, vec![member("Bo"), member("Cy")])
+                    .with(5, true)
+                    .with(6, 2u64),
+            );
+            answer(
+                Record::new()
+                    .with(0, api::TOO_LARGE)
+                    .with(1, "that member is too large to send")
+                    .with(2, 2u64),
+            );
+            answer(
+                Record::new()
+                    .with(0, 0u64)
+                    .with(3, vec![member("Eve")])
+                    .with(5, false),
+            );
+            // Back from the newest: before the one too large.
+            answer(
+                Record::new()
+                    .with(0, api::TOO_LARGE)
+                    .with(1, "that message is too large to send")
+                    .with(2, 9u64)
+                    .with(3, vec![9u8; 16]),
+            );
+            answer(
+                Record::new()
+                    .with(0, 0u64)
+                    .with(
+                        3,
+                        vec![cardinal_encoding::Value::Record(
+                            Record::new().with(4, vec![8u8; 16]).with(11, "m8"),
+                        )],
+                    )
+                    .with(5, false),
+            );
+            asked
+        });
+        let s = connect(&path).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let group = "ab".repeat(32);
+        let req = named!({"cmd": "group-members", "group": api::id(&group)});
+        let v = pages(&s, &req).unwrap();
+        let names: Vec<&str> = v["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|m| m["name"].as_str())
+            .collect();
+        assert_eq!(names, ["Bo", "Cy", "Eve"]);
+        let req = named!({"cmd": "messages", "who": api::id("ab".repeat(8).as_str())});
+        let (v, older) = back_from_newest(&s, &req, 20, &|_| false).unwrap();
+        assert_eq!(v["messages"][0]["text"], "m8");
+        assert!(!older);
+        let g = format!("h'{group}'");
+        assert_eq!(
+            serve.join().unwrap(),
+            [
+                format!("{{0: 78, 1: {g}}}"),
+                format!("{{0: 78, 1: {g}, 2: 2}}"),
+                format!("{{0: 78, 1: {g}, 2: 3}}"),
+                "{0: 34, 1: h'abababababababab', 4: 20}".to_owned(),
+                format!(
+                    "{{0: 34, 1: h'abababababababab', 3: h'{}', 4: 20}}",
+                    "09".repeat(16)
+                ),
+            ]
+        );
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
     /// A conversation is asked for back from the newest, a page at a time
     /// before the oldest had, until there are enough.
     #[test]
@@ -389,7 +496,7 @@ mod tests {
                 let m = |id: u64| {
                     cardinal_encoding::Value::Record(
                         Record::new()
-                            .with(4, vec![id as u8])
+                            .with(4, vec![id as u8; 16])
                             .with(11, format!("m{id}")),
                     )
                 };
@@ -397,14 +504,14 @@ mod tests {
                     .with(0, 0u64)
                     .with(3, vec![m(top - 1), m(top)])
                     .with(5, true)
-                    .with(6, vec![(top - 1) as u8]);
+                    .with(6, vec![(top - 1) as u8; 16]);
                 send(&s, &reply.encode()).unwrap();
             }
             asked
         });
         let s = connect(&path).unwrap();
         s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        let req = named!({"cmd": "messages", "who": api::id("ab")});
+        let req = named!({"cmd": "messages", "who": api::id("ab".repeat(8).as_str())});
         let (v, older) = back_from_newest(&s, &req, 2, &|m| m.len() >= 3).unwrap();
         let texts: Vec<&str> = v["messages"]
             .as_array()
@@ -417,8 +524,11 @@ mod tests {
         assert_eq!(
             serve.join().unwrap(),
             [
-                "{0: 34, 1: h'ab', 4: 2}",
-                "{0: 34, 1: h'ab', 3: h'05', 4: 2}"
+                "{0: 34, 1: h'abababababababab', 4: 2}".to_owned(),
+                format!(
+                    "{{0: 34, 1: h'abababababababab', 3: h'{}', 4: 2}}",
+                    "05".repeat(16)
+                )
             ]
         );
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
@@ -435,10 +545,7 @@ pub async fn ask(req: Value) -> Result<Value, String> {
 pub async fn refused(req: Value) -> Result<Value, api::Refused> {
     match gio::spawn_blocking(move || call(&req)).await {
         Ok(reply) => reply,
-        Err(_) => Err(api::Refused {
-            status: 1,
-            why: "the request failed".to_owned(),
-        }),
+        Err(_) => Err(api::Refused::new(1, "the request failed")),
     }
 }
 
@@ -452,10 +559,7 @@ pub async fn newest(
     enough: impl Fn(&[Value]) -> bool + Send + 'static,
 ) -> Result<(Value, bool), String> {
     let back = move || -> Result<(Value, bool), api::Refused> {
-        let gone = |e: io::Error| api::Refused {
-            status: api::MALFORMED,
-            why: e.to_string(),
-        };
+        let gone = |e: io::Error| api::Refused::new(api::MALFORMED, e.to_string());
         let s = connect(&socket()).map_err(gone)?;
         s.set_read_timeout(Some(ANSWER_WITHIN)).map_err(gone)?;
         back_from_newest(&s, &req, limit, &enough)
@@ -475,18 +579,27 @@ fn back_from_newest(
 ) -> Result<(Value, bool), api::Refused> {
     let spec = api::request(req["cmd"].as_str().unwrap_or(""));
     let Some(api::Page::Before { list }) = spec.map(|s| s.page) else {
-        return Err(api::Refused {
-            status: api::MALFORMED,
-            why: "that request does not page back from the newest".to_owned(),
-        });
+        return Err(api::Refused::new(
+            api::MALFORMED,
+            "that request does not page back from the newest",
+        ));
     };
     let mut asked = req.clone();
     asked["limit"] = Value::Uint(limit.max(1));
     let mut items: Vec<Value> = Vec::new();
     let mut pages = 0;
     loop {
-        let mut page = exchange(s, &asked)?;
         pages += 1;
+        let mut page = match exchange(s, &asked) {
+            Ok(page) => page,
+            // A message too large for a message on its own is left out,
+            // and the conversation goes on before it.
+            Err(r) if pages < MOST_PAGES => {
+                asked["before"] = past(&r, true).ok_or(r)?;
+                continue;
+            }
+            Err(r) => return Err(r),
+        };
         let next = page["next"].clone();
         let more = page["more"] == true && !next.is_null();
         if let Value::List(mut older) = std::mem::take(&mut page[list]) {

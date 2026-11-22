@@ -490,8 +490,59 @@ pub fn refused_reach(reply: &crate::api::Value) -> Vec<StillSees> {
 #[serde(default)]
 pub struct AlwaysOn {
     pub name: String,
-    /// What tells it from any other, whatever it is called.
+    /// What tells it from any other, whatever it is called: its static
+    /// key, in hex.
     pub key: String,
+}
+
+/// The letters a recovery sheet writes a key in, and how many bytes of
+/// check follow the key's own (the service's `host::sheet_key`).
+const SHEET_LETTERS: &[u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz";
+const SHEET_CHECK: usize = 3;
+
+/// An always-on device's key as this window noted it, as the service gives
+/// it: in hex. A service before keys were bytes gave it as a recovery sheet
+/// writes it, and this window noted that; such a note is read into hex, so
+/// that a device already asked about is not asked about again. Anything
+/// else is kept as it is, and is no device's.
+pub fn seen_key(noted: &str) -> String {
+    let noted = noted.trim();
+    let (mut acc, mut bits, mut bytes) = (0u32, 0, Vec::new());
+    for c in noted.chars().filter(|c| *c != '-') {
+        let c = match c.to_ascii_lowercase() {
+            'o' => '0',
+            'i' | 'l' => '1',
+            c => c,
+        };
+        let Some(v) = SHEET_LETTERS.iter().position(|a| *a as char == c) else {
+            return noted.to_owned();
+        };
+        acc = (acc << 5) | v as u32;
+        bits += 5;
+        if bits >= 8 {
+            bits -= 8;
+            bytes.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    if bytes.len() != 32 + SHEET_CHECK {
+        return noted.to_owned();
+    }
+    let (key, check) = bytes.split_at(32);
+    match blake3::hash(key).as_bytes()[..SHEET_CHECK] == *check {
+        true => hex::encode(key),
+        false => noted.to_owned(),
+    }
+}
+
+/// The always-on devices this window noted, one to a line, as
+/// [`seen_key`] reads each.
+pub fn seen_keys(noted: &str) -> Vec<String> {
+    noted
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(seen_key)
+        .collect()
 }
 
 /// What a person is asked of an always-on device that is new.
@@ -590,7 +641,7 @@ pub const NOT_RUNNING: &str = "Cardinal is not running on this computer.\n\
 /// A service that holds the data and has not answered yet is starting. A
 /// data directory that cannot be held is said in the command's own words,
 /// which say what to do about it.
-pub fn away_words(store: Option<&str>, status: Option<&str>) -> String {
+pub fn away_words(store: Option<&api::Value>, status: Option<&str>) -> String {
     if let Some(refused) = store.and_then(refusal) {
         return refused.to_owned();
     }
@@ -960,7 +1011,8 @@ pub const UNREADABLE_DATA: &str = "Cardinal cannot tell what its data on this de
     has not started. Nothing was changed.";
 
 /// What the `cardinal` command says of the data the service would start
-/// on (`cardinal store`), as far as this window draws it.
+/// on (`cardinal store`, the record `cardinald --store` writes), as far as
+/// this window draws it.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
 struct Store {
@@ -973,8 +1025,8 @@ struct Store {
 /// What to say when the service will not start on the data it finds, from
 /// what its program said when asked. Nothing, if the data is this
 /// version's or there is none: then the service is only not running.
-pub fn refusal(said: &str) -> Option<&'static str> {
-    let store: Store = serde_json::from_str(said.trim()).ok()?;
+pub fn refusal(said: &api::Value) -> Option<&'static str> {
+    let store: Store = api::from_value(said.clone()).ok()?;
     match (store.store.as_str(), store.written_by.as_str()) {
         ("unreadable", _) => Some(UNREADABLE_DATA),
         ("other", "earlier") => Some(OLD_DATA),
@@ -1899,6 +1951,29 @@ mod tests {
         assert_eq!(new_always_on(None, &now), []);
         assert_eq!(new_always_on(Some(&[]), &now), [nuc]);
         assert_eq!(new_always_on(Some(&["k1".to_owned()]), &now), []);
+        // A key noted as a sheet wrote it, before keys were bytes, is the
+        // same device's as its hex now.
+        let key = [0x5a; 32];
+        let attic = AlwaysOn {
+            name: "attic".into(),
+            key: hex::encode(key),
+        };
+        let noted = format!("{}\n\nk1\n", sheet_written(&key));
+        assert_eq!(seen_keys(&noted), [hex::encode(key), "k1".to_owned()]);
+        let seen = seen_keys(&noted);
+        assert_eq!(
+            new_always_on(Some(&seen), &[attic.clone(), now[0].clone()]),
+            []
+        );
+        assert_eq!(
+            seen_key(&sheet_written(&key).to_uppercase()),
+            hex::encode(key)
+        );
+        // One that does not check out is no device's.
+        let mut wrong = sheet_written(&key);
+        wrong.replace_range(0..1, if wrong.starts_with('a') { "b" } else { "a" });
+        assert_eq!(seen_key(&wrong), wrong);
+        assert_eq!(new_always_on(Some(&[wrong]), std::slice::from_ref(&attic)), [attic]);
         assert_eq!(new_device_question("nuc"), "Share nuc with your groups?");
         // A group already shared with comes ticked, and Share leaves it be.
         let shared = Reach {
@@ -1947,13 +2022,41 @@ mod tests {
         }
     }
 
+    /// A key as a recovery sheet writes it (the service's `host::sheet_key`).
+    fn sheet_written(key: &[u8; 32]) -> String {
+        let mut bytes = key.to_vec();
+        bytes.extend_from_slice(&blake3::hash(key).as_bytes()[..SHEET_CHECK]);
+        let mut out = String::new();
+        let (mut acc, mut bits) = (0u32, 0);
+        for b in bytes {
+            acc = (acc << 8) | b as u32;
+            bits += 8;
+            while bits >= 5 {
+                bits -= 5;
+                if !out.is_empty() && out.replace('-', "").len().is_multiple_of(4) {
+                    out.push('-');
+                }
+                out.push(SHEET_LETTERS[((acc >> bits) & 31) as usize] as char);
+            }
+        }
+        out
+    }
+
+    /// What `cardinal store` writes, as `cardinald --store` does: one
+    /// record, numbered as a reply is (`apps.md`, What the program says).
+    fn store_said(store: &str, written_by: Option<&str>) -> api::Value {
+        use cardinal_encoding::Record;
+        let holds = Record::new().with(2, true).with(7, 3u64);
+        let mut r = Record::new().with(0, 0u64).with(2, holds).with(4, store);
+        if let Some(by) = written_by {
+            r = r.with(3, "The Cardinal data in /x …").with(5, by);
+        }
+        api::decode_program("--store", &r.encode()).unwrap()
+    }
+
     #[test]
     fn data_from_another_version_is_refused_in_words() {
-        let said = |by: &str| {
-            serde_json::json!({"store": "other", "written_by": by, "refusal": "The Cardinal data in /x …",
-                   "holds": {"identity": true, "spaces": 3}})
-            .to_string()
-        };
+        let said = |by: &str| store_said("other", Some(by));
         assert_eq!(
             refusal(&said("earlier")),
             Some(
@@ -1983,23 +2086,31 @@ mod tests {
         }
         // A marker that is there and cannot be read says nothing of a version.
         assert_eq!(
-            refusal(r#"{"store": "unreadable", "refusal": "Cardinal cannot tell which …"}"#),
+            refusal(&store_said("unreadable", None)),
             Some(
                 "Cardinal cannot tell what its data on this device is, so it has not started. \
                  Nothing was changed."
             )
         );
         // Data this version reads, or none, is a service that is not running.
-        assert_eq!(refusal(r#"{"store": "current", "holds": {}}"#), None);
-        assert_eq!(refusal(r#"{"store": "empty", "holds": {}}"#), None);
-        assert_eq!(refusal("Error: the cardinal daemon is not running."), None);
-        assert_eq!(refusal(""), None);
+        assert_eq!(refusal(&store_said("current", None)), None);
+        assert_eq!(refusal(&store_said("empty", None)), None);
+        assert_eq!(refusal(&named!({})), None);
+        // What is not the record is not read as one: the window then says
+        // only that nothing is running.
+        for not in [
+            &b"Error: the cardinal daemon is not running.\n"[..],
+            b"",
+            b"{\"store\": \"other\"}",
+        ] {
+            assert!(api::decode_program("--store", not).is_err());
+        }
     }
 
     #[test]
     fn nothing_answering_is_said_for_what_it_is() {
-        let current = r#"{"store": "current", "holds": {}}"#;
-        let later = r#"{"store": "other", "written_by": "later"}"#;
+        let current = &store_said("current", None);
+        let later = &store_said("other", Some("later"));
         let starting = "Error: a Cardinal service is starting on /h/x, or listens somewhere \
             other than /h/x/s: it holds the data and does not answer here yet. Try again in a \
             moment. Nothing was changed.\n";

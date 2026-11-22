@@ -19,7 +19,7 @@ use serde::de::value::{MapDeserializer, SeqDeserializer};
 use serde::de::{self, IntoDeserializer, Visitor};
 
 pub use table::{Field, Page, Request, Ty};
-use table::{EVENTS, FRAMES, REQUESTS};
+use table::{ERROR_FIELDS, EVENTS, FRAMES, PROGRAM, REQUESTS};
 
 /// The largest message either side sends.
 pub const MAX_MESSAGE: usize = 256 * 1024;
@@ -29,6 +29,9 @@ pub const MAX_MESSAGE: usize = 256 * 1024;
 pub const OK: u64 = 0;
 pub const MALFORMED: u64 = 2;
 pub const UNKNOWN_REQUEST: u64 = 3;
+/// The answer would be larger than a message: of a page whose next item is
+/// too large on its own, the error says which, in `at` and `id`.
+pub const TOO_LARGE: u64 = 4;
 /// A guardian accepting an invitation made for someone they guard must say
 /// whom, in `for`.
 pub const NEEDS_FOR: u64 = 6;
@@ -122,10 +125,29 @@ impl Value {
     }
 }
 
-/// An id the window holds as hex, to send as the bytes it is: a ref the
-/// service need not look up by name. Text that is not hex goes as text.
+/// An id the window holds as hex, as a reply gave it, to send as the bytes
+/// it is: a ref the service need not look up by name. Bytes name that id
+/// and nothing else (`apps.md`, Numbers), whole or as much of it as a reply
+/// gives, so only an id the service handed out is given here, never a name
+/// or the start of one; text that is no id's length in hex goes as text.
 pub fn id(hex: &str) -> Value {
     Value::Hex(hex.to_owned())
+}
+
+/// The lengths, in bytes, of what a ref as bytes may be: the short form
+/// of a person's or a device's id the service gives (8), a message's or an
+/// invitation's id (16), and a person's, a device's, a group's or an
+/// entry's (32).
+const ID_LENGTHS: [usize; 3] = [8, 16, 32];
+
+/// A ref the window holds as hex, as bytes when it is an id's length in
+/// hex, and otherwise as the text it is: the service then reads it as a
+/// person types it.
+fn ref_to_wire(s: &str) -> Wire {
+    match hex::decode(s) {
+        Ok(b) if ID_LENGTHS.contains(&b.len()) => Wire::Bytes(b),
+        _ => Wire::Text(s.to_owned()),
+    }
 }
 
 impl std::ops::Index<&str> for Value {
@@ -405,10 +427,26 @@ macro_rules! named {
 
 /// What went wrong with a request: the reply's error and why, or why there
 /// was no reply to read.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Refused {
     pub status: u64,
     pub why: String,
+    /// Of error 4 to a page: the item too large for a message on its own,
+    /// by its place as `after` counts.
+    pub at: Option<u64>,
+    /// And by its id, in hex, where its records have one.
+    pub id: Option<String>,
+}
+
+impl Refused {
+    /// An error with nothing said of an item.
+    pub fn new(status: u64, why: impl Into<String>) -> Refused {
+        Refused {
+            status,
+            why: why.into(),
+            ..Refused::default()
+        }
+    }
 }
 
 impl fmt::Display for Refused {
@@ -418,10 +456,7 @@ impl fmt::Display for Refused {
 }
 
 fn malformed(why: impl Into<String>) -> Refused {
-    Refused {
-        status: MALFORMED,
-        why: why.into(),
-    }
+    Refused::new(MALFORMED, why)
 }
 
 /// The request of this name, if the service answers it.
@@ -429,8 +464,12 @@ pub fn request(name: &str) -> Option<&'static Request> {
     REQUESTS.iter().find(|r| r.name == name && !r.gone)
 }
 
+/// The field of this name still in use: a name given again, when its type
+/// had to change, names the new field, never the one no longer used.
 fn field<'a>(fields: &'a [Field], name: &str) -> Option<&'a Field> {
-    fields.iter().find(|f| f.name == name)
+    fields
+        .iter()
+        .find(|f| f.name == name && !matches!(f.ty, Ty::Gone(_)))
 }
 
 fn uint(n: u64, at: &str) -> Result<Wire, String> {
@@ -463,7 +502,7 @@ fn to_wire(ty: &Ty, v: &Value, at: &str) -> Result<Wire, String> {
         (Ty::Int | Ty::Scalar, Value::Uint(n)) => uint(*n, at)?,
         (Ty::Bool, Value::Bool(b)) => Wire::Int(Int::from(*b)),
         // An id goes as its bytes; what a person typed, as text.
-        (Ty::Ref, Value::Hex(s)) => bytes(s, at).unwrap_or_else(|_| Wire::Text(s.clone())),
+        (Ty::Ref, Value::Hex(s)) => ref_to_wire(s),
         (Ty::Ref, Value::Text(s)) => Wire::Text(s.clone()),
         (Ty::Kind, Value::Uint(n)) => uint(*n, at)?,
         (Ty::Kind, Value::Text(s) | Value::Hex(s)) => bytes(s, at)?,
@@ -583,10 +622,8 @@ pub fn encode_request(req: &Value) -> Result<(&'static Request, Vec<u8>), Refuse
         .as_object()
         .ok_or_else(|| malformed("a request is a record"))?;
     let name = req["cmd"].as_str().unwrap_or("");
-    let spec = request(name).ok_or_else(|| Refused {
-        status: UNKNOWN_REQUEST,
-        why: format!("there is no request {name:?}"),
-    })?;
+    let spec = request(name)
+        .ok_or_else(|| Refused::new(UNKNOWN_REQUEST, format!("there is no request {name:?}")))?;
     let mut args = m.clone();
     args.remove("cmd");
     let mut r = record_to_wire(spec.args, &args, name).map_err(malformed)?;
@@ -608,11 +645,29 @@ pub fn decode_reply(spec: &Request, msg: &[u8]) -> Result<Value, Refused> {
         } else {
             why.to_owned()
         };
-        return Err(Refused { status, why });
+        // What an error says besides why: which item, of error 4 to a page.
+        let said = record_from_wire(ERROR_FIELDS, &r, "error", 2).unwrap_or_default();
+        return Err(Refused {
+            status,
+            why,
+            at: said.get("at").and_then(Value::as_u64),
+            id: said.get("id").and_then(Value::as_str).map(str::to_owned),
+        });
     }
     record_from_wire(spec.reply, &r, spec.name, 2)
         .map(Value::Rec)
         .map_err(malformed)
+}
+
+/// What the service's program wrote when asked `option` (`--store`,
+/// `--clear`; `apps.md`, What the program says): one record, numbered as a
+/// reply is, its fields by name.
+pub fn decode_program(option: &str, msg: &[u8]) -> Result<Value, Refused> {
+    let spec = PROGRAM
+        .iter()
+        .find(|r| r.name == option)
+        .ok_or_else(|| malformed(format!("the program is not asked {option}")))?;
+    decode_reply(spec, msg)
 }
 
 /// A `watch` event off the wire: the count of changes, for an event that
@@ -801,15 +856,93 @@ mod tests {
 
     #[test]
     fn a_request_goes_by_its_numbers_and_an_id_as_its_bytes() {
-        let req = named!({"cmd": "say", "who": id("abcd"), "text": "hi", "attach": ["/a"]});
+        // A person's id as `conversations` gives it: its first eight bytes.
+        let sam = "abcdef0123456789";
+        let req = named!({"cmd": "say", "who": id(sam), "text": "hi", "attach": ["/a"]});
         let (spec, msg) = encode_request(&req).unwrap();
         assert_eq!(spec.name, "say");
         let r = Record::decode(&msg).unwrap();
-        assert_eq!(r.to_string(), r#"{0: 35, 1: h'abcd', 2: "hi", 4: ["/a"]}"#);
+        assert_eq!(
+            r.to_string(),
+            r#"{0: 35, 1: h'abcdef0123456789', 2: "hi", 4: ["/a"]}"#
+        );
+        // Bytes name an id and nothing else: hex of no id's length is no id
+        // the service gave, and goes as the text it is.
+        for not in ["abcd", "abcdef01234567", "0123456789abcdef01"] {
+            let req = named!({"cmd": "say", "who": id(not), "text": "hi"});
+            let r = Record::decode(&encode_request(&req).unwrap().1).unwrap();
+            assert_eq!(r.to_string(), format!(r#"{{0: 35, 1: "{not}", 2: "hi"}}"#));
+        }
+        let whole = "ab".repeat(32);
+        let req = named!({"cmd": "group-leave", "group": id(&whole)});
+        let r = Record::decode(&encode_request(&req).unwrap().1).unwrap();
+        assert_eq!(r.get(1), Some(&Wire::Bytes(vec![0xab; 32])));
         // A name a person typed goes as text, and nothing left out is sent.
         let req = named!({"cmd": "say", "who": "Ana", "text": "hi", "reply_to": null});
         let r = Record::decode(&encode_request(&req).unwrap().1).unwrap();
         assert_eq!(r.to_string(), r#"{0: 35, 1: "Ana", 2: "hi"}"#);
+    }
+
+    /// A field whose type had to change keeps its number, no longer used,
+    /// and its name names the new one: a host's key is bytes, in 4.
+    #[test]
+    fn a_name_given_again_names_the_field_in_use() {
+        let key = "5b".repeat(32);
+        let req = named!({"cmd": "restore-from-host", "words": "w", "at": "x:1",
+                          "key": Value::Hex(key.clone())});
+        let r = Record::decode(&encode_request(&req).unwrap().1).unwrap();
+        assert_eq!(r.get(4), Some(&Wire::Bytes(vec![0x5b; 32])));
+        assert_eq!(r.get(3), None, "the text key is no longer used");
+        let host = Record::new()
+            .with(2, "old sheet text")
+            .with(3, "Attic")
+            .with(4, vec![0x5b; 32]);
+        let msg = Record::new()
+            .with(0, 0u64)
+            .with(2, vec![Wire::Record(host)])
+            .encode();
+        let v = decode_reply(request("recovery-sheet").unwrap(), &msg).unwrap();
+        assert_eq!(v["hosts"][0]["key"], Value::Hex(key));
+        assert_eq!(v["hosts"][0]["name"], "Attic");
+    }
+
+    /// Error 4 to a page says which item was too large on its own.
+    #[test]
+    fn an_error_says_which_item_was_too_large() {
+        let msg = Record::new()
+            .with(0, TOO_LARGE)
+            .with(1, "that message is too large to send")
+            .with(2, 7u64)
+            .with(3, vec![9u8; 16])
+            .encode();
+        let r = decode_reply(request("messages").unwrap(), &msg).unwrap_err();
+        assert_eq!(r.status, TOO_LARGE);
+        assert_eq!(r.at, Some(7));
+        assert_eq!(r.id.as_deref(), Some("09".repeat(16).as_str()));
+        // Any other error says nothing of an item.
+        let msg = Record::new().with(0, 1u64).with(1, "no").encode();
+        let r = decode_reply(request("messages").unwrap(), &msg).unwrap_err();
+        assert_eq!((r.at, r.id), (None, None));
+    }
+
+    /// What the program says, asked `--store`, is one record numbered as a
+    /// reply is.
+    #[test]
+    fn the_programs_record_is_read_by_its_table() {
+        let holds = Record::new().with(2, true).with(5, 12u64).with(7, 2u64);
+        let msg = Record::new()
+            .with(0, 0u64)
+            .with(2, holds)
+            .with(4, "other")
+            .with(5, "later")
+            .encode();
+        let v = decode_program("--store", &msg).unwrap();
+        assert_eq!(v["store"], "other");
+        assert_eq!(v["written_by"], "later");
+        assert_eq!(v["holds"]["identity"], true);
+        assert_eq!(v["holds"]["objects"], 12);
+        assert!(decode_program("--store", b"{\"store\": \"other\"}\n").is_err());
+        assert!(decode_program("--clear", &Record::new().with(0, 0u64).encode()).is_ok());
     }
 
     #[test]
@@ -853,10 +986,7 @@ mod tests {
             .encode();
         assert_eq!(
             decode_reply(spec, &msg),
-            Err(Refused {
-                status: 1,
-                why: "Ana is not listed".into()
-            })
+            Err(Refused::new(1, "Ana is not listed"))
         );
     }
 

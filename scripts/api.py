@@ -191,7 +191,7 @@ def _resolve(ty):
 def _load():
     toks = _tokens(TABLE.read_text())
     p = _Parser(toks)
-    recs, requests, events, frames = {}, [], [], []
+    recs, requests, events, frames, program = {}, [], [], [], []
     guarding = None
     table = None
     while p.peek() is not None:
@@ -203,8 +203,9 @@ def _load():
             p.take("(")
             guarding = p.fields(")")
             continue
-        if tok in ("REQUESTS", "EVENTS", "FRAMES"):
-            table = {"REQUESTS": requests, "EVENTS": events, "FRAMES": frames}[tok]
+        if tok in ("REQUESTS", "EVENTS", "FRAMES", "PROGRAM"):
+            table = {"REQUESTS": requests, "EVENTS": events, "FRAMES": frames,
+                     "PROGRAM": program}[tok]
             continue
         if p.peek() != "!" or tok not in ("rec", "req", "paged", "gone", "guarding_reply"):
             continue
@@ -249,13 +250,13 @@ def _load():
 
     for r in recs.values():
         r["fields"] = fix(r["fields"])
-    for t in (requests, events, frames):
+    for t in (requests, events, frames, program):
         for r in t:
             r["args"], r["reply"] = fix(r["args"]), fix(r["reply"])
-    return recs, requests, events, frames
+    return recs, requests, events, frames, program
 
 
-RECS, REQUESTS, EVENTS, FRAMES = _load()
+RECS, REQUESTS, EVENTS, FRAMES, PROGRAM = _load()
 BY_NAME = {r["name"]: r for r in REQUESTS if not r["gone"]}
 BY_NUMBER = {r["n"]: r for r in REQUESTS}
 
@@ -285,8 +286,13 @@ def _to_wire(ty, v, at):
     raise TypeError(f"{at} is no longer used")
 
 
+def _gone(ty):
+    return isinstance(ty, tuple) and ty[0] == "gone"
+
+
 def _rec_to_wire(fields, d, at):
-    by = {name: (n, ty) for n, name, ty in fields}
+    # A name given again, when its type had to change, names the field in use.
+    by = {name: (n, ty) for n, name, ty in fields if not _gone(ty)}
     out = {}
     for k, v in d.items():
         if v is None:
@@ -345,15 +351,37 @@ def encode_request(req):
     return spec, encode(rec)
 
 
+# What an error says besides why (`apps.md`, What an error says): of error 4
+# to a page, which item was too large for a message on its own.
+ERROR_FIELDS = [(2, "at", "U"), (3, "id", "B")]
+
+
 def decode_reply(spec, msg):
     rec = decode(msg)
     status = rec.get(0)
     if status != 0:
         why = rec.get(1) or f"error {status}"
-        return Rec(ok=False, error=why, status=status)
+        out = _rec_from_wire(ERROR_FIELDS, rec, 2)
+        out.update(ok=False, error=why, status=status)
+        return out
     out = _rec_from_wire(spec["reply"], rec, 2)
     out["ok"] = True
     return out
+
+
+def decode_program(option, msg):
+    """What the service's program wrote when asked `option` ("--store",
+    "--clear"): one record, numbered as a reply is."""
+    spec = next(r for r in PROGRAM if r["name"] == option)
+    return decode_reply(spec, msg)
+
+
+def program_reply(option, fields):
+    """A stand-in program's record for `option`, its fields by name."""
+    spec = next(r for r in PROGRAM if r["name"] == option)
+    rec = _rec_to_wire(spec["reply"], fields, option)
+    rec[0] = 0
+    return encode(rec)
 
 
 def decode_request(msg):
@@ -442,5 +470,5 @@ def ask(path, req, timeout=30):
 if __name__ == "__main__":
     # The tables as read: a check that they parse.
     print(len(RECS), "records,", len(REQUESTS), "requests,", len(EVENTS), "events,",
-          len(FRAMES), "frames")
+          len(FRAMES), "frames,", len(PROGRAM), "program options")
     print(BY_NAME["guarding"]["reply"][-1], BY_NAME["messages"]["page"])

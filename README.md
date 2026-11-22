@@ -10,9 +10,13 @@ out beside this one, `../node`), so a client in any language can do the same.
 The window names every field as the tables do, from its own copy of them,
 `src/api/table.rs` (the service's `crates/cardinald/src/api/table.rs`,
 copied as it is), and holds ids, keys and hashes as hex, which go as bytes.
-A reply that comes in pages is asked for page by page until it is whole,
-but a conversation's messages: those come a hundred at a time back from the
-newest, and a hundred more each time the person scrolls to the top.
+Bytes name an id and nothing else, so an id goes as bytes only as a reply
+gave it, whole or in the short form the service hands out; what a person
+typed goes as text. A reply that comes in pages is asked for page by page
+until it is whole, but a conversation's messages: those come a hundred at a
+time back from the newest, and a hundred more each time the person scrolls
+to the top. An item too large for a message on its own (error 4, which says
+which) is left out, and the rest is shown.
 `cardinal api-trace --listen PATH`, with the window's `CARDINAL_SOCKET` at
 `PATH`, shows what the two say, by those names.
 
@@ -23,7 +27,8 @@ whatever theme the desktop provides, so it looks at home off GNOME too.
 
 The service must be running, and must be new enough to answer `hello`. When
 nothing answers, the window asks the `cardinal` command what data is there
-(`cardinal store`), and says so where this
+(`cardinal store`, which writes the one record `cardinald --store` does),
+and says so where this
 version cannot read what another version wrote: a socket says nothing of why
 nothing listens on it. It also asks `cardinal status`, which says at once
 whether a service holds the data and has not answered yet (it is starting),
