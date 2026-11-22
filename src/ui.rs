@@ -130,6 +130,9 @@ struct Chat {
     /// Under the name of someone their guardians recovered, as the service
     /// says it.
     recovered: gtk::Label,
+    /// Under the name of someone whose device speaks a Cardinal this one
+    /// cannot read, as the service says it; it clears once they sync.
+    unreadable: gtk::Label,
     /// Under a group's name: that it moved on, ended, or holds back what
     /// this person wrote, as the service says.
     moves: gtk::Box,
@@ -1264,11 +1267,17 @@ fn build_chat() -> (gtk::Box, Chat) {
     recovered.set_margin_end(12);
     recovered.set_margin_bottom(8);
     recovered.set_visible(false);
+    let unreadable = label("", &["warning", "small"]);
+    unreadable.set_margin_start(12);
+    unreadable.set_margin_end(12);
+    unreadable.set_margin_bottom(8);
+    unreadable.set_visible(false);
 
     let body = column(0);
     body.append(&head);
     body.append(&public);
     body.append(&recovered);
+    body.append(&unreadable);
     let moves = column(6);
     margins(&moves, 0, 12);
     moves.set_margin_bottom(8);
@@ -1429,6 +1438,7 @@ fn build_chat() -> (gtk::Box, Chat) {
         standing,
         public,
         recovered,
+        unreadable,
         moves,
         compose,
         reading,
@@ -3692,6 +3702,13 @@ async fn load_chat(ui: &Rc<Ui>, id: &str) {
             ui.chat.recovered.add_css_class("dim-label");
             ui.chat.recovered.remove_css_class("warning");
         }
+        // Their device speaks a Cardinal this one cannot read: the
+        // service's sentence, plainly, until they sync.
+        let unreadable = theirs.and_then(|x| model::said(&x["unreadable"]));
+        ui.chat
+            .unreadable
+            .set_text(unreadable.as_deref().unwrap_or(""));
+        ui.chat.unreadable.set_visible(unreadable.is_some());
     }
     if c.unread > 0 && focused(ui).as_deref() == Some(id) {
         let _ = ask(about("mark-read", id, named!({}))).await;
@@ -3720,6 +3737,7 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
     chat.group.set_visible(c.is_group());
     if c.is_group() {
         chat.recovered.set_visible(false);
+        chat.unreadable.set_visible(false);
     }
     chat.add_people.set_visible(c.admin && c.open());
     chat.public.set_visible(c.public);
@@ -7447,6 +7465,11 @@ fn draw_devices(ui: &Rc<Ui>, status: &Value) {
             }
         };
         words.append(&one_line(note, &["dim-label", "small"]));
+        // It speaks a Cardinal this one cannot read: the service's sentence,
+        // plainly, until the two sync.
+        if let Some(says) = model::said(&d["unreadable"]["says"]) {
+            words.append(&label(&says, &["warning", "small"]));
+        }
         inner.append(&words);
         let seen = if d["this"] == true || d["online"] == true {
             "Online"

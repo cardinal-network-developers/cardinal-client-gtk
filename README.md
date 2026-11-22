@@ -166,6 +166,13 @@ those guardians were new to this device when the recovery came
 another way. A service without `recovered_delay` is shown in its own words
 (`recovered`).
 
+A device, the person's own or a contact's, that speaks a Cardinal this one
+cannot read is said plainly, in the service's sentence, as a warning: under
+its name on Your devices (`unreadable` `says`), and under a contact's name
+(`unreadable`): "alpha speaks a Cardinal this one (0.1.19) cannot read: it
+runs another release. Update the older of the two to sync." It clears by
+itself once they sync.
+
 On a new device, "I lost my devices, and my guardians can help" takes a
 guardian's invitation, or, for a guardian who is there, makes one at once
 ("A guardian is here with me"): their window, taking it up under Add

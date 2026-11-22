@@ -794,6 +794,14 @@ pub fn recovered_line(
     })
 }
 
+/// A sentence the service gave, if it gave one: that a device speaks a
+/// Cardinal this one cannot read (`unreadable`), which clears once they
+/// sync.
+pub fn said(v: &api::Value) -> Option<String> {
+    let t = v.as_str()?.trim();
+    (!t.is_empty()).then(|| t.to_owned())
+}
+
 /// What is said beneath a group's members of those who have left it, or
 /// nothing if nobody has.
 pub fn left_line(members: &[Member]) -> Option<String> {
@@ -1692,6 +1700,22 @@ pub fn in_folder(mount: &std::path::Path, file: &std::path::Path) -> Option<Stri
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn unreadable_is_said_as_the_service_says_it() {
+        let says = "alpha speaks a Cardinal this one (0.1.19) cannot read: it runs another \
+                    release. Update the older of the two to sync.";
+        let d = crate::named!({"unreadable": {"says": says, "theirs": true}});
+        assert_eq!(super::said(&d["unreadable"]["says"]).as_deref(), Some(says));
+        let c = crate::named!({"unreadable": says});
+        assert_eq!(super::said(&c["unreadable"]).as_deref(), Some(says));
+        // Cleared once they sync, or from a service before 0.1.19: nothing.
+        assert_eq!(super::said(&crate::named!({})["unreadable"]["says"]), None);
+        assert_eq!(
+            super::said(&crate::named!({"unreadable": ""})["unreadable"]),
+            None
+        );
+    }
+
     fn entry(name: &str, folder: bool, size: u64, time: u64) -> super::FileEntry {
         super::FileEntry {
             name: name.into(),
