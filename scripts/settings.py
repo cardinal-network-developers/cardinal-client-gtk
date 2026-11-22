@@ -16,7 +16,11 @@ read off the window from the selection (python3-gi with GTK 4, as in
 refused.py). Di's service has a simulated radio too old for the long
 advertisements Cardinal needs (CARDINAL_TEST_BLE_ETHER with
 CARDINAL_TEST_BLE_TOO_OLD, which reach no real radio): her page says so,
-and its switch stays off. Same isolation as scene.py.
+and its switch stays off. Storage (D85): Eve writes a file twice, so the
+first version is history; her page says, for each space, what this device
+holds of it ("Files X, history Y, log Z", read off the window as it reports
+its selectable lines), and Empty now on this device empties the history,
+judged by her service's `space-usage`. Same isolation as scene.py.
 
     scripts/settings.py [shots-directory]
 """
@@ -34,6 +38,7 @@ import scene
 from scene import Person, until
 import call
 from call import Screen, check, results
+from guardians import lines, tap, until_true, window
 
 OUT = Path(out_arg or scene.HERE / "shots")
 call.OUT = OUT
@@ -231,6 +236,80 @@ def too_old(root):
         di.stop()
 
 
+def size(n):
+    """A size as the window says it (model::size)."""
+    if n < 1000:
+        return f"{n} bytes"
+    v, unit = n / 1000, 0
+    units = ["kB", "MB", "GB", "TB"]
+    while v >= 1000 and unit < len(units) - 1:
+        v /= 1000
+        unit += 1
+    return f"{v:.1f} {units[unit]}"
+
+
+def usage_line(u):
+    return f"Files {size(u['live_bytes'])}, history {size(u['history_bytes'])}, log {size(u['log_bytes'])}"
+
+
+def storage(root):
+    """What each space costs on Eve's device, and Empty now (D85)."""
+    os.environ["CARDINAL_TEST_FREE_MIN_AGE_MS"] = "0"
+    try:
+        eve = person(root, "Eve", None)
+    finally:
+        os.environ.pop("CARDINAL_TEST_FREE_MIN_AGE_MS", None)
+    e = None
+    try:
+        eve.cli("init", "--yes", "--name", "Eve")
+        until(lambda: eve.ask({"cmd": "status"}).get("mounted"), "Eve mounts")
+        eve.ask({"cmd": "network", "mine": False})
+        for i, n in enumerate((600 << 10, 300 << 10)):
+            f = Path(root) / f"h{i}.bin"
+            f.write_bytes(os.urandom(n))
+            eve.ask({"cmd": "write", "from": str(f), "path": "h.bin"})
+        used = lambda: eve.ask({"cmd": "space-usage"})["spaces"]
+        held = lambda: max(used(), key=lambda u: u["history_bytes"])
+        check("the first version is history on Eve's device",
+              until_true(lambda: held()["history_bytes"] >= 600 << 10, 30))
+        e = window(":89", eve, root, "settings")
+        time.sleep(2)
+        tap(e, "Empty now on this device")  # scrolled to: the section is last
+        # the click above empties at once; the lines before it were drawn
+        # from what the service said as the page opened
+        e.shot("settings-13-storage-emptied.png")
+        said = lines(e)
+        print("Eve's page says:", [x for x in said if x.startswith(("Files", "Emptied", "No history"))],
+              flush=True)
+        check("Empty now on this device empties her history",
+              until_true(lambda: all(u["history_bytes"] == 0 for u in used()), 15))
+        check("and the page says what it freed, on this device",
+              until_true(lambda: any(x.startswith("Emptied ") and x.endswith(" of history on this device.")
+                                     for x in lines(e)), 10))
+        # each space's line is the service's, and so is the total
+        def matches():
+            now = used()
+            want = {usage_line(u) for u in now}
+            total = {k: sum(u[k] for u in now) for k in ("live_bytes", "history_bytes", "log_bytes")}
+            shown = [x for x in lines(e) if x.startswith("Files ")]
+            return bool(shown) and usage_line(total) in shown and want <= set(shown)
+        check("each space is said as Files X, history Y, log Z, as the service counts it",
+              until_true(matches, 15))
+        shown = [x for x in lines(e) if x.startswith("Files ")]
+        check("with no history left", shown and all(", history 0 bytes, " in x for x in shown))
+        if not matches():
+            print("  shown:", shown, "\n  service:", [usage_line(u) for u in used()])
+        time.sleep(1)
+        e.shot("settings-14-storage.png")
+    finally:
+        if e:
+            e.close()
+            for line in e.errors:
+                if "panicked" in line or "CRITICAL" in line:
+                    results.append((line, False))
+        eve.stop()
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     root = tempfile.mkdtemp(prefix="ct", dir=scene.TMP)
@@ -334,6 +413,7 @@ def main():
         c.close()
         screens = []
         too_old(root)
+        storage(root)
     finally:
         for screen in screens:
             screen.close()

@@ -295,6 +295,16 @@ struct SettingsPage {
     closed_too: gtk::Switch,
     /// Why it cannot be used, or that it is on.
     bluetooth_said: gtk::Label,
+    /// What this device holds of each space (D85), where the service says.
+    storage: gtk::Box,
+    /// "Files X, history Y, log Z", in all.
+    storage_total: gtk::Label,
+    storage_spaces: gtk::Box,
+    retention: gtk::Label,
+    keep_days: gtk::SpinButton,
+    keep: gtk::Button,
+    empty_all: gtk::Button,
+    storage_said: gtk::Label,
 }
 
 struct Add {
@@ -384,6 +394,11 @@ struct Ui {
     network_bar: gtk::Box,
     network_yes: gtk::Button,
     network_no: gtk::Button,
+    /// Above the page after a recovery: the group changes the person's old
+    /// devices confirmed before they were lost, to undo (D84).
+    kept_bar: gtk::Box,
+    /// What the bar shows, as the service last listed it.
+    kept_shown: RefCell<Vec<model::KeptChange>>,
     side: gtk::Box,
     search: gtk::SearchEntry,
     new_group: gtk::Button,
@@ -1852,6 +1867,38 @@ fn build_settings() -> (gtk::ScrolledWindow, SettingsPage) {
     bluetooth.append(&bluetooth_said);
     inner.append(&bluetooth);
     bluetooth.set_visible(false);
+    // Last, so that what was there stays where it was.
+    let storage = column(10);
+    storage.append(&label("Storage on this device", &["heading"]));
+    let storage_total = label("", &[]);
+    storage_total.set_selectable(true);
+    storage.append(&storage_total);
+    let retention = label("", &["dim-label", "small"]);
+    storage.append(&retention);
+    let keeping = row(8);
+    keeping.append(&label("Keep history for", &[]));
+    let keep_days = gtk::SpinButton::with_range(0.0, 3650.0, 1.0);
+    keep_days.set_value(model::SUGGESTED_HISTORY_DAYS as f64);
+    keep_days.update_property(&[Property::Label("Days to keep history for")]);
+    keeping.append(&keep_days);
+    keeping.append(&label("days", &[]));
+    let keep = gtk::Button::with_label("Keep");
+    keeping.append(&keep);
+    storage.append(&keeping);
+    // Each window empties its own device's history: it cannot reach the
+    // person's others, so it says "on this device".
+    let empty_all = gtk::Button::with_label("Empty now on this device");
+    empty_all.set_halign(gtk::Align::Start);
+    empty_all.update_property(&[Property::Label("Empty all history now on this device")]);
+    storage.append(&empty_all);
+    let storage_said = label("", &["dim-label", "small"]);
+    storage_said.set_selectable(true);
+    storage_said.set_visible(false);
+    storage.append(&storage_said);
+    let storage_spaces = column(6);
+    storage.append(&storage_spaces);
+    inner.append(&storage);
+    storage.set_visible(false);
     (
         s,
         SettingsPage {
@@ -1868,6 +1915,14 @@ fn build_settings() -> (gtk::ScrolledWindow, SettingsPage) {
             closed_too_row,
             closed_too,
             bluetooth_said,
+            storage,
+            storage_total,
+            storage_spaces,
+            retention,
+            keep_days,
+            keep,
+            empty_all,
+            storage_said,
         },
     )
 }
@@ -2423,7 +2478,11 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
     network_bar.append(&network_no);
     network_bar.append(&network_yes);
     network_bar.set_visible(false);
+    let kept_bar = column(6);
+    kept_bar.add_css_class("quiet");
+    kept_bar.set_visible(false);
     let paged = column(0);
+    paged.append(&kept_bar);
     paged.append(&network_bar);
     paged.append(&call_bar);
     paged.append(&stack);
@@ -2468,6 +2527,8 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
         network_bar,
         network_yes,
         network_no,
+        kept_bar,
+        kept_shown: RefCell::new(Vec::new()),
         side,
         search,
         new_group,
@@ -3065,7 +3126,9 @@ fn say(ui: &Rc<Ui>, text: &str, undo: Option<String>) {
 
 /// For tests: `CARDINAL_UI_PLACES` names a file where, twice a second, the
 /// window writes where each button, tick and box to type in is shown, by
-/// its words, so that a test clicks on words, not on places that move.
+/// its words, so that a test clicks on words, not on places that move; and
+/// each line that can be selected, marked `"label": true`, so that a test
+/// reads what it says.
 fn note_places() {
     let Some(path) = std::env::var_os("CARDINAL_UI_PLACES") else {
         return;
@@ -3098,7 +3161,12 @@ fn note_places_in(
     if !w.is_mapped() {
         return;
     }
-    let words = if let Some(b) = w.downcast_ref::<gtk::Button>() {
+    let selectable = w
+        .downcast_ref::<gtk::Label>()
+        .filter(|l| l.is_selectable() && !l.text().is_empty());
+    let words = if let Some(l) = selectable {
+        Some(l.text().to_string())
+    } else if let Some(b) = w.downcast_ref::<gtk::Button>() {
         b.label().map(|l| l.to_string())
     } else if let Some(c) = w.downcast_ref::<gtk::CheckButton>() {
         c.label().map(|l| l.to_string())
@@ -3115,13 +3183,17 @@ fn note_places_in(
     if let Some(words) = words {
         let middle = gtk::graphene::Point::new(w.width() as f32 / 2.0, w.height() as f32 / 2.0);
         if let Some(p) = w.compute_point(win, &middle) {
-            out.push(serde_json::json!({
+            let mut place = serde_json::json!({
                 "words": words,
                 "window": title,
                 "x": (p.x() as f64 + at.0).round(),
                 "y": (p.y() as f64 + at.1).round(),
                 "sensitive": w.is_sensitive(),
-            }));
+            });
+            if selectable.is_some() {
+                place["label"] = serde_json::json!(true);
+            }
+            out.push(place);
         }
     }
     let mut child = w.first_child();
@@ -3206,6 +3278,11 @@ async fn load(ui: &Rc<Ui>) {
     look_for_new_devices(ui, &status).await;
     let view = ui.state.borrow().view.clone();
     draw_network(ui, &status, &view);
+    // After a recovery, what the old devices confirmed (a service that
+    // does not list them shows nothing).
+    if let Ok(r) = ask(named!({"cmd": "recover"})).await {
+        draw_kept(ui, &model::kept_changes(&r));
+    }
     let shown = ui.stack.visible_child_name();
     if matches!(shown.as_deref(), Some("away" | "setup")) {
         show_current(ui, &view);
@@ -3281,6 +3358,8 @@ async fn load(ui: &Rc<Ui>) {
                 Err(_) => status.get("bluetooth").cloned(),
             };
             draw_settings(ui, &status, markers.as_ref(), bluetooth.as_ref());
+            let usage = ask(named!({"cmd": "space-usage"})).await.ok();
+            draw_storage(ui, usage.as_ref());
         }
     }
 }
@@ -3290,6 +3369,75 @@ async fn load(ui: &Rc<Ui>) {
 fn draw_network(ui: &Rc<Ui>, status: &Value, view: &View) {
     let n: model::Network = api::from_value(status["network"].clone()).unwrap_or_default();
     ui.network_bar.set_visible(n.ask && *view != View::Settings);
+}
+
+/// The group changes kept after a recovery, above the page, each with what
+/// undo does and, where it can, Undo; Dismiss says the person saw those
+/// shown (`recover-kept-seen`). Drawn again only when the list changes.
+fn draw_kept(ui: &Rc<Ui>, kept: &[model::KeptChange]) {
+    if *ui.kept_shown.borrow() == kept {
+        return;
+    }
+    *ui.kept_shown.borrow_mut() = kept.to_vec();
+    let bar = &ui.kept_bar;
+    clear(bar);
+    bar.set_visible(!kept.is_empty());
+    if kept.is_empty() {
+        return;
+    }
+    let heading = label(model::KEPT_HEADING, &["heading"]);
+    heading.set_selectable(true);
+    bar.append(&heading);
+    for k in kept {
+        let line = row(12);
+        let says = column(2);
+        says.set_hexpand(true);
+        says.append(&label(&k.line(), &[]));
+        let undo = match &k.undone {
+            Some(_) => "Undone.".to_owned(),
+            None => k.undo.clone(),
+        };
+        let undo = label(&undo, &["dim-label", "small"]);
+        undo.set_selectable(true);
+        says.append(&undo);
+        line.append(&says);
+        if k.undoable() {
+            let b = gtk::Button::with_label("Undo");
+            b.set_valign(gtk::Align::Center);
+            b.update_property(&[Property::Label(&format!("Undo: {}", k.line()))]);
+            let (u, to) = (ui.clone(), k.to.clone());
+            b.connect_clicked(move |b| {
+                b.set_sensitive(false);
+                let (u, to) = (u.clone(), to.clone());
+                glib::spawn_future_local(async move {
+                    match ask(named!({"cmd": "recover-undo", "to": api::id(&to)})).await {
+                        Ok(r) => draw_kept(&u, &model::kept_changes(&r)),
+                        Err(e) => say(&u, &e, None),
+                    }
+                    refresh(&u);
+                });
+            });
+            line.append(&b);
+        }
+        bar.append(&line);
+    }
+    let dismiss = gtk::Button::with_label("Dismiss");
+    dismiss.set_halign(gtk::Align::End);
+    let u = ui.clone();
+    // exactly those shown: one listed after the bar was drawn stays
+    let shown: Vec<String> = kept.iter().map(|k| k.to.clone()).collect();
+    dismiss.connect_clicked(move |b| {
+        b.set_sensitive(false);
+        let (u, shown) = (u.clone(), shown.clone());
+        glib::spawn_future_local(async move {
+            let to: Vec<_> = shown.iter().map(|t| api::id(t)).collect();
+            match ask(named!({"cmd": "recover-kept-seen", "to": to})).await {
+                Ok(r) => draw_kept(&u, &model::kept_changes(&r)),
+                Err(e) => say(&u, &e, None),
+            }
+        });
+    });
+    bar.append(&dismiss);
 }
 
 /// Network settings, as the service says them, and whether others see what
@@ -3322,6 +3470,76 @@ fn draw_settings(ui: &Rc<Ui>, status: &Value, markers: Option<&Value>, bluetooth
     p.bluetooth_said.set_text(said.as_deref().unwrap_or(""));
     p.bluetooth_said.set_visible(said.is_some());
     ui.state.borrow_mut().drawing = false;
+}
+
+/// What this device holds of each space, with Empty now for each and for
+/// all, and how long history is kept (`space-usage`); hidden where the
+/// service does not say.
+fn draw_storage(ui: &Rc<Ui>, usage: Option<&Value>) {
+    let p = &ui.settings;
+    p.storage.set_visible(usage.is_some());
+    let Some(usage) = usage else { return };
+    let all = model::usage(usage);
+    p.storage_total.set_text(&model::usage_total(&all).line());
+    clear(&p.storage_spaces);
+    if let Some(first) = all.first() {
+        p.retention.set_text(&model::retention_line(first));
+        // the service's days where it counts them; otherwise this window's
+        // suggestion stays
+        if let Some(n) = first.history_days {
+            p.keep_days.set_value(n as f64);
+        }
+    }
+    for u in &all {
+        let line = row(12);
+        line.add_css_class("rule");
+        let says = column(2);
+        says.set_hexpand(true);
+        let name = match u.name.trim() {
+            "" => format!("A space ({})", u.space.get(..8).unwrap_or(&u.space)),
+            n => n.to_owned(),
+        };
+        says.append(&one_line(&name, &[]));
+        let used = label(&u.line(), &["dim-label", "small"]);
+        used.set_selectable(true);
+        says.append(&used);
+        line.append(&says);
+        if u.history_bytes > 0 {
+            let b = gtk::Button::with_label("Empty now");
+            b.add_css_class("flat");
+            b.set_valign(gtk::Align::Center);
+            b.update_property(&[Property::Label(&format!(
+                "Empty {name}'s history now on this device"
+            ))]);
+            let (ui, space) = (ui.clone(), u.space.clone());
+            b.connect_clicked(move |b| {
+                b.set_sensitive(false);
+                empty_history(&ui, Some(space.clone()));
+            });
+            line.append(&b);
+        }
+        p.storage_spaces.append(&line);
+    }
+}
+
+/// "Empty now", for one space or (`None`) all, on this device alone.
+fn empty_history(ui: &Rc<Ui>, space: Option<String>) {
+    let ui = ui.clone();
+    glib::spawn_future_local(async move {
+        let mut req = named!({"cmd": "history-empty"});
+        if let Some(s) = &space {
+            req["space"] = api::id(s);
+        }
+        let p = &ui.settings;
+        let said = match ask(req).await {
+            Ok(v) => model::emptied_line(&v),
+            Err(e) => e,
+        };
+        p.storage_said.set_text(&said);
+        p.storage_said.set_visible(true);
+        let usage = ask(named!({"cmd": "space-usage"})).await.ok();
+        draw_storage(&ui, usage.as_ref());
+    });
 }
 
 /// The person's answer to "Is this your network?", for every device of
@@ -3865,16 +4083,24 @@ fn draw_moves(ui: &Rc<Ui>, c: &Conversation) {
             // exactly the moves this note shows: one that comes after it
             // was drawn is not confirmed by this OK
             let shown = c.moves_to_confirm();
+            // and where each went, as the service names a move by both
+            let went = c.moves_confirmed_to();
             ok.connect_clicked(move |b| {
                 b.set_sensitive(false);
-                let (u, group, shown) = (u.clone(), group.clone(), shown.clone());
+                let (u, group, shown, went) =
+                    (u.clone(), group.clone(), shown.clone(), went.clone());
                 glib::spawn_future_local(async move {
                     // The OK to a move another of their devices made keeps
                     // it, whatever becomes of that device.
                     let req = if confirm {
                         let moves: Vec<_> = shown.iter().map(|m| api::id(m)).collect();
-                        named!({"cmd": "group-confirm-move", "group": api::id(&group),
-                                "moves": moves})
+                        let mut req = named!({"cmd": "group-confirm-move",
+                                              "group": api::id(&group), "moves": moves});
+                        if !went.is_empty() {
+                            let to: Vec<_> = went.iter().map(|m| api::id(m)).collect();
+                            req["to"] = named!(to);
+                        }
+                        req
                     } else {
                         named!({"cmd": "group-moved-seen", "group": api::id(&group)})
                     };
@@ -8262,6 +8488,28 @@ fn connect(ui: &Rc<Ui>) {
     ui.settings.closed_too.connect_active_notify(move |s| {
         let mode = model::bluetooth_mode(true, s.is_active());
         set_switch(&u, named!({"cmd": "bluetooth", "mode": mode}))
+    });
+    // Storage (D85): emptying all history now, and how long it is kept.
+    let u = ui.clone();
+    ui.settings
+        .empty_all
+        .connect_clicked(move |_| empty_history(&u, None));
+    let u = ui.clone();
+    ui.settings.keep.connect_clicked(move |_| {
+        let days = u.settings.keep_days.value_as_int().max(0);
+        let u = u.clone();
+        glib::spawn_future_local(async move {
+            let p = &u.settings;
+            let said = match ask(named!({"cmd": "keep-old", "keep": days.to_string()})).await {
+                Ok(_) if days == 0 => "No history is kept.".to_owned(),
+                Ok(v) => format!("History is kept for {}.", v["keep"].as_str().unwrap_or("")),
+                Err(e) => e,
+            };
+            p.storage_said.set_text(&said);
+            p.storage_said.set_visible(true);
+            let usage = ask(named!({"cmd": "space-usage"})).await.ok();
+            draw_storage(&u, usage.as_ref());
+        });
     });
     let u = ui.clone();
     chat.leave.connect_clicked(move |_| leave_group(&u));

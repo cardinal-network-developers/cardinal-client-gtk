@@ -35,7 +35,7 @@ from scene import Person, until
 import call
 from call import check
 import drive
-from guardians import (Probe, finish, found, guarded, meet, name_guardians, people, probe, tap,
+from guardians import (Probe, finish, found, guarded, lines, meet, name_guardians, people, probe, tap,
                        tap_open, to_bottom, until_true, window, words_of)
 
 OUT = Path(out_arg or scene.HERE / "shots")
@@ -43,6 +43,10 @@ call.OUT = OUT
 LOST = "I lost my devices, and my guardians can help"
 AGREE = "Agree to Ana's recovery"
 CONFIRM = "Confirm Ana's recovery"
+
+
+KEPT = ("These changes were confirmed by your old devices before you lost them. "
+        "Undo any you don't recognise.")
 
 
 def shown(g, who):
@@ -191,6 +195,12 @@ def main():
         tap(n, "Done")
         time.sleep(2)
         n.shot("recovering-12-back.png")
+        # Her one device confirmed no group change before the loss (D84):
+        # none is kept to undo, and the window lists none.
+        check("no change her old devices confirmed is kept",
+              new.ask({"cmd": "recover"}).get("kept_changes") == [])
+        check("and the window shows no list of them",
+              KEPT not in lines(n) and not found(n, "Dismiss"))
 
         # Her contacts are told, calmly, under her name.
         b.close()

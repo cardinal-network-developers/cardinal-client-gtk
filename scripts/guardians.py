@@ -64,14 +64,25 @@ def window(display, person, root, opening):
     return s
 
 
-def found(screen, words, window=None, sensitive=True):
-    """What the window says is shown with these words, top first."""
+def found(screen, words, window=None, sensitive=True, label=False):
+    """What the window says is shown with these words, top first: what can
+    be clicked or typed in, or with `label` a line that can be selected."""
     try:
         listed = json.loads(screen.places.read_text())
     except (OSError, ValueError):
         return []
     return [p for p in listed if p["words"] == words and (window is None or p["window"] == window)
-            and (sensitive is None or p["sensitive"] == sensitive)]
+            and (sensitive is None or p["sensitive"] == sensitive)
+            and bool(p.get("label")) == label]
+
+
+def lines(screen, window=None):
+    """The lines the window shows that can be selected, top first."""
+    try:
+        listed = json.loads(screen.places.read_text())
+    except (OSError, ValueError):
+        return []
+    return [p["words"] for p in listed if p.get("label") and (window is None or p["window"] == window)]
 
 
 def tap(screen, words, window=None, nth=0, sensitive=True, secs=20):

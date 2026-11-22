@@ -89,6 +89,15 @@ turned on.
 connection says `"window": true` then, and watches again without it when
 the window is hidden, and with it when shown (`service::Watching`).
 
+Storage on this device (D85), after Bluetooth, says what this device holds
+of each space (`space-usage`) as "Files X, history Y, log Z", and the
+total. "Keep history for N days" sets how long old versions stay
+(`keep-old`; the window suggests 30 where the service counts no days, a
+default of this window's only), and Empty now drops the history of one
+space, or of all (`history-empty`). The window reaches only its own
+service, so it empties this device alone and says so: "Empty now on this
+device".
+
 How a person is reached, under their name, says "Connected nearby, on this
 network" where the service says `nearby`. Where it says what they are told
 of the person's always-on devices (a person's `reach`), About them ends with
@@ -116,8 +125,8 @@ nothing of theirs keeps that move yet, the note asks about every such move
 (`to_confirm`), earliest first: "Your phone removed Cy from Garden club.
 OK?", naming the device of each (`device`), and OK is the person's word
 that those moves stand (`group-confirm-move` with `moves`, the groups they
-left, exactly those shown; one that arrives after the note is drawn is
-asked about again); a service that gives no `moved` and no `role` gets a
+left, and `to`, where each went, exactly those shown; one that arrives
+after the note is drawn is asked about again); a service that gives no `moved` and no `role` gets a
 line that says only that it moved on (not to its owner). That it has
 ended here, with the service's reason (`ended`), when the person was taken
 out, and is then kept to read, with no field to write in and no call; what
@@ -187,6 +196,15 @@ finishes; with
 no account given back yet, it asks plainly before going on without it. The
 new 24 words come next, then "Pair your other devices again", with the
 devices the account remembers.
+
+Back in, a line above the page lists the group changes the person's old
+devices confirmed before they were lost (`recover`, `kept_changes`, D84),
+as the spaces arrive: "These changes were confirmed by your old devices
+before you lost them. Undo any you don't recognise.", each said as "Your
+phone made Bo a reader in Garden.", with what Undo does in the service's
+words (`undo`). Undo (`recover-undo`, `to`) is offered where the service
+can (`can_undo`; not for a group handed on); Dismiss (`recover-kept-seen`)
+names exactly those shown.
 
 ## As a messaging app
 
@@ -262,7 +280,9 @@ sound theme's `message-new-instant` plays for a message, and
                            # devices and this one, read markers off (not seen as read) and on;
                            # Bluetooth's two switches set the mode, why it cannot be used read
                            # off the page; run only where the service has no radio to use; a
-                           # simulated radio too old, said plainly, its switch staying off
+                           # simulated radio too old, said plainly, its switch staying off;
+                           # storage: each space's Files, history, log as the service counts
+                           # them, and Empty now on this device emptying the history
     scripts/names.py       # set up with a person's name, the device named after the machine;
                            # your name changed under Your devices; a contact's name cleared
                            # to theirs; a picture from the conversation, and one from Files,
@@ -285,7 +305,8 @@ sound theme's `message-new-instant` plays for a message, and
                            # (CARDINAL_TEST_GIVE_NO_ACCOUNT), so Finish asks first
     scripts/recovering.py  # a whole recovery from the welcome page through two guardians who
                            # are strangers, with no host: an invitation for the one there, who
-                           # says whom it is for; new words, devices to pair again
+                           # says whom it is for; new words, devices to pair again; no group
+                           # change kept from before the loss, and no list of them shown
 
 The scripts run their own daemons in a temporary directory and never touch a
 person's own Cardinal. They ask the service as the window does, through
@@ -310,7 +331,8 @@ words from the selection, which needs python3-gi with GTK 4.
 `cargo build --example read_qr`, as the guardian scripts do. Those click on
 words, not places: `CARDINAL_UI_PLACES` names a file where the window
 writes, twice a second, where each button, tick, box and drop-down is, by
-its words. `CARDINAL_UI_CAMERA=test` stands
+its words, and each line that can be selected, marked `label`, so that a
+script reads what it says. `CARDINAL_UI_CAMERA=test` stands
 GStreamer's `videotestsrc` in for a camera. `polish.py` hides this
 computer's cameras from one window, in a user namespace (`unshare`), to see
 it offer no camera.

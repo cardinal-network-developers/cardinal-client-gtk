@@ -929,6 +929,24 @@ impl Conversation {
         ids.collect()
     }
 
+    /// Where each of those moves went, in the same order (`to`), as the
+    /// service names a move by the group it left and the one it moved to;
+    /// empty where the service does not say for every one of them, which
+    /// it then takes from the groups alone.
+    pub fn moves_confirmed_to(&self) -> Vec<String> {
+        let shown: Vec<&Moved> = self
+            .to_confirm
+            .iter()
+            .filter(|m| m.group.is_some())
+            .collect();
+        let to: Vec<String> = shown.iter().filter_map(|m| m.to.clone()).collect();
+        if to.len() == shown.len() {
+            to
+        } else {
+            Vec::new()
+        }
+    }
+
     /// The question while a move another of this person's devices made
     /// waits for their OK: "Your phone removed Cy from Garden club. OK?"
     fn confirm_line(&self) -> Option<String> {
@@ -1633,6 +1651,145 @@ pub fn when(ms: u64, now: &glib::DateTime) -> String {
         1 => format!("Yesterday {clock}"),
         2..=6 => format!("{} {clock}", f("%A").unwrap_or_default()),
         _ => format!("{} {clock}", f("%b %-e").unwrap_or_default()),
+    }
+}
+
+/// The heading over the group changes kept after a recovery (D84).
+pub const KEPT_HEADING: &str = "These changes were confirmed by your old devices before you lost \
+     them. Undo any you don't recognise.";
+
+/// A group change that stands after a recovery because an old device of
+/// the person's confirmed it before the loss (`recover`, `kept_changes`).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct KeptChange {
+    /// The group it left.
+    pub group: String,
+    /// The group it moved to, by which it is undone or dismissed.
+    pub to: String,
+    pub name: String,
+    pub by: String,
+    pub at: Option<u64>,
+    pub device: Option<String>,
+    pub taken_out: Vec<String>,
+    pub roles: Vec<RoleChange>,
+    /// To whom the group was handed on, which undo cannot take back.
+    pub handed_to: Option<String>,
+    pub can_undo: bool,
+    /// What undo does, in the service's words.
+    pub undo: String,
+    /// The group undo made, once it is undone.
+    pub undone: Option<String>,
+}
+
+impl KeptChange {
+    /// What it changed: "Your phone removed Cy from Garden club."
+    pub fn line(&self) -> String {
+        let by = match self.device.as_deref().map(str::trim) {
+            Some(d) if !d.is_empty() => format!("Your {d}"),
+            _ => "One of your old devices".to_owned(),
+        };
+        let mut did = Vec::new();
+        if !self.taken_out.is_empty() {
+            let who: Vec<String> = self.taken_out.iter().map(|n| named(n)).collect();
+            did.push(format!("removed {} from {}", and_list(&who), self.name));
+        }
+        for r in &self.roles {
+            did.push(format!(
+                "made {} {} in {}",
+                named(&r.name),
+                a_role(&r.to),
+                self.name
+            ));
+        }
+        if let Some(h) = self.handed_to.as_deref().filter(|h| !h.is_empty()) {
+            did.push(format!("handed {} on to {}", self.name, named(h)));
+        }
+        let what = if did.is_empty() {
+            format!("moved {} on", self.name)
+        } else {
+            and_list(&did)
+        };
+        format!("{by} {what}.")
+    }
+
+    /// Whether it can be undone now: the service says so, and it is not
+    /// undone already.
+    pub fn undoable(&self) -> bool {
+        self.can_undo && self.undone.is_none()
+    }
+}
+
+/// The kept changes a `recover` reply lists (none from a service before
+/// they were listed).
+pub fn kept_changes(v: &crate::api::Value) -> Vec<KeptChange> {
+    crate::api::from_value(v["kept_changes"].clone()).unwrap_or_default()
+}
+
+/// What this device holds of one space (`space-usage`).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct SpaceUsage {
+    pub space: String,
+    pub name: String,
+    pub live_bytes: u64,
+    pub history_bytes: u64,
+    pub log_bytes: u64,
+    pub full: bool,
+    pub retention: String,
+    pub history_days: Option<u64>,
+}
+
+impl SpaceUsage {
+    /// "Files 2.4 MB, history 120.0 kB, log 3.1 kB".
+    pub fn line(&self) -> String {
+        format!(
+            "Files {}, history {}, log {}",
+            size(self.live_bytes),
+            size(self.history_bytes),
+            size(self.log_bytes)
+        )
+    }
+}
+
+/// The spaces a `space-usage` reply lists, the largest first, as it gives them.
+pub fn usage(v: &crate::api::Value) -> Vec<SpaceUsage> {
+    crate::api::from_value(v["spaces"].clone()).unwrap_or_default()
+}
+
+/// What this device holds in all, as one line.
+pub fn usage_total(all: &[SpaceUsage]) -> SpaceUsage {
+    let mut t = SpaceUsage::default();
+    for u in all {
+        t.live_bytes += u.live_bytes;
+        t.history_bytes += u.history_bytes;
+        t.log_bytes += u.log_bytes;
+    }
+    t
+}
+
+/// How long this device keeps history, as the service says it.
+pub fn retention_line(u: &SpaceUsage) -> String {
+    match (u.retention.as_str(), u.history_days) {
+        ("on-demand", _) => "This device keeps files as they are opened, and no history".to_owned(),
+        ("history", _) => "History is kept forever".to_owned(),
+        ("full", _) => "Files are kept in full, with no history".to_owned(),
+        (_, Some(1)) => "History is kept for 1 day".to_owned(),
+        (_, Some(n)) => format!("History is kept for {n} days"),
+        _ => "History is kept as the service decides".to_owned(),
+    }
+}
+
+/// The days of history this window suggests where the service keeps none
+/// counted: 30, for files. A default of this window's only.
+pub const SUGGESTED_HISTORY_DAYS: u64 = 30;
+
+/// What "Empty now" did, from `history-empty`: what it freed on this
+/// device. (What it leaves, `left`, counts other spaces' history too.)
+pub fn emptied_line(v: &crate::api::Value) -> String {
+    match v["bytes"].as_u64().unwrap_or(0) {
+        0 => "No history to empty on this device.".to_owned(),
+        b => format!("Emptied {} of history on this device.", size(b)),
     }
 }
 
@@ -2730,6 +2887,80 @@ mod tests {
              club. OK?"
         );
         assert_eq!(garden.moves_to_confirm(), ["bb", "aa"]);
+        // each named with where it went, in the same order
+        assert_eq!(garden.moves_confirmed_to(), ["cc", "bb"]);
+        // a service that does not say where one went: the groups alone
+        let mut older = garden.clone();
+        older.to_confirm[1].to = None;
+        assert!(older.moves_confirmed_to().is_empty());
+    }
+
+    #[test]
+    fn kept_changes_after_a_recovery_say_what_they_did_and_what_undo_does() {
+        let v = named!({"kept_changes": [
+            {"group": "aa", "to": "bb", "name": "Garden club", "by": "You", "device": "phone",
+             "taken_out": ["Cy"], "roles": [], "can_undo": true,
+             "undo": "Undo moves Garden club on again: it adds back Cy."},
+            {"group": "cc", "to": "dd", "name": "Choir", "by": "You",
+             "taken_out": [], "roles": [{"name": "Bo", "from": "member", "to": "reader"}],
+             "can_undo": true, "undo": "Undo moves Choir on again.", "undone": "ee"},
+            {"group": "ff", "to": "gg", "name": "Band", "by": "You", "device": "laptop",
+             "handed_to": "Dee", "can_undo": false,
+             "undo": "Undo cannot take Band back: it was handed on to Dee, who holds it now. \
+                      Only they can hand it back."}
+        ]});
+        let kept = kept_changes(&v);
+        assert_eq!(kept.len(), 3);
+        assert_eq!(kept[0].line(), "Your phone removed Cy from Garden club.");
+        assert!(kept[0].undoable());
+        assert_eq!(
+            kept[1].line(),
+            "One of your old devices made Bo a reader in Choir."
+        );
+        assert!(!kept[1].undoable(), "undone already");
+        assert_eq!(kept[2].line(), "Your laptop handed Band on to Dee.");
+        assert!(!kept[2].undoable(), "handed on");
+        // a service before they were listed lists none
+        assert!(kept_changes(&named!({"under_way": false})).is_empty());
+    }
+
+    #[test]
+    fn what_a_space_costs_is_one_line() {
+        let v = named!({"spaces": [
+            {"space": "aa", "name": "files", "live_bytes": 2_400_000, "history_bytes": 120_000,
+             "log_bytes": 3_100, "full": true, "retention": "history-days", "history_days": 30},
+            {"space": "bb", "name": "Bo", "live_bytes": 500, "history_bytes": 0,
+             "log_bytes": 900, "full": true, "retention": "history-days", "history_days": 30}
+        ]});
+        let all = usage(&v);
+        assert_eq!(all[0].line(), "Files 2.4 MB, history 120.0 kB, log 3.1 kB");
+        assert_eq!(
+            usage_total(&all).line(),
+            "Files 2.4 MB, history 120.0 kB, log 4.0 kB"
+        );
+        assert_eq!(retention_line(&all[0]), "History is kept for 30 days");
+        let forever = SpaceUsage {
+            retention: "history".into(),
+            ..all[0].clone()
+        };
+        assert_eq!(retention_line(&forever), "History is kept forever");
+        let none = SpaceUsage {
+            retention: "full".into(),
+            history_days: None,
+            ..all[0].clone()
+        };
+        assert_eq!(
+            retention_line(&none),
+            "Files are kept in full, with no history"
+        );
+        assert_eq!(
+            emptied_line(&named!({"bytes": 614_400, "left": 0, "objects": 3})),
+            "Emptied 614.4 kB of history on this device."
+        );
+        assert_eq!(
+            emptied_line(&named!({"bytes": 0, "left": 0, "objects": 0})),
+            "No history to empty on this device."
+        );
     }
 
     #[test]
