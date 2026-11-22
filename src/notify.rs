@@ -201,7 +201,7 @@ pub fn clip_told(from: &str, text: &str) -> (String, String) {
 /// Whether a copy is to be told of: one made on another device, as the
 /// service says, not told of already. `told` is the last one told of.
 pub fn clip_is_news(
-    clip: &serde_json::Value,
+    clip: &crate::api::Value,
     told: Option<&(String, String)>,
 ) -> Option<(String, String)> {
     let text = clip["text"].as_str()?;
@@ -231,7 +231,7 @@ pub struct Ring {
 
 impl Ring {
     /// From the service's `call`; nothing where there is no call.
-    pub fn of(call: &serde_json::Value) -> Option<(Ring, String)> {
+    pub fn of(call: &crate::api::Value) -> Option<(Ring, String)> {
         let state = call["state"].as_str()?.to_owned();
         let conversation = match call["group"].as_str() {
             Some(g) => format!("{}{g}", crate::model::GROUP_ID),
@@ -261,7 +261,7 @@ pub fn missed_or_not(
     rang: Option<Ring>,
     now: Option<(Ring, String)>,
     declined: Option<&str>,
-    ended: &serde_json::Value,
+    ended: &crate::api::Value,
 ) -> (Option<Ring>, Option<Ring>) {
     if let Some((ring, state)) = &now {
         if state == "ringing" {
@@ -311,7 +311,8 @@ impl Told {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::{json, Value};
+    use crate::api::{self, Value};
+    use crate::named;
 
     fn said(id: &str, mine: bool, time: u64) -> Said {
         Said {
@@ -453,13 +454,13 @@ mod tests {
 
     #[test]
     fn a_message_of_files_says_what_came() {
-        let m: Message = serde_json::from_value(json!({
+        let m: Message = api::from_value(named!({
             "id": "1", "mine": false, "text": "", "time": 1, "state": null,
             "attachments": [{"name": "a.jpg", "type": "image/jpeg"}]
         }))
         .unwrap();
         assert_eq!(said_from(&m).text, "Sent a picture");
-        let m: Message = serde_json::from_value(json!({
+        let m: Message = api::from_value(named!({
             "id": "1", "mine": false, "text": "", "time": 1, "state": null,
             "attachments": [{"name": "plan.pdf", "type": "application/pdf"}, {"name": "b"}]
         }))
@@ -468,7 +469,7 @@ mod tests {
     }
 
     fn call(id: &str, state: &str) -> Option<(Ring, String)> {
-        Ring::of(&json!({"id": id, "who": "abc", "name": "Sam", "state": state, "group": null}))
+        Ring::of(&named!({"id": id, "who": "abc", "name": "Sam", "state": state, "group": null}))
     }
 
     #[test]
@@ -503,22 +504,22 @@ mod tests {
     fn a_call_taken_on_another_device_is_not_missed() {
         let rang = missed_or_not(None, call("c1", "ringing"), None, &Value::Null).0;
         for how in ["answered_elsewhere", "declined_elsewhere"] {
-            let ended = json!({"id": "c1", "how": how});
+            let ended = named!({"id": "c1", "how": how});
             assert_eq!(
                 missed_or_not(rang.clone(), None, None, &ended),
                 (None, None)
             );
         }
-        let ended = json!({"id": "c1", "how": "missed"});
+        let ended = named!({"id": "c1", "how": "missed"});
         assert!(missed_or_not(rang.clone(), None, None, &ended).1.is_some());
         // How another call ended says nothing of this one.
-        let ended = json!({"id": "c0", "how": "answered_elsewhere"});
+        let ended = named!({"id": "c0", "how": "answered_elsewhere"});
         assert!(missed_or_not(rang, None, None, &ended).1.is_some());
     }
 
     #[test]
     fn a_copy_from_another_device_is_told_of_once_by_where_and_its_start() {
-        let clip = json!({"text": "first line\nsecond", "from": "Saint Joseph", "here": false});
+        let clip = named!({"text": "first line\nsecond", "from": "Saint Joseph", "here": false});
         let new = clip_is_news(&clip, None).unwrap();
         let told = clip_told(&new.0, &new.1);
         assert_eq!(
@@ -529,9 +530,9 @@ mod tests {
             )
         );
         assert_eq!(clip_is_news(&clip, Some(&new)), None, "once");
-        let mine = json!({"text": "x", "from": "carbonite", "here": true});
+        let mine = named!({"text": "x", "from": "carbonite", "here": true});
         assert_eq!(clip_is_news(&mine, None), None, "not one's own");
-        assert_eq!(clip_is_news(&json!({"text": null}), None), None);
+        assert_eq!(clip_is_news(&named!({"text": null}), None), None);
         let long = "x".repeat(100);
         assert_eq!(clip_told("a", &long).1.chars().count(), 81);
         assert_eq!(clip_told("a", "short").1, "short");
@@ -540,12 +541,12 @@ mod tests {
     #[test]
     fn a_group_call_is_in_the_group() {
         let (r, state) = Ring::of(
-            &json!({"id": "c", "who": "abc", "name": "Walk", "state": "ringing", "group": "ff"}),
+            &named!({"id": "c", "who": "abc", "name": "Walk", "state": "ringing", "group": "ff"}),
         )
         .unwrap();
         assert_eq!(state, "ringing");
         assert_eq!(r.conversation, "g:ff");
-        assert!(Ring::of(&serde_json::Value::Null).is_none());
+        assert!(Ring::of(&crate::api::Value::Null).is_none());
     }
 
     #[test]

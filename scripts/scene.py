@@ -9,7 +9,6 @@ and socket under a temporary directory, and the binary is chosen by path.
 CARDINAL_BIN picks the daemon, GTK_THEMES the themes to shoot, and
 CARDINAL_TMP where the temporary directory is made (/tmp if not given).
 """
-import json
 import os
 import shutil
 import socket
@@ -18,6 +17,9 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import api  # noqa: E402
 
 HERE = Path(__file__).resolve().parent.parent
 BIN = os.environ.get("CARDINAL_BIN", str(HERE.parent / "node/target/debug/cardinal"))
@@ -108,12 +110,8 @@ class Person:
         return r.stdout
 
     def ask(self, req):
-        with socket.socket(socket.AF_UNIX) as s:
-            s.settimeout(30)
-            s.connect(str(self.sock))
-            s.sendall((json.dumps(req) + "\n").encode())
-            line = s.makefile().readline()
-        return json.loads(line)
+        """The service's whole answer, by the tables' names (scripts/api.py)."""
+        return api.ask(self.sock, req)
 
     def stop(self):
         self.proc.terminate()

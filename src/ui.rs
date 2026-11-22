@@ -5,10 +5,11 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use crate::api::{self, Value};
+use crate::named;
 use gtk::accessible::Property;
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
-use serde_json::{json, Value};
 
 use crate::call::CallAudio;
 use crate::camera;
@@ -195,6 +196,13 @@ struct Chat {
     /// The view follows the newest message.
     pinned: Cell<bool>,
     shown: RefCell<Vec<Message>>,
+    /// How many of the newest messages are asked for, for the conversation
+    /// whose id is beside it: a page more each time the person scrolls to
+    /// the top, where `older` says there are more.
+    wanted: RefCell<(String, usize)>,
+    older: Cell<bool>,
+    /// Older messages are being put above: what is on show stays put.
+    adding_older: Cell<bool>,
     /// Above the field: what is being answered or changed.
     doing: gtk::Box,
     doing_says: gtk::Label,
@@ -688,7 +696,7 @@ fn picture(
             let req = about(
                 "save-attachment",
                 &who,
-                json!({"id": message, "index": index, "to": kept}),
+                named!({"id": api::id(&message), "index": index, "to": kept}),
             );
             let (u, weak, row) = (ui.clone(), pic.downgrade(), file.downgrade());
             let (k, s, n) = (kept.clone(), small.clone(), name.to_owned());
@@ -768,7 +776,7 @@ fn open_picture(ui: &Rc<Ui>, message: &str, index: usize, kept: &std::path::Path
     let req = about(
         "save-attachment",
         &who,
-        json!({"id": message, "index": index, "to": kept}),
+        named!({"id": api::id(message), "index": index, "to": kept}),
     );
     let (u, k) = (ui.clone(), kept.to_path_buf());
     glib::spawn_future_local(async move {
@@ -1083,7 +1091,7 @@ fn save_to(ui: &Rc<Ui>, message: &str, index: usize, to: std::path::PathBuf) {
     let req = about(
         "save-attachment",
         &who,
-        json!({"id": message, "index": index, "to": to}),
+        named!({"id": api::id(message), "index": index, "to": to}),
     );
     let ui = ui.clone();
     glib::spawn_future_local(async move {
@@ -1129,7 +1137,7 @@ fn react(ui: &Rc<Ui>, id: &str, text: &str) {
     // The button pressed goes when the message is drawn again: focus would
     // land on the message and select its text.
     ui.chat.entry.grab_focus_without_selecting();
-    let req = about("react", &who, json!({"id": id, "text": text}));
+    let req = about("react", &who, named!({"id": api::id(id), "text": text}));
     let ui = ui.clone();
     glib::spawn_future_local(async move {
         if let Err(e) = ask(req).await {
@@ -1142,7 +1150,7 @@ fn react(ui: &Rc<Ui>, id: &str, text: &str) {
 fn take_back(ui: &Rc<Ui>, id: &str) {
     let Some(who) = who(ui) else { return };
     ui.chat.entry.grab_focus_without_selecting();
-    let req = about("delete-message", &who, json!({"id": id}));
+    let req = about("delete-message", &who, named!({"id": api::id(id)}));
     let ui = ui.clone();
     glib::spawn_future_local(async move {
         if let Err(e) = ask(req).await {
@@ -1463,6 +1471,9 @@ fn build_chat() -> (gtk::Box, Chat) {
         introduce,
         pinned: Cell::new(true),
         shown: RefCell::new(Vec::new()),
+        wanted: RefCell::new((String::new(), MESSAGES_PAGE)),
+        older: Cell::new(false),
+        adding_older: Cell::new(false),
         doing,
         doing_says,
         doing_stop,
@@ -2520,7 +2531,7 @@ fn copy_to_devices(ui: &Rc<Ui>) {
             Ok(Some(t)) if !t.is_empty() => t.to_string(),
             _ => return say(&ui, "There is no text on the clipboard.", None),
         };
-        match ask(json!({"cmd": "clip-copy", "text": text})).await {
+        match ask(named!({"cmd": "clip-copy", "text": text})).await {
             Ok(v) => {
                 let said = match v["devices"].as_u64().unwrap_or(0) {
                     0 => "None of your other devices is online.".to_owned(),
@@ -2541,7 +2552,7 @@ fn copy_here(ui: &Rc<Ui>) {
     ui.window.present();
     let ui = ui.clone();
     glib::spawn_future_local(async move {
-        match ask(json!({"cmd": "clip"})).await {
+        match ask(named!({"cmd": "clip"})).await {
             Ok(c) => match c["text"].as_str() {
                 Some(text) => {
                     WidgetExt::display(&ui.window).clipboard().set_text(text);
@@ -2689,7 +2700,7 @@ fn app_actions(ui: &Rc<Ui>) {
         u.notices.borrow_mut().withdraw(&id);
         let u = u.clone();
         glib::spawn_future_local(async move {
-            let _ = ask(about("mark-read", &id, json!({}))).await;
+            let _ = ask(about("mark-read", &id, named!({}))).await;
             refresh(&u);
         });
     });
@@ -2724,9 +2735,9 @@ fn app_actions(ui: &Rc<Ui>) {
             }
             let u = u.clone();
             glib::spawn_future_local(async move {
-                let now = ask(json!({"cmd": "call"})).await.unwrap_or_default();
+                let now = ask(named!({"cmd": "call"})).await.unwrap_or_default();
                 if now["call"]["id"].as_str() == Some(call.as_str()) {
-                    if let Err(e) = ask(with_formats(json!({"cmd": cmd}))).await {
+                    if let Err(e) = ask(with_formats(named!({"cmd": cmd}))).await {
                         say(&u, &e, None);
                     }
                 }
@@ -2900,12 +2911,11 @@ fn note_devices_seen(whose: &str, keys: &[String]) {
 /// itself only where everyone else is the person's contact (D75): the window asks once, when it is set up. A window
 /// that has never looked notes what is there and asks about none of it.
 async fn look_for_new_devices(ui: &Rc<Ui>, status: &Value) {
-    let whose = status["identity"].to_string();
-    let Ok(sheet) = ask(json!({"cmd": "recovery-sheet"})).await else {
+    let whose = status["identity"].as_str().unwrap_or_default().to_owned();
+    let Ok(sheet) = ask(named!({"cmd": "recovery-sheet"})).await else {
         return;
     };
-    let now: Vec<model::AlwaysOn> =
-        serde_json::from_value(sheet["hosts"].clone()).unwrap_or_default();
+    let now: Vec<model::AlwaysOn> = api::from_value(sheet["hosts"].clone()).unwrap_or_default();
     let seen = std::fs::read_to_string(seen_devices_at(&whose)).ok();
     let seen: Option<Vec<String>> = seen.map(|s| s.lines().map(str::to_owned).collect());
     let new = model::new_always_on(seen.as_deref(), &now);
@@ -2944,8 +2954,8 @@ pub(crate) fn about(cmd: &str, id: &str, mut fields: Value) -> Value {
         Some(g) => ("group", g.to_owned()),
         None => ("who", id.to_owned()),
     };
-    fields["cmd"] = json!(cmd);
-    fields[key] = json!(value);
+    fields["cmd"] = named!(cmd);
+    fields[key] = api::id(&value);
     fields
 }
 
@@ -3057,7 +3067,7 @@ fn note_places() {
             let title = win.title().map(|t| t.to_string()).unwrap_or_default();
             note_places_in(win.upcast_ref(), &win, (dx, dy), &title, &mut out);
         }
-        let _ = std::fs::write(&path, Value::Array(out).to_string());
+        let _ = std::fs::write(&path, serde_json::Value::Array(out).to_string());
         glib::ControlFlow::Continue
     });
 }
@@ -3067,7 +3077,7 @@ fn note_places_in(
     win: &gtk::Window,
     at: (f64, f64),
     title: &str,
-    out: &mut Vec<Value>,
+    out: &mut Vec<serde_json::Value>,
 ) {
     if !w.is_mapped() {
         return;
@@ -3089,7 +3099,7 @@ fn note_places_in(
     if let Some(words) = words {
         let middle = gtk::graphene::Point::new(w.width() as f32 / 2.0, w.height() as f32 / 2.0);
         if let Some(p) = w.compute_point(win, &middle) {
-            out.push(json!({
+            out.push(serde_json::json!({
                 "words": words,
                 "window": title,
                 "x": (p.x() as f64 + at.0).round(),
@@ -3131,7 +3141,7 @@ fn refresh(ui: &Rc<Ui>) {
 }
 
 async fn load(ui: &Rc<Ui>) {
-    let hello = ask(json!({"cmd": "hello"})).await;
+    let hello = ask(named!({"cmd": "hello"})).await;
     let fits = hello.as_ref().is_ok_and(|h| h["api"] == service::API);
     if !fits {
         // A service too old to know `hello` answers, and that is not the same
@@ -3144,7 +3154,7 @@ async fn load(ui: &Rc<Ui>) {
         ui.stack.set_visible_child_name("away");
         return;
     }
-    let Ok(status) = ask(json!({"cmd": "status"})).await else {
+    let Ok(status) = ask(named!({"cmd": "status"})).await else {
         return;
     };
     // Back with guardians' help, the person is shown their new words before
@@ -3164,7 +3174,7 @@ async fn load(ui: &Rc<Ui>) {
         ui.side.set_visible(false);
         // A recovery under way on this device goes on where it was.
         if ui.setup.steps.visible_child_name().as_deref() == Some("start") {
-            let now = ask(json!({"cmd": "recover"})).await.unwrap_or_default();
+            let now = ask(named!({"cmd": "recover"})).await.unwrap_or_default();
             let still = ui.setup.steps.visible_child_name().as_deref() == Some("start");
             if still && (now["under_way"] == true || now["finished"] == true) {
                 ui.setup.lost.emit_clicked();
@@ -3185,10 +3195,10 @@ async fn load(ui: &Rc<Ui>) {
         show_current(ui, &view);
     }
     // A copy on another of the person's devices (a service before 0.1.18 has none).
-    if let Ok(c) = ask(json!({"cmd": "clip"})).await {
+    if let Ok(c) = ask(named!({"cmd": "clip"})).await {
         ui.notices.borrow_mut().clip(&c);
     }
-    if let Ok(v) = ask(json!({"cmd": "call"})).await {
+    if let Ok(v) = ask(named!({"cmd": "call"})).await {
         draw_call(ui, &v["call"], &view);
         // A call this person made that met someone busy says so; any other
         // ending is plain to see.
@@ -3203,9 +3213,9 @@ async fn load(ui: &Rc<Ui>) {
             .borrow_mut()
             .call(&v["call"], &v["ended"], open.as_deref());
     }
-    if let Ok(v) = ask(json!({"cmd": "conversations"})).await {
+    if let Ok(v) = ask(named!({"cmd": "conversations"})).await {
         let mut list: Vec<Conversation> =
-            serde_json::from_value(v["conversations"].clone()).unwrap_or_default();
+            api::from_value(v["conversations"].clone()).unwrap_or_default();
         // A service that says nothing of what a person is told of the
         // always-on devices is not taken to say "nothing".
         for (c, raw) in list
@@ -3214,19 +3224,19 @@ async fn load(ui: &Rc<Ui>) {
         {
             c.reach_said = raw.get("reach").is_some_and(Value::is_object);
         }
-        let groups = ask(json!({"cmd": "groups"})).await.unwrap_or_default();
+        let groups = ask(named!({"cmd": "groups"})).await.unwrap_or_default();
         let theirs: Vec<Conversation> =
-            serde_json::from_value(groups["groups"].clone()).unwrap_or_default();
+            api::from_value(groups["groups"].clone()).unwrap_or_default();
         list.extend(theirs.into_iter().map(Conversation::of_group));
         // Groups and people together, the most recent first.
         list.sort_by_key(|c| std::cmp::Reverse(c.last.as_ref().and_then(|l| l.time)));
         let offers: Vec<model::Offer> =
-            serde_json::from_value(groups["offers"].clone()).unwrap_or_default();
-        let intros = ask(json!({"cmd": "introductions"}))
+            api::from_value(groups["offers"].clone()).unwrap_or_default();
+        let intros = ask(named!({"cmd": "introductions"}))
             .await
             .unwrap_or_default();
         let intros: Vec<model::Introduction> =
-            serde_json::from_value(intros["introductions"].clone()).unwrap_or_default();
+            api::from_value(intros["introductions"].clone()).unwrap_or_default();
         draw_waiting(ui, &list, offers, intros);
         draw_people(ui, list.clone());
         if let Some(me) = status["identity"].as_str() {
@@ -3239,7 +3249,7 @@ async fn load(ui: &Rc<Ui>) {
         View::Chat(id) => load_chat(ui, &id).await,
         View::Files => load_files(ui, &status).await,
         View::Devices => {
-            let me = ask(json!({"cmd": "me"})).await.unwrap_or_default();
+            let me = ask(named!({"cmd": "me"})).await.unwrap_or_default();
             let name = me["name"].as_str().unwrap_or_default();
             ui.devices.you.set_text(&format!("Your name: {name}"));
             ui.devices.you.set_widget_name(name);
@@ -3247,10 +3257,10 @@ async fn load(ui: &Rc<Ui>) {
         }
         View::Add => {}
         View::Settings => {
-            let markers = ask(json!({"cmd": "read-markers"})).await.ok();
+            let markers = ask(named!({"cmd": "read-markers"})).await.ok();
             // Asked of the radio, so that why it cannot be used is said
             // before it is turned on; a service without it, as status says.
-            let bluetooth = match ask(json!({"cmd": "bluetooth"})).await {
+            let bluetooth = match ask(named!({"cmd": "bluetooth"})).await {
                 Ok(b) => Some(b),
                 Err(_) => status.get("bluetooth").cloned(),
             };
@@ -3262,7 +3272,7 @@ async fn load(ui: &Rc<Ui>) {
 /// "Is this your network?", above the page, where the service says to
 /// ask; not on the settings page, which asks it too.
 fn draw_network(ui: &Rc<Ui>, status: &Value, view: &View) {
-    let n: model::Network = serde_json::from_value(status["network"].clone()).unwrap_or_default();
+    let n: model::Network = api::from_value(status["network"].clone()).unwrap_or_default();
     ui.network_bar.set_visible(n.ask && *view != View::Settings);
 }
 
@@ -3270,8 +3280,8 @@ fn draw_network(ui: &Rc<Ui>, status: &Value, view: &View) {
 /// this person has read, where the service can say (`read-markers`).
 fn draw_settings(ui: &Rc<Ui>, status: &Value, markers: Option<&Value>, bluetooth: Option<&Value>) {
     let p = &ui.settings;
-    let n: model::Network = serde_json::from_value(status["network"].clone()).unwrap_or_default();
-    let r: model::Routers = serde_json::from_value(status["router"].clone()).unwrap_or_default();
+    let n: model::Network = api::from_value(status["network"].clone()).unwrap_or_default();
+    let r: model::Routers = api::from_value(status["router"].clone()).unwrap_or_default();
     p.network.set_text(&n.line());
     let router = n.router.as_deref().map(|r| format!("Its router: {r}"));
     p.router.set_text(router.as_deref().unwrap_or(""));
@@ -3285,7 +3295,7 @@ fn draw_settings(ui: &Rc<Ui>, status: &Value, markers: Option<&Value>, bluetooth
     p.read_markers_row.set_visible(on.is_some());
     p.read_markers.set_active(on.unwrap_or(true));
     let b: model::Bluetooth = bluetooth
-        .and_then(|b| serde_json::from_value(b.clone()).ok())
+        .and_then(|b| api::from_value(b.clone()).ok())
         .unwrap_or_default();
     p.bluetooth.set_visible(!b.mode.is_empty());
     p.nearby.set_active(b.nearby());
@@ -3306,7 +3316,7 @@ fn answer_network(ui: &Rc<Ui>, mine: bool) {
     let ui = ui.clone();
     glib::spawn_future_local(async move {
         ui.network_bar.set_visible(false);
-        if let Err(e) = ask(json!({"cmd": "network", "mine": mine})).await {
+        if let Err(e) = ask(named!({"cmd": "network", "mine": mine})).await {
             say(&ui, &e, None);
         }
         refresh(&ui);
@@ -3517,7 +3527,7 @@ fn start_call(ui: &Rc<Ui>) {
     }
     let ui = ui.clone();
     glib::spawn_future_local(async move {
-        if let Err(e) = ask(with_formats(about("call-start", &id, json!({})))).await {
+        if let Err(e) = ask(with_formats(about("call-start", &id, named!({})))).await {
             say(&ui, &e, None);
         }
         refresh(&ui);
@@ -3531,9 +3541,9 @@ fn with_formats(mut v: Value) -> Value {
     if calls && v.get("group").is_none() {
         // Named always, so a window with no video says so: voice only.
         v["format_names"] = if video_here() {
-            json!([crate::call::VOICE_FORMAT, crate::call::VIDEO_FORMAT])
+            named!([crate::call::VOICE_FORMAT, crate::call::VIDEO_FORMAT])
         } else {
-            json!([crate::call::VOICE_FORMAT])
+            named!([crate::call::VOICE_FORMAT])
         };
     }
     v
@@ -3548,7 +3558,7 @@ fn video_here() -> bool {
 fn call_command(ui: &Rc<Ui>, cmd: &'static str) {
     let ui = ui.clone();
     glib::spawn_future_local(async move {
-        if let Err(e) = ask(with_formats(json!({"cmd": cmd}))).await {
+        if let Err(e) = ask(with_formats(named!({"cmd": cmd}))).await {
             say(&ui, &e, None);
         }
         refresh(&ui);
@@ -3610,29 +3620,44 @@ fn draw_people(ui: &Rc<Ui>, list: Vec<Conversation>) {
     }
 }
 
+/// How many messages a conversation shows at first, and how many more
+/// each time the person scrolls back to the top of it.
+const MESSAGES_PAGE: usize = 100;
+
 async fn load_chat(ui: &Rc<Ui>, id: &str) {
     let Some(c) = person(ui, id) else {
         return;
     };
-    let Ok(v) = ask(about("messages", id, json!({}))).await else {
+    // The newest messages, a page more for each time the person scrolled
+    // to the top; another conversation starts again at one page.
+    let wanted = {
+        let mut w = ui.chat.wanted.borrow_mut();
+        if w.0 != id {
+            *w = (id.to_owned(), MESSAGES_PAGE);
+        }
+        w.1
+    };
+    let req = about("messages", id, named!({}));
+    let Ok((v, older)) = service::newest(req, wanted as u64, move |m| m.len() >= wanted).await
+    else {
         return;
     };
-    let said: Vec<Message> = serde_json::from_value(v["messages"].clone()).unwrap_or_default();
+    let said: Vec<Message> = api::from_value(v["messages"].clone()).unwrap_or_default();
     if who(ui).as_deref() != Some(id) {
         return;
     }
+    ui.chat.older.set(older);
     draw_chat(ui, &c, said);
     if c.is_group() {
-        if let Ok(v) = ask(about("group-members", id, json!({}))).await {
+        if let Ok(v) = ask(about("group-members", id, named!({}))).await {
             let members: Vec<model::Member> =
-                serde_json::from_value(v["members"].clone()).unwrap_or_default();
+                api::from_value(v["members"].clone()).unwrap_or_default();
             draw_members(ui, &c, &members);
         }
-    } else if let Ok(v) = ask(json!({"cmd": "contacts"})).await {
+    } else if let Ok(v) = ask(named!({"cmd": "contacts"})).await {
         let all = v["contacts"].as_array().cloned().unwrap_or_default();
         let theirs = all.iter().find(|x| x["identity"] == c.id);
-        let met: Option<model::Met> =
-            theirs.and_then(|x| serde_json::from_value(x["met"].clone()).ok());
+        let met: Option<model::Met> = theirs.and_then(|x| api::from_value(x["met"].clone()).ok());
         ui.chat
             .met
             .set_text(&met.map(|m| m.line()).unwrap_or_default());
@@ -3647,7 +3672,7 @@ async fn load_chat(ui: &Rc<Ui>, id: &str) {
         ui.chat.recovered.set_visible(recovered.is_some());
     }
     if c.unread > 0 && focused(ui).as_deref() == Some(id) {
-        let _ = ask(about("mark-read", id, json!({}))).await;
+        let _ = ask(about("mark-read", id, named!({}))).await;
     }
 }
 
@@ -3746,6 +3771,9 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
                 .append(&message_widget(ui, m, &said, &c.name, &now));
         }
         *chat.shown.borrow_mut() = said;
+    } else {
+        // Nothing older came: nothing above moves.
+        chat.adding_older.set(false);
     }
 }
 
@@ -3796,7 +3824,7 @@ fn draw_moves(ui: &Rc<Ui>, c: &Conversation) {
                 b.set_sensitive(false);
                 let (u, group) = (u.clone(), group.clone());
                 glib::spawn_future_local(async move {
-                    let req = json!({"cmd": "group-moved-seen", "group": group});
+                    let req = named!({"cmd": "group-moved-seen", "group": api::id(&group)});
                     if let Err(e) = ask(req).await {
                         say(&u, &e, None);
                     }
@@ -3833,7 +3861,7 @@ fn draw_moves(ui: &Rc<Ui>, c: &Conversation) {
             b.set_sensitive(false);
             let (u, group) = (u.clone(), group.clone());
             glib::spawn_future_local(async move {
-                let req = json!({"cmd": "group-post-again", "group": group});
+                let req = named!({"cmd": "group-post-again", "group": api::id(&group)});
                 if let Err(e) = ask(req).await {
                     say(&u, &e, None);
                 }
@@ -3886,14 +3914,14 @@ fn tell_where(ui: &Rc<Ui>, yes: bool) {
     }
     let Some(id) = who(ui) else { return };
     let setting = if yes { "name-hosts" } else { "no-hosts" };
-    let req = json!({"cmd": "contact", "who": id, "setting": setting});
+    let req = named!({"cmd": "contact", "who": api::id(&id), "setting": setting});
     hosts_request(ui, req, None);
 }
 
 /// Takes one always-on device out, for the one shown.
 fn take_out(ui: &Rc<Ui>, device: &str) {
     let Some(id) = who(ui) else { return };
-    let req = json!({"cmd": "contact", "who": id, "setting": "no-host", "host": device});
+    let req = named!({"cmd": "contact", "who": api::id(&id), "setting": "no-host", "host": device});
     hosts_request(ui, req, Some(device.to_owned()));
 }
 
@@ -3973,9 +4001,9 @@ fn draw_waiting(
     let refused = ui.state.borrow().refused.clone();
     if let Some((who, groups)) = refused {
         if let Some(says) = model::still_sees(&who, &groups) {
-            let stop = groups
-                .iter()
-                .map(|g| json!({"cmd": "group-reach", "group": g.group, "share": false}));
+            let stop = groups.iter().map(
+                |g| named!({"cmd": "group-reach", "group": api::id(&g.group), "share": false}),
+            );
             let done: Done = Some(Rc::new(|u: &Rc<Ui>| u.state.borrow_mut().refused = None));
             ask_all(
                 &[says],
@@ -3993,15 +4021,15 @@ fn draw_waiting(
             says.push(model::public_line(&o.name));
         }
         let join = |reach: Option<bool>| {
-            let mut req = json!({"cmd": "group-join", "group": o.group});
+            let mut req = named!({"cmd": "group-join", "group": api::id(&o.group)});
             if let Some(share) = reach {
-                req["reach"] = json!(share);
+                req["reach"] = named!(share);
             }
             req
         };
         let no = (
             "No thanks",
-            json!({"cmd": "group-decline", "group": o.group}),
+            named!({"cmd": "group-decline", "group": api::id(&o.group)}),
         );
         // The service says when the person has to be asked, and of what.
         if o.reach.ask {
@@ -4019,7 +4047,8 @@ fn draw_waiting(
         let Some(group) = g.group.as_deref() else {
             continue;
         };
-        let answer = |share: bool| json!({"cmd": "group-reach", "group": group, "share": share});
+        let answer =
+            |share: bool| named!({"cmd": "group-reach", "group": api::id(group), "share": share});
         ask_one(
             &g.reach.told(&g.name),
             vec![
@@ -4036,10 +4065,13 @@ fn draw_waiting(
         ask_one(
             &[says],
             vec![
-                (i.yes(), json!({"cmd": "introduction-accept", "id": i.id})),
+                (
+                    i.yes(),
+                    named!({"cmd": "introduction-accept", "id": api::id(&i.id)}),
+                ),
                 (
                     "No thanks",
-                    json!({"cmd": "introduction-decline", "id": i.id}),
+                    named!({"cmd": "introduction-decline", "id": api::id(&i.id)}),
                 ),
             ],
         );
@@ -4104,7 +4136,8 @@ fn draw_new_devices(ui: &Rc<Ui>, groups: &[Conversation]) {
             let (u, key) = (u.clone(), key.clone());
             glib::spawn_future_local(async move {
                 for (group, share) in changes {
-                    let req = json!({"cmd": "group-reach", "group": group, "share": share});
+                    let req =
+                        named!({"cmd": "group-reach", "group": api::id(&group), "share": share});
                     match ask(req).await {
                         Ok(v) => say_if_waiting(&u, &v, &group),
                         Err(e) => say(&u, &e, None),
@@ -4163,7 +4196,7 @@ fn draw_members(ui: &Rc<Ui>, c: &Conversation, members: &[model::Member]) {
             let meet = gtk::Button::with_label("Ask to meet");
             meet.add_css_class("flat");
             let shown = m.shown.clone().unwrap_or_else(|| m.name.clone());
-            let req = json!({"cmd": "group-connect", "group": group, "who": shown});
+            let req = named!({"cmd": "group-connect", "group": api::id(&group), "who": shown});
             let u = ui.clone();
             meet.connect_clicked(move |_| {
                 let (u, req) = (u.clone(), req.clone());
@@ -4297,7 +4330,7 @@ fn asking(
 /// Asks before taking someone out of a group, saying what it does, and
 /// sends it. The service's answer is said as it gives it.
 fn take_out_of_group(ui: &Rc<Ui>, group: &str, name: &str, who: &str) {
-    let req = json!({"cmd": "group-remove", "group": group, "who": who});
+    let req = named!({"cmd": "group-remove", "group": api::id(group), "who": who});
     let done = model::taken_out_line(who, name);
     let u = ui.clone();
     asking(
@@ -4356,7 +4389,8 @@ fn change_role(ui: &Rc<Ui>, group: &str, name: &str, who: &str, now: &str, roles
             if role == now {
                 return;
             }
-            let req = json!({"cmd": "group-role", "group": group, "who": who, "role": role});
+            let req =
+                named!({"cmd": "group-role", "group": api::id(&group), "who": who, "role": role});
             send_change(&u, req, model::role_changed_line(&who, &role, &name));
         },
     );
@@ -4501,7 +4535,7 @@ fn new_group(ui: &Rc<Ui>) {
             let names: Vec<String> = chosen.iter().map(|c| c.name.clone()).collect();
             let (u, name) = (u.clone(), name.clone());
             glib::spawn_future_local(async move {
-                match ask(json!({"cmd": "group-create", "name": name, "people": names})).await {
+                match ask(named!({"cmd": "group-create", "name": name, "people": names})).await {
                     Ok(v) => {
                         let id =
                             format!("{}{}", model::GROUP_ID, v["group"].as_str().unwrap_or(""));
@@ -4556,7 +4590,7 @@ fn add_people(ui: &Rc<Ui>) {
         people,
         move |u, _, chosen| {
             let names: Vec<String> = chosen.iter().map(|c| c.name.clone()).collect();
-            let req = about("group-add", &id, json!({"people": names}));
+            let req = about("group-add", &id, named!({"people": names}));
             let u = u.clone();
             glib::spawn_future_local(async move {
                 if let Err(e) = ask(req).await {
@@ -4582,7 +4616,7 @@ fn introduce(ui: &Rc<Ui>) {
         people,
         move |u, _, chosen| {
             let Some(to) = chosen.first() else { return };
-            let req = json!({"cmd": "introduce", "who": c.name, "to": to.name});
+            let req = named!({"cmd": "introduce", "who": c.name, "to": to.name});
             let (u, said) = (
                 u.clone(),
                 format!("Asked {} whether to meet {}", to.name, c.name),
@@ -4604,7 +4638,7 @@ fn share_here(ui: &Rc<Ui>, share: bool) {
         return;
     }
     let Some(id) = who(ui) else { return };
-    let req = about("group-reach", &id, json!({"share": share}));
+    let req = about("group-reach", &id, named!({"share": share}));
     let u = ui.clone();
     glib::spawn_future_local(async move {
         let group = id.strip_prefix(model::GROUP_ID).unwrap_or(&id);
@@ -4618,7 +4652,7 @@ fn share_here(ui: &Rc<Ui>, share: bool) {
 
 fn leave_group(ui: &Rc<Ui>) {
     let Some(id) = who(ui) else { return };
-    let req = about("group-leave", &id, json!({}));
+    let req = about("group-leave", &id, named!({}));
     let u = ui.clone();
     glib::spawn_future_local(async move {
         match ask(req).await {
@@ -4631,7 +4665,7 @@ fn leave_group(ui: &Rc<Ui>) {
 
 async fn load_files(ui: &Rc<Ui>, status: &Value) {
     let path = ui.state.borrow().path.clone();
-    let listing = ask(json!({"cmd": "files", "path": path})).await;
+    let listing = ask(named!({"cmd": "files", "path": path})).await;
     let mounted = status["mounted"].as_str().is_some();
     ui.files.open.set_visible(mounted);
     let Ok(v) = listing else {
@@ -4642,7 +4676,7 @@ async fn load_files(ui: &Rc<Ui>, status: &Value) {
             .set_text("Your files have not arrived on this device yet.");
         return;
     };
-    let place: model::Place = serde_json::from_value(v["place"].clone()).unwrap_or_default();
+    let place: model::Place = api::from_value(v["place"].clone()).unwrap_or_default();
     let (title, note) = place.heading(&path);
     ui.files.title.set_text(&title);
     ui.files.note.set_text(&note);
@@ -4652,7 +4686,7 @@ async fn load_files(ui: &Rc<Ui>, status: &Value) {
     // A folder of people holds nothing else.
     ui.files.add.set_visible(!place.category());
     ui.files.new_folder.set_visible(!place.category());
-    let entries: Vec<FileEntry> = serde_json::from_value(v["files"].clone()).unwrap_or_default();
+    let entries: Vec<FileEntry> = api::from_value(v["files"].clone()).unwrap_or_default();
     {
         let mut st = ui.state.borrow_mut();
         st.place = place;
@@ -4662,7 +4696,7 @@ async fn load_files(ui: &Rc<Ui>, status: &Value) {
     }
     draw_crumbs(ui, &path);
     draw_files(ui);
-    let conflicts = ask(json!({"cmd": "conflicts"})).await;
+    let conflicts = ask(named!({"cmd": "conflicts"})).await;
     let many = conflicts
         .ok()
         .and_then(|c| c["conflicts"].as_array().map(Vec::len))
@@ -4749,7 +4783,7 @@ fn move_into(ui: &Rc<Ui>, from: &str, folder: &str) {
         .to_owned();
     let (u, from) = (ui.clone(), from.to_owned());
     glib::spawn_future_local(async move {
-        match ask(json!({"cmd": "move", "from": from, "to": to})).await {
+        match ask(named!({"cmd": "move", "from": from, "to": to})).await {
             Ok(_) => say(&u, &format!("Moved {name} to {place}"), None),
             Err(e) => say(&u, &e, None),
         }
@@ -4775,14 +4809,13 @@ fn open_shared(ui: &Rc<Ui>, who: &str) {
 /// category's folders.
 async fn shared_folder(who: &str) -> Option<String> {
     let mut found = None;
-    let top = ask(json!({"cmd": "files", "path": ""})).await.ok()?;
-    let top: Vec<FileEntry> = serde_json::from_value(top["files"].clone()).unwrap_or_default();
+    let top = ask(named!({"cmd": "files", "path": ""})).await.ok()?;
+    let top: Vec<FileEntry> = api::from_value(top["files"].clone()).unwrap_or_default();
     for c in top.iter().filter(|e| e.category) {
-        let Ok(inside) = ask(json!({"cmd": "files", "path": c.name})).await else {
+        let Ok(inside) = ask(named!({"cmd": "files", "path": c.name})).await else {
             continue;
         };
-        let inside: Vec<FileEntry> =
-            serde_json::from_value(inside["files"].clone()).unwrap_or_default();
+        let inside: Vec<FileEntry> = api::from_value(inside["files"].clone()).unwrap_or_default();
         if let Some(e) = inside.iter().find(|e| e.who.as_deref() == Some(who)) {
             found = Some(model::joined(&c.name, &e.name));
         }
@@ -5026,7 +5059,7 @@ fn make_thumbs(ui: &Rc<Ui>) {
             }
             let copy = cache("thumbs").join("from").join(&job.name);
             let _ = std::fs::create_dir_all(cache("thumbs").join("from"));
-            if ask(json!({"cmd": "save", "path": job.path, "to": copy}))
+            if ask(named!({"cmd": "save", "path": job.path, "to": copy}))
                 .await
                 .is_err()
             {
@@ -5111,11 +5144,10 @@ fn move_dialog(ui: &Rc<Ui>, from: &str) {
             from2.clone(),
         );
         glib::spawn_future_local(async move {
-            let Ok(v) = ask(json!({"cmd": "files", "path": folder})).await else {
+            let Ok(v) = ask(named!({"cmd": "files", "path": folder})).await else {
                 return;
             };
-            let place: model::Place =
-                serde_json::from_value(v["place"].clone()).unwrap_or_default();
+            let place: model::Place = api::from_value(v["place"].clone()).unwrap_or_default();
             *l.borrow_mut() = (folder.clone(), place.category());
             a.set_text(&if folder.is_empty() {
                 "Files".to_owned()
@@ -5125,8 +5157,7 @@ fn move_dialog(ui: &Rc<Ui>, from: &str) {
             up.set_sensitive(!folder.is_empty());
             here.set_sensitive(!place.category() && model::can_move(&from, &folder));
             list.remove_all();
-            let entries: Vec<FileEntry> =
-                serde_json::from_value(v["files"].clone()).unwrap_or_default();
+            let entries: Vec<FileEntry> = api::from_value(v["files"].clone()).unwrap_or_default();
             let mut any = false;
             for e in entries.iter().filter(|e| e.folder) {
                 let inside = model::joined(&folder, &e.name);
@@ -5339,7 +5370,7 @@ fn launch(ui: &Rc<Ui>, file: &std::path::Path) {
 fn open_file(ui: &Rc<Ui>, path: &str, name: &str) {
     let (ui, path, name) = (ui.clone(), path.to_owned(), name.to_owned());
     glib::spawn_future_local(async move {
-        let status = ask(json!({"cmd": "status"})).await.unwrap_or_default();
+        let status = ask(named!({"cmd": "status"})).await.unwrap_or_default();
         let file = match status["mounted"].as_str() {
             Some(m) => std::path::Path::new(m).join(&path),
             None => {
@@ -5348,7 +5379,7 @@ fn open_file(ui: &Rc<Ui>, path: &str, name: &str) {
                 if let Some(dir) = to.parent() {
                     let _ = std::fs::create_dir_all(dir);
                 }
-                if let Err(e) = ask(json!({"cmd": "save", "path": path, "to": to})).await {
+                if let Err(e) = ask(named!({"cmd": "save", "path": path, "to": to})).await {
                     return say(&ui, &e, None);
                 }
                 to
@@ -5363,7 +5394,7 @@ fn open_file(ui: &Rc<Ui>, path: &str, name: &str) {
 fn show_in_folder(ui: &Rc<Ui>, path: &str) {
     let (ui, path) = (ui.clone(), path.to_owned());
     glib::spawn_future_local(async move {
-        let status = ask(json!({"cmd": "status"})).await.unwrap_or_default();
+        let status = ask(named!({"cmd": "status"})).await.unwrap_or_default();
         let Some(mounted) = status["mounted"].as_str() else {
             return;
         };
@@ -5399,7 +5430,7 @@ fn save_as(ui: &Rc<Ui>, path: &str, name: &str) {
     let save = move |to: std::path::PathBuf| {
         let (u, path) = (u.clone(), path.clone());
         glib::spawn_future_local(async move {
-            match ask(json!({"cmd": "save", "path": path, "to": to})).await {
+            match ask(named!({"cmd": "save", "path": path, "to": to})).await {
                 Ok(_) => {
                     let name = to.file_name().map(|n| n.to_string_lossy().into_owned());
                     say(&u, &format!("Saved {}", name.unwrap_or_default()), None);
@@ -5424,7 +5455,7 @@ fn save_as(ui: &Rc<Ui>, path: &str, name: &str) {
 fn save_to_mine(ui: &Rc<Ui>, path: &str) {
     let (ui, path) = (ui.clone(), path.to_owned());
     glib::spawn_future_local(async move {
-        match ask(json!({"cmd": "copy", "from": path, "to": ""})).await {
+        match ask(named!({"cmd": "copy", "from": path, "to": ""})).await {
             Ok(_) => say(&ui, "Saved to your files", None),
             Err(e) => say(&ui, &e, None),
         }
@@ -5485,7 +5516,7 @@ fn new_folder(ui: &Rc<Ui>) {
     ask_name(ui, "New folder", "", "Make", move |name| {
         let (u, path) = (u.clone(), model::joined(&folder, &name));
         glib::spawn_future_local(async move {
-            if let Err(e) = ask(json!({"cmd": "mkdir", "path": path})).await {
+            if let Err(e) = ask(named!({"cmd": "mkdir", "path": path})).await {
                 say(&u, &e, None);
             }
             refresh(&u);
@@ -5503,7 +5534,7 @@ fn rename_file(ui: &Rc<Ui>, folder: &str, name: &str) {
         let to = model::joined(&folder, &new);
         let u = u.clone();
         glib::spawn_future_local(async move {
-            if let Err(e) = ask(json!({"cmd": "move", "from": from, "to": to})).await {
+            if let Err(e) = ask(named!({"cmd": "move", "from": from, "to": to})).await {
                 say(&u, &e, None);
             }
             refresh(&u);
@@ -5533,7 +5564,7 @@ fn delete_file(ui: &Rc<Ui>, path: &str, name: &str, shared_with: Option<&str>) {
         }
         let (u, path) = (u.clone(), path.clone());
         glib::spawn_future_local(async move {
-            if let Err(e) = ask(json!({"cmd": "remove", "path": path})).await {
+            if let Err(e) = ask(named!({"cmd": "remove", "path": path})).await {
                 say(&u, &e, None);
             }
             refresh(&u);
@@ -5551,7 +5582,7 @@ fn add_files(ui: &Rc<Ui>) {
         glib::spawn_future_local(async move {
             let mut added = Vec::new();
             for p in paths {
-                match ask(json!({"cmd": "put", "from": p, "to": folder})).await {
+                match ask(named!({"cmd": "put", "from": p, "to": folder})).await {
                     Ok(_) => added.push(
                         p.file_name()
                             .map(|n| n.to_string_lossy().into_owned())
@@ -5612,7 +5643,7 @@ async fn share_from_disk(
     files: &[std::path::PathBuf],
     text: &str,
 ) -> Result<(), String> {
-    let status = ask(json!({"cmd": "status"})).await?;
+    let status = ask(named!({"cmd": "status"})).await?;
     let mount = status["mounted"].as_str().map(std::path::PathBuf::from);
     // Each by its true name, links followed, off the main thread (a file in
     // the Cardinal folder is asked of the service): a link is shared as
@@ -5658,17 +5689,17 @@ async fn share_from_disk(
             .iter()
             .map(|f| f.to_string_lossy().into_owned())
             .collect();
-        ask(json!({"cmd": "say", "who": who, "text": text, "attach": attach})).await?;
+        ask(named!({"cmd": "say", "who": who, "text": text, "attach": attach})).await?;
     }
     if !inside.is_empty() {
-        ask(json!({"cmd": "share", "who": who, "paths": inside})).await?;
+        ask(named!({"cmd": "share", "who": who, "paths": inside})).await?;
     }
     if !outside.is_empty() {
         let to = shared_folder(who)
             .await
             .ok_or("There is no folder shared with them yet.")?;
         for f in outside {
-            ask(json!({"cmd": "put", "from": f, "to": to})).await?;
+            ask(named!({"cmd": "put", "from": f, "to": to})).await?;
         }
     }
     Ok(())
@@ -5761,7 +5792,7 @@ fn share_dialog(ui: &Rc<Ui>, what: Sharing) {
         glib::spawn_future_local(async move {
             let done = match what {
                 Sharing::Folder(path, _) => {
-                    let req = json!({"cmd": "share", "who": who, "paths": [path], "text": text});
+                    let req = named!({"cmd": "share", "who": who, "paths": [path], "text": text});
                     ask(req).await.map(|_| ())
                 }
                 Sharing::Disk(files) => share_from_disk(&who, &files, &text).await,
@@ -5778,7 +5809,7 @@ fn share_dialog(ui: &Rc<Ui>, what: Sharing) {
 
     let l = list.clone();
     glib::spawn_future_local(async move {
-        let Ok(v) = ask(json!({"cmd": "contacts"})).await else {
+        let Ok(v) = ask(named!({"cmd": "contacts"})).await else {
             return;
         };
         let empty = Vec::new();
@@ -5868,21 +5899,23 @@ fn and_list(names: &[String]) -> String {
 fn draw_guardians(ui: &Rc<Ui>) {
     let ui = ui.clone();
     glib::spawn_future_local(async move {
-        let mine = ask(json!({"cmd": "guardians"})).await.unwrap_or_default();
-        let theirs = ask(json!({"cmd": "guarding"})).await.unwrap_or_default();
+        let mine = ask(named!({"cmd": "guardians"})).await.unwrap_or_default();
+        let theirs = ask(named!({"cmd": "guarding"})).await.unwrap_or_default();
         let now = theirs["now_ms"].as_u64().unwrap_or(0);
         let mut said = theirs.clone();
         if let Some(o) = said.as_object_mut() {
             o.remove("now_ms");
         }
         let local_now = glib::real_time() as u64 / 1000;
-        let drawn = json!([
-            mine,
-            said,
-            waits_shown(&theirs, now),
-            own_waits_shown(&mine, local_now)
-        ])
-        .to_string();
+        let drawn = format!(
+            "{:?}",
+            (
+                &mine,
+                &said,
+                waits_shown(&theirs, now),
+                own_waits_shown(&mine, local_now)
+            )
+        );
         if *ui.devices.drawn.borrow() == drawn {
             return;
         }
@@ -6039,7 +6072,7 @@ fn draw_mine(ui: &Rc<Ui>, mine: &Value) {
         object.connect_clicked(move |_| {
             let (u, print) = (u.clone(), print.clone());
             glib::spawn_future_local(async move {
-                let req = json!({"cmd": "guardians-object", "fingerprint": print});
+                let req = named!({"cmd": "guardians-object", "fingerprint": print});
                 match ask(req).await {
                     Ok(_) => say(
                         &u,
@@ -6066,7 +6099,16 @@ fn draw_guarding(ui: &Rc<Ui>, theirs: &Value, now: u64) {
         &strings(&theirs["named_in_change"]),
     );
     let people = theirs["guarding"].as_array().cloned().unwrap_or_default();
-    if asked.is_empty() && accepted.is_empty() && people.is_empty() {
+    // Those whose guardians no longer include this person: said until they
+    // are guarded again, in the service's list.
+    let gone: Vec<String> = theirs["no_longer_needed"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|n| n["name"].as_str())
+        .map(model::no_longer_needed)
+        .collect();
+    if asked.is_empty() && accepted.is_empty() && people.is_empty() && gone.is_empty() {
         return;
     }
     d.guarding.append(&label("People you guard", &["heading"]));
@@ -6090,7 +6132,7 @@ fn draw_guarding(ui: &Rc<Ui>, theirs: &Value, now: u64) {
         accept.connect_clicked(move |_| {
             let (u, n) = (u.clone(), name.clone());
             glib::spawn_future_local(async move {
-                match ask(json!({"cmd": "guarding-accept", "who": n})).await {
+                match ask(named!({"cmd": "guarding-accept", "who": n})).await {
                     Ok(v) => say(
                         &u,
                         &format!(
@@ -6112,6 +6154,9 @@ fn draw_guarding(ui: &Rc<Ui>, theirs: &Value, now: u64) {
     }
     for g in &people {
         draw_guarded(ui, g, now);
+    }
+    for words in gone {
+        d.guarding.append(&label(&words, &["dim-label"]));
     }
 }
 
@@ -6143,7 +6188,7 @@ fn draw_guarded(ui: &Rc<Ui>, g: &Value, now: u64) {
     invite.connect_clicked(move |_| {
         let (u, n) = (u.clone(), n.clone());
         glib::spawn_future_local(async move {
-            match ask(json!({"cmd": "guarding-invite", "who": n})).await {
+            match ask(named!({"cmd": "guarding-invite", "who": n})).await {
                 Ok(v) => show_invitation(
                     &u,
                     "Recovery invitation",
@@ -6403,7 +6448,7 @@ fn heed(ui: &Rc<Ui>, act: Heed, name: &str, caution: Option<&str>, change: Optio
         // The warning comes from the service, whichever way it is asked.
         let (w, n) = (warning.clone(), name.to_owned());
         glib::spawn_future_local(async move {
-            if let Ok(v) = ask(json!({"cmd": "guarding-caution", "who": n})).await {
+            if let Ok(v) = ask(named!({"cmd": "guarding-caution", "who": n})).await {
                 w.set_text(v["caution"].as_str().unwrap_or(""));
             }
         });
@@ -6461,15 +6506,15 @@ fn heed(ui: &Rc<Ui>, act: Heed, name: &str, caution: Option<&str>, change: Optio
         let understood = und.is_active();
         let req = match act {
             Heed::Change => {
-                let mut r = json!({
+                let mut r = named!({
                     "cmd": "guarding-confirm-change", "who": n, "understood": understood,
                 });
                 if let Some(c) = &change {
-                    r["fingerprint"] = json!(c);
+                    r["fingerprint"] = named!(c);
                 }
                 r
             }
-            _ => json!({
+            _ => named!({
                 "cmd": if act == Heed::Endorse { "guarding-endorse" } else { "guarding-confirm" },
                 "who": n,
                 "fingerprint": p.text().trim(),
@@ -6537,7 +6582,7 @@ fn never_confirm(ui: &Rc<Ui>, name: &str, print: &str) {
         error.clone(),
     );
     never.connect_clicked(move |_| {
-        let req = json!({"cmd": "guarding-never", "who": n, "fingerprint": p});
+        let req = named!({"cmd": "guarding-never", "who": n, "fingerprint": p});
         let (u, w, er) = (u.clone(), w.clone(), er.clone());
         glib::spawn_future_local(async move {
             match ask(req).await {
@@ -6598,7 +6643,7 @@ fn show_invitation(ui: &Rc<Ui>, title: &str, heading: &str, says: &str, code: &s
 
 /// Trusted contacts this person could ask to be a guardian.
 async fn trusted_contacts() -> Vec<String> {
-    let Ok(v) = ask(json!({"cmd": "contacts"})).await else {
+    let Ok(v) = ask(named!({"cmd": "contacts"})).await else {
         return Vec::new();
     };
     v["contacts"]
@@ -6645,7 +6690,7 @@ fn ask_guardians(ui: &Rc<Ui>) {
     done.connect_clicked(move |_| w.close());
     let (u, l) = (ui.clone(), list.clone());
     glib::spawn_future_local(async move {
-        let mine = ask(json!({"cmd": "guardians"})).await.unwrap_or_default();
+        let mine = ask(named!({"cmd": "guardians"})).await.unwrap_or_default();
         let (asked, ready) = (strings(&mine["asked"]), strings(&mine["ready"]));
         let people = trusted_contacts().await;
         if people.is_empty() {
@@ -6673,7 +6718,7 @@ fn ask_guardians(ui: &Rc<Ui>) {
             asking.connect_clicked(move |b| {
                 let (u, b, n) = (u.clone(), b.clone(), name.clone());
                 glib::spawn_future_local(async move {
-                    match ask(json!({"cmd": "guardians-ask", "who": n})).await {
+                    match ask(named!({"cmd": "guardians-ask", "who": n})).await {
                         Ok(_) => {
                             b.set_label("Asked");
                             b.set_sensitive(false);
@@ -6771,7 +6816,7 @@ fn choose_guardians(ui: &Rc<Ui>) {
     let (l, ch, f) = (list.clone(), checks.clone(), fit.clone());
     let (hd, wy, wd, st) = (heading.clone(), why.clone(), words.clone(), set.clone());
     glib::spawn_future_local(async move {
-        let mine = ask(json!({"cmd": "guardians"})).await.unwrap_or_default();
+        let mine = ask(named!({"cmd": "guardians"})).await.unwrap_or_default();
         let now = strings(&mine["names"]);
         // A change asks no words: the guardians in office confirm it.
         if mine["guardians"].as_u64().unwrap_or(0) > 0 {
@@ -6833,14 +6878,14 @@ fn choose_guardians(ui: &Rc<Ui>) {
             .map(|(n, _)| n.clone())
             .collect();
         let days = [1u64, 3, 7, 30][dl.selected().min(3) as usize];
-        let mut req = json!({
+        let mut req = named!({
             "cmd": "guardians-set",
             "who": who,
             "threshold": t.value() as u64,
             "delay": days * 86_400,
         });
         if wd.is_visible() {
-            req["words"] = json!(wd.text().trim());
+            req["words"] = named!(wd.text().trim());
         }
         let (u, w, er) = (u.clone(), w.clone(), er.clone());
         glib::spawn_future_local(async move {
@@ -6903,7 +6948,7 @@ fn draw_own_change(ui: &Rc<Ui>, c: &Value, now: u64) {
     object.connect_clicked(move |_| {
         let (u, print) = (u.clone(), print.clone());
         glib::spawn_future_local(async move {
-            let req = json!({"cmd": "guardians-object", "fingerprint": print});
+            let req = named!({"cmd": "guardians-object", "fingerprint": print});
             match ask(req).await {
                 Ok(_) => say(
                     &u,
@@ -7097,13 +7142,13 @@ fn show_new_words(ui: &Rc<Ui>, v: &Value) {
 /// Finishes a recovery in effect: this device becomes the person's.
 fn finish_recovery(ui: &Rc<Ui>, without_account: bool) {
     let s = &ui.setup;
-    let mut req = json!({"cmd": "recover-finish"});
+    let mut req = named!({"cmd": "recover-finish"});
     let asked = s.lost_part.is_visible();
     if let Some(at) = lost_at(s.lost_when.selected()).filter(|_| asked) {
-        req["lost_at"] = json!(at);
+        req["lost_at"] = named!(at);
     }
     if without_account {
-        req["without_account"] = json!(true);
+        req["without_account"] = named!(true);
     }
     s.busy.set(true);
     s.recover_finish.set_sensitive(false);
@@ -7177,17 +7222,17 @@ fn invite_guardian_here(ui: &Rc<Ui>, first: bool) {
             false => u.setup.finish_said.set_text(e),
         };
         if first {
-            if let Err(e) = ask(json!({"cmd": "recover-start"})).await {
+            if let Err(e) = ask(named!({"cmd": "recover-start"})).await {
                 said(&e);
                 return;
             }
         }
-        match ask(json!({"cmd": "recover-invite"})).await {
+        match ask(named!({"cmd": "recover-invite"})).await {
             Ok(v) => {
                 if first {
                     u.setup.recover_said.set_text("");
                     u.setup.finish_said.set_text("");
-                    if let Ok(now) = ask(json!({"cmd": "recover"})).await {
+                    if let Ok(now) = ask(named!({"cmd": "recover"})).await {
                         draw_progress(&u, &now);
                     }
                     u.setup.steps.set_visible_child_name("reading");
@@ -7221,7 +7266,7 @@ fn connect_recovering(ui: &Rc<Ui>) {
         // One already under way on this device goes on from where it was.
         let u = u.clone();
         glib::spawn_future_local(async move {
-            let now = ask(json!({"cmd": "recover"})).await.unwrap_or_default();
+            let now = ask(named!({"cmd": "recover"})).await.unwrap_or_default();
             if now["finished"] == true {
                 show_new_words(&u, &now);
             } else if now["under_way"] == true {
@@ -7244,7 +7289,7 @@ fn connect_recovering(ui: &Rc<Ui>) {
         s.recover_said.set_text("Reaching your guardian's device…");
         let u = u.clone();
         glib::spawn_future_local(async move {
-            match ask(json!({"cmd": "recover-start", "code": code})).await {
+            match ask(named!({"cmd": "recover-start", "code": code})).await {
                 Ok(v) => {
                     let s = &u.setup;
                     s.recover_invitation.set_text("");
@@ -7253,7 +7298,7 @@ fn connect_recovering(ui: &Rc<Ui>) {
                         .set_text(v["fingerprint"].as_str().unwrap_or(""));
                     s.finish_said.set_text("");
                     s.steps.set_visible_child_name("reading");
-                    if let Ok(now) = ask(json!({"cmd": "recover"})).await {
+                    if let Ok(now) = ask(named!({"cmd": "recover"})).await {
                         draw_progress(&u, &now);
                     }
                 }
@@ -7273,7 +7318,7 @@ fn connect_recovering(ui: &Rc<Ui>) {
         }
         let u = u.clone();
         glib::spawn_future_local(async move {
-            match ask(json!({"cmd": "recover-start", "code": code})).await {
+            match ask(named!({"cmd": "recover-start", "code": code})).await {
                 Ok(_) => {
                     u.setup.another_code.set_text("");
                     u.setup
@@ -7324,7 +7369,7 @@ fn connect_recovering(ui: &Rc<Ui>) {
             s.asking.set(true);
             let u = u.clone();
             glib::spawn_future_local(async move {
-                let now = ask(json!({"cmd": "recover"})).await;
+                let now = ask(named!({"cmd": "recover"})).await;
                 u.setup.asking.set(false);
                 let still = u.setup.steps.visible_child_name().as_deref() == Some("reading");
                 if let (Ok(now), true, false) = (now, still, u.setup.busy.get()) {
@@ -7396,7 +7441,7 @@ fn rename_device(ui: &Rc<Ui>, key: &str, name: &str) {
         }
         let (u, key) = (u.clone(), key.clone());
         glib::spawn_future_local(async move {
-            let req = json!({"cmd": "device-rename", "device": key, "name": new});
+            let req = named!({"cmd": "device-rename", "device": api::id(&key), "name": new});
             // An older service says it is older (service::said).
             if let Err(e) = ask(req).await {
                 say(&u, &e, None);
@@ -7416,13 +7461,17 @@ fn send(ui: &Rc<Ui>) {
     let editing = ui.chat.editing.borrow_mut().take();
     let replying = ui.chat.replying.borrow_mut().take();
     let req = match &editing {
-        Some(m) => about("edit-message", &id, json!({"id": m, "text": text})),
+        Some(m) => about(
+            "edit-message",
+            &id,
+            named!({"id": api::id(m), "text": text}),
+        ),
         None => {
             let attach = files.clone();
             about(
                 "say",
                 &id,
-                json!({"text": text, "reply_to": replying, "attach": attach}),
+                named!({"text": text, "reply_to": replying.as_deref().map(api::id), "attach": attach}),
             )
         }
     };
@@ -7458,7 +7507,7 @@ fn send(ui: &Rc<Ui>) {
 /// folder or one on this computer; an empty `from` clears it. Only this
 /// person's devices see it.
 fn set_picture(ui: &Rc<Ui>, who: &str, from: &str) {
-    let req = json!({"cmd": "contact", "who": who, "picture": from});
+    let req = named!({"cmd": "contact", "who": api::id(who), "picture": from});
     let ui = ui.clone();
     let cleared = from.is_empty();
     glib::spawn_future_local(async move {
@@ -7487,7 +7536,7 @@ fn picture_from_message(
     let req = about(
         "save-attachment",
         whose,
-        json!({"id": message, "index": index, "to": kept}),
+        named!({"id": api::id(message), "index": index, "to": kept}),
     );
     let (u, w, k) = (ui.clone(), whose.to_owned(), kept.to_path_buf());
     glib::spawn_future_local(async move {
@@ -7555,7 +7604,7 @@ fn clear_name(ui: &Rc<Ui>) {
     let Some(id) = who(ui) else { return };
     let ui = ui.clone();
     glib::spawn_future_local(async move {
-        let req = json!({"cmd": "contact", "who": id, "name": ""});
+        let req = named!({"cmd": "contact", "who": api::id(&id), "name": ""});
         if let Err(e) = ask(req).await {
             say(&ui, &e, None);
         }
@@ -7570,7 +7619,7 @@ fn change_me(ui: &Rc<Ui>) {
     ask_name(ui, "Your name", &now, "Change", move |new| {
         let u = u.clone();
         glib::spawn_future_local(async move {
-            if let Err(e) = ask(json!({"cmd": "me", "name": new})).await {
+            if let Err(e) = ask(named!({"cmd": "me", "name": new})).await {
                 say(&u, &e, None);
             }
             refresh(&u);
@@ -7585,7 +7634,9 @@ fn regard(ui: &Rc<Ui>, setting: &'static str) {
     let Some(id) = who(ui) else { return };
     let ui = ui.clone();
     glib::spawn_future_local(async move {
-        if let Err(e) = ask(json!({"cmd": "contact", "who": id, "setting": setting})).await {
+        if let Err(e) =
+            ask(named!({"cmd": "contact", "who": api::id(&id), "setting": setting})).await
+        {
             say(&ui, &e, None);
         }
         refresh(&ui);
@@ -7597,7 +7648,7 @@ fn rename(ui: &Rc<Ui>) {
     let name = ui.chat.name.text().to_string();
     let ui = ui.clone();
     glib::spawn_future_local(async move {
-        if let Err(e) = ask(json!({"cmd": "contact", "who": id, "name": name})).await {
+        if let Err(e) = ask(named!({"cmd": "contact", "who": api::id(&id), "name": name})).await {
             say(&ui, &e, None);
         }
         refresh(&ui);
@@ -7609,7 +7660,7 @@ fn refuse(ui: &Rc<Ui>) {
     let name = person(ui, &id).map(|c| c.name).unwrap_or_default();
     let ui = ui.clone();
     glib::spawn_future_local(async move {
-        match ask(json!({"cmd": "contact", "who": id, "setting": "refuse"})).await {
+        match ask(named!({"cmd": "contact", "who": api::id(&id), "setting": "refuse"})).await {
             Ok(v) => {
                 // The service names the groups where they still see the
                 // always-on device's address, now and not again.
@@ -7644,7 +7695,9 @@ fn undo_refusal(ui: &Rc<Ui>) {
     ui.note.set_reveal_child(false);
     let ui = ui.clone();
     glib::spawn_future_local(async move {
-        if let Err(e) = ask(json!({"cmd": "contact", "who": id, "setting": "unrefuse"})).await {
+        if let Err(e) =
+            ask(named!({"cmd": "contact", "who": api::id(&id), "setting": "unrefuse"})).await
+        {
             say(&ui, &e, None);
         }
         refresh(&ui);
@@ -7654,9 +7707,9 @@ fn undo_refusal(ui: &Rc<Ui>) {
 fn make_invitation(ui: &Rc<Ui>) {
     let hosts_only = ui.add.hosts_only.is_active();
     let address = ui.add.address.text().trim().to_owned();
-    let mut req = json!({"cmd": "invite", "hosts_only": hosts_only});
+    let mut req = named!({"cmd": "invite", "hosts_only": hosts_only});
     if !address.is_empty() {
-        req["address"] = json!(address);
+        req["address"] = named!(address);
     }
     let ui = ui.clone();
     glib::spawn_future_local(async move {
@@ -7733,7 +7786,7 @@ fn use_invitation(ui: &Rc<Ui>) {
     ui.add.said.set_text("Connecting");
     let ui = ui.clone();
     glib::spawn_future_local(async move {
-        match ask(json!({"cmd": "accept", "code": code})).await {
+        match service::refused(named!({"cmd": "accept", "code": code})).await {
             // The new device of someone this person guards: a recovery, not
             // a contact, shown with the people they guard.
             Ok(v) if v["recovery_of"].is_string() => {
@@ -7751,11 +7804,11 @@ fn use_invitation(ui: &Rc<Ui>) {
             }
             // A new device's invitation made before it knew whom it
             // recovers: the guardian says whom, of those they guard.
-            Err(e) if e.contains("say whom") => {
-                ui.add.said.set_text(&e);
+            Err(e) if e.status == api::NEEDS_FOR => {
+                ui.add.said.set_text(&e.why);
                 ask_whom(&ui, &code);
             }
-            Err(e) => ui.add.said.set_text(&e),
+            Err(e) => ui.add.said.set_text(&e.why),
         }
     });
 }
@@ -7787,7 +7840,7 @@ fn ask_whom(ui: &Rc<Ui>, code: &str) {
     cancel.connect_clicked(move |_| w.close());
     let (u, w, l, code) = (ui.clone(), win.clone(), list.clone(), code.to_owned());
     glib::spawn_future_local(async move {
-        let theirs = ask(json!({"cmd": "guarding"})).await.unwrap_or_default();
+        let theirs = ask(named!({"cmd": "guarding"})).await.unwrap_or_default();
         for g in theirs["guarding"].as_array().into_iter().flatten() {
             let name = g["name"].as_str().unwrap_or("").to_owned();
             let pick = gtk::Button::with_label(&name);
@@ -7795,7 +7848,7 @@ fn ask_whom(ui: &Rc<Ui>, code: &str) {
             pick.connect_clicked(move |_| {
                 let (u, w, code, name) = (u.clone(), w.clone(), code.clone(), name.clone());
                 glib::spawn_future_local(async move {
-                    let req = json!({"cmd": "accept", "code": code, "for": name});
+                    let req = named!({"cmd": "accept", "code": code, "for": name});
                     match ask(req).await {
                         Ok(_) => {
                             w.close();
@@ -7820,15 +7873,15 @@ fn ask_whom(ui: &Rc<Ui>, code: &str) {
 fn begin_setup(ui: &Rc<Ui>) {
     let ui = ui.clone();
     glib::spawn_future_local(async move {
-        let begun = match ask(json!({"cmd": "setup-begin"})).await {
+        let begun = match ask(named!({"cmd": "setup-begin"})).await {
             Ok(v) => v,
             Err(e) => {
                 say(&ui, &e, None);
                 return;
             }
         };
-        let words: Vec<String> = serde_json::from_value(begun["words"].clone()).unwrap_or_default();
-        let at: Vec<usize> = serde_json::from_value(begun["ask"].clone()).unwrap_or_default();
+        let words: Vec<String> = api::from_value(begun["words"].clone()).unwrap_or_default();
+        let at: Vec<usize> = api::from_value(begun["ask"].clone()).unwrap_or_default();
         let s = &ui.setup;
         while let Some(c) = s.words.first_child() {
             s.words.remove(&c);
@@ -7855,7 +7908,7 @@ fn finish_setup(ui: &Rc<Ui>) {
     let name = s.name.text().to_string();
     let ui = ui.clone();
     glib::spawn_future_local(async move {
-        let req = json!({"cmd": "setup-finish", "name": name, "answers": answers});
+        let req = named!({"cmd": "setup-finish", "name": name, "answers": answers});
         match ask(req).await {
             Ok(_) => {
                 ui.setup.first.set_text("");
@@ -7872,7 +7925,7 @@ fn finish_setup(ui: &Rc<Ui>) {
 fn name_this_device(ui: &Rc<Ui>) {
     let ui = ui.clone();
     glib::spawn_future_local(async move {
-        let status = ask(json!({"cmd": "status"})).await.unwrap_or_default();
+        let status = ask(named!({"cmd": "status"})).await.unwrap_or_default();
         if ui.setup.device.text().is_empty() {
             ui.setup
                 .device
@@ -7888,9 +7941,9 @@ fn join_devices(ui: &Rc<Ui>) {
     let device = ui.setup.device.text().trim().to_owned();
     let ui = ui.clone();
     glib::spawn_future_local(async move {
-        let mut req = json!({"cmd": "pair-show"});
+        let mut req = named!({"cmd": "pair-show"});
         if !device.is_empty() {
-            req["device"] = json!(device);
+            req["device"] = named!(device);
         }
         let shown = match ask(req).await {
             Ok(v) => v,
@@ -7905,7 +7958,7 @@ fn join_devices(ui: &Rc<Ui>) {
         ui.setup.steps.set_visible_child_name("pairing");
         loop {
             glib::timeout_future_seconds(1).await;
-            let Ok(v) = ask(json!({"cmd": "pair-status"})).await else {
+            let Ok(v) = ask(named!({"cmd": "pair-status"})).await else {
                 return;
             };
             match v["state"].as_str() {
@@ -7937,7 +7990,7 @@ fn add_device(ui: &Rc<Ui>) {
     ui.devices.said.set_text("Adding");
     let ui = ui.clone();
     glib::spawn_future_local(async move {
-        match ask(json!({"cmd": "pair-type", "code": code})).await {
+        match ask(named!({"cmd": "pair-type", "code": code})).await {
             Ok(v) => {
                 ui.devices.code.set_text("");
                 let name = v["name"].as_str().unwrap_or("The device");
@@ -8119,27 +8172,27 @@ fn connect(ui: &Rc<Ui>) {
         .connect_active_notify(move |s| answer_network(&u, s.is_active()));
     let u = ui.clone();
     ui.settings.everywhere.connect_active_notify(move |s| {
-        set_switch(&u, json!({"cmd": "router", "on": s.is_active()}))
+        set_switch(&u, named!({"cmd": "router", "on": s.is_active()}))
     });
     let u = ui.clone();
     ui.settings.this_device.connect_active_notify(move |s| {
-        let req = json!({"cmd": "router", "on": s.is_active(), "this_device": true});
+        let req = named!({"cmd": "router", "on": s.is_active(), "this_device": true});
         set_switch(&u, req)
     });
     let u = ui.clone();
     ui.settings.read_markers.connect_active_notify(move |s| {
-        set_switch(&u, json!({"cmd": "read-markers", "on": s.is_active()}))
+        set_switch(&u, named!({"cmd": "read-markers", "on": s.is_active()}))
     });
     // Bluetooth's two switches make one of three modes (D74).
     let u = ui.clone();
     ui.settings.nearby.connect_active_notify(move |s| {
         let mode = model::bluetooth_mode(s.is_active(), u.settings.closed_too.is_active());
-        set_switch(&u, json!({"cmd": "bluetooth", "mode": mode}))
+        set_switch(&u, named!({"cmd": "bluetooth", "mode": mode}))
     });
     let u = ui.clone();
     ui.settings.closed_too.connect_active_notify(move |s| {
         let mode = model::bluetooth_mode(true, s.is_active());
-        set_switch(&u, json!({"cmd": "bluetooth", "mode": mode}))
+        set_switch(&u, named!({"cmd": "bluetooth", "mode": mode}))
     });
     let u = ui.clone();
     chat.leave.connect_clicked(move |_| leave_group(&u));
@@ -8233,10 +8286,25 @@ fn connect(ui: &Rc<Ui>) {
         u.chat.pinned.set(below <= 24.0);
     });
     let u = ui.clone();
+    let fb = from_bottom.clone();
     adj.connect_upper_notify(move |a| {
         if u.chat.pinned.get() {
             a.set_value(a.upper() - a.page_size());
+        } else if u.chat.adding_older.replace(false) {
+            // Older messages went in above: the ones read stay in view.
+            a.set_value(a.upper() - a.page_size() - fb.get());
         }
+    });
+    // Scrolled to the top: the page of messages before these.
+    let u = ui.clone();
+    chat.scroller.connect_edge_reached(move |_, edge| {
+        if edge != gtk::PositionType::Top || !u.chat.older.get() {
+            return;
+        }
+        u.chat.older.set(false);
+        u.chat.wanted.borrow_mut().1 += MESSAGES_PAGE;
+        u.chat.adding_older.set(true);
+        refresh(&u);
     });
     let u = ui.clone();
     adj.connect_page_size_notify(move |a| {
@@ -8294,7 +8362,7 @@ fn connect(ui: &Rc<Ui>) {
     ui.files.open.connect_clicked(move |_| {
         let u = u.clone();
         glib::spawn_future_local(async move {
-            let Ok(status) = ask(json!({"cmd": "status"})).await else {
+            let Ok(status) = ask(named!({"cmd": "status"})).await else {
                 return;
             };
             let Some(mounted) = status["mounted"].as_str() else {

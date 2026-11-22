@@ -9,7 +9,12 @@ license = "MIT OR Apache-2.0"
 gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
 # For a notification's category, which GLib has had since 2.70.
 gio = { version = "0.22", features = ["v2_70"] }
+# The base encoding the service speaks (`encoding.md`), from the node
+# checked out beside this one.
+cardinal-encoding = { path = "../node/crates/encoding" }
+socket2 = { version = "0.6", features = ["all"] }
 serde = { version = "1", features = ["derive"] }
+# For this window's own files, never for what it says to the service.
 serde_json = "1"
 async-channel = "2"
 cpal = "0.15"

@@ -1,19 +1,22 @@
-//! The Cardinal service, as this client reaches it: one JSON request per
-//! line over a socket (`apps.md#the-local-interface`). Nothing else of
-//! Cardinal is linked in here.
+//! The Cardinal service, as this client reaches it: one record in the base
+//! encoding per message, over a socket that keeps messages apart
+//! (`apps.md#the-local-interface`). Nothing else of Cardinal is linked in
+//! here but the encoding.
 
-use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gtk::gio;
-use serde_json::{json, Value};
+use socket2::{Domain, SockAddr, Socket, Type};
+
+use crate::api::{self, Value};
+use crate::named;
 
 /// The interface this client was written for.
-pub const API: u64 = 1;
+pub const API: u64 = 2;
 /// How long a reply may take. Accepting an invitation is the slowest.
 const ANSWER_WITHIN: Duration = Duration::from_secs(30);
 /// How often to look for a service that went away.
@@ -33,7 +36,45 @@ pub fn socket() -> PathBuf {
 
 /// Whether anything is listening there at all, whatever it then answers.
 pub fn running() -> bool {
-    UnixStream::connect(socket()).is_ok()
+    connect(&socket()).is_ok()
+}
+
+/// A connection to the service: a socket of messages, room in it for the
+/// largest one.
+pub fn connect(path: &Path) -> io::Result<Socket> {
+    let s = Socket::new(Domain::UNIX, Type::SEQPACKET, None)?;
+    let _ = s.set_send_buffer_size(2 * api::MAX_MESSAGE);
+    s.connect(&SockAddr::unix(path)?)?;
+    Ok(s)
+}
+
+/// Sends one message.
+pub fn send(s: &Socket, msg: &[u8]) -> io::Result<()> {
+    if msg.len() > api::MAX_MESSAGE {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a message is at most 256 KiB",
+        ));
+    }
+    s.send(msg).map(|_| ())
+}
+
+/// The next message: `None` once the other side has gone.
+pub fn recv(s: &Socket) -> io::Result<Option<Vec<u8>>> {
+    let mut buf: Vec<u8> = Vec::with_capacity(api::MAX_MESSAGE + 1);
+    let n = s.recv(buf.spare_capacity_mut())?;
+    if n == 0 {
+        return Ok(None);
+    }
+    if n > api::MAX_MESSAGE {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the service sent a message larger than 256 KiB",
+        ));
+    }
+    // SAFETY: `recv` wrote the first `n` bytes.
+    unsafe { buf.set_len(n) };
+    Ok(Some(buf))
 }
 
 /// How long the service's program may take to say what data is there.
@@ -106,89 +147,275 @@ fn run(what: &str) -> Option<(bool, String, String)> {
     Some((out.status.success(), text(&out.stdout), text(&out.stderr)))
 }
 
-fn call(req: &Value) -> Result<Value, String> {
-    let gone = |e: std::io::Error| e.to_string();
-    let mut s = UnixStream::connect(socket()).map_err(gone)?;
-    s.set_read_timeout(Some(ANSWER_WITHIN)).map_err(gone)?;
-    writeln!(s, "{req}").map_err(gone)?;
-    let mut line = String::new();
-    BufReader::new(s).read_line(&mut line).map_err(gone)?;
-    let reply: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
-    match reply["ok"].as_bool() {
-        Some(true) => Ok(reply),
-        _ => Err(said(reply["error"].as_str().unwrap_or("no answer"))),
-    }
+/// Sends a request on a connection and reads its reply.
+fn exchange(s: &Socket, req: &Value) -> Result<Value, api::Refused> {
+    let gone = |e: io::Error| api::Refused {
+        status: api::MALFORMED,
+        why: e.to_string(),
+    };
+    let (spec, msg) = api::encode_request(req)?;
+    send(s, &msg).map_err(gone)?;
+    let reply = recv(s).map_err(gone)?.ok_or_else(|| api::Refused {
+        status: api::MALFORMED,
+        why: "the service closed the connection".to_owned(),
+    })?;
+    api::decode_reply(spec, &reply)
 }
+
+/// Asks the service, and gives its whole answer. A request whose answer
+/// comes in pages (`apps.md`, Pages) is asked again for each, on the same
+/// connection, unless it names its own `limit`: then the one page is the
+/// answer, with `more` and `next`. What is refused says why for a person.
+fn call(req: &Value) -> Result<Value, api::Refused> {
+    let gone = |e: io::Error| api::Refused {
+        status: api::MALFORMED,
+        why: e.to_string(),
+    };
+    let s = connect(&socket()).map_err(gone)?;
+    s.set_read_timeout(Some(ANSWER_WITHIN)).map_err(gone)?;
+    pages(&s, req).map_err(|r| api::Refused { why: said(&r), ..r })
+}
+
+/// A request's whole answer on a connection, page by page where it comes
+/// in pages.
+fn pages(s: &Socket, req: &Value) -> Result<Value, api::Refused> {
+    let paged = api::request(req["cmd"].as_str().unwrap_or(""))
+        .filter(|spec| spec.page != api::Page::Whole && req.get("limit").is_none());
+    let Some(spec) = paged else {
+        return exchange(s, req);
+    };
+    let lists = api::paged_lists(spec);
+    let before = matches!(spec.page, api::Page::Before { .. });
+    let mut whole: Option<Value> = None;
+    let mut asked = req.clone();
+    for _ in 0..MOST_PAGES {
+        let page = exchange(s, &asked)?;
+        let next = page["next"].clone();
+        let more = page["more"] == true && !next.is_null();
+        match whole.as_mut() {
+            None => whole = Some(page),
+            Some(w) => {
+                for list in &lists {
+                    let Some(items) = page[*list].as_array() else {
+                        continue;
+                    };
+                    let had = match std::mem::take(&mut w[*list]) {
+                        Value::List(v) => v,
+                        _ => Vec::new(),
+                    };
+                    // A page back from the newest is older than the last.
+                    w[*list] = Value::List(if before {
+                        items.iter().cloned().chain(had).collect()
+                    } else {
+                        had.into_iter().chain(items.iter().cloned()).collect()
+                    });
+                }
+            }
+        }
+        if !more {
+            break;
+        }
+        asked[if before { "before" } else { "after" }] = next;
+    }
+    let mut whole = whole.unwrap_or_default();
+    if let Some(m) = whole.as_object_mut() {
+        m.remove("more");
+        m.remove("next");
+    }
+    Ok(whole)
+}
+
+/// The most pages one answer is asked in, against a cursor that never ends.
+const MOST_PAGES: usize = 10_000;
 
 /// What the service said, for a person: a request the service does not know
 /// means the service is older than this window, which a person can fix.
-fn said(error: &str) -> String {
-    if error.starts_with("unknown command") {
+fn said(r: &api::Refused) -> String {
+    if r.status == api::UNKNOWN_REQUEST {
         "The Cardinal service on this computer is older than this window. Update it \
          (cardinal update) to do this."
             .to_owned()
     } else {
-        error.to_owned()
+        r.why.clone()
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use cardinal_encoding::Record;
+
     #[test]
     fn a_request_an_older_service_does_not_know_is_said_plainly() {
-        assert!(super::said("unknown command \"clip-copy\"")
-            .starts_with("The Cardinal service on this computer is older"));
-        assert_eq!(super::said("Ana is not listed"), "Ana is not listed");
+        let unknown = api::Refused {
+            status: api::UNKNOWN_REQUEST,
+            why: "this service has no request 105".into(),
+        };
+        assert!(said(&unknown).starts_with("The Cardinal service on this computer is older"));
+        let failed = api::Refused {
+            status: 1,
+            why: "Ana is not listed".into(),
+        };
+        assert_eq!(said(&failed), "Ana is not listed");
     }
 
-    /// The watch says `"window": true` while the window is shown, and
-    /// watches again at once when it is shown or hidden, with no news that
-    /// the service went away.
-    #[test]
-    fn the_watch_says_whether_the_window_is_shown() {
-        use std::io::{BufRead, BufReader, Write};
-        use std::os::unix::net::UnixListener;
-        let dir = std::env::temp_dir().join(format!("cardinal-gtk-watch-{}", std::process::id()));
+    /// A service of messages at a path of its own, for a test.
+    fn listening(name: &str) -> (PathBuf, Socket) {
+        let dir = std::env::temp_dir().join(format!("cardinal-gtk-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("s");
         let _ = std::fs::remove_file(&path);
-        let listener = UnixListener::bind(&path).unwrap();
-        let w = super::Watching::default();
+        let l = Socket::new(Domain::UNIX, Type::SEQPACKET, None).unwrap();
+        l.bind(&SockAddr::unix(&path).unwrap()).unwrap();
+        l.listen(4).unwrap();
+        (path, l)
+    }
+
+    /// The watch says `window` while the window is shown, and watches
+    /// again at once when it is shown or hidden, with no news that the
+    /// service went away. Its reply comes first, then the events.
+    #[test]
+    fn the_watch_says_whether_the_window_is_shown() {
+        let (path, listener) = listening("watch");
+        let w = Watching::default();
         let (tx, rx) = async_channel::unbounded();
         let (w2, p2) = (w.clone(), path.clone());
-        std::thread::spawn(move || super::watch_at(&p2, &w2, &tx));
+        std::thread::spawn(move || watch_at(&p2, &w2, &tx));
         let next = || {
             let (s, _) = listener.accept().unwrap();
-            s.set_read_timeout(Some(std::time::Duration::from_secs(5)))
-                .unwrap();
-            let mut line = String::new();
-            BufReader::new(&s).read_line(&mut line).unwrap();
-            (s, serde_json::from_str::<serde_json::Value>(&line).unwrap())
+            s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let asked = Record::decode(&recv(&s).unwrap().unwrap()).unwrap();
+            (s, asked.to_string())
         };
-        let (mut first, asked) = next();
-        assert_eq!(asked, serde_json::json!({"cmd": "watch"}));
-        writeln!(first, "{{}}").unwrap();
-        assert_eq!(rx.recv_blocking().unwrap(), super::News::Changed);
+        let (first, asked) = next();
+        assert_eq!(asked, "{0: 3}");
+        send(&first, &Record::new().with(0, 0u64).encode()).unwrap();
+        send(&first, &Record::new().with(0, 1u64).with(1, 1u64).encode()).unwrap();
+        assert_eq!(rx.recv_blocking().unwrap(), News::Changed);
         w.set_shown(true);
         let (_second, asked) = next();
-        assert_eq!(asked, serde_json::json!({"cmd": "watch", "window": true}));
+        assert_eq!(asked, "{0: 3, 1: 1}");
         // The same again changes nothing.
         w.set_shown(true);
         w.set_shown(false);
         let (_third, asked) = next();
-        assert_eq!(asked, serde_json::json!({"cmd": "watch"}));
+        assert_eq!(asked, "{0: 3}");
         assert!(
             rx.try_recv().is_err(),
             "nothing said of the service going away"
         );
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// An answer in pages is asked for page by page on one connection,
+    /// from where the last ended, and given whole.
+    #[test]
+    fn pages_are_asked_for_until_there_are_no_more() {
+        let (path, listener) = listening("pages");
+        let serve = std::thread::spawn(move || {
+            let (s, _) = listener.accept().unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut asked = Vec::new();
+            for page in 0..3u64 {
+                let r = Record::decode(&recv(&s).unwrap().unwrap()).unwrap();
+                asked.push(r.to_string());
+                let item = |n: &str| cardinal_encoding::Value::Record(Record::new().with(5, n));
+                let mut reply = Record::new()
+                    .with(0, 0u64)
+                    .with(2, vec![item(&format!("Sam {page}"))])
+                    .with(3, page < 2);
+                if page < 2 {
+                    reply.insert(4, page + 1);
+                }
+                send(&s, &reply.encode()).unwrap();
+            }
+            asked
+        });
+        let s = connect(&path).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let whole = pages(&s, &named!({"cmd": "conversations"})).unwrap();
+        let names: Vec<&str> = whole["conversations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|c| c["name"].as_str())
+            .collect();
+        assert_eq!(names, ["Sam 0", "Sam 1", "Sam 2"]);
+        assert!(whole.get("more").is_none() && whole.get("next").is_none());
+        assert_eq!(
+            serve.join().unwrap(),
+            ["{0: 33}", "{0: 33, 1: 1}", "{0: 33, 1: 2}"]
+        );
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }
 
-/// Asks the service something, without holding up the window.
+/// Asks the service something, without holding up the window: its whole
+/// answer, or why not in words for a person.
 pub async fn ask(req: Value) -> Result<Value, String> {
+    refused(req).await.map_err(|r| r.why)
+}
+
+/// The same, with the error's number for a window that tells errors apart.
+pub async fn refused(req: Value) -> Result<Value, api::Refused> {
     match gio::spawn_blocking(move || call(&req)).await {
         Ok(reply) => reply,
+        Err(_) => Err(api::Refused {
+            status: 1,
+            why: "the request failed".to_owned(),
+        }),
+    }
+}
+
+/// The newest of a list that pages back from the newest (`messages`), a
+/// page of `limit` at a time, until `enough` says so of what has come or
+/// nothing is older: one reply with them all, oldest first, and whether
+/// anything older is left.
+pub async fn newest(
+    req: Value,
+    limit: u64,
+    enough: impl Fn(&[Value]) -> bool + Send + 'static,
+) -> Result<(Value, bool), String> {
+    let back = move || -> Result<(Value, bool), api::Refused> {
+        let gone = |e: io::Error| api::Refused {
+            status: api::MALFORMED,
+            why: e.to_string(),
+        };
+        let spec = api::request(req["cmd"].as_str().unwrap_or(""));
+        let list = match spec.map(|s| s.page) {
+            Some(api::Page::Before { list }) => list,
+            _ => return Err(gone(io::Error::other("that request does not page back"))),
+        };
+        let s = connect(&socket()).map_err(gone)?;
+        s.set_read_timeout(Some(ANSWER_WITHIN)).map_err(gone)?;
+        let mut asked = req.clone();
+        asked["limit"] = Value::Uint(limit.max(1));
+        let mut whole: Option<Value> = None;
+        let mut items: Vec<Value> = Vec::new();
+        for _ in 0..MOST_PAGES {
+            let mut page = exchange(&s, &asked)?;
+            let next = page["next"].clone();
+            let more = page["more"] == true && !next.is_null();
+            if let Value::List(mut older) = std::mem::take(&mut page[list]) {
+                older.append(&mut items);
+                items = older;
+            }
+            whole = Some(page);
+            if !more || enough(&items) {
+                let mut w = whole.unwrap_or_default();
+                w[list] = Value::List(items);
+                if let Some(m) = w.as_object_mut() {
+                    m.remove("more");
+                    m.remove("next");
+                }
+                return Ok((w, more));
+            }
+            asked["before"] = next;
+        }
+        Ok((whole.unwrap_or_default(), true))
+    };
+    match gio::spawn_blocking(back).await {
+        Ok(r) => r.map_err(|r| said(&r)),
         Err(_) => Err("the request failed".to_owned()),
     }
 }
@@ -209,7 +436,7 @@ pub enum News {
 #[derive(Clone, Default)]
 pub struct Watching {
     shown: Arc<AtomicBool>,
-    stream: Arc<Mutex<Option<UnixStream>>>,
+    stream: Arc<Mutex<Option<Socket>>>,
 }
 
 impl Watching {
@@ -224,12 +451,12 @@ impl Watching {
     }
 }
 
-/// What the watch connection asks: with `"window": true` while the window is shown.
+/// What the watch connection asks: with `window` while the window is shown.
 fn watch_request(window: bool) -> Value {
     if window {
-        json!({"cmd": "watch", "window": true})
+        named!({"cmd": "watch", "window": true})
     } else {
-        json!({"cmd": "watch"})
+        named!({"cmd": "watch"})
     }
 }
 
@@ -243,17 +470,21 @@ pub fn listen(shown: bool) -> (async_channel::Receiver<News>, Watching) {
     (rx, watching)
 }
 
-fn watch_at(path: &std::path::Path, w: &Watching, tx: &async_channel::Sender<News>) {
+fn watch_at(path: &Path, w: &Watching, tx: &async_channel::Sender<News>) {
     loop {
         let window = w.shown.load(Ordering::SeqCst);
-        if let Ok(mut s) = UnixStream::connect(path) {
+        if let Ok(s) = connect(path) {
             *w.stream.lock().unwrap_or_else(|e| e.into_inner()) = s.try_clone().ok();
             // Shown or hidden while connecting: what is asked would be stale.
+            // The reply comes first; then each event says something changed.
             if w.shown.load(Ordering::SeqCst) == window
-                && writeln!(s, "{}", watch_request(window)).is_ok()
+                && exchange(&s, &watch_request(window)).is_ok()
             {
-                for line in BufReader::new(&s).lines() {
-                    if line.is_err() || tx.send_blocking(News::Changed).is_err() {
+                while let Ok(Some(msg)) = recv(&s) {
+                    if !matches!(api::decode_event(&msg), Ok(Some(_))) {
+                        continue;
+                    }
+                    if tx.send_blocking(News::Changed).is_err() {
                         break;
                     }
                 }

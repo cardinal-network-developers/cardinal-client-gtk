@@ -4,6 +4,8 @@
 use gtk::glib;
 use serde::Deserialize;
 
+use crate::api;
+
 /// The last message in a conversation.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 pub struct Last {
@@ -479,8 +481,8 @@ pub fn still_sees(who: &str, groups: &[StillSees]) -> Option<String> {
 }
 
 /// The groups the service named in answer to refusing someone.
-pub fn refused_reach(reply: &serde_json::Value) -> Vec<StillSees> {
-    serde_json::from_value(reply["reach"].clone()).unwrap_or_default()
+pub fn refused_reach(reply: &crate::api::Value) -> Vec<StillSees> {
+    api::from_value(reply["reach"].clone()).unwrap_or_default()
 }
 
 /// One always-on device, as the service lists them (`recovery-sheet`).
@@ -525,7 +527,7 @@ pub fn new_always_on(seen: Option<&[String]>, now: &[AlwaysOn]) -> Vec<AlwaysOn>
 /// nothing where every change was. Of them, deletions and choices between
 /// two versions are undone, not kept (`not_saved_undone`), and are said
 /// apart.
-pub fn not_saved_line(status: &serde_json::Value) -> Option<String> {
+pub fn not_saved_line(status: &crate::api::Value) -> Option<String> {
     let all = status["not_saved"].as_u64().unwrap_or(0);
     let undone = status["not_saved_undone"].as_u64().unwrap_or(0).min(all);
     let kept = match all - undone {
@@ -559,10 +561,10 @@ pub fn not_saved_line(status: &serde_json::Value) -> Option<String> {
 /// does not count as one now, as the service says: one that has never
 /// passed a check is still copying, one that passed and now does not is
 /// missing pieces, and one that did not answer its last checks is said so.
-pub fn holder_lines(status: &serde_json::Value) -> Vec<String> {
+pub fn holder_lines(status: &crate::api::Value) -> Vec<String> {
     let empty = Vec::new();
     let holders = status["copies"]["holders"].as_array().unwrap_or(&empty);
-    let said = |h: &serde_json::Value| {
+    let said = |h: &crate::api::Value| {
         let name = h["name"].as_str().unwrap_or("A device");
         let what = match h["state"].as_str()? {
             "copying" => "still copying",
@@ -623,6 +625,16 @@ pub fn accepted_guarding(accepted: &[String], named: &[String]) -> Vec<String> {
         ));
     }
     out
+}
+
+/// Someone this person guarded whose guardians no longer include them, as
+/// the service lists them (`no_longer_needed`): their name, and that what
+/// was kept for them has gone.
+pub fn no_longer_needed(name: &str) -> String {
+    format!(
+        "{name} no longer needs you as a guardian. The sealed copy of their account you \
+         held is gone from your devices."
+    )
 }
 
 /// What is said beneath a group's members of those who have left it, or
@@ -1413,7 +1425,7 @@ pub fn call_line(state: &str, seconds: u64) -> String {
 }
 
 /// What the service is doing, for the foot of the list of people.
-pub fn sync_line(status: &serde_json::Value) -> String {
+pub fn sync_line(status: &crate::api::Value) -> String {
     let files = status["progress"]["files_pending"].as_u64().unwrap_or(0);
     if files == 1 {
         "Fetching 1 file".to_owned()
@@ -1427,7 +1439,7 @@ pub fn sync_line(status: &serde_json::Value) -> String {
 }
 
 /// What can be said of the copies of a person's files.
-pub fn copies_line(status: &serde_json::Value) -> String {
+pub fn copies_line(status: &crate::api::Value) -> String {
     let c = &status["copies"];
     match c["count"].as_u64() {
         Some(0) | None => "No copies of your files have been checked yet".to_owned(),
@@ -1523,7 +1535,16 @@ mod tests {
         assert_eq!(in_folder(m, Path::new("/home/a/CardinalX/b.jpg")), None);
         assert_eq!(in_folder(m, Path::new("/home/a/Documents/b.jpg")), None);
     }
-    use serde_json::json;
+    use crate::named;
+
+    #[test]
+    fn a_guardian_no_longer_needed_is_told_so() {
+        assert_eq!(
+            no_longer_needed("Ana"),
+            "Ana no longer needs you as a guardian. The sealed copy of their account you held \
+             is gone from your devices."
+        );
+    }
 
     fn at(y: i32, mo: i32, d: i32, h: i32, mi: i32) -> glib::DateTime {
         glib::DateTime::from_local(y, mo, d, h, mi, 0.0).unwrap()
@@ -1606,12 +1627,12 @@ mod tests {
             ..c
         };
         assert_eq!(gone.connection(), "Not connected right now");
-        let o: Conversation = serde_json::from_value(json!({"name": "Sam", "id": "ab",
+        let o: Conversation = api::from_value(named!({"name": "Sam", "id": "ab",
             "connected": true, "nearby": true,
             "reach": {"shared": true, "said_no": false, "named": ["Saint Joseph"]}}))
         .unwrap();
         assert!(o.nearby && o.reach.shared && o.reach.named == ["Saint Joseph"]);
-        let old: Conversation = serde_json::from_value(json!({"name": "Sam", "id": "ab"})).unwrap();
+        let old: Conversation = api::from_value(named!({"name": "Sam", "id": "ab"})).unwrap();
         assert!(!old.nearby && !old.reach.said_no && old.reach.named.is_empty());
     }
 
@@ -1644,10 +1665,9 @@ mod tests {
 
     #[test]
     fn the_network_is_said_as_the_service_says_it() {
-        let n: Network =
-            serde_json::from_value(json!({"known": true, "router": "aa:bb:cc:dd:ee:ff",
+        let n: Network = api::from_value(named!({"known": true, "router": "aa:bb:cc:dd:ee:ff",
             "name": null, "answered": false, "mine": false, "ask": true, "routers": true}))
-            .unwrap();
+        .unwrap();
         assert!(n.ask);
         assert_eq!(
             n.line(),
@@ -1665,11 +1685,11 @@ mod tests {
             ..n.clone()
         };
         assert_eq!(away.line(), "The network this computer is on is not yours.");
-        let none: Network = serde_json::from_value(json!({"known": false, "mine": false,
+        let none: Network = api::from_value(named!({"known": false, "mine": false,
             "ask": false, "routers": true}))
         .unwrap();
         assert!(!none.ask && none.line().starts_with("This computer cannot tell"));
-        let r: Routers = serde_json::from_value(json!({"on": false, "this_device": false,
+        let r: Routers = api::from_value(named!({"on": false, "this_device": false,
             "everywhere": true, "named": []}))
         .unwrap();
         assert!(!r.on && !r.this_device && r.everywhere);
@@ -1721,7 +1741,7 @@ mod tests {
 
     #[test]
     fn a_group_reads_as_the_service_gives_it() {
-        let g: Conversation = serde_json::from_value(json!({
+        let g: Conversation = api::from_value(named!({
             "group": "ab12", "name": "Family", "members": 3, "admin": true,
             "introductions": true, "unread": 1,
             "last": {"mine": false, "from": "Bo", "text": "hi", "time": 5}
@@ -1729,7 +1749,7 @@ mod tests {
         .unwrap();
         assert_eq!(g.members, 3);
         assert_eq!(g.last.unwrap().from.as_deref(), Some("Bo"));
-        let members: Vec<Member> = serde_json::from_value(json!([
+        let members: Vec<Member> = api::from_value(named!([
             {"name": "Bo", "shown": "Bo", "contact": true, "role": "member", "left": true},
             {"name": "You", "you": true, "role": "owner"}
         ]))
@@ -1790,7 +1810,7 @@ mod tests {
 
     #[test]
     fn a_group_asks_before_it_shows_where_the_always_on_device_is() {
-        let all = json!({
+        let all = named!({
             "groups": [{
                 "group": "cd34", "name": "Choir", "members": 3, "public": false,
                 "reach": {"shared": true, "ask": false, "who": ["Cy"],
@@ -1802,7 +1822,7 @@ mod tests {
                           "what": ["203.0.113.9:7171"], "added": []}
             }]
         });
-        let offers: Vec<Offer> = serde_json::from_value(all["offers"].clone()).unwrap();
+        let offers: Vec<Offer> = api::from_value(all["offers"].clone()).unwrap();
         let o = &offers[0];
         assert!(o.reach.ask && o.public);
         assert_eq!(
@@ -1824,7 +1844,7 @@ mod tests {
             public_line(&o.name),
             "Anyone can read what is written in Club, not only the people in it."
         );
-        let groups: Vec<Conversation> = serde_json::from_value(all["groups"].clone()).unwrap();
+        let groups: Vec<Conversation> = api::from_value(all["groups"].clone()).unwrap();
         let g = &groups[0];
         assert!(g.reach.shared && !g.reach.ask && !g.public);
         assert_eq!(
@@ -1843,8 +1863,7 @@ mod tests {
         assert_eq!(two.told("Choir").len(), 2);
         assert!(two.told("Choir")[1].starts_with("Dee was added to Choir, and you are not"));
         // A yes that waits for the always-on device says so.
-        let waits: Reach =
-            serde_json::from_value(json!({"shared": false, "waiting": true})).unwrap();
+        let waits: Reach = api::from_value(named!({"shared": false, "waiting": true})).unwrap();
         assert_eq!(
             waits.waits("Choir").as_deref(),
             Some(
@@ -1854,7 +1873,7 @@ mod tests {
         );
         assert_eq!(g.reach.waits("Choir"), None);
         // Refusing someone answers with the groups where they still see it.
-        let refused = refused_reach(&json!({"ok": true, "reach": [
+        let refused = refused_reach(&named!({"ok": true, "reach": [
             {"group": "cd34", "name": "Choir", "what": ["203.0.113.9:7171"]},
             {"group": "ef56", "name": "Club", "what": ["203.0.113.9:7171"]}
         ]}));
@@ -1863,9 +1882,12 @@ mod tests {
             still_sees("Cy", &refused).as_deref(),
             Some("Cy is in Choir, Club and can still see your always-on device's address there.")
         );
-        assert_eq!(still_sees("Cy", &refused_reach(&json!({"ok": true}))), None);
         assert_eq!(
-            still_sees("Cy", &refused_reach(&json!({"reach": []}))),
+            still_sees("Cy", &refused_reach(&named!({"ok": true}))),
+            None
+        );
+        assert_eq!(
+            still_sees("Cy", &refused_reach(&named!({"reach": []}))),
             None
         );
         // An always-on device that is new is asked about once.
@@ -1892,7 +1914,7 @@ mod tests {
         assert_eq!(device_share(&not, false), None);
         // An older service says nothing of it, and nothing is asked.
         let old: Offer =
-            serde_json::from_value(json!({"group": "ab", "name": "Club", "from": "Ana"})).unwrap();
+            api::from_value(named!({"group": "ab", "name": "Club", "from": "Ana"})).unwrap();
         assert!(!old.reach.ask && !old.public && old.reach.added.is_empty());
         let said = [
             o.reach.question(),
@@ -1905,7 +1927,7 @@ mod tests {
             waiting_line("Choir"),
             still_sees("Cy", &refused).unwrap(),
             new_device_question("nuc"),
-            not_saved_line(&json!({"not_saved": 2})).unwrap(),
+            not_saved_line(&named!({"not_saved": 2})).unwrap(),
         ];
         let buttons = [
             JOIN_SHARING,
@@ -1928,7 +1950,7 @@ mod tests {
     #[test]
     fn data_from_another_version_is_refused_in_words() {
         let said = |by: &str| {
-            json!({"store": "other", "written_by": by, "refusal": "The Cardinal data in /x …",
+            serde_json::json!({"store": "other", "written_by": by, "refusal": "The Cardinal data in /x …",
                    "holds": {"identity": true, "spaces": 3}})
             .to_string()
         };
@@ -2015,17 +2037,17 @@ mod tests {
 
     #[test]
     fn sync_says_what_is_going_on() {
-        assert_eq!(sync_line(&json!({})), "Up to date");
+        assert_eq!(sync_line(&named!({})), "Up to date");
         assert_eq!(
-            sync_line(&json!({"pending_changes": true})),
+            sync_line(&named!({"pending_changes": true})),
             "Saving your changes"
         );
-        let fetching = json!({"progress": {"files_pending": 3}});
+        let fetching = named!({"progress": {"files_pending": 3}});
         assert_eq!(sync_line(&fetching), "Fetching 3 files");
-        assert_eq!(not_saved_line(&json!({})), None);
+        assert_eq!(not_saved_line(&named!({})), None);
         // Deletions and choices between two versions are undone, and said apart.
         assert_eq!(
-            not_saved_line(&json!({"not_saved": 3, "not_saved_undone": 2})).as_deref(),
+            not_saved_line(&named!({"not_saved": 3, "not_saved_undone": 2})).as_deref(),
             Some(
                 "1 change in your Cardinal folder could not be saved. It is still on this device. \
                  2 deletions or choices between two versions could not be saved, and are undone: \
@@ -2033,7 +2055,7 @@ mod tests {
             )
         );
         assert_eq!(
-            not_saved_line(&json!({"not_saved": 1, "not_saved_undone": 1})).as_deref(),
+            not_saved_line(&named!({"not_saved": 1, "not_saved_undone": 1})).as_deref(),
             Some(
                 "1 deletion or choice between two versions could not be saved, and is undone: \
                  that file is as it was."
@@ -2041,11 +2063,11 @@ mod tests {
         );
         // An older service says nothing of what was undone.
         assert_eq!(
-            not_saved_line(&json!({"not_saved": 2})).as_deref(),
+            not_saved_line(&named!({"not_saved": 2})).as_deref(),
             Some("2 changes in your Cardinal folder could not be saved. They are still on this device.")
         );
         // What each device that does not count is doing.
-        let copies = json!({"copies": {"count": 1, "holders": [
+        let copies = named!({"copies": {"count": 1, "holders": [
             {"name": "laptop", "this": true, "state": "passed", "counted": true},
             {"name": "nuc", "state": "copying", "reason": "not held: 3 of 4"},
             {"name": "phone", "state": "missing", "reason": "not held"},
@@ -2061,8 +2083,11 @@ mod tests {
                 "old: did not answer its last checks"
             ]
         );
-        assert_eq!(holder_lines(&json!({})), Vec::<String>::new());
-        assert_eq!(holder_lines(&json!({"copies": null})), Vec::<String>::new());
+        assert_eq!(holder_lines(&named!({})), Vec::<String>::new());
+        assert_eq!(
+            holder_lines(&named!({"copies": null})),
+            Vec::<String>::new()
+        );
         for l in holder_lines(&copies) {
             for word in [
                 "host", "key", "session", "token", "identity", "space", "chunk",
@@ -2070,16 +2095,16 @@ mod tests {
                 assert!(!l.to_lowercase().contains(word), "{l}");
             }
         }
-        assert_eq!(not_saved_line(&json!({"not_saved": 0})), None);
+        assert_eq!(not_saved_line(&named!({"not_saved": 0})), None);
         assert_eq!(
-            not_saved_line(&json!({"not_saved": 3})).as_deref(),
+            not_saved_line(&named!({"not_saved": 3})).as_deref(),
             Some(
                 "3 changes in your Cardinal folder could not be saved. They are still on this \
                  device."
             )
         );
         assert_eq!(
-            not_saved_line(&json!({"not_saved": 1})).as_deref(),
+            not_saved_line(&named!({"not_saved": 1})).as_deref(),
             Some(
                 "1 change in your Cardinal folder could not be saved. It is still on this device."
             )
@@ -2128,7 +2153,7 @@ mod tests {
 
     #[test]
     fn a_group_says_how_it_moved_on_ended_or_holds_back() {
-        let all = json!({"groups": [
+        let all = named!({"groups": [
             {"group": "bb", "name": "Choir", "members": 2, "was": "aa", "ended": null,
              "held_back": 2, "not_posted": 1, "did_not_stand": ["cc"]},
             {"group": "dd", "name": "Club", "members": 3, "was": null,
@@ -2136,7 +2161,7 @@ mod tests {
              "held_back": 0, "not_posted": 0, "did_not_stand": []},
             {"group": "ee", "name": "Band", "members": 3}
         ]});
-        let groups: Vec<Conversation> = serde_json::from_value(all["groups"].clone()).unwrap();
+        let groups: Vec<Conversation> = api::from_value(all["groups"].clone()).unwrap();
         let list: Vec<Conversation> = groups.into_iter().map(Conversation::of_group).collect();
         let (choir, club, band) = (&list[0], &list[1], &list[2]);
         assert_eq!(choir.was.as_deref(), Some("aa"));
@@ -2281,7 +2306,7 @@ mod tests {
             assert_eq!(bluetooth_mode(b.nearby(), b.closed_too()), mode);
         }
         // What the laptop says, with no radio: why, even while off.
-        let none: Bluetooth = serde_json::from_value(json!({"mode": "off", "on": false,
+        let none: Bluetooth = api::from_value(named!({"mode": "off", "on": false,
             "windows": 1, "radio": null, "available": false,
             "why_not": "no Bluetooth here: no adapter", "error": null, "psm": null}))
         .unwrap();
@@ -2290,7 +2315,7 @@ mod tests {
             none.line().as_deref(),
             Some("Bluetooth can't be used now. No Bluetooth here: no adapter.")
         );
-        let private: Bluetooth = serde_json::from_value(json!({"mode": "open",
+        let private: Bluetooth = api::from_value(named!({"mode": "open",
             "available": false, "why_not": "this computer's Bluetooth would send its fixed \
             address, by which anyone could follow it: set `Privacy = device` under [General] in \
             /etc/bluetooth/main.conf and restart Bluetooth (`systemctl restart bluetooth`)"}))
@@ -2305,11 +2330,10 @@ mod tests {
             "{line}"
         );
         let on: Bluetooth =
-            serde_json::from_value(json!({"mode": "always", "on": true, "available": true}))
-                .unwrap();
+            api::from_value(named!({"mode": "always", "on": true, "available": true})).unwrap();
         assert!(on.nearby() && on.closed_too());
         assert_eq!(on.line().as_deref(), Some(BLUETOOTH_ON));
-        let stopped: Bluetooth = serde_json::from_value(json!({"mode": "open",
+        let stopped: Bluetooth = api::from_value(named!({"mode": "open",
             "available": true, "error": "cannot scan: busy"}))
         .unwrap();
         assert_eq!(
@@ -2317,8 +2341,7 @@ mod tests {
             Some("Bluetooth stopped. Cannot scan: busy. It is tried again by itself.")
         );
         // Off, with nothing against it, and a service without Bluetooth: nothing said.
-        let off: Bluetooth =
-            serde_json::from_value(json!({"mode": "off", "available": true})).unwrap();
+        let off: Bluetooth = api::from_value(named!({"mode": "off", "available": true})).unwrap();
         assert_eq!(off.line(), None);
         assert_eq!(Bluetooth::default().line(), None);
         assert!(!Bluetooth::default().nearby());
@@ -2331,7 +2354,7 @@ mod tests {
 
     #[test]
     fn a_group_says_who_moved_it_and_what_changed() {
-        let all = json!({"groups": [
+        let all = named!({"groups": [
             {"group": "bb", "name": "Choir", "members": 2, "was": "aa", "role": "member",
              "moved": {"by": "Ana", "at": 1, "seen": 2, "taken_out": ["Bo"],
                        "roles": [{"name": "You", "from": "member", "to": "reader"}]},
@@ -2344,7 +2367,7 @@ mod tests {
             {"group": "ee", "name": "Band", "members": 2, "was": "ff", "role": "owner",
              "moved": {"by": "You", "taken_out": ["Bo", "Cy", "Dee"], "roles": []}}
         ]});
-        let list: Vec<Conversation> = serde_json::from_value(all["groups"].clone()).unwrap();
+        let list: Vec<Conversation> = api::from_value(all["groups"].clone()).unwrap();
         let (choir, club, band) = (&list[0], &list[1], &list[2]);
         assert_eq!(
             choir.moved_line().unwrap(),
@@ -2390,7 +2413,7 @@ mod tests {
         assert_eq!(older.did_not_stand_lines().len(), 1);
         assert!(older.did_not_stand_lines()[0].starts_with("2 changes you made"));
         // Whoever was taken out is listed apart, not as having left.
-        let members: Vec<Member> = serde_json::from_value(json!([
+        let members: Vec<Member> = api::from_value(named!([
             {"name": "You", "role": "owner", "you": true},
             {"name": "Bo", "role": "taken out", "taken_out": true, "left": false},
             {"name": "Cy", "role": "member", "left": true}

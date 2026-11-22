@@ -11,13 +11,13 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 
+use crate::api::{self, Value};
+use crate::named;
 use gtk::prelude::*;
 use gtk::{gio, glib};
-use serde_json::{json, Value};
 
 use crate::model::{Conversation, Message};
 use crate::notify::{self, Notice, Ring, Said, Talk, Told};
-use crate::service::ask;
 
 pub struct Notices {
     app: gtk::Application,
@@ -233,11 +233,15 @@ pub async fn look(
         let messages: Vec<Said> = if t.unread == 0 {
             Vec::new()
         } else {
-            let Ok(v) = ask(crate::ui::about("messages", &t.id, json!({}))).await else {
+            // Back from the newest, as far as their unread messages go.
+            let req = crate::ui::about("messages", &t.id, named!({}));
+            let unread = t.unread as usize;
+            let theirs =
+                move |m: &[Value]| m.iter().filter(|m| m["mine"] != true).count() >= unread;
+            let Ok((v, _)) = crate::service::newest(req, t.unread + 10, theirs).await else {
                 continue;
             };
-            let all: Vec<Message> =
-                serde_json::from_value(v["messages"].clone()).unwrap_or_default();
+            let all: Vec<Message> = api::from_value(v["messages"].clone()).unwrap_or_default();
             all.iter().map(notify::said_from).collect()
         };
         let mut n = notices.borrow_mut();

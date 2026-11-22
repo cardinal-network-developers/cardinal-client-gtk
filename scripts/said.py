@@ -10,7 +10,6 @@ for a person to read. Same isolation as scene.py.
 
     scripts/said.py [shots-directory]
 """
-import json
 import os
 import shutil
 import socket
@@ -28,6 +27,7 @@ import drive
 from drive import shot, xdo
 import scene
 from scene import CLIENT
+import api
 
 OUT = Path(out_arg or scene.HERE / "shots")
 CHOIR = {"group": "cd34", "name": "Choir", "members": 3, "public": False, "admin": False,
@@ -40,8 +40,8 @@ SAM = {"id": "5a11", "name": "Sam", "trusted": True, "introductions": True, "con
 NETWORK = {"known": True, "router": "02:00:5e:00:00:01", "name": None, "answered": False,
            "mine": False, "ask": True, "routers": True}
 SAYS = {
-    "hello": {"api": 1, "version": "stand-in"},
-    "status": {"identity": "stand-in", "not_saved": 3, "not_saved_undone": 1, "devices": [],
+    "hello": {"api": 2, "version": "stand-in"},
+    "status": {"identity": "57a9d1", "not_saved": 3, "not_saved_undone": 1, "devices": [],
                "network": NETWORK,
                "router": {"on": True, "this_device": True, "everywhere": True, "network": NETWORK}},
     "conversations": {"conversations": [SAM]},
@@ -59,16 +59,22 @@ SAYS = {
 
 def serve(listener):
     def one(conn):
-        with conn, conn.makefile("rw") as f:
-            for line in f:
-                cmd = json.loads(line).get("cmd")
+        with conn:
+            while True:
+                msg = conn.recv(api.MAX_MESSAGE + 1)
+                if not msg:
+                    return
+                req = api.decode_request(msg)
+                if req is None:
+                    conn.send(api.error_reply(3, "this stand-in has no such request"))
+                    continue
+                cmd = req["cmd"]
                 if cmd == "watch":
-                    f.write(json.dumps({"event": "changed", "seq": 1}) + "\n")
-                    f.flush()
+                    conn.send(api.encode_reply(cmd, {}))
+                    conn.send(api.event(1))
                     time.sleep(3600)
                     return
-                f.write(json.dumps({"ok": True, **SAYS.get(cmd, {})}) + "\n")
-                f.flush()
+                conn.send(api.encode_reply(cmd, SAYS.get(cmd, {})))
 
     while True:
         try:
@@ -82,7 +88,7 @@ def main():
     OUT.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix="cs", dir=scene.TMP))
     xvfb, client = None, None
-    listener = socket.socket(socket.AF_UNIX)
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
     try:
         listener.bind(str(root / "s"))
         listener.listen()

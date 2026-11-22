@@ -10,8 +10,6 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::f32::consts::PI;
-use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -19,8 +17,10 @@ use std::time::{Duration, Instant};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample};
 use serde_json::json;
+use socket2::Socket;
 
-use crate::service;
+use crate::api::{self, Frame};
+use crate::{named, service};
 
 const RATE: u32 = 48_000;
 const FRAME: usize = 960;
@@ -224,7 +224,14 @@ pub struct CallAudio {
 /// The name a draft format goes by until its document is published
 /// (core `proposals/video.md`).
 pub fn draft_format(short: &str) -> String {
-    hex::encode(blake3::hash(format!("cardinal draft format: {short}").as_bytes()).as_bytes())
+    hex::encode(draft_format_bytes(short))
+}
+
+/// The same, as the bytes it is.
+pub fn draft_format_bytes(short: &str) -> Vec<u8> {
+    blake3::hash(format!("cardinal draft format: {short}").as_bytes())
+        .as_bytes()
+        .to_vec()
 }
 
 /// The draft names of the formats this window offers and takes.
@@ -443,10 +450,10 @@ where
     )
 }
 
-/// Sends this person's camera while it is on, as `frame` lines of the video
+/// Sends this person's camera while it is on, as frames of the video
 /// format, and keeps the picture it sends for the window.
-fn send_video(stop: &AtomicBool, video: &CallVideo, link: &Mutex<UnixStream>) {
-    let format = draft_format(VIDEO_FORMAT);
+fn send_video(stop: &AtomicBool, video: &CallVideo, link: &Socket) {
+    let format = draft_format_bytes(VIDEO_FORMAT);
     let mut camera: Option<crate::camera::VideoOut> = None;
     while !stop.load(Ordering::Relaxed) {
         if !video.camera.load(Ordering::Relaxed) {
@@ -475,12 +482,42 @@ fn send_video(stop: &AtomicBool, video: &CallVideo, link: &Mutex<UnixStream>) {
         let Some(packet) = c.packet(Duration::from_millis(20)) else {
             continue;
         };
-        let line = json!({"frame": hex::encode(&packet), "format": format}).to_string() + "\n";
-        let mut l = link.lock().unwrap_or_else(|e| e.into_inner());
-        if l.write_all(line.as_bytes()).is_err() {
+        let frame = Frame::Other {
+            frame: packet,
+            format: format.clone(),
+            from: None,
+        };
+        if service::send(link, &api::frame_message(&frame)).is_err() {
             return;
         }
         video.sent.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// Shows a frame of their camera. The decoder is started once: one that
+/// fails is not tried again for every packet.
+fn show_frame(
+    packet: &[u8],
+    video: &CallVideo,
+    decoder: &mut Option<crate::camera::VideoIn>,
+    failed: &mut bool,
+) {
+    if decoder.is_none() && !*failed {
+        match crate::camera::VideoIn::start() {
+            Ok(d) => *decoder = Some(d),
+            Err(e) => {
+                *failed = true;
+                *video.trouble.lock().unwrap_or_else(|e| e.into_inner()) = Some(e);
+                return;
+            }
+        }
+    }
+    if let Some(d) = decoder {
+        d.push(packet);
+        if let Some(f) = d.frame() {
+            *video.theirs.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
+            video.shown.fetch_add(1, Ordering::Relaxed);
+        }
     }
 }
 
@@ -499,11 +536,20 @@ fn run(
     });
 
     let gone = |e: std::io::Error| e.to_string();
-    let mut link = UnixStream::connect(service::socket()).map_err(gone)?;
-    writeln!(link, "{}", json!({"cmd": "call-media"})).map_err(gone)?;
+    let link = service::connect(&service::socket()).map_err(gone)?;
+    // The service answers first, an error when no call is under way; then
+    // the connection carries the call's frames both ways, one to a message.
+    let (spec, asked) = api::encode_request(&named!({"cmd": "call-media"})).map_err(|e| e.why)?;
+    link.set_read_timeout(Some(Duration::from_secs(10)))
+        .map_err(gone)?;
+    service::send(&link, &asked).map_err(gone)?;
+    let reply = service::recv(&link)
+        .map_err(gone)?
+        .ok_or("the service closed the call's connection")?;
+    api::decode_reply(spec, &reply).map_err(|e| e.why)?;
     let incoming = link.try_clone().map_err(gone)?;
-    // Sound and video both write lines on the link, one whole line at a time.
-    let shared = Arc::new(Mutex::new(link.try_clone().map_err(gone)?));
+    // Sound and video both send on the link, a whole frame to a message.
+    let shared = Arc::new(link.try_clone().map_err(gone)?);
     let _video = video.clone().map(|v| {
         let (stop, shared) = (stop.clone(), shared.clone());
         std::thread::spawn(move || send_video(&stop, &v, &shared))
@@ -547,7 +593,7 @@ fn run(
         );
         let testing = test.is_some();
         let video = video.clone();
-        let video_format = draft_format(VIDEO_FORMAT);
+        let video_format = draft_format_bytes(VIDEO_FORMAT);
         std::thread::spawn(move || {
             let mut decoder: Option<crate::camera::VideoIn> = None;
             let mut decoder_failed = false;
@@ -555,54 +601,30 @@ fn run(
             let mut voices: std::collections::HashMap<String, (opus::Decoder, Jitter)> =
                 Default::default();
             let mut mixer = Mixer::default();
-            let mut lines = BufReader::new(incoming);
-            let mut line = String::new();
             let mut pcm = vec![0f32; FRAME];
             while !stop.load(Ordering::Relaxed) {
-                line.clear();
-                match lines.read_line(&mut line) {
-                    Ok(0) => return,
-                    Ok(_) => {}
+                let msg = match service::recv(&incoming) {
+                    Ok(None) => return,
+                    Ok(Some(msg)) => msg,
                     Err(_) => continue,
-                }
-                let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else {
+                };
+                let Some(f) = api::read_frame(&msg) else {
                     continue;
                 };
-                if let (Some(packet), Some(video)) = (v["frame"].as_str(), &video) {
-                    if v["format"].as_str() != Some(video_format.as_str()) {
+                let (frame, from) = match f {
+                    Frame::Audio { audio, from } => (audio, from),
+                    Frame::Other { frame, format, .. } => {
+                        if let Some(video) = video.as_ref().filter(|_| format == video_format) {
+                            show_frame(&frame, video, &mut decoder, &mut decoder_failed);
+                        }
                         continue;
                     }
-                    let Ok(packet) = hex::decode(packet) else {
-                        continue;
-                    };
-                    // Started once: one that fails is not tried again for
-                    // every packet.
-                    if decoder.is_none() && !decoder_failed {
-                        match crate::camera::VideoIn::start() {
-                            Ok(d) => decoder = Some(d),
-                            Err(e) => {
-                                decoder_failed = true;
-                                *video.trouble.lock().unwrap_or_else(|e| e.into_inner()) = Some(e);
-                                continue;
-                            }
-                        }
-                    }
-                    if let Some(d) = &decoder {
-                        d.push(&packet);
-                        if let Some(f) = d.frame() {
-                            *video.theirs.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
-                            video.shown.fetch_add(1, Ordering::Relaxed);
-                        }
-                    }
-                    continue;
-                }
-                let Some(frame) = v["audio"].as_str().and_then(|h| hex::decode(h).ok()) else {
-                    continue;
                 };
+
                 if frame.len() < 4 {
                     continue;
                 }
-                let voice = v["from"].as_str().unwrap_or("").to_owned();
+                let voice = from.map(hex::encode).unwrap_or_default();
                 if !voices.contains_key(&voice) {
                     match opus::Decoder::new(RATE, opus::Channels::Mono) {
                         Ok(d) => voices.insert(voice.clone(), (d, Jitter::default())),
@@ -710,9 +732,11 @@ fn run(
             .map_err(|e| e.to_string())?;
         let mut frame = (seq - 1).to_be_bytes().to_vec();
         frame.extend_from_slice(&out[..n]);
-        let line = json!({"audio": hex::encode(&frame)}).to_string() + "\n";
-        let mut l = shared.lock().unwrap_or_else(|e| e.into_inner());
-        if l.write_all(line.as_bytes()).is_err() {
+        let frame = Frame::Audio {
+            audio: frame,
+            from: None,
+        };
+        if service::send(&shared, &api::frame_message(&frame)).is_err() {
             break;
         }
     }

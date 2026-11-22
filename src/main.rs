@@ -6,6 +6,10 @@
 //! on telling of new messages and calls until Quit. Started again, it shows
 //! the window already running.
 
+// `named!` reads a record a token at a time.
+#![recursion_limit = "512"]
+
+mod api;
 mod call;
 mod camera;
 mod model;

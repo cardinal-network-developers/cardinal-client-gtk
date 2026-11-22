@@ -1,9 +1,20 @@
 # Cardinal for the Linux desktop
 
-A window on the Cardinal service, in plain GTK 4. It speaks the service's JSON
-interface over the local socket (`apps.md#the-local-interface` in the
-specification) and links nothing else of Cardinal, so a client in any language
-can do the same.
+A window on the Cardinal service, in plain GTK 4. It speaks the service's
+local interface (`apps.md#the-local-interface` in the specification): one
+record in the base encoding to a message, over a Unix socket of type
+`SOCK_SEQPACKET`, its fields numbered by the specification's tables. It links
+only the base encoding of Cardinal (`cardinal-encoding`, from the node checked
+out beside this one, `../node`), so a client in any language can do the same.
+
+The window names every field as the tables do, from its own copy of them,
+`src/api/table.rs` (the service's `crates/cardinald/src/api/table.rs`,
+copied as it is), and holds ids, keys and hashes as hex, which go as bytes.
+A reply that comes in pages is asked for page by page until it is whole,
+but a conversation's messages: those come a hundred at a time back from the
+newest, and a hundred more each time the person scrolls to the top.
+`cardinal api-trace --listen PATH`, with the window's `CARDINAL_SOCKET` at
+`PATH`, shows what the two say, by those names.
 
 It uses GTK without libadwaita on purpose: colors, fonts and widgets come from
 whatever theme the desktop provides, so it looks at home off GNOME too.
@@ -237,7 +248,10 @@ sound theme's `message-new-instant` plays for a message, and
                            # says whom it is for; new words, devices to pair again
 
 The scripts run their own daemons in a temporary directory and never touch a
-person's own Cardinal. Each runs on a session bus of its own
+person's own Cardinal. They ask the service as the window does, through
+`scripts/api.py`, which reads the same tables from `src/api/table.rs`: a
+request is a dict with its name in `cmd`, and a reply has `ok`, and on an
+error `error` and `status`; a field left out reads as `None`. Each runs on a session bus of its own
 (`dbus-run-session`, starting no services), so no notification reaches the
 desktop, and with no sound (`CARDINAL_UI_SOUND=none`; `notify.py` names a
 stand-in that notes what would play). `notify.py` owns
