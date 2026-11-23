@@ -30,15 +30,6 @@ from scene import CLIENT, Person, until
 TOOLS = scene.HERE.parent / ".tools/root"
 OUT = Path(out_arg or scene.HERE / "shots")
 CALL_BUTTON = (1047, 79)
-ANSWER = (644, 432)
-# Live, the row is Mute and End call, or with video (GStreamer here, and a
-# service that names formats) Mute, Camera and End call.
-END_PLAIN, END_BESIDE_CAMERA = (776, 432), (841, 566)
-
-
-def end_button(person):
-    taken = (person.ask({"cmd": "call"})["call"] or {}).get("taken") or []
-    return END_BESIDE_CAMERA if len(taken) > 1 else END_PLAIN
 results = []
 
 
@@ -84,11 +75,16 @@ pcm.!default {{
 
 
 class Screen:
-    def __init__(self, display, person, hz, report, opening, alsa=None, size="1120x720"):
+    def __init__(self, display, person, hz, report, opening, alsa=None, size="1120x720",
+                 client=None, env=None):
         """With `alsa`, the window uses its own sound code against that
         configuration; without, it sends a tone of `hz` and reports to `report`.
-        `size` is the screen's; the window starts at its usual size."""
+        `size` is the screen's; the window starts at its usual size. `client`
+        is another build of the window, and `env` more of its environment.
+        The window says where its call's buttons are (`press`)."""
         self.display = display
+        self.buttons_file = person.home / f"buttons{display.strip(':')}.json"
+        self.buttons_file.unlink(missing_ok=True)
         self.report = report
         self.errors = []
         self.xvfb = subprocess.Popen(["Xvfb", display, "-screen", "0", f"{size}x24", "-nolisten", "tcp"],
@@ -96,13 +92,14 @@ class Screen:
         time.sleep(0.6)
         env = {**os.environ, "DISPLAY": display, "GDK_BACKEND": "x11", "GSK_RENDERER": "cairo",
                "CARDINAL_SOCKET": str(person.sock), "NO_AT_BRIDGE": "1", "XDG_DATA_HOME": str(person.home / "data"), "GTK_THEME": "Yaru",
-               "CARDINAL_UI_ALWAYS_ACTIVE": "1", "CARDINAL_UI_OPEN": opening}
+               "CARDINAL_UI_ALWAYS_ACTIVE": "1", "CARDINAL_UI_OPEN": opening,
+               "CARDINAL_UI_BUTTONS": str(self.buttons_file), **(env or {})}
         if alsa:
             env["ALSA_CONFIG_PATH"] = str(alsa)
         else:
             env["CARDINAL_UI_AUDIO"] = f"tone:{hz}:{report}"
         env.pop("WAYLAND_DISPLAY", None)
-        self.client = subprocess.Popen([CLIENT], env=env, stdout=subprocess.DEVNULL,
+        self.client = subprocess.Popen([client or CLIENT], env=env, stdout=subprocess.DEVNULL,
                                        stderr=subprocess.PIPE, text=True)
         time.sleep(1.8)
 
@@ -120,6 +117,36 @@ class Screen:
     def click(self, at):
         self.xdo("mousemove", at[0], at[1], "click", 1)
         time.sleep(0.3)
+
+    def buttons(self):
+        """Where the window says each of its call's buttons is now."""
+        try:
+            return json.loads(self.buttons_file.read_text())
+        except (OSError, ValueError):
+            return {}
+
+    def tap(self, at):
+        """Moves to `at` as a person would, which brings back a call's faded
+        buttons, then clicks there."""
+        self.xdo("mousemove", at[0] + 3, at[1] + 2)
+        time.sleep(0.15)
+        self.xdo("mousemove", at[0], at[1])
+        time.sleep(0.5)
+        self.click(at)
+
+    def press(self, name, secs=10):
+        """Clicks the call's button `name` (answer, voice_answer, mute,
+        camera, hide, show, end, call, video_call) where the window draws it,
+        once it does."""
+        end = time.time() + secs
+        while time.time() < end:
+            b = self.buttons().get(name)
+            if b:
+                self.tap((round(b[0] + b[2] / 2), round(b[1] + b[3] / 2)))
+                return
+            time.sleep(0.2)
+        self.shot(f"press-{name}-failed.png")
+        raise SystemExit(f"{self.display}: no {name} button: {self.buttons()}")
 
     def shot(self, name, size=None):
         """The screen, or with `size` (w, h) its top left, where the window is."""
@@ -160,9 +187,9 @@ def main():
         heard_s = Path(root) / "sam.json"
         said = Path(root) / "ana-said.txt"
         os.environ["CARDINAL_UI_SAID"] = str(said)
-        a = Screen(":95", ana, 440, heard_a, f"person:{name}")
+        a = Screen(":173", ana, 440, heard_a, f"person:{name}")
         os.environ.pop("CARDINAL_UI_SAID")
-        s = Screen(":96", sam, 660, heard_s, "person:Ana")
+        s = Screen(":174", sam, 660, heard_s, "person:Ana")
         screens = [a, s]
 
         a.click(CALL_BUTTON)
@@ -171,13 +198,13 @@ def main():
         a.shot("call-1-calling.png")
         s.shot("call-2-ringing.png")
         check("clicking call rings the other person", sam.ask({"cmd": "call"})["call"]["state"] == "ringing")
-        s.click(ANSWER)
+        s.press("answer")
         until(lambda: (ana.ask({"cmd": "call"})["call"] or {}).get("state") == "live", "answered", 10)
         check("clicking answer connects the call", True)
         time.sleep(5)
         a.shot("call-3-live.png")
         check("the clock runs", (ana.ask({"cmd": "call"})["call"] or {}).get("seconds", 0) >= 3)
-        a.click(end_button(ana))
+        a.press("end")
         until(lambda: sam.ask({"cmd": "call"})["call"] is None, "hung up", 10)
         check("hanging up ends it on both sides", ana.ask({"cmd": "call"})["call"] is None)
         until(lambda: heard_a.exists() and heard_s.exists(), "reports", 10)
@@ -214,17 +241,17 @@ def main():
 
         # Ana's window now uses the sound code a person's call does.
         heard_s.unlink()
-        a = Screen(":95", ana, None, None, f"person:{name}", alsa=fake_microphone(root, 880))
-        s = Screen(":96", sam, 660, heard_s, "person:Ana")
+        a = Screen(":173", ana, None, None, f"person:{name}", alsa=fake_microphone(root, 880))
+        s = Screen(":174", sam, 660, heard_s, "person:Ana")
         screens = [a, s]
         a.click(CALL_BUTTON)
         until(lambda: sam.ask({"cmd": "call"})["call"], "the second call rings", 10)
         time.sleep(0.8)
-        s.click(ANSWER)
+        s.press("answer")
         until(lambda: (ana.ask({"cmd": "call"})["call"] or {}).get("state") == "live", "answered again", 10)
         time.sleep(5)
         a.shot("call-4-own-sound.png")
-        a.click(end_button(ana))
+        a.press("end")
         until(lambda: sam.ask({"cmd": "call"})["call"] is None, "hung up again", 10)
         until(heard_s.exists, "Sam's report", 10)
         rs = json.loads(heard_s.read_text())

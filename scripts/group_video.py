@@ -33,7 +33,7 @@ import scene
 from scene import Person, until
 import call
 from call import Screen, check, results
-from video import pixels
+from video import pixels, measure
 
 OUT = Path(out_arg or scene.HERE / "shots")
 call.OUT = OUT
@@ -66,18 +66,10 @@ def drawn(report):
         return {}
 
 
-def button(report, which):
-    """Mute or Camera, in the row centred below the picture: from where the
-    window says the picture is drawn."""
-    d = drawn(report)
-    (x, y), (w, h) = d["at"], d["view"]
-    return (round(x + w / 2 + {"mute": -133, "camera": -1}[which]), round(y + h + 122))
-
-
 def camera_on(screen, report, name):
     """Clicks Camera until the window shows what it sends."""
     for _ in range(3):
-        screen.click(button(report, "camera"))
+        screen.press("camera")
         screen.xdo("mousemove", 5, 5)
         end = time.time() + 6
         while time.time() < end:
@@ -191,6 +183,28 @@ def main():
         check("and it shows: Ana's picture of Cy where her video will be", magenta > 1000)
         for n, s in (("Ana", a), ("Bo", b), ("Cy", c)):
             camera_on(s, reports[n], n)
+        # Cameras on, but nobody has said to show video: nothing is asked of
+        # anyone, so nothing is sent, and every window asks quietly.
+        time.sleep(4)
+        a.shot("gv-0b-asked-ana.png", WIDE)
+        before = {n: drawn(reports[n]) for n in ("Ana", "Bo", "Cy")}
+        for n, dn in before.items():
+            print(n, "before yes:", json.dumps({k: dn.get(k) for k in (
+                "show", "asks", "video_shown", "video_sent", "levels_said")}),
+                [f.get("picture") for f in dn.get("faces") or []])
+        check("before anyone says yes, no window shows a picture",
+              all(d.get("show") is False and d.get("video_shown") == 0
+                  and not any(f.get("picture") for f in d.get("faces") or []) for d in before.values()))
+        check("each asked every sender for nothing (level 0), and nothing more",
+              all(d.get("levels_said") and all(l == 0 for _, l in d["levels_said"])
+                  and len({v for v, _ in d["levels_said"]}) == 2 for d in before.values()))
+        check("so no camera's pictures went anywhere", all(d.get("video_sent") == 0 for d in before.values()))
+        check("each window asks: 'Video from others is hidden.' with Show video",
+              all(d.get("asks") == "Video from others is hidden." for d in before.values())
+              and all("show" in x.buttons() for x in (a, b, c)))
+        for x in (a, b, c):
+            x.press("show")
+            x.xdo("mousemove", 5, 5)
         # Each learns the others' voices from their sound, and their pictures come.
         until(lambda: all(len(faces(reports[n])) == 2 and
                           all(f["picture"] for f in faces(reports[n]).values())
@@ -200,6 +214,49 @@ def main():
         fa, fb, fc = (set(faces(reports[n])) for n in ("Ana", "Bo", "Cy"))
         voice = {"Ana": (fb & fc).pop(), "Bo": (fa & fc).pop(), "Cy": (fa & fb).pop()}
         print("voices", voice)
+        check("one Show video covers everyone: each window shows both others",
+              all(len(faces(reports[n])) == 2 for n in ("Ana", "Bo", "Cy")))
+
+        # Bo's camera is the moving ball, cut by his window to what Ana and
+        # Cy keep: round in Ana's face of him.
+        def bo_tile(_png):
+            dn = drawn(reports["Ana"])
+            f = {x["voice"]: x for x in dn.get("faces") or []}.get(voice["Bo"])
+            if not f:
+                return None
+            (x0, y0), (fx, fy, fw, fh) = [round(v) for v in dn["at"]], f["rect"]
+            exclude = []
+            if dn.get("self_view_at") and dn.get("self_view"):
+                sx, sy = dn["self_view_at"]
+                exclude.append((x0 + sx, y0 + sy, *dn["self_view"]))
+            band = (dn.get("controls") or {}).get("band")
+            if band:
+                exclude.append((x0 + band[0], y0 + band[1], band[2], band[3]))
+            return (x0 + fx + 2, y0 + fy + 2, fw - 4, fh - 4), exclude
+        bo_tile.report = reports["Ana"]
+        a.xdo("mousemove", 5, 5)
+        bo_ratio = measure(a, "group-bo-in-ana", bo_tile, shot=WIDE)
+        print("Bo's picture in Ana's window:", {x["voice"]: x.get("picture") for x in faces(reports["Ana"]).values()})
+        check(f"Bo's ball is round in Ana's face of him ({bo_ratio and round(bo_ratio, 3)})",
+              bo_ratio is not None and abs(bo_ratio - 1) <= 0.08)
+
+        # The compact row over the faces, and their names clear of it.
+        da = drawn(reports["Ana"])
+        (x0, y0), (vw, vh) = [round(v) for v in da["at"]], da["view"]
+        a.xdo("mousemove", x0 + vw // 3, y0 + vh // 3)
+        time.sleep(0.2)
+        a.xdo("mousemove", x0 + vw // 3 + 7, y0 + vh // 3 + 4)
+        time.sleep(1.2)
+        a.shot("gv-8-controls-ana.png", WIDE)
+        da = drawn(reports["Ana"])
+        band = da["controls"]["band"]
+        names = [f.get("name_at") for f in da.get("faces") or [] if f.get("name")]
+        print("controls", da["controls"], "names at", names)
+        meets = lambda r, q: r[0] < q[0] + q[2] and q[0] < r[0] + r[2] and r[1] < q[1] + q[3] and q[1] < r[1] + r[3]
+        check("the compact row shows over the bottom of the faces",
+              da["controls"]["compact"] and not da["controls"]["faded"] and band and band[1] > vh * 0.75)
+        check("and no face's name is under it", names and band and not any(meets(n, band) for n in names))
+        a.xdo("mousemove", 5, 5)
         da = drawn(reports["Ana"])
         print("ana, three speaking:", json.dumps(da.get("faces")), da.get("mode"))
         check("three speaking alike: Ana's window shows Bo and Cy in a grid",
@@ -211,9 +268,8 @@ def main():
         check("the faces of a grid are alike", len({tuple(f["rect"][2:]) for f in da["faces"]}) == 1)
 
         # Bo and Cy mute: Ana has the floor in their windows.
-        mute_b, mute_c = button(reports["Bo"], "mute"), button(reports["Cy"], "mute")
-        b.click(mute_b)
-        c.click(mute_c)
+        b.press("mute")
+        c.press("mute")
         b.xdo("mousemove", 5, 5)
         c.xdo("mousemove", 5, 5)
 
@@ -234,8 +290,9 @@ def main():
               big["level"] == 2 and big["rect"][2] > 3 * small["rect"][2])
         check("Cy is small below her, asked for small",
               small["level"] == 1 and small["rect"][1] >= big["rect"][1] + big["rect"][3])
-        check("Ana's picture comes large (about 960 wide), Cy's small (about 320)",
-              big["picture"][0] > 600 and small["picture"][0] <= 340)
+        area = lambda p: p[0] * p[1]
+        check("Ana's picture comes large (about 960 by 540's pixels), Cy's small (320 by 180's)",
+              area(big["picture"]) > 0.8 * 960 * 540 and area(small["picture"]) <= 1.05 * 320 * 180)
 
         # Ana pins Cy: large in her window, though nobody speaks.
         until(lambda: drawn(reports["Ana"]).get("mode") == "Grid", "nobody has the floor for Ana", 20)
@@ -277,9 +334,12 @@ def main():
         # The self-view: on the pinned face's corner, cut to the union, with the reticle.
         on, at, sv = da.get("on"), da.get("self_view_at"), da.get("self_view")
         cyr = fa[voice["Cy"]]["rect"]
-        check("Ana's self-view sits on the large face's lower right corner",
+        band = (da.get("controls") or {}).get("band")
+        check("Ana's self-view sits on the large face's lower right corner, or just above the row "
+              "of buttons where they would meet",
               on == cyr and at and sv and abs(at[0] + sv[0] + 14 - (cyr[0] + cyr[2])) <= 1
-              and abs(at[1] + sv[1] + 14 - (cyr[1] + cyr[3])) <= 1)
+              and (abs(at[1] + sv[1] + 14 - (cyr[1] + cyr[3])) <= 1
+                   or (band and abs(at[1] + sv[1] + 6 - band[1]) <= 1)))
         check("Bo and Cy keep different shapes of Ana: the reticle is drawn", da.get("reticle") is True)
         x0, y0 = [round(v) for v in da["at"]]
         box = (x0 + at[0], y0 + at[1], sv[0], sv[1])
@@ -289,8 +349,8 @@ def main():
 
         # Unpinned, everyone speaking again: three in a grid for Ana.
         click_face(a, reports["Ana"], voice["Cy"])
-        b.click(mute_b)
-        c.click(mute_c)
+        b.press("mute")
+        c.press("mute")
         for s in (a, b, c):
             s.xdo("mousemove", 5, 5)
         until(lambda: drawn(reports["Ana"]).get("mode") == "Grid" and len(faces(reports["Ana"])) == 3
@@ -315,16 +375,17 @@ def main():
         gd = r["Dee"]["group_video"]
         check("a window asking none is given none: Dee was shown no picture",
               r["Dee"]["video_shown"] == 0 and not gd["shown_of"])
-        check("and said no level", gd["levels_said"] == [])
+        check("and asked each for nothing, plainly: level 0, never more",
+              gd["levels_said"] and all(lv == 0 for _, lv in gd["levels_said"]))
         check("Dee's own pictures went out to those who asked", (r["Dee"]["video_sent"] or 0) > 50)
         ga, gb = r["Ana"]["group_video"], r["Bo"]["group_video"]
         check("Ana was asked for both sizes, and sent both",
               ga["sent_small"] > 50 and ga["sent_large"] > 50)
         check("Bo was given Ana's large and Cy's small",
               gb["shown_of"][voice["Ana"]][1] > 20 and gb["shown_of"][voice["Cy"]][0] > 20)
-        said = [(v, l) for v, l in ga["levels_said"] if v == voice["Cy"]]
-        check("Ana said Cy's level as it changed: large in the grid, small, large pinned",
-              [l for _, l in said][:1] == [2] and 2 in [l for _, l in said[1:]])
+        said = [l for v, l in ga["levels_said"] if v == voice["Cy"]]
+        check("Ana said Cy's level as it changed: nothing until her yes, then large in the grid, "
+              "small, large pinned", said[:2] == [0, 2] and 1 in said[2:] and 2 in said[2:])
         check("key pictures were asked for as sizes started", all(r[n]["group_video"]["keys_asked"] > 0
                                                                  for n in ("Ana", "Bo", "Cy")))
         check("and made when asked", sum(r[n]["group_video"]["keys_made"] for n in r) > 0)

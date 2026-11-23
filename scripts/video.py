@@ -3,17 +3,36 @@
 GStreamer's test picture (CARDINAL_UI_CAMERA=test): no camera is opened.
 Sound is each window's test tone, as in call.py: no microphone either.
 
+Ana starts a video call: her camera comes on, and she sees Sam's video when
+it comes, her choice. Sam's window rings as video and offers Answer with
+voice too. Answered, it shows nothing of Ana's, and says no viewport, until
+Sam clicks Show video on the quiet line that says she is sharing; then his
+own camera is off until he turns it on. Hide video goes back.
+
 Ana's window is wide; Sam's is made tall during the call. Each window tells
 the other the shape its picture is shown in (`basics/video.md#viewports`),
-fills that shape with the centre of the picture, and cuts its own
-self-view to what the other keeps. Clicked, Sam's picture of Ana shows
-whole, with bars of the window's colour, never black."""
+fills that shape with the centre of the picture, cuts its own self-view to
+what the other keeps, and sends only that. The buttons are one compact row
+over the bottom of the picture, slimmer in Sam's tall window, which fades
+with nothing moving and comes back when the pointer moves.
+
+A call taken with voice alone carries no video either way.
+
+Then the shape of a picture: Ana's window sends 208 by 360, as a phone held
+upright does (CARDINAL_UI_SEND_SIZE), of a test picture with a ball in it.
+Sam's window, wide and tall, filling and whole, must keep the ball round:
+cut, never stretched. With OLD_CLIENTS=label=path,... the same is measured
+in older windows of Sam's, for the ratio before.
+
+    scripts/video.py [shots-directory]
+"""
 import json
 import os
 import subprocess
 import sys
 import tempfile
 import time
+from collections import deque
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -22,17 +41,18 @@ sys.argv = sys.argv[:1]
 import scene
 from scene import Person, until
 import call
-from call import Screen, CALL_BUTTON, ANSWER, check, results
+from call import Screen, check, results
 
 OUT = Path(out_arg or scene.HERE / "shots")
 call.OUT = OUT
-# Live, with video, the row is Mute, Camera and End call, below the picture.
-CAMERA = (int(os.environ.get("CAMERA_X", "709")), int(os.environ.get("CAMERA_Y", "566")))
-END = (int(os.environ.get("END_X", "841")), int(os.environ.get("END_Y", "566")))
-# Sam's window, made tall.
+# Sam's window, made tall: a phone held upright; and wide, as it starts.
 TALL = (760, 1000)
+WIDE = (1120, 720)
 # Its narrowest is a little wider: shots of it take this much.
 TALL_SHOT = (800, 1000)
+VOICE, VIDEO = "voice 1", "video vp8 1"
+# videotestsrc's moving ball.
+BALL = "18"
 
 
 def pixels(png, box):
@@ -60,59 +80,310 @@ def edges(png, drawn):
     return window, black, bg
 
 
+def drawn(report):
+    """How a window draws the call now, as it writes it each second."""
+    try:
+        return json.loads(Path(str(report) + ".drawn").read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def gray(png, box, test):
+    """For each pixel of `box` (x, y, w, h) of a screenshot, `test` of its
+    darkest and brightest channels, row by row."""
+    from PIL import Image
+    x, y, w, h = box
+    img = Image.open(png).convert("RGB").crop((x, y, x + w, y + h))
+    raw = img.tobytes()
+    out = []
+    for r in range(h):
+        row = raw[r * w * 3:(r + 1) * w * 3]
+        out.append([test(min(row[i:i + 3]), max(row[i:i + 3])) for i in range(0, w * 3, 3)])
+    return out
+
+
+def video_box(png, size):
+    """Where a window without a report shows the ball's picture: the
+    columns and rows mostly black, as the test picture is around the ball."""
+    w, h = size
+    dark = gray(png, (0, 0, w, h), lambda lo, hi: hi < 40)
+    cols = [sum(dark[y][x] for y in range(h)) for x in range(w)]
+    most = max(cols) or 1
+    xs = [x for x in range(w) if cols[x] >= 0.5 * most]
+    if not xs:
+        return None
+    x0, x1 = xs[0], xs[-1]
+    rcount = [sum(dark[y][x0:x1 + 1]) for y in range(h)]
+    most = max(rcount) or 1
+    ys = [y for y in range(h) if rcount[y] >= 0.5 * most]
+    return (x0 + 2, ys[0] + 2, x1 - x0 - 3, ys[-1] - ys[0] - 3)
+
+
+def ball(png, box, exclude=()):
+    """The ball in `box` of a screenshot: its width over its height, and its
+    size, where all of it is inside and none of it under what `exclude`
+    lists (the self-view, the row of buttons, in the same coordinates);
+    None where it is not."""
+    x0, y0, w, h = box
+    bright = gray(png, box, lambda lo, hi: lo > 128)
+    for ex, ey, ew, eh in exclude:
+        for y in range(max(0, ey - y0 - 2), min(h, ey - y0 + eh + 2)):
+            for x in range(max(0, ex - x0 - 2), min(w, ex - x0 + ew + 2)):
+                bright[y][x] = None
+    seen = [[False] * w for _ in range(h)]
+    best = None
+    for sy in range(h):
+        for sx in range(w):
+            if bright[sy][sx] is not True or seen[sy][sx]:
+                continue
+            q, n = deque([(sx, sy)]), 0
+            seen[sy][sx] = True
+            lo_x = hi_x = sx
+            lo_y = hi_y = sy
+            touches = False
+            while q:
+                x, y = q.popleft()
+                n += 1
+                lo_x, hi_x, lo_y, hi_y = min(lo_x, x), max(hi_x, x), min(lo_y, y), max(hi_y, y)
+                for nx, ny in ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)):
+                    if not (0 <= nx < w and 0 <= ny < h):
+                        touches = True
+                        continue
+                    if bright[ny][nx] is None:
+                        touches = True
+                    elif bright[ny][nx] and not seen[ny][nx]:
+                        seen[ny][nx] = True
+                        q.append((nx, ny))
+            # Only a ball wholly in view is measured.
+            if n >= 150 and not touches and (best is None or n > best[0]):
+                best = (n, hi_x - lo_x + 1, hi_y - lo_y + 1)
+    if not best:
+        return None
+    _, bw, bh = best
+    return bw / bh, (bw, bh)
+
+
+def side_bars(png, d):
+    """How much of the left and right edges of where the picture is shown
+    is the window's own colour, and how much black."""
+    (x, y), (w, h) = [round(v) for v in d["at"]], d["view"]
+    bg = pixels(png, (x - 6, y + h // 2, 1, 1))[0][0]
+    edge = [p for c in (x + 3, x + w - 4) for r in pixels(png, (c, y + 3, 1, h - 6)) for p in r]
+    near = lambda p, q, k: all(abs(a - b) <= k for a, b in zip(p, q))
+    return (sum(near(p, bg, 1) for p in edge) / len(edge),
+            sum(max(p) < 24 for p in edge) / len(edge), bg)
+
+
+def measure(screen, name, box_of, secs=45, want=3, shot=None):
+    """The ball's ratio in screenshots of `screen`, taken until `want` show
+    all of it, or `secs` pass: the median, and each. `box_of(png)` gives
+    where to look, and what to leave out."""
+    found, end, i = [], time.time() + secs, 0
+    # The row of buttons faded first, as it does with nothing moving: the
+    # ball is looked for in the picture alone.
+    report = getattr(box_of, "report", None)
+    if report and "controls" in drawn(report):
+        try:
+            until(lambda: drawn(report)["controls"]["faded"], f"{name}: the buttons fade", 12)
+        except SystemExit:
+            print(f"{name}: the buttons did not fade")
+        time.sleep(1.2)
+    while time.time() < end and len(found) < want:
+        png = call.OUT / f"ball-{name}-{i % 2}.png"
+        i += 1
+        screen.shot(png.name, shot)
+        where = box_of(png)
+        if not where:
+            continue
+        r = ball(png, *where)
+        if r:
+            found.append(r)
+            if len(found) == 1:
+                png.replace(call.OUT / f"ball-{name}.png")
+    for k in range(2):
+        (call.OUT / f"ball-{name}-{k}.png").unlink(missing_ok=True)
+    if not found:
+        print(f"{name}: the ball was never wholly in view")
+        return None
+    ratios = sorted(r for r, _ in found)
+    med = ratios[len(ratios) // 2]
+    print(f"{name}: ball ratio {med:.3f} (w/h), seen {[(round(r, 3), s) for r, s in found]}")
+    return med
+
+
+def report_box(report):
+    """Where a window's report says their picture is drawn: the room it
+    fills, or shown whole, the part of it the picture takes; and what is
+    over it, the self-view and the row of buttons while they show."""
+    def box_of(_png):
+        d = drawn(report)
+        if not d.get("at") or not d.get("view"):
+            return None
+        (x, y), (w, h) = [round(v) for v in d["at"]], d["view"]
+        exclude = []
+        if d.get("self_view_at") and d.get("self_view") and d.get("camera"):
+            sx, sy = d["self_view_at"]
+            exclude.append((x + sx, y + sy, *d["self_view"]))
+        band = (d.get("controls") or {}).get("band")
+        if band:
+            exclude.append((x + band[0], y + band[1], band[2], band[3]))
+        px, py, pw, ph = x, y, w, h
+        if d.get("fill") is False and d.get("theirs"):
+            tw, th = d["theirs"]
+            k = min(w / tw, h / th)
+            pw, ph = round(tw * k), round(th * k)
+            px, py = x + (w - pw) // 2, y + (h - ph) // 2
+        inset = 2
+        return (px + inset, py + inset, pw - 2 * inset, ph - 2 * inset), exclude
+    box_of.report = report
+    return box_of
+
+
+def stir(screen, report):
+    """The pointer moved over the picture, as a person's would: the compact
+    row comes back."""
+    d = drawn(report)
+    (x, y), (w, h) = [round(v) for v in d["at"]], d["view"]
+    screen.xdo("mousemove", x + w // 3, y + h // 3)
+    time.sleep(0.2)
+    screen.xdo("mousemove", x + w // 3 + 9, y + h // 3 + 5)
+    time.sleep(0.8)
+
+
+def meet(root):
+    ana, sam = Person(root, "Ana"), Person(root, "Sam")
+    for p in (ana, sam):
+        p.cli("init", "--yes", "--name", p.name)
+        until(lambda: p.ask({"cmd": "status"}).get("mounted"), f"{p.name} mounts")
+    code = ana.ask({"cmd": "invite", "address": f"127.0.0.1:{ana.port}", "name": "Ana"})["code"]
+    sam.cli("accept", code, "--name", "Ana")
+    until(lambda: ana.ask({"cmd": "contacts"})["contacts"] and
+          ana.ask({"cmd": "contacts"})["contacts"][0]["connected"], "connected")
+    return ana, sam, ana.ask({"cmd": "contacts"})["contacts"][0]["name"]
+
+
+def state(p):
+    return (p.ask({"cmd": "call"})["call"] or {}).get("state")
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     os.environ["CARDINAL_UI_CAMERA"] = "test"
     root = tempfile.mkdtemp(prefix="cv", dir=scene.TMP)
     people, screens = [], []
+    ratios = {}
     try:
-        ana, sam = Person(root, "Ana"), Person(root, "Sam")
+        ana, sam, name = meet(root)
         people = [ana, sam]
-        for p in people:
-            p.cli("init", "--yes", "--name", p.name)
-            until(lambda: p.ask({"cmd": "status"}).get("mounted"), f"{p.name} mounts")
-        code = ana.ask({"cmd": "invite", "address": f"127.0.0.1:{ana.port}", "name": "Ana"})["code"]
-        sam.cli("accept", code, "--name", "Ana")
-        until(lambda: ana.ask({"cmd": "contacts"})["contacts"] and
-              ana.ask({"cmd": "contacts"})["contacts"][0]["connected"], "connected")
-        name = ana.ask({"cmd": "contacts"})["contacts"][0]["name"]
         heard_a, heard_s = Path(root) / "ana.json", Path(root) / "sam.json"
-        a = Screen(":97", ana, 440, heard_a, f"person:{name}")
-        s = Screen(":98", sam, 660, heard_s, "person:Ana", size=f"1120x{TALL[1]}")
+        a = Screen(":171", ana, 440, heard_a, f"person:{name}")
+        s = Screen(":172", sam, 660, heard_s, "person:Ana", size=f"1120x{TALL[1]}")
         screens = [a, s]
 
-        a.click(CALL_BUTTON)
-        until(lambda: sam.ask({"cmd": "call"})["call"], "the call rings", 10)
+        # Ana's choice: a video call.
+        a.press("video_call")
+        until(lambda: state(sam) == "ringing", "the call rings", 10)
         offered = sam.ask({"cmd": "call"})["call"].get("offered") or []
         check("the ring offers voice and video", len(offered) == 2)
-        time.sleep(0.8)
-        s.click(ANSWER)
-        until(lambda: (ana.ask({"cmd": "call"})["call"] or {}).get("state") == "live", "answered", 10)
+        until(lambda: {"answer", "voice_answer"} <= set(s.buttons()), "Sam's window offers both", 10)
+        time.sleep(0.6)
+        s.shot("video-0-ringing-sam.png", WIDE)
+        check("Sam's window rings as video: Answer, and Answer with voice",
+              {"answer", "voice_answer", "end"} <= set(s.buttons()))
+        s.press("answer")
+        until(lambda: state(ana) == "live", "answered", 10)
         taken = ana.ask({"cmd": "call"})["call"].get("taken") or []
-        check("the answer takes both", taken == offered)
-        time.sleep(1.5)
-        a.shot("video-1-live.png")
-        a.click(CAMERA)
-        s.click(CAMERA)
+        check("the answer takes both, so that video can be shown later", taken == offered)
+
+        # Before Sam says yes: nothing of Ana's is shown, nor his shape said.
+        until(lambda: drawn(heard_s).get("asks") == "Ana is sharing video.", "Sam's window asks", 20)
+        until(lambda: (drawn(heard_a).get("video_sent") or 0) > 60, "Ana's camera goes out", 20)
         time.sleep(2)
+        ds = drawn(heard_s)
+        s.xdo("mousemove", 150, 400)
+        time.sleep(0.5)
+        s.shot("video-1-asked-sam.png", WIDE)
+        print("sam before yes:", json.dumps({k: ds.get(k) for k in (
+            "show", "asks", "video_shown", "video_hidden", "viewports_sent", "camera", "video_sent")}))
+        check("Ana's camera came on with her video call, and she shows what comes",
+              drawn(heard_a).get("camera") is True and drawn(heard_a).get("show") is True)
+        check("before Sam says yes, his window shows nothing of Ana's though it comes",
+              ds.get("show") is False and ds.get("video_shown") == 0 and (ds.get("video_hidden") or 0) > 30)
+        check("and says no viewport to her", ds.get("viewports_sent") == 0)
+        check("Sam's camera is off: he answered, and turned nothing on",
+              ds.get("camera") is False and ds.get("video_sent") == 0)
+        check("the quiet line names her: 'Ana is sharing video.' with Show video",
+              ds.get("asks") == "Ana is sharing video." and "show" in s.buttons())
+
+        s.press("show")
+        until(lambda: (drawn(heard_s).get("video_shown") or 0) > 20, "Sam sees Ana", 20)
+        check("Show video: Ana's pictures are shown, the line gone",
+              drawn(heard_s).get("asks") is None and "hide" in s.buttons())
+        s.press("camera")
+        until(lambda: (drawn(heard_a).get("video_shown") or 0) > 20, "Ana sees Sam", 20)
+        check("Sam turned his camera on: Ana sees him", True)
         s.resize(*TALL)
         time.sleep(7)
-        # The pointer aside, so that no tooltip covers the picture.
+        # The pointer aside, so that no tooltip covers the picture; the
+        # compact rows fade.
         a.xdo("mousemove", 150, 400)
         s.xdo("mousemove", 150, 400)
-        time.sleep(1)
+        time.sleep(5)
         a.shot("video-2-wide-ana.png")
         s.shot("video-3-tall-sam.png", TALL_SHOT)
+        da, ds = drawn(heard_a), drawn(heard_s)
+        check("with nothing moving, the compact rows faded",
+              da["controls"]["faded"] is True and ds["controls"]["faded"] is True)
+        # The rows back, as the pointer moves over the picture.
+        stir(a, heard_a)
+        stir(s, heard_s)
+        a.shot("video-6-controls-wide-ana.png")
+        s.shot("video-7-controls-tall-sam.png", TALL_SHOT)
+        da, ds = drawn(heard_a), drawn(heard_s)
+        print("controls: ana", da.get("controls"), "sam", ds.get("controls"))
+        check("moved over, each row is back: compact, over the bottom of the picture",
+              da["controls"]["compact"] and not da["controls"]["faded"]
+              and ds["controls"]["compact"] and not ds["controls"]["faded"])
+        band_a, band_s = da["controls"]["band"], ds["controls"]["band"]
+        check("one row, low on the picture, a small part of it",
+              band_a and band_a[1] + band_a[3] <= da["view"][1] and band_a[1] > da["view"][1] * 0.75
+              and band_a[3] <= 56)
+        check("in Sam's tall window, the same buttons, slimmer",
+              ds["controls"]["slim"] and not da["controls"]["slim"] and band_s[3] <= band_a[3])
+        check("the self-view sits above the row where they would meet",
+              not (da.get("self_view_at") and band_a and
+                   da["self_view_at"][1] + da["self_view"][1] > band_a[1]
+                   and da["self_view_at"][0] < band_a[0] + band_a[2]))
+        time.sleep(5)
+        a.xdo("mousemove", 150, 400)
+        time.sleep(0.2)
+        check("and faded again after a while", drawn(heard_a)["controls"]["faded"] is True)
         # Sam's view of Ana, shown whole, then filling again.
-        s.click((305 + (TALL[0] - 305) // 2, 300))
+        middle = (305 + (TALL[0] - 305) // 2, 300)
+        s.tap(middle)
         s.xdo("mousemove", 150, 400)
         time.sleep(2)
         s.shot("video-4-tall-sam-whole.png", TALL_SHOT)
-        s.click((305 + (TALL[0] - 305) // 2, 300))
+        check("moved over and clicked, the faded picture shows whole", drawn(heard_s).get("fill") is False)
+        s.tap(middle)
         s.xdo("mousemove", 150, 400)
         time.sleep(6)
         a.shot("video-5-wide-ana-after.png")
-        a.click(END)
+
+        # Hide video, and Show again.
+        s.press("hide")
+        time.sleep(1)
+        n = drawn(heard_s).get("video_shown")
+        time.sleep(2.5)
+        ds = drawn(heard_s)
+        check("Hide video: nothing more of Ana's is shown, and the line asks again",
+              ds.get("video_shown") == n and ds.get("show") is False
+              and ds.get("asks") == "Ana is sharing video.")
+        s.press("show")
+        until(lambda: (drawn(heard_s).get("video_shown") or 0) > n + 10, "shown again", 15)
+        check("and Show video brings it back", True)
+
+        a.press("end")
         until(lambda: sam.ask({"cmd": "call"})["call"] is None, "hung up", 10)
         check("hanging up ends it", ana.ask({"cmd": "call"})["call"] is None)
         until(lambda: heard_a.exists() and heard_s.exists(), "reports", 10)
@@ -143,36 +414,176 @@ def main():
               and vs[0] * ds["view"][1] == vs[1] * ds["view"][0])
         check("each heard the other's viewport", ra.get("their_viewports") == [vs]
               and rs.get("their_viewports") == [va])
-        # Ana's self-view is what Sam keeps of her picture, the shape of his.
-        src = da["theirs"][0] / da["theirs"][1] if da.get("theirs") else 16 / 9
-        keep = min(1, (vs[0] / vs[1]) / src)
+        # Ana's self-view is what Sam keeps of her camera's picture, the
+        # shape of his; and that is what she sends.
+        keep = min(1, (vs[0] / vs[1]) / (640 / 360))
         check("Ana's self-view is cut to what Sam keeps", da.get("union") and
               abs(da["union"][0] - keep) < 0.01 and da["union"][1] == 1)
         sv = da.get("self_view") or [1, 1]
         check("Ana's self-view has the shape of Sam's view",
               abs(sv[0] / sv[1] - vs[0] / vs[1]) < 0.05 * (vs[0] / vs[1]))
+        th = ds.get("theirs") or [1, 1]
+        print("Sam was sent", th, "for a view of", vs)
+        check("Ana sends only what Sam keeps: his picture of her has his view's shape",
+              th[1] == 360 and abs(th[0] / th[1] - vs[0] / vs[1]) < 0.02)
         check("between two, no reticle", da.get("reticle") is False and ds.get("reticle") is False)
         check("each window fills its view at the end", da.get("fill") is True and ds.get("fill") is True)
 
         # The pictures fill their views: no bars, of any colour.
-        for shot, drawn, who in (("video-2-wide-ana.png", da, "Ana's wide"),
-                                 ("video-3-tall-sam.png", ds, "Sam's tall"),
-                                 ("video-5-wide-ana-after.png", da, "Ana's, after")):
-            window, black, bg = edges(OUT / shot, drawn)
+        for shot, d, who in (("video-2-wide-ana.png", da, "Ana's wide"),
+                             ("video-3-tall-sam.png", ds, "Sam's tall"),
+                             ("video-5-wide-ana-after.png", da, "Ana's, after")):
+            window, black, bg = edges(OUT / shot, d)
             print(f"{shot}: edges {window:.0%} window colour {bg}, {black:.0%} black")
             check(f"{who} window: the picture reaches every edge of its view",
                   window < 0.05 and black < 0.05)
-        window, black, bg = edges(OUT / "video-4-tall-sam-whole.png", ds)
-        print(f"video-4-tall-sam-whole.png: edges {window:.0%} window colour {bg}, {black:.0%} black")
-        check("shown whole, the bars are the window's colour, not black", window > 0.4 and black < 0.05)
+        for x in screens:
+            x.close()
+        screens = []
+
+        # Taken with voice alone: no video either way, nor a camera to turn on.
+        heard_a.unlink()
+        heard_s.unlink()
+        a = Screen(":171", ana, 440, heard_a, f"person:{name}")
+        s = Screen(":172", sam, 660, heard_s, "person:Ana")
+        screens = [a, s]
+        a.press("video_call")
+        until(lambda: state(sam) == "ringing", "the second call rings", 10)
+        s.press("voice_answer")
+        until(lambda: state(ana) == "live", "answered with voice", 10)
+        taken = ana.ask({"cmd": "call"})["call"].get("taken") or []
+        time.sleep(3)
+        s.shot("video-8-voice-only-sam.png")
+        check("Answer with voice takes voice alone", len(taken) == 1)
+        check("and neither window has a camera to turn on",
+              "camera" not in a.buttons() and "camera" not in s.buttons() and "mute" in s.buttons())
+        a.press("end")
+        until(lambda: sam.ask({"cmd": "call"})["call"] is None, "hung up again", 10)
+        until(lambda: heard_a.exists() and heard_s.exists(), "reports again", 10)
+        ra, rs = json.loads(heard_a.read_text()), json.loads(heard_s.read_text())
+        check("so nothing of video went either way",
+              ra.get("video_sent") is None and rs.get("video_sent") is None)
+        for x in screens:
+            x.close()
+        screens = []
+
+        # The shape of a picture: Ana sends 208 by 360 of a ball.
+        ratios = shapes(ana, sam, name, root)
+        olds = [x.split("=", 1) for x in os.environ.get("OLD_CLIENTS", "").split(",") if "=" in x]
+        for label, path in olds:
+            ratios.update(old_shapes(ana, sam, name, root, label, path))
     finally:
         for screen in screens:
             screen.close()
         for p in people:
             p.stop()
+    print("ball ratios:", json.dumps({k: (round(v, 3) if v else v) for k, v in ratios.items()}))
     failed = [w for w, ok in results if not ok]
     print(f"\n{len(results) - len(failed)} passed, {len(failed)} failed")
     sys.exit(1 if failed else 0)
+
+
+def shapes(ana, sam, name, root):
+    """A sender of 208 by 360, and the ball kept round in every shape of
+    window, filling and whole; and in Ana's of Sam's, cut to her view."""
+    heard_a, heard_s = Path(root) / "ana-ball.json", Path(root) / "sam-ball.json"
+    a = Screen(":171", ana, 440, heard_a, f"person:{name}",
+               env={"CARDINAL_UI_SEND_SIZE": "208x360", "CARDINAL_UI_CAMERA_PATTERN": BALL})
+    s = Screen(":172", sam, 660, heard_s, "person:Ana", size=f"1120x{TALL[1]}",
+               env={"CARDINAL_UI_CAMERA_PATTERN": BALL})
+    out = {}
+    try:
+        a.press("video_call")
+        until(lambda: state(sam) == "ringing", "the ball call rings", 10)
+        s.press("answer")
+        until(lambda: state(ana) == "live", "the ball call is live", 10)
+        s.press("show")
+        until(lambda: drawn(heard_s).get("theirs"), "Sam sees the ball", 20)
+        time.sleep(2)
+        aside = lambda x: x.xdo("mousemove", 150, 400)
+        aside(s)
+        th = drawn(heard_s).get("theirs")
+        print("Sam's window is given", th)
+        check("Ana's window sends 208 by 360, as a phone upright does, and Sam's shows that",
+              th == [208, 360])
+        out["after wide fill"] = measure(s, "wide-fill", report_box(heard_s), secs=60, shot=WIDE)
+        # The measure itself sees a stretch: the same shot made half as wide
+        # again, as a window would that drew 208 by 360 into a wider shape.
+        if out["after wide fill"]:
+            src, wide = OUT / "ball-wide-fill.png", OUT / "ball-wide-fill-stretched.png"
+            subprocess.run(["convert", str(src), "-resize", "150%x100%!", str(wide)], check=True, timeout=20)
+            (bx, by, bw, bh), ex = report_box(heard_s)(src)
+            r = ball(wide, (round(bx * 1.5), by, round(bw * 1.5), bh),
+                     [(round(x * 1.5), y, round(w * 1.5), h) for x, y, w, h in ex])
+            print("the same, stretched half as wide again:", r)
+            check("the measure sees a stretch: half as wide again reads about 1.5",
+                  r is not None and abs(r[0] - 1.5 * out["after wide fill"]) < 0.08)
+        s.tap((305 + (WIDE[0] - 305) // 2, 300))
+        aside(s)
+        time.sleep(1.5)
+        out["after wide whole"] = measure(s, "wide-whole", report_box(heard_s), shot=WIDE)
+        d = drawn(heard_s)
+        s.shot("ball-wide-whole-bars.png", WIDE)
+        window, black, bg = side_bars(OUT / "ball-wide-whole-bars.png", d)
+        print(f"ball-wide-whole-bars.png: sides {window:.0%} window colour {bg}, {black:.0%} black")
+        check("a narrow picture shown whole in a wide window: bars of the window's colour, not black",
+              window > 0.4 and black < 0.05)
+        s.tap((305 + (WIDE[0] - 305) // 2, 300))
+        s.resize(*TALL)
+        aside(s)
+        time.sleep(3)
+        out["after tall fill"] = measure(s, "tall-fill", report_box(heard_s), shot=TALL_SHOT)
+        s.tap((305 + (TALL[0] - 305) // 2, 300))
+        aside(s)
+        time.sleep(1.5)
+        out["after tall whole"] = measure(s, "tall-whole", report_box(heard_s), shot=TALL_SHOT)
+        # Sam's ball, cut by his window to Ana's wide view.
+        s.press("camera")
+        until(lambda: (drawn(heard_a).get("video_shown") or 0) > 20, "Ana sees Sam's ball", 20)
+        aside(a)
+        time.sleep(2)
+        out["after Ana's of Sam (cut to her view)"] = measure(
+            a, "ana-of-sam", report_box(heard_a), shot=WIDE)
+        for k, v in out.items():
+            check(f"the ball stays round: {k} ({v and round(v, 3)})", v is not None and abs(v - 1) <= 0.08)
+        a.press("end")
+        until(lambda: sam.ask({"cmd": "call"})["call"] is None, "the ball call ends", 10)
+    finally:
+        a.close()
+        s.close()
+    return out
+
+
+def old_shapes(ana, sam, name, root, label, client):
+    """The same 208 by 360 sender, shown by an older window of Sam's,
+    answered through the service, which shows video at once."""
+    heard_a, heard_s = Path(root) / f"ana-{label}.json", Path(root) / f"sam-{label}.json"
+    a = Screen(":171", ana, 440, heard_a, f"person:{name}",
+               env={"CARDINAL_UI_SEND_SIZE": "208x360", "CARDINAL_UI_CAMERA_PATTERN": BALL})
+    s = Screen(":172", sam, 660, heard_s, "person:Ana", size=f"1120x{TALL[1]}", client=client)
+    out = {}
+    try:
+        a.press("video_call")
+        until(lambda: state(sam) == "ringing", f"{label}: rings", 10)
+        time.sleep(1)
+        sam.ask({"cmd": "call-answer", "format_names": [VOICE, VIDEO]})
+        until(lambda: state(ana) == "live", f"{label}: live", 10)
+        time.sleep(4)
+        s.xdo("mousemove", 150, 400)
+        d = drawn(heard_s)
+        box = report_box(heard_s) if d.get("at") else (lambda png: (video_box(png, WIDE), ()))
+        out[f"before ({label}) wide"] = measure(s, f"{label}-wide", box, shot=WIDE)
+        s.resize(*TALL)
+        s.xdo("mousemove", 150, 400)
+        time.sleep(3)
+        box = report_box(heard_s) if d.get("at") else (lambda png: (video_box(png, TALL_SHOT), ()))
+        out[f"before ({label}) tall"] = measure(s, f"{label}-tall", box, shot=TALL_SHOT)
+        ana.ask({"cmd": "call-end"})
+        until(lambda: sam.ask({"cmd": "call"})["call"] is None, f"{label}: ends", 10)
+    finally:
+        a.close()
+        s.close()
+    return out
 
 
 if __name__ == "__main__":
