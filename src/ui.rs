@@ -129,14 +129,20 @@ struct CallPage {
     /// (`basics/video.md#groups`).
     faces: gtk::Fixed,
     tiles: RefCell<std::collections::HashMap<crate::faces::Voice, FaceTile>>,
+    /// Who each voice on a group call is, as `call` last said.
+    voices: RefCell<std::collections::HashMap<crate::faces::Voice, model::CallVoice>>,
 }
 
-/// One face of a group call: their newest picture, cut to fill it, or a
-/// face in its place until one comes; marked when pinned.
+/// One face of a group call: their newest picture, cut to fill it, or
+/// their picture or initial in its place until one comes; named along the
+/// bottom, and marked when pinned.
 struct FaceTile {
     root: gtk::Overlay,
     picture: gtk::Picture,
-    waiting: gtk::Image,
+    waiting: gtk::Box,
+    name: gtk::Label,
+    /// Who the face was last drawn as, and the size of what waits.
+    named: RefCell<Option<(Option<model::CallVoice>, i32)>>,
     pin: gtk::Label,
     rect: Cell<Option<(i32, i32, i32, i32)>>,
     frame: RefCell<Option<crate::camera::Frame>>,
@@ -1690,6 +1696,7 @@ fn build_call() -> (gtk::Overlay, CallPage) {
         camera,
         faces,
         tiles: RefCell::default(),
+        voices: RefCell::default(),
     };
     let over = gtk::Overlay::new();
     over.set_child(Some(&page));
@@ -3694,6 +3701,7 @@ fn draw_call(ui: &Rc<Ui>, call: &Value, view: &View) {
         for (_, t) in c.tiles.borrow_mut().drain() {
             c.faces.remove(&t.root);
         }
+        c.voices.borrow_mut().clear();
         c.theirs.set_can_target(true);
         c.faces.set_visible(false);
         fill_with_video(c, false);
@@ -3720,6 +3728,8 @@ fn draw_call(ui: &Rc<Ui>, call: &Value, view: &View) {
     }
     c.standing.set_text(&line);
     let group = !call["group"].is_null();
+    // Who each face is; the service says again when someone new is heard.
+    *c.voices.borrow_mut() = model::call_voices(call);
     c.end.set_label(match (state, group) {
         ("ringing", _) => "Decline",
         (_, true) => "Leave call",
@@ -3848,11 +3858,20 @@ fn face_tile(ui: &Rc<Ui>, voice: &[u8]) -> FaceTile {
     let picture = gtk::Picture::new();
     picture.set_can_shrink(true);
     picture.set_content_fit(gtk::ContentFit::Fill);
-    let waiting = gtk::Image::from_icon_name("avatar-default-symbolic");
-    waiting.set_pixel_size(48);
-    waiting.add_css_class("dim-label");
+    let waiting = gtk::Box::new(gtk::Orientation::Vertical, 0);
     waiting.set_halign(gtk::Align::Center);
     waiting.set_valign(gtk::Align::Center);
+    waiting.set_can_target(false);
+    let name = gtk::Label::new(None);
+    name.add_css_class("face-name");
+    name.set_halign(gtk::Align::Start);
+    name.set_valign(gtk::Align::End);
+    name.set_margin_start(8);
+    name.set_margin_bottom(8);
+    name.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    name.set_max_width_chars(24);
+    name.set_visible(false);
+    name.set_can_target(false);
     let pin = gtk::Label::new(Some("Pinned"));
     pin.add_css_class("pin-badge");
     pin.set_halign(gtk::Align::Start);
@@ -3864,6 +3883,7 @@ fn face_tile(ui: &Rc<Ui>, voice: &[u8]) -> FaceTile {
     let root = gtk::Overlay::new();
     root.set_child(Some(&picture));
     root.add_overlay(&waiting);
+    root.add_overlay(&name);
     root.add_overlay(&pin);
     root.set_overflow(gtk::Overflow::Hidden);
     root.add_css_class("face-tile");
@@ -3892,6 +3912,8 @@ fn face_tile(ui: &Rc<Ui>, voice: &[u8]) -> FaceTile {
         root,
         picture,
         waiting,
+        name,
+        named: RefCell::new(None),
         pin,
         rect: Cell::new(None),
         frame: RefCell::new(None),
@@ -3954,6 +3976,7 @@ fn draw_faces(
         }
         keep
     });
+    let voices = c.voices.borrow();
     let mut report = Vec::new();
     for tile in &layout.tiles {
         let t = tiles.entry(tile.voice.clone()).or_insert_with(|| {
@@ -3994,6 +4017,28 @@ fn draw_faces(
                 t.waiting.set_visible(false);
             }
         }
+        // Named as the service names them, with their picture, or their
+        // initial, until their video comes.
+        let who = voices.get(&tile.voice).cloned();
+        let size = (f64::from(w.min(h)) * 0.4).clamp(32.0, 160.0) as i32;
+        if t.named.borrow().as_ref() != Some(&(who.clone(), size)) {
+            match &who {
+                Some(v) => {
+                    show_face(&t.waiting, &initial_of(&v.name), v.picture.as_deref(), size);
+                    t.name.set_text(&v.name);
+                    t.root.update_property(&[Property::Label(&v.name)]);
+                }
+                None => {
+                    clear(&t.waiting);
+                    let i = gtk::Image::from_icon_name("avatar-default-symbolic");
+                    i.set_pixel_size(48);
+                    i.add_css_class("dim-label");
+                    t.waiting.append(&i);
+                }
+            }
+            t.name.set_visible(who.is_some());
+            *t.named.borrow_mut() = Some((who.clone(), size));
+        }
         if t.pin.is_visible() != tile.pinned {
             t.pin.set_visible(tile.pinned);
             t.root.set_tooltip_text(Some(if tile.pinned {
@@ -4008,6 +4053,8 @@ fn draw_faces(
             "level": tile.level,
             "pinned": tile.pinned,
             "picture": t.frame.borrow().as_ref().map(|f| [f.width, f.height]),
+            "name": who.as_ref().map(|v| v.name.clone()),
+            "placeholder": who.as_ref().and_then(|v| v.picture.clone()),
         }));
     }
     c.stage_face.set_visible(layout.tiles.is_empty());

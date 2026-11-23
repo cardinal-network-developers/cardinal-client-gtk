@@ -86,3 +86,11 @@ row:drop(active), button:drop(active) {
 }
 .writing:focus-within { border-color: @theme_selected_bg_color; }
 .writing textview, .writing textview text { background-color: transparent; }
+/* Who a face on a group call is, along its bottom. */
+.face-name {
+  padding: 2px 8px;
+  border-radius: 10px;
+  background-color: alpha(black, 0.55);
+  color: white;
+  font-size: smaller;
+}

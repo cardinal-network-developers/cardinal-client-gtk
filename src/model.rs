@@ -1817,6 +1817,37 @@ pub fn call_line(state: &str, seconds: u64) -> String {
     }
 }
 
+/// Who a voice heard on a group call is, as `call` says in `voices`: the
+/// name this person knows them by, their picture where this person set
+/// one, and whether it is a device of this person's own.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CallVoice {
+    pub name: String,
+    pub picture: Option<String>,
+    pub you: bool,
+}
+
+/// The voices `call` names on a group call (its `voices`), by the bytes a
+/// frame's `from` gives. A voice the service cannot name is not there, and
+/// a service before `voices` names none.
+pub fn call_voices(call: &crate::api::Value) -> std::collections::HashMap<Vec<u8>, CallVoice> {
+    call["voices"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| {
+            let voice = hex::decode(v["voice"].as_str()?).ok()?;
+            let name = v["name"].as_str().filter(|n| !n.is_empty())?.to_owned();
+            let picture = v["picture"]
+                .as_str()
+                .filter(|p| !p.is_empty())
+                .map(str::to_owned);
+            let you = v["you"] == true;
+            Some((voice, CallVoice { name, picture, you }))
+        })
+        .collect()
+}
+
 /// What the service is doing, for the foot of the list of people.
 pub fn sync_line(status: &crate::api::Value) -> String {
     let files = status["progress"]["files_pending"].as_u64().unwrap_or(0);
@@ -2497,6 +2528,30 @@ mod tests {
         assert_eq!(call_line("calling", 0), "Ringing");
         assert_eq!(call_line("ringing", 0), "Is calling you");
         assert_eq!(call_line("live", 75), "1:15");
+    }
+
+    #[test]
+    fn voices_on_a_group_call_are_named_as_call_names_them() {
+        let call = crate::named!({"voices": [
+            {"voice": "0102030405060708", "identity": "aa", "name": "Ana",
+             "contact": true, "picture": "/p/ana.png", "you": false},
+            {"voice": "1112131415161718", "identity": "bb", "name": "Bo",
+             "contact": false, "you": false},
+            {"voice": "2122232425262728", "identity": "cc", "name": "You", "you": true},
+            {"voice": "not hex", "name": "Nobody"},
+            {"voice": "3132333435363738"}
+        ]});
+        let v = super::call_voices(&call);
+        assert_eq!(v.len(), 3);
+        let ana = &v[&vec![1, 2, 3, 4, 5, 6, 7, 8]];
+        assert_eq!(ana.name, "Ana");
+        assert_eq!(ana.picture.as_deref(), Some("/p/ana.png"));
+        assert!(!ana.you);
+        let bo = &v[&vec![0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18]];
+        assert_eq!((bo.name.as_str(), bo.picture.as_deref()), ("Bo", None));
+        assert!(v[&vec![0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28]].you);
+        // A service before voices, or a call between two, names nobody.
+        assert!(super::call_voices(&crate::named!({"id": "ab"})).is_empty());
     }
 
     #[test]

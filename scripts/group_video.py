@@ -4,7 +4,10 @@ GStreamer's test picture, a pattern of its own (CARDINAL_UI_CAMERA=test):
 no camera is opened. Sound is each window's test tone, as in call.py: no
 microphone either.
 
-Ana, Bo and Cy go live and turn their cameras on; Cy's window is made tall.
+Ana has a picture for Cy. Ana, Bo and Cy go live: before any video, each
+face in Ana's window is named as the service names that voice, Cy's with
+Ana's picture of her waiting in its place. They turn their cameras on;
+Cy's window is made tall.
 Everyone speaking alike, each window shows the others in a grid. Bo and Cy
 mute: in Bo's window Ana, speaking, is large and asked for large, Cy small
 and asked for small, and the pictures come at those sizes. Ana pins Cy:
@@ -17,6 +20,7 @@ Cy keep, marks with the yellow reticle what both of them see.
 """
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -124,6 +128,14 @@ def main():
         until(lambda: all(len(p.ask({"cmd": "group-members", "group": g})["members"]) == 4
                           for p in people), "everyone sees everyone")
 
+        # Ana's picture for Cy, a plain magenta square: what waits for Cy's video.
+        cy_id = next(c["identity"] for c in ana.ask({"cmd": "contacts"})["contacts"] if c.get("name") == "Cy")
+        face_png = Path(root) / "cy-face.png"
+        subprocess.run(["convert", "-size", "256x256", "xc:#d020d0", str(face_png)], check=True, timeout=20)
+        set_pic = ana.ask({"cmd": "contact", "who": cy_id, "picture": str(face_png)})
+        if set_pic.get("ok") is False:
+            raise SystemExit(f"Ana's picture for Cy: {set_pic}")
+
         reports = {p.name: Path(root) / f"{p.name.lower()}.json" for p in people}
         screen_of = {}
         for p, display, hz, pattern in ((ana, ":171", 440, 0), (bo, ":172", 550, 18),
@@ -150,7 +162,33 @@ def main():
         c.resize(*TALL)
         until(lambda: all(drawn(reports[n]).get("view") for n in ("Ana", "Bo", "Cy")),
               "the call's video shows", 20)
+        # Before any video: each face named as the service names that voice.
+        def named():
+            f = {x.get("name"): x for x in faces(reports["Ana"]).values()}
+            return set(f) == {"Bo", "Cy"} and f["Cy"].get("placeholder") and f
+        try:
+            until(named, "Ana's window names Bo and Cy", 30)
+        except SystemExit:
+            print("ana draws:", json.dumps(drawn(reports["Ana"]).get("faces")))
+            print("ana's call says:", json.dumps(ana.ask({"cmd": "call"})["call"].get("voices")))
+            a.shot("gv-0-names-ana-failed.png", WIDE)
+            raise
         time.sleep(1.5)
+        a.shot("gv-0-names-ana.png", WIDE)
+        f = named()
+        print("ana, before video:", json.dumps(f))
+        check("before any video, Ana's window names each face: Bo and Cy", bool(f))
+        check("Cy's face waits with Ana's picture of her, Bo's with none",
+              f["Cy"]["picture"] is None and f["Cy"]["placeholder"]
+              and Path(f["Cy"]["placeholder"]).is_file() and f["Bo"]["placeholder"] is None)
+        # The faces swap places as each speaks in turn, so the whole room is
+        # looked at: only Cy's face has a picture to show.
+        dv = drawn(reports["Ana"])
+        (x0, y0), (vw, vh) = [round(v) for v in dv["at"]], dv["view"]
+        magenta = sum(1 for row in pixels(OUT / "gv-0-names-ana.png", (x0, y0, vw, vh))
+                      for (pr, pg, pb) in row if pr > 170 and pg < 80 and pb > 170)
+        print("magenta pixels in the faces:", magenta)
+        check("and it shows: Ana's picture of Cy where her video will be", magenta > 1000)
         for n, s in (("Ana", a), ("Bo", b), ("Cy", c)):
             camera_on(s, reports[n], n)
         # Each learns the others' voices from their sound, and their pictures come.
@@ -168,6 +206,8 @@ def main():
               da.get("mode") == "Grid" and set(faces(reports["Ana"])) == {voice["Bo"], voice["Cy"]})
         check("each face of two side by side is wide enough to be asked for large",
               all(f["level"] == 2 and f["rect"][2] >= 480 for f in da["faces"]))
+        check("with video, the names stay: Bo and Cy",
+              {x.get("name") for x in da["faces"]} == {"Bo", "Cy"})
         check("the faces of a grid are alike", len({tuple(f["rect"][2:]) for f in da["faces"]}) == 1)
 
         # Bo and Cy mute: Ana has the floor in their windows.
@@ -231,6 +271,7 @@ def main():
         fa = faces(reports["Ana"])
         check("with four, Ana's window shows the other three, Cy pinned large, Bo and Dee small",
               fa[voice["Cy"]]["level"] == 2 and fa[voice["Bo"]]["level"] == 1 and fa[dee_v]["level"] == 1)
+        check("Dee, newly heard, is named in Ana's window", fa[dee_v].get("name") == "Dee")
         check("Dee's picture reaches Ana, though Dee's window asks for none",
               fa[dee_v]["picture"] is not None)
         # The self-view: on the pinned face's corner, cut to the union, with the reticle.
