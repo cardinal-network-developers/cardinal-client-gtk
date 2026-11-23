@@ -342,6 +342,9 @@ rec!(HOLDER "holder":
     6 "last_pass" U, 7 "missed" U, 8 "name" T, 9 "online" BOOL, 10 "reason" T, 11 "state" T,
     12 "this" BOOL);
 rec!(HOST "host": 1 "addresses" [T], 2 "key" (gone T), 3 "name" T, 4 "key" B);
+rec!(HOSTING "hosting":
+    1 "accepted" BOOL, 2 "devices" [T], 3 "ended" BOOL, 4 "envelopes" U, 5 "mine" BOOL,
+    6 "name" T, 7 "relay_bytes" U, 8 "sees" T, 9 "waiting" U, 10 "who" B);
 rec!(INSPECTION "inspection": 1 "on" BOOL, 2 "until" U);
 rec!(INTRODUCTION "introduction":
     1 "from" T, 2 "group" T, 3 "id" B, 4 "kind" T, 5 "name" T, 6 "note" T);
@@ -364,6 +367,9 @@ rec!(MESSAGE "message":
     11 "text" T, 12 "time" U);
 rec!(NO_LONGER_NEEDED "no longer needed": 1 "at_ms" U, 2 "id" B, 3 "name" T, 4 "text" T);
 rec!(MET "met": 1 "by" T, 2 "group" T, 3 "how" T, 4 "via" T);
+rec!(KNOWN_PATH "known path":
+    1 "addr" T, 2 "checking" BOOL, 3 "confirmed_s_ago" U, 4 "misses" U, 5 "next_check_s" U,
+    6 "probes" U, 7 "wait_s" U);
 rec!(NEARBY "nearby": 1 "they_give_secret" BOOL, 2 "you_give_secret" BOOL);
 rec!(NETWORK "network":
     1 "answered" BOOL, 2 "ask" BOOL, 3 "known" BOOL, 4 "mine" BOOL, 5 "name" T, 6 "router" T,
@@ -393,7 +399,8 @@ rec!(SESSION_DEVICE "contact's device":
     1 "addr" T, 2 "bytes_received" U, 3 "bytes_sent" U, 4 "carrier" T, 5 "heard_ms_ago" U,
     6 "kept_in_touch" BOOL, 7 "key" B, 8 "online" BOOL, 9 "open_for_s" U, 10 "opened_by" T,
     11 "packets_dropped" U, 12 "packets_lost" U, 13 "route" T, 14 "rtt_ms" U,
-    15 "they_see_you_at" T, 16 "through" T, 17 "unreadable" {UNREADABLE});
+    15 "they_see_you_at" T, 16 "through" T, 17 "unreadable" {UNREADABLE},
+    18 "kept_alive_s" U, 19 "path" {KNOWN_PATH}, 20 "neighbour" BOOL);
 rec!(SET_ASIDE "set aside": 1 "entry" B, 2 "space" B, 3 "time_ms" U);
 rec!(SPACE_USAGE "space usage":
     1 "full" BOOL, 2 "history_bytes" U, 3 "history_days" U, 4 "live_bytes" U, 5 "log_bytes" U,
@@ -688,6 +695,11 @@ pub static REQUESTS: &[Request] = &[
     req!(186 "peer-remove" (1 "addr" T) -> ()),
     paged!(after 187 "peer-list" (1 "after" U, 2 "limit" U) -> (
         2 "peers" [PEER], 3 "more" BOOL, 4 "next" U)),
+    req!(188 "host-offer" (1 "who" REF, 2 "devices" [T], 3 "envelopes" U, 4 "relay_mb" U) -> (
+        2 "devices" [T], 3 "sees" T)),
+    req!(189 "host-accept" (1 "who" REF) -> (2 "sees" T)),
+    req!(190 "host-end" (1 "who" REF) -> (2 "ended" BOOL)),
+    req!(191 "hosting" () -> (2 "can" [T], 3 "hosting" [HOSTING], 4 "why_not" T)),
     // ---- Inspection and measuring: 200 to 219 ----
     req!(200 "inspect-on" (1 "minutes" U) -> (2 "token" B, 3 "until" U)),
     req!(201 "inspect-off" () -> (2 "was_on" BOOL)),
@@ -755,6 +767,7 @@ pub static REQUESTS: &[Request] = &[
     paged!(after 224 "app-offers" (1 "after" U, 2 "limit" U) -> (
         2 "offers" [APP_OFFER], 3 "more" BOOL, 4 "next" U)),
     req!(225 "app-join" (1 "space" REF) -> (2 "space" B, 3 "name" T)),
+    req!(226 "wake" () -> (2 "checking" U)),
 ];
 
 // ---- What the service's program says without starting ----
