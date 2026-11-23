@@ -97,10 +97,8 @@ struct CallPage {
     standing: gtk::Label,
     /// What has gone wrong with this computer's sound, if anything.
     trouble: gtk::Label,
+    /// Takes the call with voice alone: video comes only after Show video.
     answer: gtk::Button,
-    /// Between two, a ring with video can be taken with voice alone: then
-    /// no video comes either way on that call.
-    voice_answer: gtk::Button,
     mute: gtk::ToggleButton,
     end: gtk::Button,
     /// Stops showing their video, once shown.
@@ -117,7 +115,7 @@ struct CallPage {
     stirred: Rc<Cell<std::time::Instant>>,
     faded: Rc<Cell<bool>>,
     /// The quiet line that asks before anything of theirs is shown:
-    /// "Ana is sharing video." and Show video.
+    /// "Video from Ana is hidden." and Show video.
     ask_line: gtk::Box,
     ask_says: gtk::Label,
     ask_show: gtk::Button,
@@ -125,8 +123,11 @@ struct CallPage {
     call_id: RefCell<Option<String>>,
     /// Whether the person said to show others' video on this call.
     shows: Cell<bool>,
+    /// Between two, a Show or Hide video said to the service and not yet
+    /// answered: another click waits for it.
+    answering: Cell<bool>,
     /// The call was started here as a video call: the camera comes on when
-    /// it goes live, and others' video is shown, the person's choice.
+    /// it goes live.
     camera_first: Cell<bool>,
     /// The folder shared with the one called, while the call goes on.
     shared: gtk::Button,
@@ -1611,10 +1612,6 @@ fn build_call() -> (gtk::Overlay, CallPage) {
     let answer = gtk::Button::with_label("Answer");
     answer.add_css_class("suggested-action");
     answer.set_size_request(120, 44);
-    let voice_answer = gtk::Button::with_label("Answer with voice");
-    voice_answer.set_size_request(120, 44);
-    voice_answer.set_visible(false);
-    voice_answer.set_tooltip_text(Some("Take the call without video, either way"));
     let hide = gtk::Button::with_label("Hide video");
     hide.set_size_request(120, 44);
     hide.set_visible(false);
@@ -1628,7 +1625,6 @@ fn build_call() -> (gtk::Overlay, CallPage) {
     camera.set_visible(false);
     camera.set_tooltip_text(Some("Show them your camera"));
     buttons.append(&answer);
-    buttons.append(&voice_answer);
     buttons.append(&mute);
     buttons.append(&camera);
     buttons.append(&hide);
@@ -1738,7 +1734,6 @@ fn build_call() -> (gtk::Overlay, CallPage) {
         standing,
         trouble,
         answer,
-        voice_answer,
         mute,
         end,
         hide,
@@ -1756,6 +1751,7 @@ fn build_call() -> (gtk::Overlay, CallPage) {
         ask_show,
         call_id: RefCell::new(None),
         shows: Cell::new(false),
+        answering: Cell::new(false),
         camera_first: Cell::new(false),
         shared,
         with: RefCell::new(None),
@@ -1845,7 +1841,6 @@ fn place_controls(c: &CallPage, compact: bool, portrait: bool) {
         let (w, h) = if compact { (-1, -1) } else { (120, 44) };
         for b in [
             c.answer.upcast_ref::<gtk::Widget>(),
-            c.voice_answer.upcast_ref(),
             c.mute.upcast_ref(),
             c.camera.upcast_ref(),
             c.hide.upcast_ref(),
@@ -3063,13 +3058,9 @@ fn app_actions(ui: &Rc<Ui>) {
     app.add_action(&call_back);
 
     // Answer and Decline name the call, so a notification left over from
-    // one that has ended does nothing to the next.
-    // Answer with voice takes a video ring with voice alone.
-    for (name, cmd) in [
-        ("answer", "call-answer"),
-        ("answer-voice", "call-answer"),
-        ("decline", "call-end"),
-    ] {
+    // one that has ended does nothing to the next. Answer takes voice
+    // alone, as the call page's does.
+    for (name, cmd) in [("answer", "call-answer"), ("decline", "call-end")] {
         let act = gio::SimpleAction::new(name, Some(s));
         let u = ui.clone();
         act.connect_activate(move |_, v| {
@@ -3086,12 +3077,7 @@ fn app_actions(ui: &Rc<Ui>) {
             glib::spawn_future_local(async move {
                 let now = ask(named!({"cmd": "call"})).await.unwrap_or_default();
                 if now["call"]["id"].as_str() == Some(call.as_str()) {
-                    let req = if name == "answer-voice" {
-                        named!({"cmd": cmd, "format_names": [crate::call::VOICE_FORMAT]})
-                    } else {
-                        with_formats(named!({"cmd": cmd}))
-                    };
-                    if let Err(e) = ask(req).await {
+                    if let Err(e) = ask(with_formats(named!({"cmd": cmd}))).await {
                         say(&u, &e, None);
                     }
                 }
@@ -3892,7 +3878,6 @@ fn draw_call(ui: &Rc<Ui>, call: &Value, view: &View) {
         c.shows.set(false);
         c.ask_line.set_visible(false);
         c.hide.set_visible(false);
-        c.voice_answer.set_visible(false);
         place_controls(c, false, false);
         fill_with_video(c, false);
         c.picture.set_visible(true);
@@ -3912,8 +3897,10 @@ fn draw_call(ui: &Rc<Ui>, call: &Value, view: &View) {
     c.name.set_text(name);
     let state = call["state"].as_str().unwrap_or_default();
     let seconds = call["seconds"].as_u64().unwrap_or(0);
-    // Each call asks again before showing anyone's video; one started here
-    // as a video call is the person's yes.
+    // Each call asks again before showing anyone's video, a video call
+    // started here too: its camera comes on, but what the other sends is
+    // taken only on Show video, since answering again unasked would end a
+    // call with older software.
     let id = call["id"].as_str().map(str::to_owned);
     if *c.call_id.borrow() != id {
         *c.call_id.borrow_mut() = id;
@@ -3921,7 +3908,7 @@ fn draw_call(ui: &Rc<Ui>, call: &Value, view: &View) {
         if state == "ringing" {
             c.camera_first.set(false);
         }
-        c.shows.set(c.camera_first.get());
+        c.shows.set(false);
     }
     let video_ring = model::offers_video(call);
     let mut line = model::call_line(state, seconds);
@@ -3941,8 +3928,6 @@ fn draw_call(ui: &Rc<Ui>, call: &Value, view: &View) {
         _ => "End call",
     });
     c.answer.set_visible(state == "ringing");
-    c.voice_answer
-        .set_visible(state == "ringing" && !group && video_ring);
     c.mute.set_visible(state == "live");
     // A group's files are not in the one folder yet.
     *c.with.borrow_mut() = call["who"].as_str().filter(|_| !group).map(str::to_owned);
@@ -3966,15 +3951,14 @@ fn draw_call(ui: &Rc<Ui>, call: &Value, view: &View) {
     if state == "live" {
         if c.sound.borrow().is_none() {
             let video_format = crate::call::draft_format(crate::call::VIDEO_FORMAT);
-            // Between two, video is what the call took; in a group, every
+            // Between two, video is there to take whenever the ring offered
+            // it, though the answer took voice alone; in a group, every
             // window that can show it does (`basics/video.md#groups`).
-            let video = if group {
-                video_here()
-            } else {
-                call["taken"]
-                    .as_array()
-                    .is_some_and(|t| t.iter().any(|f| f.as_str() == Some(&video_format)))
-            };
+            let video = video_here()
+                && (group
+                    || call["offered"]
+                        .as_array()
+                        .is_some_and(|t| t.iter().any(|f| f.as_str() == Some(&video_format))));
             let sound = CallAudio::start(group, video);
             // Their video is shown only once the person says so; the
             // camera is off unless they started a video call.
@@ -3996,7 +3980,16 @@ fn draw_call(ui: &Rc<Ui>, call: &Value, view: &View) {
                 show_video(ui);
             }
         }
-        let has_video = c.sound.borrow().as_ref().is_some_and(|s| s.video.is_some());
+        let video = c.sound.borrow().as_ref().and_then(|s| s.video.clone());
+        // Between two, this person's camera is sent only while the other
+        // side takes video.
+        if let Some(v) = video.as_ref().filter(|v| !v.group) {
+            v.they_take.store(
+                model::they_take_video(call),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+        }
+        let has_video = video.is_some();
         c.camera.set_visible(has_video);
         c.hide.set_visible(has_video && c.shows.get());
         let trouble = c.sound.borrow().as_ref().and_then(CallAudio::trouble);
@@ -4407,17 +4400,12 @@ fn show_video(ui: &Rc<Ui>) {
         // Before the person says to show it, a quiet line asks: between two
         // once their video comes, in a group from the start, since nothing
         // is asked of anyone until then.
-        let coming = video
-            .hidden_at
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(3));
-        let asks = !shows && (video.group || coming);
+        let asks = !shows;
         if asks {
             let says = if video.group {
                 "Video from others is hidden.".to_owned()
             } else {
-                format!("{} is sharing video.", c.name.text())
+                model::hidden_video_line(&c.name.text())
             };
             if c.ask_says.text() != says {
                 c.ask_says.set_text(&says);
@@ -4518,6 +4506,8 @@ fn show_video(ui: &Rc<Ui>) {
                 serde_json::json!(video.views_sent.load(std::sync::atomic::Ordering::Relaxed));
             drawn["camera"] =
                 serde_json::json!(video.camera.load(std::sync::atomic::Ordering::Relaxed));
+            drawn["they_take"] =
+                serde_json::json!(video.they_take.load(std::sync::atomic::Ordering::Relaxed));
             drawn["controls"] = serde_json::json!({
                 "compact": c.compact.get(),
                 "faded": c.faded.get(),
@@ -4582,17 +4572,23 @@ fn start_call(ui: &Rc<Ui>) {
     });
 }
 
-/// What a call starts or is answered with: voice, and video where this
-/// computer can do it. Other commands are as they are.
+/// What a call starts with: voice, and video where this computer can do it,
+/// offered; and what it is answered with: voice alone, since seeing anyone's
+/// video waits for the person's Show video (`basics/video.md`, Turning it
+/// off). Other commands are as they are.
 fn with_formats(mut v: Value) -> Value {
-    let calls = matches!(v["cmd"].as_str(), Some("call-start" | "call-answer"));
-    if calls && v.get("group").is_none() && v.get("format_names").is_none() {
-        // Named always, so a window with no video says so: voice only.
-        v["format_names"] = if video_here() {
-            named!([crate::call::VOICE_FORMAT, crate::call::VIDEO_FORMAT])
-        } else {
-            named!([crate::call::VOICE_FORMAT])
-        };
+    if v.get("group").is_some() || v.get("format_names").is_some() {
+        return v;
+    }
+    // Named always, so a window with no video says so: voice only.
+    match v["cmd"].as_str() {
+        Some("call-start") if video_here() => {
+            v["format_names"] = named!([crate::call::VOICE_FORMAT, crate::call::VIDEO_FORMAT]);
+        }
+        Some("call-start" | "call-answer") => {
+            v["format_names"] = named!([crate::call::VOICE_FORMAT]);
+        }
+        _ => {}
     }
     v
 }
@@ -4603,21 +4599,47 @@ fn video_here() -> bool {
     *HERE.get_or_init(crate::camera::video_present)
 }
 
-/// Takes a ring with voice alone: no video comes either way on the call.
-fn answer_with_voice(ui: &Rc<Ui>) {
+/// The person's yes to seeing others' video on this call, for everyone on
+/// it, or their Hide video, which takes it back. Between two it is a new
+/// answer, taking video or voice alone, so that nothing of theirs is sent
+/// here until yes (`basics/video.md`, Turning it off); it is said only
+/// when the person changes it, since older software ends a call on an
+/// answer it was not waiting for. Shown once the service takes the yes;
+/// hidden at once.
+fn show_their_video(ui: &Rc<Ui>, show: bool) {
+    let c = &ui.calling;
+    let pair = c
+        .sound
+        .borrow()
+        .as_ref()
+        .and_then(|s| s.video.as_ref().map(|v| !v.group))
+        .unwrap_or(false);
+    if !pair {
+        shown_or_hidden(ui, show);
+        return;
+    }
+    if c.answering.get() || c.shows.get() == show {
+        return;
+    }
+    c.answering.set(true);
+    if !show {
+        shown_or_hidden(ui, false);
+    }
     let ui = ui.clone();
     glib::spawn_future_local(async move {
-        let req = named!({"cmd": "call-answer", "format_names": [crate::call::VOICE_FORMAT]});
-        if let Err(e) = ask(req).await {
-            say(&ui, &e, None);
+        let req = named!({"cmd": "call-answer", "format_names": model::taking(show)});
+        match ask(req).await {
+            Ok(_) if show => shown_or_hidden(&ui, true),
+            Ok(_) => {}
+            Err(e) => say(&ui, &e, None),
         }
+        ui.calling.answering.set(false);
         refresh(&ui);
     });
 }
 
-/// The person's yes to seeing others' video on this call, for everyone on
-/// it, or their Hide video, which takes it back.
-fn show_their_video(ui: &Rc<Ui>, show: bool) {
+/// Shows others' video here, or stops.
+fn shown_or_hidden(ui: &Rc<Ui>, show: bool) {
     let c = &ui.calling;
     c.shows.set(show);
     let video = c.sound.borrow().as_ref().and_then(|s| s.video.clone());
@@ -4648,9 +4670,8 @@ fn report_buttons(ui: &Rc<Ui>, file: std::path::PathBuf) {
         let c = &ui.calling;
         let (sx, sy) = ui.window.surface_transform();
         let mut out = serde_json::Map::new();
-        let named: [(&str, &gtk::Widget); 10] = [
+        let named: [(&str, &gtk::Widget); 9] = [
             ("answer", c.answer.upcast_ref()),
-            ("voice_answer", c.voice_answer.upcast_ref()),
             ("mute", c.mute.upcast_ref()),
             ("camera", c.camera.upcast_ref()),
             ("hide", c.hide.upcast_ref()),
@@ -9256,10 +9277,6 @@ fn connect(ui: &Rc<Ui>) {
         .connect_clicked(move |_| call_command(&u, "call-answer"));
     let u = ui.clone();
     ui.calling
-        .voice_answer
-        .connect_clicked(move |_| answer_with_voice(&u));
-    let u = ui.clone();
-    ui.calling
         .ask_show
         .connect_clicked(move |_| show_their_video(&u, true));
     let u = ui.clone();
@@ -9677,7 +9694,25 @@ impl ForFilter for gtk::ListBoxRow {
 
 #[cfg(test)]
 mod tests {
-    use super::lifted_above;
+    use super::{lifted_above, with_formats};
+
+    /// An answer takes voice alone, whatever the ring offered: video is
+    /// taken later, on Show video, by a new answer.
+    #[test]
+    fn answering_takes_voice_alone() {
+        let answer = with_formats(crate::named!({"cmd": "call-answer"}));
+        assert_eq!(
+            answer["format_names"],
+            crate::named!([crate::call::VOICE_FORMAT])
+        );
+        // What is named already, and a group's, are left as they are.
+        let named = crate::named!({"cmd": "call-answer", "format_names": ["x"]});
+        assert_eq!(with_formats(named.clone()), named);
+        let group = crate::named!({"cmd": "call-start", "group": "ab"});
+        assert_eq!(with_formats(group.clone()), group);
+        let other = crate::named!({"cmd": "call-end"});
+        assert_eq!(with_formats(other.clone()), other);
+    }
 
     /// A face's name, or the self-view, that the compact row would cover
     /// goes just above it; one beside it, or above it already, stays.

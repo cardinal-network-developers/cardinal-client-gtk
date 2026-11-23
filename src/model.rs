@@ -1818,13 +1818,44 @@ pub fn call_line(state: &str, seconds: u64) -> String {
 }
 
 /// Whether a ring between two offers video (`call`'s `offered`): it rings
-/// as a video call, and can be taken with voice alone.
+/// as a video call, answered with voice alone until Show video.
 pub fn offers_video(call: &crate::api::Value) -> bool {
     let video = crate::call::draft_format(crate::call::VIDEO_FORMAT);
     call["group"].is_null()
         && call["offered"]
             .as_array()
             .is_some_and(|o| o.iter().any(|f| f.as_str() == Some(video.as_str())))
+}
+
+/// Whether the other side of a call between two takes video (`call`'s
+/// `they_take`), and so is sent this person's camera. A service from before
+/// `they_take` sends what the answer took (`taken`).
+pub fn they_take_video(call: &crate::api::Value) -> bool {
+    let video = crate::call::draft_format(crate::call::VIDEO_FORMAT);
+    let list = if call["they_take"].as_array().is_some() {
+        &call["they_take"]
+    } else {
+        &call["taken"]
+    };
+    list.as_array()
+        .is_some_and(|l| l.iter().any(|f| f.as_str() == Some(video.as_str())))
+}
+
+/// What an answer takes on a call between two: voice alone, or with Show
+/// video voice and video (`basics/video.md`, Turning it off).
+pub fn taking(video: bool) -> Vec<&'static str> {
+    if video {
+        vec![crate::call::VOICE_FORMAT, crate::call::VIDEO_FORMAT]
+    } else {
+        vec![crate::call::VOICE_FORMAT]
+    }
+}
+
+/// The quiet line over a call between two while its video is not shown:
+/// nothing of theirs comes until Show video, so whether they share is not
+/// known here.
+pub fn hidden_video_line(name: &str) -> String {
+    format!("Video from {name} is hidden.")
 }
 
 /// Who a voice heard on a group call is, as `call` says in `voices`: the
@@ -2546,6 +2577,32 @@ mod tests {
         assert!(!offers_video(
             &crate::named!({"offered": [video], "group": "ab"})
         ));
+    }
+
+    /// Between two, this person's camera goes out only while the other side
+    /// takes video; answering takes voice, and Show video takes video too.
+    #[test]
+    fn the_camera_is_sent_only_to_one_taking_video() {
+        let video = crate::call::draft_format(crate::call::VIDEO_FORMAT);
+        let voice = crate::call::draft_format(crate::call::VOICE_FORMAT);
+        let both = [voice.clone(), video.clone()];
+        let alone = [voice.clone()];
+        assert!(they_take_video(
+            &crate::named!({"they_take": both, "taken": alone})
+        ));
+        assert!(!they_take_video(
+            &crate::named!({"they_take": alone, "taken": both})
+        ));
+        // A service from before they_take: what the answer took.
+        assert!(they_take_video(&crate::named!({"taken": both})));
+        assert!(!they_take_video(&crate::named!({"taken": alone})));
+        assert!(!they_take_video(&crate::named!({})));
+        assert_eq!(taking(false), [crate::call::VOICE_FORMAT]);
+        assert_eq!(
+            taking(true),
+            [crate::call::VOICE_FORMAT, crate::call::VIDEO_FORMAT]
+        );
+        assert_eq!(hidden_video_line("Ana"), "Video from Ana is hidden.");
     }
 
     #[test]

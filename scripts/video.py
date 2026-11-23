@@ -3,11 +3,14 @@
 GStreamer's test picture (CARDINAL_UI_CAMERA=test): no camera is opened.
 Sound is each window's test tone, as in call.py: no microphone either.
 
-Ana starts a video call: her camera comes on, and she sees Sam's video when
-it comes, her choice. Sam's window rings as video and offers Answer with
-voice too. Answered, it shows nothing of Ana's, and says no viewport, until
-Sam clicks Show video on the quiet line that says she is sharing; then his
-own camera is off until he turns it on. Hide video goes back.
+Ana starts a video call: her camera comes on. Sam's window rings as video;
+Answer takes voice alone, so no video bytes reach his service, counted by
+the service itself (contact-status, bytes received), and Ana's window
+encodes none, her side being told he takes none (they_take). Sam clicks
+Show video on the quiet line, "Video from Ana is hidden.": a new answer
+taking video, and her video comes, many times the bytes. His own camera is
+off until he turns it on, and then goes to Ana only once she clicks Show
+video too. Hide video answers again with voice: the bytes drop back.
 
 Ana's window is wide; Sam's is made tall during the call. Each window tells
 the other the shape its picture is shown in (`basics/video.md#viewports`),
@@ -16,7 +19,8 @@ what the other keeps, and sends only that. The buttons are one compact row
 over the bottom of the picture, slimmer in Sam's tall window, which fades
 with nothing moving and comes back when the pointer moves.
 
-A call taken with voice alone carries no video either way.
+A call started with Call, both cameras turned on and nobody saying Show
+video, carries no video either way.
 
 Then the shape of a picture: Ana's window sends 208 by 360, as a phone held
 upright does (CARDINAL_UI_SEND_SIZE), of a test picture with a ball in it.
@@ -266,6 +270,25 @@ def state(p):
     return (p.ask({"cmd": "call"})["call"] or {}).get("state")
 
 
+def takes(p, key):
+    """How many formats `key` (taken or they_take) of p's call names."""
+    return len((p.ask({"cmd": "call"})["call"] or {}).get(key) or [])
+
+
+def received(p, who):
+    """Bytes p's service has had from `who`'s devices, all its sessions
+    together: the service's own count (contact-status)."""
+    devices = p.ask({"cmd": "contact-status", "who": who}).get("devices") or []
+    return sum(d.get("bytes_received") or 0 for d in devices)
+
+
+def rate(p, who, secs=5):
+    """Bytes a second p's service receives from `who`, over `secs`."""
+    t0, b0 = time.time(), received(p, who)
+    time.sleep(secs)
+    return (received(p, who) - b0) / (time.time() - t0)
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     os.environ["CARDINAL_UI_CAMERA"] = "test"
@@ -285,43 +308,64 @@ def main():
         until(lambda: state(sam) == "ringing", "the call rings", 10)
         offered = sam.ask({"cmd": "call"})["call"].get("offered") or []
         check("the ring offers voice and video", len(offered) == 2)
-        until(lambda: {"answer", "voice_answer"} <= set(s.buttons()), "Sam's window offers both", 10)
+        until(lambda: "answer" in s.buttons(), "Sam's window offers Answer", 10)
         time.sleep(0.6)
         s.shot("video-0-ringing-sam.png", WIDE)
-        check("Sam's window rings as video: Answer, and Answer with voice",
-              {"answer", "voice_answer", "end"} <= set(s.buttons()))
+        check("Sam's window rings as video: Answer and Decline, no second answer",
+              {"answer", "end"} <= set(s.buttons()) and "voice_answer" not in s.buttons())
         s.press("answer")
         until(lambda: state(ana) == "live", "answered", 10)
-        taken = ana.ask({"cmd": "call"})["call"].get("taken") or []
-        check("the answer takes both, so that video can be shown later", taken == offered)
+        check("Answer takes voice alone: Sam takes voice, and Ana is told so",
+              takes(sam, "taken") == 1 and takes(ana, "they_take") == 1)
+        check("and Ana takes voice too, until she says otherwise", takes(ana, "taken") == 1)
 
-        # Before Sam says yes: nothing of Ana's is shown, nor his shape said.
-        until(lambda: drawn(heard_s).get("asks") == "Ana is sharing video.", "Sam's window asks", 20)
-        until(lambda: (drawn(heard_a).get("video_sent") or 0) > 60, "Ana's camera goes out", 20)
+        # Before Sam says yes: nothing of Ana's reaches his service.
+        until(lambda: drawn(heard_s).get("asks") == "Video from Ana is hidden.", "Sam's window asks", 20)
+        until(lambda: drawn(heard_a).get("camera") is True, "Ana's camera is on", 20)
         time.sleep(2)
-        ds = drawn(heard_s)
+        before = rate(sam, "Ana")
+        ds, da = drawn(heard_s), drawn(heard_a)
         s.xdo("mousemove", 150, 400)
         time.sleep(0.5)
         s.shot("video-1-asked-sam.png", WIDE)
         print("sam before yes:", json.dumps({k: ds.get(k) for k in (
             "show", "asks", "video_shown", "video_hidden", "viewports_sent", "camera", "video_sent")}))
-        check("Ana's camera came on with her video call, and she shows what comes",
-              drawn(heard_a).get("camera") is True and drawn(heard_a).get("show") is True)
-        check("before Sam says yes, his window shows nothing of Ana's though it comes",
-              ds.get("show") is False and ds.get("video_shown") == 0 and (ds.get("video_hidden") or 0) > 30)
-        check("and says no viewport to her", ds.get("viewports_sent") == 0)
+        print(f"consent: Sam's service receives {before:.0f} bytes/s from Ana before Show video")
+        check("Ana's camera came on with her video call, and shows only in her self-view",
+              da.get("camera") is True and da.get("they_take") is False and da.get("video_sent") == 0)
+        check("she too is asked before anything of Sam's is shown",
+              da.get("show") is False and da.get("asks") == f"Video from {name} is hidden.")
+        check("before Sam says yes, no video packet reaches his window",
+              ds.get("show") is False and ds.get("video_shown") == 0 and ds.get("video_hidden") == 0)
+        check("nor his service: voice alone, under 20 kB/s", before < 20000)
+        check("and Sam's window says no viewport to her", ds.get("viewports_sent") == 0)
         check("Sam's camera is off: he answered, and turned nothing on",
               ds.get("camera") is False and ds.get("video_sent") == 0)
-        check("the quiet line names her: 'Ana is sharing video.' with Show video",
-              ds.get("asks") == "Ana is sharing video." and "show" in s.buttons())
+        check("the quiet line: 'Video from Ana is hidden.' with Show video", "show" in s.buttons())
 
         s.press("show")
+        until(lambda: takes(ana, "they_take") == 2, "Ana is told Sam takes video", 10)
+        check("Show video is a new answer: Sam takes video, Ana still voice",
+              takes(sam, "taken") == 2 and takes(ana, "taken") == 1 and state(sam) == "live")
         until(lambda: (drawn(heard_s).get("video_shown") or 0) > 20, "Sam sees Ana", 20)
+        after = rate(sam, "Ana")
+        print(f"consent: Sam's service receives {after:.0f} bytes/s from Ana after Show video")
+        check("after Show video, Ana's video reaches Sam's service: many times the bytes",
+              after > 3 * before + 20000)
         check("Show video: Ana's pictures are shown, the line gone",
               drawn(heard_s).get("asks") is None and "hide" in s.buttons())
+        # Sam's camera on: shown to him, but Ana takes none of it yet.
         s.press("camera")
+        until(lambda: drawn(heard_s).get("camera") is True, "Sam's camera is on", 10)
+        time.sleep(3)
+        mine = rate(ana, name, secs=4)
+        ds = drawn(heard_s)
+        print(f"consent: Ana's service receives {mine:.0f} bytes/s from Sam, his camera on, before her Show")
+        check("Sam's camera is on, but Ana takes no video: none is encoded or sent",
+              ds.get("they_take") is False and ds.get("video_sent") == 0 and mine < 20000)
+        a.press("show")
         until(lambda: (drawn(heard_a).get("video_shown") or 0) > 20, "Ana sees Sam", 20)
-        check("Sam turned his camera on: Ana sees him", True)
+        check("Ana clicked Show video: she sees Sam", drawn(heard_s).get("they_take") is True)
         s.resize(*TALL)
         time.sleep(7)
         # The pointer aside, so that no tooltip covers the picture; the
@@ -372,13 +416,17 @@ def main():
 
         # Hide video, and Show again.
         s.press("hide")
+        until(lambda: takes(ana, "they_take") == 1, "Ana is told Sam takes voice alone", 10)
         time.sleep(1)
         n = drawn(heard_s).get("video_shown")
-        time.sleep(2.5)
+        hidden = rate(sam, "Ana")
         ds = drawn(heard_s)
+        print(f"consent: Sam's service receives {hidden:.0f} bytes/s from Ana after Hide video")
         check("Hide video: nothing more of Ana's is shown, and the line asks again",
               ds.get("video_shown") == n and ds.get("show") is False
-              and ds.get("asks") == "Ana is sharing video.")
+              and ds.get("asks") == "Video from Ana is hidden.")
+        check("a new answer with voice: her video stops reaching his service",
+              hidden < 20000 and state(sam) == "live" and state(ana) == "live")
         s.press("show")
         until(lambda: (drawn(heard_s).get("video_shown") or 0) > n + 10, "shown again", 15)
         check("and Show video brings it back", True)
@@ -441,28 +489,39 @@ def main():
             x.close()
         screens = []
 
-        # Taken with voice alone: no video either way, nor a camera to turn on.
-        heard_a.unlink()
-        heard_s.unlink()
+        # Started with Call and answered: both cameras turned on, but with
+        # nobody saying Show video, nothing of video goes either way.
+        for f in (heard_a, heard_s):
+            f.unlink()
+            Path(str(f) + ".drawn").unlink(missing_ok=True)
         a = Screen(":171", ana, 440, heard_a, f"person:{name}")
         s = Screen(":172", sam, 660, heard_s, "person:Ana")
         screens = [a, s]
-        a.press("video_call")
+        a.press("call")
         until(lambda: state(sam) == "ringing", "the second call rings", 10)
-        s.press("voice_answer")
-        until(lambda: state(ana) == "live", "answered with voice", 10)
-        taken = ana.ask({"cmd": "call"})["call"].get("taken") or []
-        time.sleep(3)
-        s.shot("video-8-voice-only-sam.png")
-        check("Answer with voice takes voice alone", len(taken) == 1)
-        check("and neither window has a camera to turn on",
-              "camera" not in a.buttons() and "camera" not in s.buttons() and "mute" in s.buttons())
+        s.press("answer")
+        until(lambda: state(ana) == "live", "answered", 10)
+        until(lambda: "camera" in drawn(heard_a) and "camera" in drawn(heard_s), "both draw the call", 10)
+        check("Call: cameras off on both sides", drawn(heard_a).get("camera") is False
+              and drawn(heard_s).get("camera") is False)
+        a.press("camera")
+        s.press("camera")
+        until(lambda: drawn(heard_a).get("camera") and drawn(heard_s).get("camera"), "both cameras on", 10)
+        time.sleep(2)
+        to_sam, to_ana = rate(sam, "Ana"), rate(ana, name)
+        print(f"consent: cameras on, nobody said Show: Sam receives {to_sam:.0f} bytes/s, Ana {to_ana:.0f}")
+        s.shot("video-8-cameras-unasked-sam.png")
+        check("both cameras on, nobody said Show video: neither service receives video",
+              to_sam < 20000 and to_ana < 20000 and takes(ana, "they_take") == 1
+              and takes(sam, "they_take") == 1)
         a.press("end")
         until(lambda: sam.ask({"cmd": "call"})["call"] is None, "hung up again", 10)
         until(lambda: heard_a.exists() and heard_s.exists(), "reports again", 10)
         ra, rs = json.loads(heard_a.read_text()), json.loads(heard_s.read_text())
-        check("so nothing of video went either way",
-              ra.get("video_sent") is None and rs.get("video_sent") is None)
+        check("so neither window encoded any, nor was given any",
+              ra.get("video_sent") == 0 and rs.get("video_sent") == 0
+              and ra.get("video_shown") == 0 and rs.get("video_shown") == 0
+              and ra.get("video_hidden") == 0 and rs.get("video_hidden") == 0)
         for x in screens:
             x.close()
         screens = []
@@ -539,6 +598,7 @@ def shapes(ana, sam, name, root):
         out["after tall whole"] = measure(s, "tall-whole", report_box(heard_s), shot=TALL_SHOT)
         # Sam's ball, cut by his window to Ana's wide view.
         s.press("camera")
+        a.press("show")
         until(lambda: (drawn(heard_a).get("video_shown") or 0) > 20, "Ana sees Sam's ball", 20)
         aside(a)
         time.sleep(2)

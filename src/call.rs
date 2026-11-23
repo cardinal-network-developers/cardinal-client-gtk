@@ -247,9 +247,13 @@ pub struct CallVideo {
     /// they do, nothing of theirs is decoded or shown, no viewport is said,
     /// and in a group every sender is asked for nothing (level 0).
     pub show: AtomicBool,
-    /// When video of theirs last came while it was not shown, for the
-    /// window to ask; and how many packets came so.
-    pub hidden_at: Mutex<Option<Instant>>,
+    /// Between two, whether the other side takes video (`call`'s
+    /// `they_take`): until it does, this person's camera is not encoded or
+    /// sent, though it shows here.
+    pub they_take: AtomicBool,
+    /// Packets of theirs that came while not shown: none should, since
+    /// between two the service is sent none and in a group every sender is
+    /// asked for none. Counted for tests, and never decoded.
     pub hidden: AtomicU64,
     pub theirs: Mutex<Option<crate::camera::Frame>>,
     pub mine: Mutex<Option<crate::camera::Frame>>,
@@ -554,7 +558,18 @@ fn send_video(stop: &AtomicBool, video: &CallVideo, link: &Socket) {
             }
         }
         let Some(c) = &camera else { continue };
+        // The camera shows here, but is encoded and sent only while the
+        // other side takes video (`basics/video.md`): a new stream, with a
+        // key picture, each time they start.
+        let sends = video.they_take.load(Ordering::Relaxed);
+        if !sends {
+            encoder = None;
+        }
         if let Some(f) = c.frame(Duration::from_millis(20)) {
+            if !sends {
+                *hold(&video.mine) = Some(f);
+                continue;
+            }
             let (crop, (w, h)) = sent_cut(&f, video, forced);
             let fits = encoder
                 .as_ref()
@@ -814,7 +829,6 @@ fn group_picture(
         incoming.streams.clear();
         incoming.shown.clear();
         video.hidden.fetch_add(1, Ordering::Relaxed);
-        *hold(&video.hidden_at) = Some(now);
         return;
     }
     incoming
@@ -896,12 +910,12 @@ fn show_frame(
     failed: &mut bool,
 ) {
     if !video.show.load(Ordering::Relaxed) {
-        // Until the person says to show it, it is neither decoded nor
-        // shown: the window says that it comes. A decoder from before a
-        // Hide starts again, from the next key picture.
+        // Nothing comes until the person says to show it, the answer
+        // having taken voice alone; what comes on the way to a Hide is not
+        // decoded. A decoder from before a Hide starts again, from the
+        // next key picture.
         *decoder = None;
         video.hidden.fetch_add(1, Ordering::Relaxed);
-        *hold(&video.hidden_at) = Some(Instant::now());
         return;
     }
     if decoder.is_none() && !*failed {

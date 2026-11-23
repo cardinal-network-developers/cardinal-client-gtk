@@ -159,13 +159,6 @@ impl Notices {
                 n.set_default_action("app.show");
                 let target = r.id.to_variant();
                 n.add_button_with_target_value("Answer", "app.answer", Some(&target));
-                if video {
-                    n.add_button_with_target_value(
-                        "Answer with voice",
-                        "app.answer-voice",
-                        Some(&target),
-                    );
-                }
                 n.add_button_with_target_value("Decline", "app.decline", Some(&target));
                 self.app.send_notification(Some(notify::RING_ID), &n);
                 self.ringing = Some(r.id.clone());

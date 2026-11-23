@@ -135,7 +135,7 @@ class Screen:
         self.click(at)
 
     def press(self, name, secs=10):
-        """Clicks the call's button `name` (answer, voice_answer, mute,
+        """Clicks the call's button `name` (answer, mute,
         camera, hide, show, end, call, video_call) where the window draws it,
         once it does."""
         end = time.time() + secs
