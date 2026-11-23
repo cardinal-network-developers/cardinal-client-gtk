@@ -1953,14 +1953,74 @@ pub struct Hosting {
     pub waiting: Option<u64>,
     /// Their identity, as the list of people names them.
     pub who: String,
+    /// Each device that hosts them, with what it gives.
+    pub serving: Vec<Hostable>,
 }
 
+/// A device that can host someone, or hosts them, as `hosting` and
+/// `host-offer` give it: whether it can be reached from outside its
+/// network, the services it gives, and what it sees (D87).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Hostable {
+    pub name: String,
+    pub outside: bool,
+    pub sees: String,
+    pub services: Vec<String>,
+}
+
+impl Hostable {
+    /// "Reachable from outside", or "Only through its own sessions".
+    pub fn reach_line(&self) -> &'static str {
+        if self.outside {
+            HOST_OUTSIDE
+        } else {
+            HOST_SESSIONS_ONLY
+        }
+    }
+
+    /// "Gives a mailbox, introductions and relay."
+    pub fn services_line(&self) -> Option<String> {
+        let named: Vec<String> = self
+            .services
+            .iter()
+            .map(|s| match s.as_str() {
+                "mailbox" => "a mailbox".to_owned(),
+                "rendezvous" => "introductions".to_owned(),
+                other => other.to_owned(),
+            })
+            .collect();
+        (!named.is_empty()).then(|| format!("Gives {}.", list_and(&named)))
+    }
+
+    /// In a line, for the Hosting list: "Den: only through its own
+    /// sessions; gives introductions and relay."
+    pub fn line(&self) -> String {
+        let reach = self.reach_line().to_lowercase();
+        match self.services_line() {
+            Some(gives) => format!("{}: {reach}; {}", self.name, lower_first(&gives)),
+            None => format!("{}: {reach}.", self.name),
+        }
+    }
+}
+
+fn lower_first(s: &str) -> String {
+    let mut c = s.chars();
+    c.next()
+        .map_or_else(String::new, |f| f.to_lowercase().chain(c).collect())
+}
+
+pub const HOST_OUTSIDE: &str = "Reachable from outside";
+pub const HOST_SESSIONS_ONLY: &str = "Only through its own sessions";
+
 /// What `hosting` says: this person's devices that can host someone now,
-/// or why none can, and every hosting with its offer.
+/// each with what it can give, or why none can, and every hosting with its
+/// offer.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct HostingList {
     pub can: Vec<String>,
+    pub devices: Vec<Hostable>,
     pub hosting: Vec<Hosting>,
     pub why_not: Option<String>,
 }
@@ -1994,9 +2054,9 @@ impl HostingList {
     }
 
     /// Why this person cannot host anyone now, where none of their devices
-    /// can; the service's words, or ours where it gives none.
+    /// can give anything; the service's words, or ours where it gives none.
     pub fn cannot(&self) -> Option<String> {
-        if !self.can.is_empty() {
+        if !self.devices.is_empty() {
             return None;
         }
         let theirs = self
@@ -2005,7 +2065,7 @@ impl HostingList {
             .map(str::trim)
             .filter(|s| !s.is_empty());
         Some(theirs.map_or_else(
-            || "None of your devices can be reached from outside its network now.".to_owned(),
+            || "None of your devices can host anyone now.".to_owned(),
             str::to_owned,
         ))
     }
@@ -2132,6 +2192,12 @@ pub const HOST_PICK_ONE: &str = "Choose at least one device.";
 /// Above the devices in the dialog.
 pub fn host_on(name: &str) -> String {
     format!("Which of your devices host {name}:")
+}
+
+/// Said once an offer is made: what the person offered is told the
+/// devices see, in the service's words.
+pub fn host_offered_sees(name: &str, sees: &str) -> String {
+    format!("{name} is told: {sees}")
 }
 
 /// Settings, under the list: the devices that can host someone now.
@@ -3561,7 +3627,9 @@ mod tests {
         use crate::api::Value;
         let sees = "The host's devices see who leaves you envelopes, when, and how big, and \
                     whom you reach through them; never what anything says.";
-        let v = named!({"can": ["Saint Joseph"], "hosting": [
+        let v = named!({"can": ["Saint Joseph"], "devices": [
+            {"name": "Saint Joseph", "outside": true, "sees": sees,
+             "services": ["mailbox", "rendezvous", "relay"]}], "hosting": [
             {"accepted": true, "devices": ["Saint Joseph", "Den"], "ended": false,
              "envelopes": 256u64, "mine": true, "name": "Grandma",
              "relay_bytes": 50_000_000u64, "sees": sees, "waiting": 3u64,
@@ -3638,6 +3706,55 @@ mod tests {
         assert_eq!(
             can_host_line(&["Den".into(), "Hall".into()]),
             "Den and Hall can host someone now."
+        );
+    }
+
+    #[test]
+    fn each_device_says_what_it_can_give() {
+        let sees = "It keeps no mail for you, and introduces and relays you only among those \
+                    in touch with it.";
+        let v = named!({"can": ["Saint Joseph", "Den"], "devices": [
+            {"name": "Saint Joseph", "outside": true, "sees": "It keeps a mailbox for you.",
+             "services": ["mailbox", "rendezvous", "relay"]},
+            {"name": "Den", "outside": false, "sees": sees,
+             "services": ["rendezvous", "relay"]}],
+            "hosting": [{"accepted": true, "devices": ["Den"], "mine": true, "name": "Grandma",
+                         "serving": [{"name": "Den", "outside": false, "sees": sees,
+                                      "services": ["rendezvous", "relay"]}]}]});
+        let l: HostingList = api::from_value(v).unwrap();
+        assert_eq!(l.cannot(), None);
+        let [out, den] = &l.devices[..] else {
+            panic!("{:?}", l.devices)
+        };
+        assert_eq!(out.reach_line(), "Reachable from outside");
+        assert_eq!(
+            out.services_line().as_deref(),
+            Some("Gives a mailbox, introductions and relay.")
+        );
+        assert_eq!(den.reach_line(), "Only through its own sessions");
+        assert_eq!(
+            den.services_line().as_deref(),
+            Some("Gives introductions and relay.")
+        );
+        assert_eq!(den.sees, sees);
+        let g = &l.hosting[0];
+        assert_eq!(
+            g.serving.iter().map(Hostable::line).collect::<Vec<_>>(),
+            ["Den: only through its own sessions; gives introductions and relay."]
+        );
+        let bare = Hostable {
+            name: "Hall".into(),
+            ..Hostable::default()
+        };
+        assert_eq!(bare.line(), "Hall: only through its own sessions.");
+        // Greyed only where no device can give anything: `can` alone does
+        // not count.
+        let none: HostingList =
+            api::from_value(named!({"can": ["Den"], "devices": [], "why_not": "None."})).unwrap();
+        assert_eq!(none.cannot().as_deref(), Some("None."));
+        assert_eq!(
+            host_offered_sees("Grandma", sees),
+            format!("Grandma is told: {sees}")
         );
     }
 

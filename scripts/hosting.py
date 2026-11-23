@@ -1,27 +1,37 @@
 #!/usr/bin/env python3
 """Hosting a trusted contact in the window (D87), by real clicks.
 
-Daniel's one device can be reached from outside (`cardinal host`); Grandma's
-cannot. On Grandma's page for Daniel, Host Daniel… is greyed, with why in
-the service's words. On Daniel's page for Grandma, Host Grandma… opens the
-offer: his device that can host, ticked, the quota, and that her trusted
-contacts will learn where it is; he gives 100 envelopes and offers. Her
-window shows the offer with what his devices see, and she accepts there. In
-Settings his Hosting list says whom he hosts, on what and the quota; he
-changes the quota there (Change…, 300). Grandma ends it from her page; he
-offers again and she accepts through the service, and he ends it from his
-list; he offers once more, and she declines in her window. Each step is
-judged by what the services hold, with screenshots. The page's reach line
-(D86) is checked to say something plain. Same isolation as scene.py.
+Daniel has two devices that can host, each for what it can give: his first
+can be reached from outside (`cardinal host`), and gives a mailbox,
+introductions and relay; Den, plugged in but given no address (as behind a
+router with no port forwarded), can be reached only through its own
+sessions, and gives introductions and relay. Grandma's one device, on
+battery, can host nobody. On Grandma's page for Daniel, Host Daniel… is
+greyed, with why in the service's words. On Daniel's page for Grandma, Host
+Grandma… opens the offer: both his devices, ticked, each with how it is
+reached, what it gives and what it sees, the quota, and that her trusted
+contacts will learn where they are; he gives 100 envelopes and offers, and
+is told what she is told the devices see. Her window shows the offer with
+what his devices see, and she accepts there. In Settings his Hosting list
+says whom he hosts, on what, the quota, and each device serving her with
+what it gives; he changes the quota there (Change…, 300). Grandma ends it
+from her page; he offers again and she accepts through the service, and he
+ends it from his list; he offers once more on Den alone, and her window says
+Den keeps no mail for her, and she declines there. Each step is judged by
+what the services hold, with screenshots. The page's reach line (D86) is
+checked to say something plain. Same isolation as scene.py.
 
     scripts/hosting.py [shots-directory]
 
 HOST_DISPLAYS names the two displays (default :171,:172).
 """
 import os
+import re
+import subprocess
 import sys
 import tempfile
 import time
+import traceback
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -37,6 +47,8 @@ call.OUT = OUT
 DISPLAYS = os.environ.get("HOST_DISPLAYS", ":171,:172").split(",")
 MENU = (970, 27)
 MENU_SETTINGS = (900, 78)
+OUTSIDE = "Reachable from outside. Gives a mailbox, introductions and relay."
+SESSIONS = "Only through its own sessions. Gives introductions and relay."
 REACH = ("Reachable now", "Looking for them now", "Last seen", "Not reachable now", "Not reached yet")
 
 
@@ -44,6 +56,25 @@ def hostings(p, mine=None):
     """`p`'s hostings that stand, those it gives with `mine`."""
     hs = p.ask({"cmd": "hosting"})["hosting"] or []
     return [h for h in hs if not h["ended"] and (mine is None or h["mine"] == mine)]
+
+
+def pair(a, b, device):
+    """`b`, new, shows a code, and `a` types it, calling it `device`."""
+    shower = subprocess.Popen([scene.BIN, "pair"], env=b.env, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True)
+    code = at = None
+    while code is None or at is None:
+        line = shower.stdout.readline()
+        if not line:
+            raise SystemExit("pair ended early")
+        line = line.strip()
+        if line.startswith("cardinal pair "):
+            code = line.removeprefix("cardinal pair ").split()[0]
+        m = re.search(r"--at \S*:(\d+)", line)
+        if m:
+            at = f"127.0.0.1:{m.group(1)}"
+    a.cli("pair", code, "--at", at, "--device-name", device)
+    shower.wait(60)
 
 
 def panel_end(screen):
@@ -71,16 +102,37 @@ def main():
         everyone = [daniel, grandma]
         daniel.ask({"cmd": "conditions", "plugged_in": True, "metered": False})
         daniel.cli("host", "--address", f"127.0.0.1:{daniel.port}")
+        # Grandma's, on battery, helps nobody: it can host nobody.
+        grandma.ask({"cmd": "conditions", "plugged_in": False, "metered": False})
+        # Den: his second device, plugged in, and a host to nobody.
+        den = scene.Person(root, "Den")
+        everyone.append(den)
+        pair(daniel, den, "Den")
+        until_true(lambda: den.ask({"cmd": "status"}).get("mounted"), 90)
+        den.ask({"cmd": "conditions", "plugged_in": True, "metered": False})
         meet(daniel, grandma)
         her = next(c["name"] for c in daniel.ask({"cmd": "contacts"})["contacts"])
         him = next(c["name"] for c in grandma.ask({"cmd": "contacts"})["contacts"])
-        until_true(lambda: daniel.ask({"cmd": "hosting"})["can"], 30)
-        can = daniel.ask({"cmd": "hosting"})["can"]
-        check(f"Daniel's service says his device can host ({can})", len(can) == 1)
+        until_true(lambda: len(daniel.ask({"cmd": "hosting"})["devices"] or []) == 2, 60)
+        devices = daniel.ask({"cmd": "hosting"})["devices"] or []
+        by_name = {dv["name"]: dv for dv in devices}
+        can = [dv["name"] for dv in devices]
+        first = next((n for n in can if n != "Den"), None)
+        check(f"Daniel's service says both his devices can host ({can})", len(can) == 2 and "Den" in can)
+        check("his first from outside, with a mailbox, introductions and relay",
+              first is not None and by_name[first]["outside"]
+              and by_name[first]["services"] == ["mailbox", "rendezvous", "relay"])
+        check("Den only through its own sessions, with introductions and relay",
+              "Den" in by_name and not by_name["Den"]["outside"]
+              and by_name["Den"]["services"] == ["rendezvous", "relay"])
         why_not = grandma.ask({"cmd": "hosting"})["why_not"]
-        check("Grandma's says why hers cannot", bool(why_not) and not grandma.ask({"cmd": "hosting"})["can"])
+        check("Grandma's says why hers cannot",
+              bool(why_not) and not grandma.ask({"cmd": "hosting"})["devices"])
 
+        said = Path(root) / "daniel-said.txt"
+        os.environ["CARDINAL_UI_SAID"] = str(said)
         d = window(DISPLAYS[0], daniel, root, f"about:{her}")
+        os.environ.pop("CARDINAL_UI_SAID")
         g = window(DISPLAYS[1], grandma, root, f"about:{him}")
         screens = [d, g]
 
@@ -99,17 +151,27 @@ def main():
         panel_end(d)
         tap(d, f"Host {her}…", "Cardinal")
         title = f"Host {her}"
-        check("Host Grandma… opens the offer, with his device that can host as a choice",
-              until_true(lambda: found(d, can[0], title), 10))
+        check("Host Grandma… opens the offer, with both his devices that can host as choices",
+              until_true(lambda: all(found(d, n, title) for n in can), 10))
+        shown = lines(d, title)
+        check("his first says it is reached from outside and gives a mailbox, introductions and relay",
+              OUTSIDE in shown)
+        check("Den says it is reached only through its own sessions, and gives introductions and relay",
+              SESSIONS in shown)
+        check("each says what it sees, in the service's words",
+              by_name["Den"]["sees"] in shown and by_name[first]["sees"] in shown)
         check("before offering, it says her trusted contacts will learn where they are",
-              f"{her}'s trusted contacts will learn where these devices are." in lines(d, title))
+              f"{her}'s trusted contacts will learn where these devices are." in shown)
         typed(d, "Envelopes waiting, at most", title, "100")
         time.sleep(0.6)
         d.shot("hosting-2-daniel-offer.png")
         tap(d, "Offer", title)
-        check("Offer offers to host her, on the device chosen, with the quota given",
-              until_true(lambda: [(h["devices"], h["envelopes"], h["accepted"]) for h in hostings(daniel, True)]
-                         == [(can, 100, False)], 20))
+        check("Offer offers to host her, on both devices, with the quota given",
+              until_true(lambda: [(sorted(h["devices"]), h["envelopes"], h["accepted"])
+                                  for h in hostings(daniel, True)] == [(sorted(can), 100, False)], 20))
+        told = hostings(daniel, True)[0]["sees"]
+        check("and Daniel is told what she is told his devices see",
+              until_true(lambda: said.exists() and f"{her} is told: {told}" in said.read_text(), 10))
         check("Grandma's service hears of the offer",
               until_true(lambda: [h["accepted"] for h in hostings(grandma, False)] == [False], 30))
 
@@ -130,17 +192,21 @@ def main():
         d.click(MENU)
         time.sleep(0.8)
         d.click(MENU_SETTINGS)
-        hosts_line = f"You host {her} on {can[0]}."
-        check("Settings lists whom Daniel hosts, on which device",
-              until_true(lambda: hosts_line in lines(d, "Cardinal"), 20))
+        def hosts_line_shown():
+            return next((l for l in lines(d, "Cardinal") if l.startswith(f"You host {her} on ")
+                         and all(n in l for n in can)), None)
+        check("Settings lists whom Daniel hosts, on both devices", until_true(hosts_line_shown, 20))
+        check("with each device serving her, and what it gives",
+              f"{first}: reachable from outside; gives a mailbox, introductions and relay." in lines(d, "Cardinal")
+              and "Den: only through its own sessions; gives introductions and relay." in lines(d, "Cardinal"))
         check("with the quota", "Up to 100 envelopes waiting, and 50 MB relayed a day." in lines(d, "Cardinal"))
         check("and what waits for her there",
               any(l.endswith(f"for {her} on this device.") for l in lines(d, "Cardinal")))
         tap(d, "Change…", "Cardinal")
         time.sleep(1)
         d.shot("hosting-4-daniel-change.png")
-        check("Change… shows the device already hosting her, kept",
-              until_true(lambda: found(d, can[0], title, sensitive=False), 10))
+        check("Change… shows the devices already hosting her, kept",
+              until_true(lambda: all(found(d, n, title, sensitive=False) for n in can), 10))
         typed(d, "Envelopes waiting, at most", title, "300")
         tap(d, "Save", title)
         check("Save gives her the new quota",
@@ -169,7 +235,7 @@ def main():
         grandma.ask({"cmd": "host-accept", "who": him})
         until_true(lambda: [h["accepted"] for h in hostings(daniel, True)] == [True], 30)
         check("offered and accepted again, through the services",
-              until_true(lambda: hosts_line in lines(d, "Cardinal"), 20))
+              until_true(lambda: (hosts_line_shown() or "").startswith(f"You host {her} on "), 20))
         tap(d, "End", "Cardinal")
         ask = f"Stop hosting {her}?"
         until_true(lambda: found(d, "End", ask), 10)
@@ -177,19 +243,28 @@ def main():
         check("End on Daniel's side ends it for both",
               until_true(lambda: not hostings(daniel) and not hostings(grandma), 30))
 
-        # Once more, and Grandma declines.
-        daniel.ask({"cmd": "host-offer", "who": her})
+        # Once more, on Den alone, and Grandma declines.
+        offered = daniel.ask({"cmd": "host-offer", "who": her, "devices": ["Den"]})
+        check("on Den alone the offer gives no mailbox",
+              [o["services"] for o in offered["on"] or []] == [["rendezvous", "relay"]])
         until_true(lambda: hostings(grandma, False), 30)
-        until_true(lambda: sees in lines(g, "Cardinal"), 20)
+        no_mail = hostings(grandma, False)[0]["sees"]
+        check("and Grandma's service says his devices keep no mail for her",
+              "keep no mail for you" in no_mail and no_mail == offered["sees"])
+        check("her window says so", until_true(lambda: no_mail in lines(g, "Cardinal"), 20))
         time.sleep(1)
+        g.shot("hosting-7-grandma-den-only.png")
         tap(g, "Decline", "Cardinal")
         check("Decline in her window ends the offer",
               until_true(lambda: not hostings(daniel) and not hostings(grandma), 30))
         time.sleep(1.5)
-        g.shot("hosting-7-grandma-declined.png")
-        d.shot("hosting-8-daniel-none.png")
+        g.shot("hosting-8-grandma-declined.png")
+        d.shot("hosting-9-daniel-none.png")
     except SystemExit as stopped:
         check(f"stopped: {stopped.code}", False)
+    except Exception:
+        traceback.print_exc()
+        check("stopped by an error", False)
     finally:
         finish(screens, everyone)
 

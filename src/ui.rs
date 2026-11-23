@@ -5316,6 +5316,12 @@ fn hosting_card(ui: &Rc<Ui>, h: &model::Hosting, list: &model::HostingList) -> g
         l.set_selectable(true);
         card.append(&l);
     }
+    // Each device that hosts them, with what it gives (D87).
+    for dv in &h.serving {
+        let l = label(&dv.line(), &["dim-label", "small"]);
+        l.set_selectable(true);
+        card.append(&l);
+    }
     let buttons = row(8);
     if !h.mine && !h.accepted {
         let sees = label(&h.sees, &["small"]);
@@ -5347,7 +5353,7 @@ fn hosting_card(ui: &Rc<Ui>, h: &model::Hosting, list: &model::HostingList) -> g
             let (u, h2) = (ui.clone(), h.clone());
             change.connect_clicked(move |_| host_dialog(&u, &h2.who, &h2.name, Some(h2.clone())));
             // Only while one of this person's devices can still host.
-            change.set_sensitive(!list.can.is_empty());
+            change.set_sensitive(!list.devices.is_empty());
             buttons.append(&change);
         }
         let end = gtk::Button::with_label(model::HOST_END);
@@ -5433,10 +5439,11 @@ fn draw_hosting_list(ui: &Rc<Ui>) {
         p.hosting_list
             .append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     }
-    let can = if list.can.is_empty() {
+    let can = if list.devices.is_empty() {
         list.cannot().unwrap_or_default()
     } else {
-        model::can_host_line(&list.can)
+        let names: Vec<String> = list.devices.iter().map(|d| d.name.clone()).collect();
+        model::can_host_line(&names)
     };
     let l = label(&can, &["dim-label", "small"]);
     l.set_selectable(true);
@@ -5444,7 +5451,8 @@ fn draw_hosting_list(ui: &Rc<Ui>) {
 }
 
 /// Offers to host someone, or changes what stands: which of this person's
-/// devices that can host do so (all of them, at first), the envelopes that
+/// devices that can host do so (all of them, at first), each with whether it
+/// can be reached from outside, what it gives and sees, the envelopes that
 /// may wait for them and what is relayed for them a day; and, before it is
 /// offered, that their trusted contacts will learn where these devices are.
 fn host_dialog(ui: &Rc<Ui>, who: &str, name: &str, standing: Option<model::Hosting>) {
@@ -5462,7 +5470,8 @@ fn host_dialog(ui: &Rc<Ui>, who: &str, name: &str, standing: Option<model::Hosti
     col.append(&label(&title, &["heading"]));
     col.append(&label(&model::host_on(name), &[]));
     let mut picks: Vec<(gtk::CheckButton, String)> = Vec::new();
-    for device in &list.can {
+    for dv in &list.devices {
+        let device = &dv.name;
         let b = gtk::CheckButton::with_label(device);
         // Those already hosting them stay: adding is all a change does.
         let serving = standing
@@ -5471,6 +5480,22 @@ fn host_dialog(ui: &Rc<Ui>, who: &str, name: &str, standing: Option<model::Hosti
         b.set_active(standing.is_none() || serving);
         b.set_sensitive(!serving);
         col.append(&b);
+        // Whether it can be reached from outside, what it gives and sees.
+        let about = column(2);
+        about.set_margin_start(28);
+        let mut says = dv.reach_line().to_owned();
+        if let Some(gives) = dv.services_line() {
+            says = format!("{says}. {gives}");
+        }
+        for line in [says.as_str(), dv.sees.as_str()] {
+            if line.is_empty() {
+                continue;
+            }
+            let l = label(line, &["dim-label", "small"]);
+            l.set_selectable(true);
+            about.append(&l);
+        }
+        col.append(&about);
         picks.push((b, device.clone()));
     }
     let (envelopes_now, relay_now) = standing
@@ -5554,7 +5579,12 @@ fn host_dialog(ui: &Rc<Ui>, who: &str, name: &str, standing: Option<model::Hosti
                         .flatten()
                         .filter_map(|d| d.as_str().map(str::to_owned))
                         .collect();
-                    say(&u, &model::host_offered(&name, &on, changing), None);
+                    let mut said = model::host_offered(&name, &on, changing);
+                    // What the person offered is told the devices see.
+                    if let Some(sees) = v["sees"].as_str().filter(|s| !s.is_empty()) {
+                        said = format!("{said} {}", model::host_offered_sees(&name, sees));
+                    }
+                    say(&u, &said, None);
                 }
                 Err(e) => say(&u, &e, None),
             }
