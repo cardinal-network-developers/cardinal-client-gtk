@@ -105,6 +105,30 @@ whether to tell them, each one named to them with Take out, and the no
 the person gave (D75); the service answers what became of it (`named`),
 which the window says in words.
 
+Under "How your devices reach them", About a person says plainly whether
+they can be reached now, as `contact-status` says (D86): Reachable now (or
+through an always-on device), Looking for them now, or when they were last
+seen; and, where one of their devices is a neighbour of this one's, that it
+keeps in touch with them so that news reaches both.
+
+## Hosting a contact
+
+A trusted contact can be hosted on the person's devices that can be reached
+from outside their network (D87, `hosting`). About them ends with Hosting:
+Host them…, which asks which of those devices host them (all, at first),
+the envelopes that may wait and the megabytes relayed a day, and says before
+offering that their trusted contacts will learn where these devices are
+(`host-offer`). Where none of the person's devices can host, the button is
+greyed and the service's `why_not` is said beneath it. An offer to the
+person waits above the list of people, and on the host's page, with what
+the host's devices see, in the service's words (`sees`), and Accept
+(`host-accept`) or Decline. Settings ends with Hosting: whom the person
+hosts and who hosts them, on which devices, the quota, and what waits on
+this device; Change… offers again with new numbers (adding devices, never
+taking one away), and End, asked first, ends it either way (`host-end`).
+The service gives the quota, not what was relayed, so the list says only
+the quota.
+
 ## Groups that move on
 
 Nobody is taken out of a group in place: its owner moves it on, to one that
@@ -330,6 +354,10 @@ it.
                            # started over: It is not me, Never, the warning, wrong words refused,
                            # agree and confirm after the wait; no account given back
                            # (CARDINAL_TEST_GIVE_NO_ACCOUNT), so Finish asks first
+    scripts/hosting.py     # Daniel hosts Grandma: her Host Daniel… greyed with why_not, his
+                           # offer with the device picker and a quota, the sees sentence in
+                           # her window and Accept, his Hosting list in Settings, a new quota;
+                           # End from her page and from his list, and Decline
     scripts/recovering.py  # a whole recovery from the welcome page through two guardians who
                            # are strangers, with no host: an invitation for the one there, who
                            # says whom it is for; new words, devices to pair again; no group

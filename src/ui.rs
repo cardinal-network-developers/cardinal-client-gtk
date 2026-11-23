@@ -88,6 +88,10 @@ struct State {
     /// by device and group: news draws the question again, and must not
     /// undo a tick.
     ticked: std::collections::HashMap<(String, String), bool>,
+    /// Whom this person hosts and who hosts them, and which of their
+    /// devices can host someone (D87), as last listed; none from a service
+    /// that cannot say.
+    hosting: Option<model::HostingList>,
 }
 
 /// The page a call takes over.
@@ -177,6 +181,10 @@ struct FaceTile {
     frame: RefCell<Option<crate::camera::Frame>>,
 }
 
+/// What a person's hosting part was drawn from: who they are, what they
+/// are called, whether trusted, whether open, and the list.
+type HostingDrawn = (String, String, bool, bool, Option<model::HostingList>);
+
 struct Chat {
     /// Their picture, beside their name above the conversation.
     face: gtk::Box,
@@ -237,6 +245,17 @@ struct Chat {
     tell_where: gtk::CheckButton,
     named_list: gtk::Box,
     said_no: gtk::Label,
+    /// Whether their devices can be reached now, and whether this device
+    /// keeps in touch with them as a neighbour (D86), as `contact-status`
+    /// says.
+    reach_now: gtk::Label,
+    neighbour: gtk::Label,
+    /// Hosting them, or being hosted by them (D87): only for a trusted
+    /// contact, and where the service can say.
+    hosting: gtk::Box,
+    hosting_list: gtk::Box,
+    /// What the hosting part was last drawn from.
+    hosting_drawn: RefCell<Option<HostingDrawn>>,
     refuse: gtk::Button,
     refuse_asks: gtk::Box,
     refuse_says: gtk::Label,
@@ -367,6 +386,12 @@ struct SettingsPage {
     keep: gtk::Button,
     empty_all: gtk::Button,
     storage_said: gtk::Label,
+    /// Whom this person hosts and who hosts them (D87), where the service
+    /// says.
+    hosting: gtk::Box,
+    hosting_list: gtk::Box,
+    /// What the list was last drawn from.
+    hosting_drawn: RefCell<Option<Option<model::HostingList>>>,
 }
 
 struct Add {
@@ -1391,6 +1416,14 @@ fn build_chat() -> (gtk::Box, Chat) {
     person.append(&naming);
     let how = label("How your devices reach them", &["heading"]);
     person.append(&how);
+    let reach_now = label("", &[]);
+    reach_now.set_selectable(true);
+    reach_now.set_visible(false);
+    person.append(&reach_now);
+    let neighbour = label("", &["dim-label", "small"]);
+    neighbour.set_selectable(true);
+    neighbour.set_visible(false);
+    person.append(&neighbour);
     let direct = choice("Directly, if they trust you too");
     let hosts_only =
         choice("Through always-on devices only. They do not learn where your devices are.");
@@ -1467,6 +1500,14 @@ fn build_chat() -> (gtk::Box, Chat) {
     hosts.append(&said_no);
     hosts.set_visible(false);
     person.append(&hosts);
+    // Hosting them, last of all for the same reason.
+    let hosting = column(8);
+    hosting.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    hosting.append(&label("Hosting", &["heading"]));
+    let hosting_list = column(8);
+    hosting.append(&hosting_list);
+    hosting.set_visible(false);
+    person.append(&hosting);
     side.append(&person);
     let group = column(14);
     group.append(&label("Members", &["heading"]));
@@ -1548,6 +1589,11 @@ fn build_chat() -> (gtk::Box, Chat) {
         tell_where,
         named_list,
         said_no,
+        reach_now,
+        neighbour,
+        hosting,
+        hosting_list,
+        hosting_drawn: RefCell::new(None),
         refuse,
         refuse_asks,
         refuse_says,
@@ -2161,6 +2207,14 @@ fn build_settings() -> (gtk::ScrolledWindow, SettingsPage) {
     storage.append(&storage_spaces);
     inner.append(&storage);
     storage.set_visible(false);
+    // Last, so that what was there stays where it was.
+    let hosting = column(10);
+    hosting.append(&label("Hosting", &["heading"]));
+    hosting.append(&label(model::HOSTING_WHY, &["dim-label", "small"]));
+    let hosting_list = column(10);
+    hosting.append(&hosting_list);
+    inner.append(&hosting);
+    hosting.set_visible(false);
     (
         s,
         SettingsPage {
@@ -2185,6 +2239,9 @@ fn build_settings() -> (gtk::ScrolledWindow, SettingsPage) {
             keep,
             empty_all,
             storage_said,
+            hosting,
+            hosting_list,
+            hosting_drawn: RefCell::new(None),
         },
     )
 }
@@ -2838,6 +2895,7 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
             whose: String::new(),
             ended: None,
             ticked: Default::default(),
+            hosting: None,
         }),
     });
     connect(&ui);
@@ -3606,6 +3664,12 @@ async fn load(ui: &Rc<Ui>) {
             .unwrap_or_default();
         let intros: Vec<model::Introduction> =
             api::from_value(intros["introductions"].clone()).unwrap_or_default();
+        // A service that cannot host anyone says nothing of it.
+        let hosting = ask(named!({"cmd": "hosting"}))
+            .await
+            .ok()
+            .and_then(|v| api::from_value::<model::HostingList>(v).ok());
+        ui.state.borrow_mut().hosting = hosting;
         draw_waiting(ui, &list, offers, intros);
         draw_people(ui, list.clone());
         if let Some(me) = status["identity"].as_str() {
@@ -3636,6 +3700,7 @@ async fn load(ui: &Rc<Ui>) {
             draw_settings(ui, &status, markers.as_ref(), bluetooth.as_ref());
             let usage = ask(named!({"cmd": "space-usage"})).await.ok();
             draw_storage(ui, usage.as_ref());
+            draw_hosting_list(ui);
         }
     }
 }
@@ -4846,6 +4911,11 @@ async fn load_chat(ui: &Rc<Ui>, id: &str) {
             .unreadable
             .set_text(unreadable.as_deref().unwrap_or(""));
         ui.chat.unreadable.set_visible(unreadable.is_some());
+        // Whether they can be reached now, plainly (D86).
+        let status = ask(about("contact-status", id, named!({}))).await.ok();
+        if who(ui).as_deref() == Some(id) {
+            draw_reach_now(ui, &c, status.as_ref());
+        }
     }
     if c.unread > 0 && focused(ui).as_deref() == Some(id) {
         let _ = ask(about("mark-read", id, named!({}))).await;
@@ -4934,6 +5004,7 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
     chat.hosts_only.set_active(!c.trusted);
     if !c.is_group() {
         draw_hosts(ui, c);
+        draw_hosting_of(ui, c);
     }
     chat.no_introductions.set_active(!c.introductions);
     // A yes that waits is still the person's yes.
@@ -5150,6 +5221,375 @@ fn hosts_request(ui: &Rc<Ui>, req: Value, device: Option<String>) {
     });
 }
 
+/// Empties a box whose buttons may have the keyboard, the one just clicked
+/// or the one a dialog gave it back to: the window is let go of it first,
+/// so that it does not hold on to a button that is gone.
+fn clear_unfocused(ui: &Rc<Ui>, b: &gtk::Box) {
+    if let Some(f) = gtk::prelude::GtkWindowExt::focus(&ui.window) {
+        if f.is_ancestor(b) {
+            gtk::prelude::GtkWindowExt::set_focus(&ui.window, None::<&gtk::Widget>);
+        }
+    }
+    clear(b);
+}
+
+/// Under "How your devices reach them": whether they can be reached now,
+/// and whether this device keeps in touch with them as a neighbour, as
+/// `contact-status` says (D86); nothing from a service that cannot say.
+fn draw_reach_now(ui: &Rc<Ui>, c: &Conversation, status: Option<&Value>) {
+    let chat = &ui.chat;
+    let line = status.map(model::reach_now_line);
+    chat.reach_now.set_text(line.as_deref().unwrap_or(""));
+    chat.reach_now.set_visible(line.is_some());
+    let neighbour = status.and_then(|s| model::neighbour_line(s, &c.name));
+    chat.neighbour.set_text(neighbour.as_deref().unwrap_or(""));
+    chat.neighbour.set_visible(neighbour.is_some());
+}
+
+/// On a trusted contact's page: hosting them, or being hosted by them
+/// (D87), with what can be done; Host them… otherwise, greyed with why
+/// where none of this person's devices can host anyone now.
+fn draw_hosting_of(ui: &Rc<Ui>, c: &Conversation) {
+    let chat = &ui.chat;
+    let list = ui.state.borrow().hosting.clone();
+    // Drawn again only when it changes: a button clicked, or one a dialog
+    // goes back to, stays where it is.
+    let key = (
+        c.id.clone(),
+        c.name.clone(),
+        c.trusted,
+        c.open(),
+        list.clone(),
+    );
+    if chat.hosting_drawn.borrow().as_ref() == Some(&key) {
+        return;
+    }
+    *chat.hosting_drawn.borrow_mut() = Some(key);
+    clear_unfocused(ui, &chat.hosting_list);
+    let Some(list) = list else {
+        chat.hosting.set_visible(false);
+        return;
+    };
+    let mine = list.hosts(&c.id).cloned();
+    let theirs = list.hosted_by(&c.id).cloned();
+    // Only a trusted contact can be hosted; what stands is shown whatever.
+    let any = mine.is_some() || theirs.is_some();
+    chat.hosting.set_visible(c.open() && (c.trusted || any));
+    for h in theirs.iter().chain(mine.iter()) {
+        chat.hosting_list.append(&hosting_card(ui, h, &list));
+    }
+    if mine.is_none() && c.trusted {
+        let host = gtk::Button::with_label(&model::host_button(&c.name));
+        host.set_halign(gtk::Align::Start);
+        let why = list.cannot();
+        host.set_sensitive(why.is_none());
+        chat.hosting_list.append(&host);
+        if let Some(why) = why {
+            let l = label(&why, &["dim-label", "small"]);
+            l.set_selectable(true);
+            chat.hosting_list.append(&l);
+        } else {
+            chat.hosting_list
+                .append(&label(&model::host_tells(&c.name), &["dim-label", "small"]));
+        }
+        let (u, c) = (ui.clone(), c.clone());
+        host.connect_clicked(move |_| host_dialog(&u, &c.id, &c.name, None));
+    }
+}
+
+/// One hosting, as the page of the person and the list in Settings show
+/// it: what it is, its quota and what waits; for an offer to this person,
+/// what the host sees, with Accept and Decline; for this person's own,
+/// Change… and End; and End for one accepted from them.
+fn hosting_card(ui: &Rc<Ui>, h: &model::Hosting, list: &model::HostingList) -> gtk::Box {
+    let card = column(6);
+    let line = label(&h.line(), &[]);
+    line.set_selectable(true);
+    card.append(&line);
+    if let Some(q) = h.quota_line() {
+        let l = label(&q, &["dim-label", "small"]);
+        l.set_selectable(true);
+        card.append(&l);
+    }
+    if let Some(w) = h.waiting_line() {
+        let l = label(&w, &["dim-label", "small"]);
+        l.set_selectable(true);
+        card.append(&l);
+    }
+    let buttons = row(8);
+    if !h.mine && !h.accepted {
+        let sees = label(&h.sees, &["small"]);
+        sees.set_selectable(true);
+        card.append(&sees);
+        let yes = gtk::Button::with_label(model::HOST_ACCEPT);
+        yes.add_css_class("suggested-action");
+        yes.update_property(&[Property::Label(&format!(
+            "Accept {}'s offer to host you",
+            h.name
+        ))]);
+        let (u, who, name) = (ui.clone(), h.who.clone(), h.name.clone());
+        yes.connect_clicked(move |b| {
+            b.set_sensitive(false);
+            host_accept(&u, &who, &name);
+        });
+        buttons.append(&yes);
+        let no = gtk::Button::with_label(model::HOST_DECLINE);
+        let (u, who, name) = (ui.clone(), h.who.clone(), h.name.clone());
+        no.connect_clicked(move |b| {
+            b.set_sensitive(false);
+            host_end(&u, &who, model::host_declined(&name));
+        });
+        buttons.append(&no);
+    } else {
+        if h.mine {
+            let change = gtk::Button::with_label(model::HOST_CHANGE);
+            change.update_property(&[Property::Label(&format!("Change hosting {}", h.name))]);
+            let (u, h2) = (ui.clone(), h.clone());
+            change.connect_clicked(move |_| host_dialog(&u, &h2.who, &h2.name, Some(h2.clone())));
+            // Only while one of this person's devices can still host.
+            change.set_sensitive(!list.can.is_empty());
+            buttons.append(&change);
+        }
+        let end = gtk::Button::with_label(model::HOST_END);
+        end.add_css_class("destructive-action");
+        end.update_property(&[Property::Label(&format!("End hosting with {}", h.name))]);
+        let (u, h2) = (ui.clone(), h.clone());
+        end.connect_clicked(move |_| {
+            let (u2, who, name) = (u.clone(), h2.who.clone(), h2.name.clone());
+            asking(
+                &u,
+                &model::host_end_title(&h2),
+                &model::host_end_says(&h2),
+                None,
+                model::HOST_END,
+                true,
+                move || host_end(&u2, &who, model::host_ended(&name)),
+            );
+        });
+        buttons.append(&end);
+    }
+    card.append(&buttons);
+    card
+}
+
+/// Above the list of people, until answered: each contact's offer to host
+/// this person, with what the host's devices see.
+fn draw_host_offers(ui: &Rc<Ui>) {
+    let list = ui.state.borrow().hosting.clone();
+    let Some(list) = list else { return };
+    for h in list.offers() {
+        let card = column(6);
+        card.add_css_class("card");
+        margins(&card, 8, 10);
+        card.append(&label(&model::host_offer_line(&h.name), &[]));
+        let sees = label(&h.sees, &["small"]);
+        sees.set_selectable(true);
+        card.append(&sees);
+        let buttons = row(8);
+        let yes = gtk::Button::with_label(model::HOST_ACCEPT);
+        yes.add_css_class("suggested-action");
+        let (u, who, name) = (ui.clone(), h.who.clone(), h.name.clone());
+        yes.connect_clicked(move |b| {
+            b.set_sensitive(false);
+            host_accept(&u, &who, &name);
+        });
+        buttons.append(&yes);
+        let no = gtk::Button::with_label(model::HOST_DECLINE);
+        let (u, who, name) = (ui.clone(), h.who.clone(), h.name.clone());
+        no.connect_clicked(move |b| {
+            b.set_sensitive(false);
+            host_end(&u, &who, model::host_declined(&name));
+        });
+        buttons.append(&no);
+        card.append(&buttons);
+        ui.waiting.append(&card);
+    }
+}
+
+/// Settings: whom this person hosts and who hosts them, each with what it
+/// is, its quota and what waits, and Change… and End.
+fn draw_hosting_list(ui: &Rc<Ui>) {
+    let p = &ui.settings;
+    let list = ui.state.borrow().hosting.clone();
+    // Drawn again only when it changes, as on a person's page.
+    if p.hosting_drawn.borrow().as_ref() == Some(&list) {
+        return;
+    }
+    *p.hosting_drawn.borrow_mut() = Some(list.clone());
+    clear_unfocused(ui, &p.hosting_list);
+    let Some(list) = list else {
+        p.hosting.set_visible(false);
+        return;
+    };
+    p.hosting.set_visible(true);
+    let standing: Vec<&model::Hosting> = list.hosting.iter().filter(|h| !h.ended).collect();
+    if standing.is_empty() {
+        let none = label(model::HOSTING_NONE, &["dim-label"]);
+        none.set_selectable(true);
+        p.hosting_list.append(&none);
+    }
+    for h in standing {
+        p.hosting_list.append(&hosting_card(ui, h, &list));
+        p.hosting_list
+            .append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    }
+    let can = if list.can.is_empty() {
+        list.cannot().unwrap_or_default()
+    } else {
+        model::can_host_line(&list.can)
+    };
+    let l = label(&can, &["dim-label", "small"]);
+    l.set_selectable(true);
+    p.hosting_list.append(&l);
+}
+
+/// Offers to host someone, or changes what stands: which of this person's
+/// devices that can host do so (all of them, at first), the envelopes that
+/// may wait for them and what is relayed for them a day; and, before it is
+/// offered, that their trusted contacts will learn where these devices are.
+fn host_dialog(ui: &Rc<Ui>, who: &str, name: &str, standing: Option<model::Hosting>) {
+    let list = ui.state.borrow().hosting.clone().unwrap_or_default();
+    let title = model::host_button(name).trim_end_matches('…').to_owned();
+    let win = gtk::Window::builder()
+        .title(&title)
+        .transient_for(&ui.window)
+        .modal(true)
+        .default_width(420)
+        .build();
+    closes_on_escape(&win);
+    let col = column(12);
+    margins(&col, 16, 16);
+    col.append(&label(&title, &["heading"]));
+    col.append(&label(&model::host_on(name), &[]));
+    let mut picks: Vec<(gtk::CheckButton, String)> = Vec::new();
+    for device in &list.can {
+        let b = gtk::CheckButton::with_label(device);
+        // Those already hosting them stay: adding is all a change does.
+        let serving = standing
+            .as_ref()
+            .is_some_and(|h| h.devices.contains(device));
+        b.set_active(standing.is_none() || serving);
+        b.set_sensitive(!serving);
+        col.append(&b);
+        picks.push((b, device.clone()));
+    }
+    let (envelopes_now, relay_now) = standing
+        .as_ref()
+        .map_or((model::HOST_ENVELOPES, model::HOST_RELAY_MB), |h| {
+            h.quota_or_default()
+        });
+    let quota = gtk::Grid::new();
+    quota.set_row_spacing(8);
+    quota.set_column_spacing(8);
+    let envelopes = gtk::Entry::new();
+    envelopes.set_placeholder_text(Some(model::HOST_ENVELOPES_FIELD));
+    envelopes.update_property(&[Property::Label(model::HOST_ENVELOPES_FIELD)]);
+    envelopes.set_input_purpose(gtk::InputPurpose::Digits);
+    envelopes.set_text(&envelopes_now.to_string());
+    envelopes.set_hexpand(true);
+    let relay = gtk::Entry::new();
+    relay.set_placeholder_text(Some(model::HOST_RELAY_FIELD));
+    relay.update_property(&[Property::Label(model::HOST_RELAY_FIELD)]);
+    relay.set_input_purpose(gtk::InputPurpose::Digits);
+    relay.set_text(&relay_now.to_string());
+    relay.set_hexpand(true);
+    quota.attach(&label(model::HOST_ENVELOPES_FIELD, &[]), 0, 0, 1, 1);
+    quota.attach(&envelopes, 1, 0, 1, 1);
+    quota.attach(&label(model::HOST_RELAY_FIELD, &[]), 0, 1, 1, 1);
+    quota.attach(&relay, 1, 1, 1, 1);
+    col.append(&quota);
+    let tells = label(&model::host_tells(name), &[]);
+    tells.set_selectable(true);
+    col.append(&tells);
+    let wrong = label("", &["error", "small"]);
+    wrong.set_visible(false);
+    col.append(&wrong);
+    let buttons = row(8);
+    buttons.set_halign(gtk::Align::End);
+    let cancel = gtk::Button::with_label("Cancel");
+    let go = gtk::Button::with_label(if standing.is_some() {
+        model::HOST_SAVE
+    } else {
+        model::HOST_OFFER
+    });
+    go.add_css_class("suggested-action");
+    buttons.append(&cancel);
+    buttons.append(&go);
+    col.append(&buttons);
+    win.set_child(Some(&col));
+    let w = win.clone();
+    cancel.connect_clicked(move |_| w.close());
+    let (u, w, who, name) = (ui.clone(), win.clone(), who.to_owned(), name.to_owned());
+    let changing = standing.is_some();
+    go.connect_clicked(move |_| {
+        let chosen: Vec<String> = picks
+            .iter()
+            .filter(|(b, _)| b.is_active())
+            .map(|(_, d)| d.clone())
+            .collect();
+        let (Some(n), Some(mb)) = (
+            model::quota_typed(&envelopes.text()),
+            model::quota_typed(&relay.text()),
+        ) else {
+            wrong.set_text(model::HOST_NUMBERS);
+            wrong.set_visible(true);
+            return;
+        };
+        if chosen.is_empty() {
+            wrong.set_text(model::HOST_PICK_ONE);
+            wrong.set_visible(true);
+            return;
+        }
+        let devices = Value::List(chosen.iter().map(Value::from).collect());
+        let req = named!({"cmd": "host-offer", "who": api::id(&who), "devices": devices,
+                          "envelopes": n, "relay_mb": mb});
+        w.close();
+        let (u, name) = (u.clone(), name.clone());
+        glib::spawn_future_local(async move {
+            match ask(req).await {
+                Ok(v) => {
+                    let on: Vec<String> = v["devices"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|d| d.as_str().map(str::to_owned))
+                        .collect();
+                    say(&u, &model::host_offered(&name, &on, changing), None);
+                }
+                Err(e) => say(&u, &e, None),
+            }
+            refresh(&u);
+        });
+    });
+    win.present();
+}
+
+/// This person says yes to a contact's offer to host them.
+fn host_accept(ui: &Rc<Ui>, who: &str, name: &str) {
+    let req = named!({"cmd": "host-accept", "who": api::id(who)});
+    let (u, name) = (ui.clone(), name.to_owned());
+    glib::spawn_future_local(async move {
+        match ask(req).await {
+            Ok(_) => say(&u, &model::host_accepted(&name), None),
+            Err(e) => say(&u, &e, None),
+        }
+        refresh(&u);
+    });
+}
+
+/// Ends a hosting either way, or declines an offer; nothing undoes it.
+fn host_end(ui: &Rc<Ui>, who: &str, done: String) {
+    let req = named!({"cmd": "host-end", "who": api::id(who)});
+    let u = ui.clone();
+    glib::spawn_future_local(async move {
+        match ask(req).await {
+            Ok(_) => say(&u, &done, None),
+            Err(e) => say(&u, &e, None),
+        }
+        refresh(&u);
+    });
+}
+
 /// What waits for this person above the list of people until answered:
 /// groups someone added them to, people new to a group who can see where
 /// their always-on device is, and introductions, each with its answers.
@@ -5264,6 +5704,7 @@ fn draw_waiting(
             ],
         );
     }
+    draw_host_offers(ui);
     for i in &intros {
         let mut says = i.line();
         if let Some(note) = i.note.as_deref().filter(|n| !n.is_empty()) {

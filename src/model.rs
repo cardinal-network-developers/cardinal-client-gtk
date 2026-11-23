@@ -1927,6 +1927,335 @@ pub fn in_folder(mount: &std::path::Path, file: &std::path::Path) -> Option<Stri
     (!parts.is_empty()).then(|| parts.join("/"))
 }
 
+// ---- Hosting a trusted contact (D87) ----
+
+/// One hosting, as `hosting` lists it: whom this person hosts (`mine`), or
+/// who hosts them, offered or accepted.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Hosting {
+    pub accepted: bool,
+    /// The devices of this person's that host them, by name; only for one
+    /// this person hosts.
+    pub devices: Vec<String>,
+    pub ended: bool,
+    /// Envelopes that may wait, and be left a day, for them.
+    pub envelopes: Option<u64>,
+    /// This person hosts them; otherwise they host this person.
+    pub mine: bool,
+    pub name: String,
+    /// What may be relayed for them a day.
+    pub relay_bytes: Option<u64>,
+    /// What the host's devices see, in the service's words.
+    pub sees: String,
+    /// Envelopes waiting for them on this device, where it is one that
+    /// hosts them.
+    pub waiting: Option<u64>,
+    /// Their identity, as the list of people names them.
+    pub who: String,
+}
+
+/// What `hosting` says: this person's devices that can host someone now,
+/// or why none can, and every hosting with its offer.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct HostingList {
+    pub can: Vec<String>,
+    pub hosting: Vec<Hosting>,
+    pub why_not: Option<String>,
+}
+
+/// The envelopes and relay a host gives a person it hosts, unless the host
+/// says otherwise (the service's own).
+pub const HOST_ENVELOPES: u64 = 256;
+pub const HOST_RELAY_MB: u64 = 50;
+
+impl HostingList {
+    /// This person hosts `who` (as the list of people names them: the
+    /// start of their id), or offered to.
+    pub fn hosts(&self, who: &str) -> Option<&Hosting> {
+        self.hosting
+            .iter()
+            .find(|h| h.mine && !h.ended && h.is(who))
+    }
+
+    /// `who` hosts this person, or offered to.
+    pub fn hosted_by(&self, who: &str) -> Option<&Hosting> {
+        self.hosting
+            .iter()
+            .find(|h| !h.mine && !h.ended && h.is(who))
+    }
+
+    /// Offers to host this person not yet answered.
+    pub fn offers(&self) -> impl Iterator<Item = &Hosting> {
+        self.hosting
+            .iter()
+            .filter(|h| !h.mine && !h.ended && !h.accepted)
+    }
+
+    /// Why this person cannot host anyone now, where none of their devices
+    /// can; the service's words, or ours where it gives none.
+    pub fn cannot(&self) -> Option<String> {
+        if !self.can.is_empty() {
+            return None;
+        }
+        let theirs = self
+            .why_not
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        Some(theirs.map_or_else(
+            || "None of your devices can be reached from outside its network now.".to_owned(),
+            str::to_owned,
+        ))
+    }
+}
+
+/// The button on a trusted contact's page.
+pub fn host_button(name: &str) -> String {
+    format!("Host {name}…")
+}
+
+/// Said to the host's person before they offer.
+pub fn host_tells(name: &str) -> String {
+    format!("{name}'s trusted contacts will learn where these devices are.")
+}
+
+/// The first line of an offer to this person, above what the host sees.
+pub fn host_offer_line(name: &str) -> String {
+    format!("{name} offers to host you, on their devices that can always be reached.")
+}
+
+impl Hosting {
+    /// Whether it is with `who`: their whole id, or its start, as the list
+    /// of people gives it.
+    pub fn is(&self, who: &str) -> bool {
+        !who.is_empty()
+            && !self.who.is_empty()
+            && (self.who.starts_with(who) || who.starts_with(&self.who))
+    }
+
+    /// What it is, in a line: "You host Grandma on Saint Joseph."
+    pub fn line(&self) -> String {
+        let on = if self.devices.is_empty() {
+            String::new()
+        } else {
+            format!(" on {}", list_and(&self.devices))
+        };
+        match (self.mine, self.accepted) {
+            (true, true) => format!("You host {}{on}.", self.name),
+            (true, false) => format!(
+                "You offered to host {}{on}. They have not answered yet.",
+                self.name
+            ),
+            (false, true) => format!("{} hosts you.", self.name),
+            (false, false) => format!("{} offers to host you.", self.name),
+        }
+    }
+
+    /// The quota: "Up to 256 envelopes waiting, and 50 MB relayed a day."
+    pub fn quota_line(&self) -> Option<String> {
+        let envelopes = self
+            .envelopes
+            .map(|n| format!("{n} envelope{} waiting", if n == 1 { "" } else { "s" }));
+        let relay = self
+            .relay_bytes
+            .map(|b| format!("{} relayed a day", megabytes(b)));
+        match (envelopes, relay) {
+            (Some(e), Some(r)) => Some(format!("Up to {e}, and {r}.")),
+            (Some(e), None) => Some(format!("Up to {e}.")),
+            (None, Some(r)) => Some(format!("Up to {r}.")),
+            (None, None) => None,
+        }
+    }
+
+    /// What waits for them on this device, where it hosts them.
+    pub fn waiting_line(&self) -> Option<String> {
+        let n = self.waiting?;
+        Some(match n {
+            0 => format!("Nothing waits for {} on this device.", self.name),
+            1 => format!("1 envelope waits for {} on this device.", self.name),
+            n => format!("{n} envelopes wait for {} on this device.", self.name),
+        })
+    }
+
+    /// The envelopes and megabytes relayed a day to offer again with:
+    /// what stands, or the service's own.
+    pub fn quota_or_default(&self) -> (u64, u64) {
+        (
+            self.envelopes.unwrap_or(HOST_ENVELOPES),
+            self.relay_bytes
+                .map_or(HOST_RELAY_MB, |b| b.div_ceil(1_000_000)),
+        )
+    }
+}
+
+/// "50 MB", "1.5 GB".
+fn megabytes(bytes: u64) -> String {
+    let mb = bytes as f64 / 1_000_000.0;
+    if mb >= 1000.0 {
+        format!("{:.1} GB", mb / 1000.0).replace(".0 GB", " GB")
+    } else {
+        format!("{} MB", mb.round() as u64)
+    }
+}
+
+/// "Ana, Bo and Cy".
+fn list_and(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// A number the person typed for a quota, if it is one above nothing.
+pub fn quota_typed(text: &str) -> Option<u64> {
+    text.trim().parse::<u64>().ok().filter(|n| *n > 0)
+}
+
+/// Under Hosting in Settings.
+pub const HOSTING_WHY: &str = "A trusted contact you host can be reached through your devices \
+     that can always be reached, while theirs cannot: messages wait there for them.";
+pub const HOSTING_NONE: &str = "You host nobody, and nobody hosts you.";
+pub const HOST_ACCEPT: &str = "Accept";
+pub const HOST_DECLINE: &str = "Decline";
+pub const HOST_CHANGE: &str = "Change…";
+pub const HOST_END: &str = "End";
+pub const HOST_OFFER: &str = "Offer";
+pub const HOST_SAVE: &str = "Save";
+pub const HOST_ENVELOPES_FIELD: &str = "Envelopes waiting, at most";
+pub const HOST_RELAY_FIELD: &str = "MB relayed a day, at most";
+pub const HOST_NUMBERS: &str = "Give both as whole numbers above 0.";
+pub const HOST_PICK_ONE: &str = "Choose at least one device.";
+
+/// Above the devices in the dialog.
+pub fn host_on(name: &str) -> String {
+    format!("Which of your devices host {name}:")
+}
+
+/// Settings, under the list: the devices that can host someone now.
+pub fn can_host_line(can: &[String]) -> String {
+    match can {
+        [one] => format!("{one} can host someone now."),
+        _ => format!("{} can host someone now.", list_and(can)),
+    }
+}
+
+/// Said once an offer is made, or changed.
+pub fn host_offered(name: &str, on: &[String], changing: bool) -> String {
+    let on = if on.is_empty() {
+        String::new()
+    } else {
+        format!(" on {}", list_and(on))
+    };
+    if changing {
+        format!("Hosting {name}{on}, as changed.")
+    } else {
+        format!("Offered to host {name}{on}.")
+    }
+}
+
+pub fn host_accepted(name: &str) -> String {
+    format!("{name} hosts you now.")
+}
+
+pub fn host_declined(name: &str) -> String {
+    format!("Declined {name}'s offer.")
+}
+
+pub fn host_ended(name: &str) -> String {
+    format!("Hosting with {name} ended.")
+}
+
+/// Asked before End.
+pub fn host_end_title(h: &Hosting) -> String {
+    if h.mine {
+        format!("Stop hosting {}?", h.name)
+    } else {
+        format!("Stop being hosted by {}?", h.name)
+    }
+}
+
+pub fn host_end_says(h: &Hosting) -> String {
+    if h.mine {
+        format!(
+            "Your devices stop keeping messages for {0} and passing them on. What waits for {0} \
+             stays a week. To host {0} again, you offer again.",
+            h.name
+        )
+    } else {
+        format!(
+            "{0}'s devices stop keeping messages for you and passing them on. To be hosted by \
+             {0} again, they offer again.",
+            h.name
+        )
+    }
+}
+
+// ---- Whether a contact can be reached now (D86) ----
+
+/// In About a person: whether their devices can be reached now, as
+/// `contact-status` says, plainly. Reachable now where a session is open;
+/// otherwise whether this device is looking for them, and when a path to
+/// them last worked (`hosts.md#known-paths`).
+pub fn reach_now_line(status: &api::Value) -> String {
+    let devices: Vec<&api::Value> = status["devices"].as_array().into_iter().flatten().collect();
+    let online: Vec<&&api::Value> = devices.iter().filter(|d| d["online"] == true).collect();
+    if !online.is_empty() {
+        return if online.iter().any(|d| d["route"].as_str() != Some("relay")) {
+            "Reachable now".to_owned()
+        } else {
+            "Reachable now, through an always-on device".to_owned()
+        };
+    }
+    let paths: Vec<&api::Value> = devices
+        .iter()
+        .map(|d| &d["path"])
+        .filter(|p| p.is_object())
+        .collect();
+    let seen = paths
+        .iter()
+        .filter_map(|p| p["confirmed_s_ago"].as_u64())
+        .min();
+    let looking = status["looking"] == true || paths.iter().any(|p| p["checking"] == true);
+    let last = seen.map(|s| format!("last seen {}", ago(s)));
+    match (looking, last) {
+        (true, Some(l)) => format!("Looking for them now, {l}"),
+        (true, None) => "Looking for them now".to_owned(),
+        (false, Some(l)) => {
+            let mut c = l.chars();
+            c.next().map_or(String::new(), |f| {
+                f.to_uppercase().collect::<String>() + c.as_str()
+            })
+        }
+        (false, None) if devices.is_empty() => "Not reached yet".to_owned(),
+        (false, None) => "Not reachable now".to_owned(),
+    }
+}
+
+/// Under it, where one of their devices is one this device keeps in touch
+/// with so that news travels (`sync.md#neighbours`).
+pub fn neighbour_line(status: &api::Value, name: &str) -> Option<String> {
+    let any = status["devices"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|d| d["neighbour"] == true);
+    any.then(|| format!("This device keeps in touch with {name}'s, so that news reaches you both."))
+}
+
+/// "just now", "5 minutes ago".
+fn ago(secs: u64) -> String {
+    let (n, unit) = match secs {
+        0..=59 => return "just now".to_owned(),
+        60..=3599 => (secs / 60, "minute"),
+        3600..=86_399 => (secs / 3600, "hour"),
+        _ => (secs / 86_400, "day"),
+    };
+    format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" })
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -3225,5 +3554,147 @@ mod tests {
                  which waits for their guardians now to confirm it.",
             ]
         );
+    }
+
+    #[test]
+    fn hosting_is_read_and_said_each_way() {
+        use crate::api::Value;
+        let sees = "The host's devices see who leaves you envelopes, when, and how big, and \
+                    whom you reach through them; never what anything says.";
+        let v = named!({"can": ["Saint Joseph"], "hosting": [
+            {"accepted": true, "devices": ["Saint Joseph", "Den"], "ended": false,
+             "envelopes": 256u64, "mine": true, "name": "Grandma",
+             "relay_bytes": 50_000_000u64, "sees": sees, "waiting": 3u64,
+             "who": Value::Hex("aa".into())},
+            {"accepted": false, "devices": [], "ended": false, "envelopes": 100u64,
+             "mine": false, "name": "Ben", "relay_bytes": 1_500_000_000u64, "sees": sees,
+             "who": Value::Hex("bb".into())}]});
+        let l: HostingList = api::from_value(v).unwrap();
+        assert_eq!(l.cannot(), None);
+        let g = l.hosts("aa").unwrap();
+        assert_eq!(g.line(), "You host Grandma on Saint Joseph and Den.");
+        assert_eq!(
+            g.quota_line().as_deref(),
+            Some("Up to 256 envelopes waiting, and 50 MB relayed a day.")
+        );
+        assert_eq!(
+            g.waiting_line().as_deref(),
+            Some("3 envelopes wait for Grandma on this device.")
+        );
+        assert_eq!(g.quota_or_default(), (256, 50));
+        assert!(l.hosted_by("aa").is_none() && l.hosts("bb").is_none());
+        // The list of people names them by the start of their id.
+        let long = Hosting {
+            who: format!("aa{}", "0".repeat(62)),
+            ..g.clone()
+        };
+        assert!(long.is("aa00") && !long.is("ab") && !long.is(""));
+        let b = l.hosted_by("bb").unwrap();
+        assert_eq!(b.line(), "Ben offers to host you.");
+        assert_eq!(
+            b.quota_line().as_deref(),
+            Some("Up to 100 envelopes waiting, and 1.5 GB relayed a day.")
+        );
+        assert_eq!(b.waiting_line(), None);
+        assert_eq!(b.sees, sees);
+        assert_eq!(
+            l.offers().map(|h| h.name.as_str()).collect::<Vec<_>>(),
+            ["Ben"]
+        );
+        let accepted = Hosting {
+            accepted: true,
+            ..b.clone()
+        };
+        assert_eq!(accepted.line(), "Ben hosts you.");
+        let offered = Hosting {
+            accepted: false,
+            devices: vec!["Saint Joseph".into()],
+            ..g.clone()
+        };
+        assert_eq!(
+            offered.line(),
+            "You offered to host Grandma on Saint Joseph. They have not answered yet."
+        );
+        assert_eq!(host_end_title(g), "Stop hosting Grandma?");
+        assert_eq!(host_end_title(b), "Stop being hosted by Ben?");
+    }
+
+    #[test]
+    fn none_can_host_says_why_as_the_service_does() {
+        let why = "None of your devices can be reached from outside its network now. At home, \
+                   say this is your network, so that your router can open a port, or set up a host.";
+        let l: HostingList =
+            api::from_value(named!({"can": [], "hosting": [], "why_not": why})).unwrap();
+        assert_eq!(l.cannot().as_deref(), Some(why));
+        // One that gives no reason still says none can.
+        let bare = HostingList::default();
+        assert!(bare.cannot().unwrap().starts_with("None of your devices"));
+        assert_eq!(host_button("Grandma"), "Host Grandma…");
+        assert_eq!(
+            host_tells("Grandma"),
+            "Grandma's trusted contacts will learn where these devices are."
+        );
+        assert_eq!(can_host_line(&["Den".into()]), "Den can host someone now.");
+        assert_eq!(
+            can_host_line(&["Den".into(), "Hall".into()]),
+            "Den and Hall can host someone now."
+        );
+    }
+
+    #[test]
+    fn hosting_requests_go_by_the_table() {
+        let who = api::id(&"ab".repeat(32));
+        let offer = named!({"cmd": "host-offer", "who": who.clone(), "devices": ["Den"],
+                            "envelopes": 300u64, "relay_mb": 50u64});
+        for req in [
+            offer,
+            named!({"cmd": "host-accept", "who": who.clone()}),
+            named!({"cmd": "host-end", "who": who}),
+            named!({"cmd": "hosting"}),
+        ] {
+            let (spec, _) = api::encode_request(&req).unwrap();
+            assert_eq!(Some(spec.name), req["cmd"].as_str());
+        }
+    }
+
+    #[test]
+    fn quotas_typed_are_whole_numbers_above_nothing() {
+        assert_eq!(quota_typed(" 300 "), Some(300));
+        assert_eq!(quota_typed("0"), None);
+        assert_eq!(quota_typed("-4"), None);
+        assert_eq!(quota_typed("2.5"), None);
+        assert_eq!(quota_typed(""), None);
+    }
+
+    #[test]
+    fn whether_a_contact_can_be_reached_now_is_said_plainly() {
+        let direct = named!({"devices": [{"online": true, "route": "direct", "neighbour": true}]});
+        assert_eq!(reach_now_line(&direct), "Reachable now");
+        assert_eq!(
+            neighbour_line(&direct, "Ana").as_deref(),
+            Some("This device keeps in touch with Ana's, so that news reaches you both.")
+        );
+        let relayed = named!({"devices": [{"online": true, "route": "relay"}]});
+        assert_eq!(
+            reach_now_line(&relayed),
+            "Reachable now, through an always-on device"
+        );
+        assert_eq!(neighbour_line(&relayed, "Ana"), None);
+        let looking = named!({"looking": true, "devices": [{"online": false,
+            "path": {"confirmed_s_ago": 300u64, "checking": false}}]});
+        assert_eq!(
+            reach_now_line(&looking),
+            "Looking for them now, last seen 5 minutes ago"
+        );
+        let seen = named!({"devices": [{"online": false, "path": {"confirmed_s_ago": 7200u64}},
+                                       {"online": false, "path": {"confirmed_s_ago": 30u64}}]});
+        assert_eq!(reach_now_line(&seen), "Last seen just now");
+        let checking = named!({"devices": [{"online": false, "path": {"checking": true}}]});
+        assert_eq!(reach_now_line(&checking), "Looking for them now");
+        assert_eq!(
+            reach_now_line(&named!({"devices": [{"online": false}]})),
+            "Not reachable now"
+        );
+        assert_eq!(reach_now_line(&named!({"devices": []})), "Not reached yet");
     }
 }
