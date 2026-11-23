@@ -1817,6 +1817,16 @@ pub fn call_line(state: &str, seconds: u64) -> String {
     }
 }
 
+/// Whether a ring between two offers video (`call`'s `offered`): it rings
+/// as a video call, and can be taken with voice alone.
+pub fn offers_video(call: &crate::api::Value) -> bool {
+    let video = crate::call::draft_format(crate::call::VIDEO_FORMAT);
+    call["group"].is_null()
+        && call["offered"]
+            .as_array()
+            .is_some_and(|o| o.iter().any(|f| f.as_str() == Some(video.as_str())))
+}
+
 /// Who a voice heard on a group call is, as `call` says in `voices`: the
 /// name this person knows them by, their picture where this person set
 /// one, and whether it is a device of this person's own.
@@ -2528,6 +2538,14 @@ mod tests {
         assert_eq!(call_line("calling", 0), "Ringing");
         assert_eq!(call_line("ringing", 0), "Is calling you");
         assert_eq!(call_line("live", 75), "1:15");
+        let video = crate::call::draft_format(crate::call::VIDEO_FORMAT);
+        let voice = crate::call::draft_format(crate::call::VOICE_FORMAT);
+        assert!(offers_video(&crate::named!({"offered": [voice, video]})));
+        assert!(!offers_video(&crate::named!({"offered": [voice]})));
+        assert!(!offers_video(&crate::named!({})));
+        assert!(!offers_video(
+            &crate::named!({"offered": [video], "group": "ab"})
+        ));
     }
 
     #[test]

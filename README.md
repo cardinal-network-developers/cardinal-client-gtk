@@ -242,12 +242,29 @@ front, or of a message told of before: those told of are kept in
 tells nothing again. Started for the first time, and after setup, it notes
 what is there and tells of none of it, nor of anything written before then
 that comes in later. A call ringing is an urgent notification, "Sam is
-calling", with Answer and Decline, taken away when it stops ringing; one
+calling", with Answer and Decline (a ring with video says so, and offers
+Answer with voice too), taken away when it stops ringing; one
 that rang here and was neither answered nor declined here is told of as
 missed, with Call back. GNOME plays no sound of its own for an
 application's notification, so where `canberra-gtk-play` is installed the
 sound theme's `message-new-instant` plays for a message, and
 `phone-incoming-call` while a call rings; without it, there is no sound.
+
+Seeing someone's video is the person's choice, each call. A call started
+with Video call turns the camera on and shows what comes; one started with
+Call, or answered, shows nothing of anyone's until the person clicks Show
+video on the quiet line that says "Sam is sharing video." (in a group,
+"Video from others is hidden."), and their own camera stays off until they
+turn it on. Until then nothing of theirs is decoded, no viewport is said,
+and in a group every sender is asked for nothing; one Show video covers
+everyone on the call, and Hide video goes back. Answer with voice takes a
+ring with voice alone, so no video goes either way on that call. What this
+computer sends between two is cut to what the other keeps of it; what comes
+is shown at the shape it was sent. While there is video, the call's buttons
+are one compact row over the bottom of the picture, slimmer in a picture
+taller than wide, which fades after four seconds with nothing moving and
+comes back when the pointer moves; a face's name it would cover sits above
+it.
 
 ## Tests
 
@@ -257,6 +274,13 @@ sound theme's `message-new-instant` plays for a message, and
                            # added from its welcome page, joining as an admin and saying so
     scripts/call.py        # a call between two windows, with a tone each way, then
                            # one through the window's own sound code and a fake microphone
+    scripts/video.py       # a video call: shown only after Show video, Hide video, viewports,
+                           # the compact row fading and back; Answer with voice; a sender of
+                           # 208 by 360 (CARDINAL_UI_SEND_SIZE) whose ball stays round in
+                           # wide and tall windows, filling and whole; OLD_CLIENTS for before
+    scripts/group_video.py # a group video call of four: nothing asked or sent before Show
+                           # video, faces laid out by who speaks, a ball round in its face,
+                           # names clear of the compact row
     scripts/messages.py    # react, reply, edit, take back and send files, by real clicks
     scripts/files.py       # a shared folder, open, keep, add, share, rename, delete, pictures
     scripts/share_from_files.py  # Files' right-click Share with Cardinal…, with and without a message

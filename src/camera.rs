@@ -11,9 +11,10 @@
 //! `CARDINAL_UI_CAMERA=test` stands GStreamer's `videotestsrc` in for a
 //! camera, for tests on a computer without one.
 //!
-//! Video calls use the same GStreamer: the camera goes out as VP8 in RTP
-//! packets (RFC 7741) of at most 1000 bytes ([`VideoOut`]), and what comes
-//! in is put together and decoded to RGB ([`VideoIn`]).
+//! Video calls use the same GStreamer: the camera's pictures ([`CallCamera`])
+//! are cut to what those who see them keep and go out as VP8 in RTP packets
+//! (RFC 7741) of at most 1000 bytes ([`Encoder`]), and what comes in is put
+//! together and decoded to RGB at the shape it was sent ([`VideoIn`]).
 
 use std::ffi::{c_char, c_int, c_uint, c_void, CString};
 use std::ptr;
@@ -311,7 +312,8 @@ unsafe fn free_error(err: Ptr) {
     }
 }
 
-/// The size a call's video is sent at.
+/// The size the camera is taken at on a call between two, from which what
+/// the other keeps is cut.
 pub const VIDEO_WIDTH: i32 = 640;
 pub const VIDEO_HEIGHT: i32 = 360;
 
@@ -408,103 +410,23 @@ unsafe fn call_source(g: &Gst) -> Ptr {
     src
 }
 
-/// This computer's camera, going out on a call: VP8 RTP packets, and the
-/// picture itself for the person to see what they send.
-pub struct VideoOut {
-    run: Running,
-    packets: Ptr,
-    preview: Ptr,
-}
-
-unsafe impl Send for VideoOut {}
-
-impl VideoOut {
-    /// Starts the camera for a call, or says why it cannot.
-    pub fn start() -> Result<VideoOut, String> {
-        let g = gst().ok_or("This computer has no GStreamer, which video needs.")?;
-        // SAFETY: as declared by GStreamer; every object made here is held
-        // by the pipeline or by what this returns.
-        unsafe {
-            let source = call_source(g);
-            if source.is_null() {
-                return Err("No camera was found on this computer.".into());
-            }
-            let rest = CString::new(format!(
-                "videoconvert name=convert ! videoscale ! videorate ! \
-                 video/x-raw,width={VIDEO_WIDTH},height={VIDEO_HEIGHT},framerate=15/1,pixel-aspect-ratio=1/1 ! \
-                 tee name=t \
-                 t. ! queue leaky=downstream max-size-buffers=2 ! \
-                 vp8enc deadline=1 cpu-used=8 target-bitrate=500000 keyframe-max-dist=30 \
-                 error-resilient=default end-usage=cbr ! \
-                 rtpvp8pay mtu=1000 pt=96 ! appsink name=packets sync=false max-buffers=256 \
-                 t. ! queue leaky=downstream max-size-buffers=2 ! videoconvert ! \
-                 video/x-raw,format=RGB ! appsink name=preview max-buffers=2 drop=true sync=false"
-            ))
-            .expect("no nul");
-            let mut err: Ptr = ptr::null_mut();
-            let pipeline = (g.parse_launch)(rest.as_ptr(), &mut err);
-            free_error(err);
-            if pipeline.is_null() {
-                (g.object_unref)(source);
-                return Err("The camera could not be started for the call.".into());
-            }
-            (g.bin_add)(pipeline, source);
-            let convert = (g.bin_get_by_name)(pipeline, c"convert".as_ptr());
-            let packets = (g.bin_get_by_name)(pipeline, c"packets".as_ptr());
-            let preview = (g.bin_get_by_name)(pipeline, c"preview".as_ptr());
-            let linked = !convert.is_null() && (g.element_link)(source, convert) != 0;
-            if !convert.is_null() {
-                (g.object_unref)(convert);
-            }
-            let out = VideoOut {
-                run: Running {
-                    pipeline,
-                    held: vec![packets, preview],
-                },
-                packets,
-                preview,
-            };
-            if !linked || packets.is_null() || preview.is_null() {
-                return Err("The camera could not be started for the call.".into());
-            }
-            if (g.set_state)(out.run.pipeline, STATE_PLAYING) == 0 {
-                return Err(
-                    "The camera could not be started. Another program may be using it.".into(),
-                );
-            }
-            Ok(out)
-        }
-    }
-
-    /// The next packet to send, waiting up to `wait`.
-    pub fn packet(&self, wait: std::time::Duration) -> Option<Vec<u8>> {
-        let g = gst()?;
-        // SAFETY: the sink is this pipeline's.
-        unsafe { pull_bytes(g, self.packets, wait.as_nanos() as u64) }
-    }
-
-    /// The newest picture this sends, if one has come since the last.
-    pub fn preview(&self) -> Option<Frame> {
-        rgb_frame(self.preview)
-    }
-}
-
 /// The size the camera is taken at on a group call, from which both sizes
 /// are cut (`basics/video.md#groups`).
 pub const GROUP_WIDTH: i32 = 960;
 pub const GROUP_HEIGHT: i32 = 540;
 
-/// This computer's camera on a group call, as plain pictures: each size is
-/// cut from them and encoded apart ([`Encoder`]).
-pub struct GroupCamera {
+/// This computer's camera on a call, as plain pictures `width` by
+/// `height`: what is sent is cut from them and encoded ([`Encoder`]), on a
+/// group call each size apart.
+pub struct CallCamera {
     run: Running,
     sink: Ptr,
 }
 
-unsafe impl Send for GroupCamera {}
+unsafe impl Send for CallCamera {}
 
-impl GroupCamera {
-    pub fn start() -> Result<GroupCamera, String> {
+impl CallCamera {
+    pub fn start(width: i32, height: i32) -> Result<CallCamera, String> {
         let g = gst().ok_or("This computer has no GStreamer, which video needs.")?;
         // SAFETY: as declared by GStreamer; every object made here is held
         // by the pipeline or by what this returns.
@@ -515,7 +437,7 @@ impl GroupCamera {
             }
             let rest = CString::new(format!(
                 "videoconvert name=convert ! videoscale ! videorate ! \
-                 video/x-raw,format=RGB,width={GROUP_WIDTH},height={GROUP_HEIGHT},framerate=15/1,pixel-aspect-ratio=1/1 ! \
+                 video/x-raw,format=RGB,width={width},height={height},framerate=15/1,pixel-aspect-ratio=1/1 ! \
                  appsink name=sink max-buffers=2 drop=true sync=false"
             ))
             .expect("no nul");
@@ -533,7 +455,7 @@ impl GroupCamera {
             if !convert.is_null() {
                 (g.object_unref)(convert);
             }
-            let cam = GroupCamera {
+            let cam = CallCamera {
                 run: Running {
                     pipeline,
                     held: vec![sink],
@@ -574,8 +496,9 @@ unsafe impl Send for Encoder {}
 
 impl Encoder {
     /// An encoder of pictures `width` by `height` at `bitrate` bits a
-    /// second. Its first picture is a key picture.
-    pub fn start(width: i32, height: i32, bitrate: u32) -> Result<Encoder, String> {
+    /// second, a key picture at least every `key_every` pictures. Its first
+    /// picture is a key picture.
+    pub fn start(width: i32, height: i32, bitrate: u32, key_every: u32) -> Result<Encoder, String> {
         let g = gst().ok_or("This computer has no GStreamer, which video needs.")?;
         // SAFETY: as declared by GStreamer.
         unsafe {
@@ -583,7 +506,7 @@ impl Encoder {
                 "appsrc name=source is-live=true format=time do-timestamp=true max-bytes=0 \
                  caps=video/x-raw,format=RGB,width={width},height={height},framerate=15/1,pixel-aspect-ratio=1/1 ! \
                  videoconvert ! queue leaky=downstream max-size-buffers=2 ! \
-                 vp8enc name=encoder deadline=1 cpu-used=8 target-bitrate={bitrate} keyframe-max-dist=60 \
+                 vp8enc name=encoder deadline=1 cpu-used=8 target-bitrate={bitrate} keyframe-max-dist={key_every} \
                  error-resilient=default end-usage=cbr ! \
                  rtpvp8pay mtu=1000 pt=96 ! appsink name=packets sync=false max-buffers=256"
             ))
@@ -779,21 +702,31 @@ mod video_tests {
     use super::*;
     use std::time::{Duration, Instant};
 
-    /// The test picture goes out as packets no bigger than a datagram
-    /// leaves room for, and comes back whole on the other side.
+    /// Between two, the test picture is cut to the shape the other keeps
+    /// (here 208 by 360 of 640 by 360, a phone held upright), goes out as
+    /// packets no bigger than a datagram leaves room for, and comes back
+    /// whole at that shape: the decoder takes the size it is sent, never a
+    /// fixed one.
     #[test]
-    fn video_goes_out_as_packets_and_comes_back_as_pictures() {
+    fn video_goes_out_cut_as_packets_and_comes_back_at_its_shape() {
         std::env::set_var("CARDINAL_UI_CAMERA", "test");
         if !video_present() {
             eprintln!("skipping: no GStreamer with VP8 here");
             return;
         }
-        let out = VideoOut::start().expect("camera");
+        let camera = CallCamera::start(VIDEO_WIDTH, VIDEO_HEIGHT).expect("camera");
+        let out = Encoder::start(208, 360, 500_000, 30).expect("encoder");
         let back = VideoIn::start().expect("decoder");
+        let crop = crate::viewport::Crop::of(640.0 / 360.0, 208.0 / 360.0);
+        assert_eq!(crop.pixels(VIDEO_WIDTH, VIDEO_HEIGHT), (216, 0, 208, 360));
         let (mut packets, mut biggest, mut pictures) = (0, 0, None);
         let begin = Instant::now();
         while begin.elapsed() < Duration::from_secs(4) {
-            if let Some(p) = out.packet(Duration::from_millis(20)) {
+            if let Some(f) = camera.frame(Duration::from_millis(20)) {
+                assert_eq!((f.width, f.height), (VIDEO_WIDTH, VIDEO_HEIGHT));
+                out.push(&crate::viewport::cut(&f, crop, 208, 360));
+            }
+            while let Some(p) = out.packet() {
                 packets += 1;
                 biggest = biggest.max(p.len());
                 back.push(&p);
@@ -804,8 +737,40 @@ mod video_tests {
         }
         assert!(packets > 20, "{packets} packets");
         assert!(biggest <= 1000 + 64, "a packet of {biggest} bytes");
-        assert_eq!(pictures, Some((VIDEO_WIDTH, VIDEO_HEIGHT)));
-        assert!(out.preview().is_some() || packets > 0);
+        assert_eq!(pictures, Some((208, 360)));
+    }
+
+    /// A sender whose shape changes mid-call starts a new stream: the same
+    /// decoder follows it to the new shape.
+    #[test]
+    fn a_decoder_follows_a_sender_to_a_new_shape() {
+        std::env::set_var("CARDINAL_UI_CAMERA", "test");
+        if !video_present() {
+            eprintln!("skipping: no GStreamer with VP8 here");
+            return;
+        }
+        let camera = CallCamera::start(VIDEO_WIDTH, VIDEO_HEIGHT).expect("camera");
+        let back = VideoIn::start().expect("decoder");
+        let mut seen = Vec::new();
+        for (w, h) in [(640, 360), (208, 360)] {
+            let out = Encoder::start(w, h, 500_000, 30).expect("encoder");
+            let crop = crate::viewport::Crop::of(640.0 / 360.0, f64::from(w) / f64::from(h));
+            let begin = Instant::now();
+            let mut last = None;
+            while begin.elapsed() < Duration::from_secs(3) {
+                if let Some(f) = camera.frame(Duration::from_millis(20)) {
+                    out.push(&crate::viewport::cut(&f, crop, w, h));
+                }
+                while let Some(p) = out.packet() {
+                    back.push(&p);
+                }
+                if let Some(f) = back.frame() {
+                    last = Some((f.width, f.height));
+                }
+            }
+            seen.push(last);
+        }
+        assert_eq!(seen, vec![Some((640, 360)), Some((208, 360))]);
     }
 
     /// On a group call each size is its own encoder, of the shape cut for
@@ -823,8 +788,8 @@ mod video_tests {
         let name =
             unsafe { std::ffi::CStr::from_ptr((g.event_type_get_name)(EVENT_CUSTOM_DOWNSTREAM)) };
         assert_eq!(name.to_str(), Ok("custom-downstream"));
-        let camera = GroupCamera::start().expect("camera");
-        let small = Encoder::start(176, 314, 150_000).expect("encoder");
+        let camera = CallCamera::start(GROUP_WIDTH, GROUP_HEIGHT).expect("camera");
+        let small = Encoder::start(176, 314, 150_000, 60).expect("encoder");
         let back = VideoIn::start().expect("decoder");
         let crop = crate::viewport::Crop::of(16.0 / 9.0, 9.0 / 16.0);
         let (mut shown, mut packets, mut keyed) = (None, 0, false);

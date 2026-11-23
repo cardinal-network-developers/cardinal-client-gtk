@@ -98,8 +98,36 @@ struct CallPage {
     /// What has gone wrong with this computer's sound, if anything.
     trouble: gtk::Label,
     answer: gtk::Button,
+    /// Between two, a ring with video can be taken with voice alone: then
+    /// no video comes either way on that call.
+    voice_answer: gtk::Button,
     mute: gtk::ToggleButton,
     end: gtk::Button,
+    /// Stops showing their video, once shown.
+    hide: gtk::Button,
+    /// The call's buttons: a row below the call, or while there is video a
+    /// compact one over the bottom of the picture that fades when nothing
+    /// moves (`compact`).
+    buttons: gtk::Box,
+    compact: Cell<bool>,
+    /// Whether the pointer rests on the row: then it stays.
+    row_hover: gtk::EventControllerMotion,
+    /// When the pointer last moved over the call, or it was clicked; and
+    /// whether the compact row has faded for want of that.
+    stirred: Rc<Cell<std::time::Instant>>,
+    faded: Rc<Cell<bool>>,
+    /// The quiet line that asks before anything of theirs is shown:
+    /// "Ana is sharing video." and Show video.
+    ask_line: gtk::Box,
+    ask_says: gtk::Label,
+    ask_show: gtk::Button,
+    /// The call these answers are for, by id: a new call asks again.
+    call_id: RefCell<Option<String>>,
+    /// Whether the person said to show others' video on this call.
+    shows: Cell<bool>,
+    /// The call was started here as a video call: the camera comes on when
+    /// it goes live, and others' video is shown, the person's choice.
+    camera_first: Cell<bool>,
     /// The folder shared with the one called, while the call goes on.
     shared: gtk::Button,
     /// Whom a call with one person is with, by id.
@@ -154,6 +182,8 @@ struct Chat {
     /// The folder shared with the person, which is the same space.
     shared: gtk::Button,
     call: gtk::Button,
+    /// A call with this person's camera on from the start: their choice.
+    video_call: gtk::Button,
     title: gtk::Label,
     standing: gtk::Label,
     /// Under the name of a group anyone can read.
@@ -1228,6 +1258,9 @@ fn build_chat() -> (gtk::Box, Chat) {
     head.append(&words);
     let shared = icon_button("folder-remote-symbolic", "Shared files");
     head.append(&shared);
+    let video_call = icon_button("camera-video-symbolic", "Video call");
+    video_call.set_visible(false);
+    head.append(&video_call);
     let call = icon_button("call-start-symbolic", "Call");
     head.append(&call);
     let about = gtk::ToggleButton::new();
@@ -1480,6 +1513,7 @@ fn build_chat() -> (gtk::Box, Chat) {
         face: face_slot,
         shared,
         call,
+        video_call,
         title,
         standing,
         public,
@@ -1573,9 +1607,17 @@ fn build_call() -> (gtk::Overlay, CallPage) {
     trouble.set_valign(gtk::Align::Start);
     let buttons = row(12);
     buttons.set_halign(gtk::Align::Center);
+    buttons.add_css_class("call-controls");
     let answer = gtk::Button::with_label("Answer");
     answer.add_css_class("suggested-action");
     answer.set_size_request(120, 44);
+    let voice_answer = gtk::Button::with_label("Answer with voice");
+    voice_answer.set_size_request(120, 44);
+    voice_answer.set_visible(false);
+    voice_answer.set_tooltip_text(Some("Take the call without video, either way"));
+    let hide = gtk::Button::with_label("Hide video");
+    hide.set_size_request(120, 44);
+    hide.set_visible(false);
     let mute = gtk::ToggleButton::with_label("Mute");
     mute.set_size_request(120, 44);
     let end = gtk::Button::with_label("End call");
@@ -1586,8 +1628,10 @@ fn build_call() -> (gtk::Overlay, CallPage) {
     camera.set_visible(false);
     camera.set_tooltip_text(Some("Show them your camera"));
     buttons.append(&answer);
+    buttons.append(&voice_answer);
     buttons.append(&mute);
     buttons.append(&camera);
+    buttons.append(&hide);
     buttons.append(&end);
     // Their picture fills the room it has, keeping its centre
     // (`basics/video.md#viewports`); clicked, it shows whole, with bars of
@@ -1664,6 +1708,21 @@ fn build_call() -> (gtk::Overlay, CallPage) {
     mine_view.set_valign(gtk::Align::Start);
     mine_view.set_can_target(false);
     stage.add_overlay(&mine_view);
+    // Before anything of theirs is shown, a quiet line asks, over the top of
+    // where it would be, so that nothing moves when it comes or goes.
+    let ask_line = row(10);
+    ask_line.add_css_class("video-ask");
+    ask_line.set_halign(gtk::Align::Center);
+    ask_line.set_valign(gtk::Align::Start);
+    ask_line.set_margin_top(12);
+    let ask_says = gtk::Label::new(None);
+    ask_says.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    let ask_show = gtk::Button::with_label("Show video");
+    ask_show.add_css_class("flat");
+    ask_line.append(&ask_says);
+    ask_line.append(&ask_show);
+    ask_line.set_visible(false);
+    stage.add_overlay(&ask_line);
     page.append(&stage);
     page.append(&picture);
     page.append(&name);
@@ -1679,8 +1738,25 @@ fn build_call() -> (gtk::Overlay, CallPage) {
         standing,
         trouble,
         answer,
+        voice_answer,
         mute,
         end,
+        hide,
+        buttons: buttons.clone(),
+        compact: Cell::new(false),
+        row_hover: {
+            let hover = gtk::EventControllerMotion::new();
+            buttons.add_controller(hover.clone());
+            hover
+        },
+        stirred: Rc::new(Cell::new(std::time::Instant::now())),
+        faded: Rc::default(),
+        ask_line,
+        ask_says,
+        ask_show,
+        call_id: RefCell::new(None),
+        shows: Cell::new(false),
+        camera_first: Cell::new(false),
         shared,
         with: RefCell::new(None),
         sound: RefCell::new(None),
@@ -1700,7 +1776,105 @@ fn build_call() -> (gtk::Overlay, CallPage) {
     };
     let over = gtk::Overlay::new();
     over.set_child(Some(&page));
+    // Moving over the call, or clicking it, brings the compact row back;
+    // a click that does is taken by it, so that nothing under the faded
+    // row is pressed unseen.
+    let motion = gtk::EventControllerMotion::new();
+    {
+        let (stirred, faded, buttons) = (
+            call.stirred.clone(),
+            call.faded.clone(),
+            call.buttons.clone(),
+        );
+        motion.connect_motion(move |_, _, _| {
+            stirred.set(std::time::Instant::now());
+            if faded.get() {
+                fade_controls(&buttons, &faded, false);
+            }
+        });
+    }
+    over.add_controller(motion);
+    let tap = gtk::GestureClick::new();
+    tap.set_propagation_phase(gtk::PropagationPhase::Capture);
+    {
+        let (stirred, faded, buttons) = (
+            call.stirred.clone(),
+            call.faded.clone(),
+            call.buttons.clone(),
+        );
+        tap.connect_pressed(move |g, _, _, _| {
+            stirred.set(std::time::Instant::now());
+            if faded.get() {
+                fade_controls(&buttons, &faded, false);
+                g.set_state(gtk::EventSequenceState::Claimed);
+            }
+        });
+    }
+    over.add_controller(tap);
     (over, call)
+}
+
+/// The compact row of a call's buttons fades, or comes back. Faded, it
+/// takes no clicks.
+fn fade_controls(buttons: &gtk::Box, faded: &Cell<bool>, fade: bool) {
+    faded.set(fade);
+    if fade {
+        buttons.add_css_class("faded");
+    } else {
+        buttons.remove_css_class("faded");
+    }
+    buttons.set_can_target(!fade);
+}
+
+/// How long the compact row stays with nothing moving over the call.
+const CONTROLS_STAY: std::time::Duration = std::time::Duration::from_secs(4);
+
+/// The call's buttons as a row below it, or, while it shows video, a
+/// compact one over the bottom of the picture: in a picture taller than
+/// wide, slimmer still.
+fn place_controls(c: &CallPage, compact: bool, portrait: bool) {
+    if c.compact.get() != compact {
+        c.compact.set(compact);
+        if let Some(parent) = c.buttons.parent() {
+            if let Some(b) = parent.downcast_ref::<gtk::Box>() {
+                b.remove(&c.buttons);
+            } else if let Some(o) = parent.downcast_ref::<gtk::Overlay>() {
+                o.remove_overlay(&c.buttons);
+            }
+        }
+        let (w, h) = if compact { (-1, -1) } else { (120, 44) };
+        for b in [
+            c.answer.upcast_ref::<gtk::Widget>(),
+            c.voice_answer.upcast_ref(),
+            c.mute.upcast_ref(),
+            c.camera.upcast_ref(),
+            c.hide.upcast_ref(),
+            c.end.upcast_ref(),
+        ] {
+            b.set_size_request(w, h);
+        }
+        if compact {
+            c.buttons.add_css_class("compact");
+            c.buttons.set_spacing(6);
+            c.buttons.set_valign(gtk::Align::End);
+            c.buttons.set_margin_bottom(12);
+            c.stage.add_overlay(&c.buttons);
+            c.stirred.set(std::time::Instant::now());
+        } else {
+            c.buttons.remove_css_class("compact");
+            c.buttons.set_spacing(12);
+            c.buttons.set_valign(gtk::Align::Fill);
+            c.buttons.set_margin_bottom(0);
+            // Back below the name and how the call stands.
+            c.page.insert_child_after(&c.buttons, Some(&c.standing));
+            fade_controls(&c.buttons, &c.faded, false);
+        }
+    }
+    if portrait {
+        c.buttons.add_css_class("slim");
+    } else {
+        c.buttons.remove_css_class("slim");
+    }
 }
 
 fn build_files() -> (gtk::ScrolledWindow, Files) {
@@ -2890,7 +3064,12 @@ fn app_actions(ui: &Rc<Ui>) {
 
     // Answer and Decline name the call, so a notification left over from
     // one that has ended does nothing to the next.
-    for (name, cmd) in [("answer", "call-answer"), ("decline", "call-end")] {
+    // Answer with voice takes a video ring with voice alone.
+    for (name, cmd) in [
+        ("answer", "call-answer"),
+        ("answer-voice", "call-answer"),
+        ("decline", "call-end"),
+    ] {
         let act = gio::SimpleAction::new(name, Some(s));
         let u = ui.clone();
         act.connect_activate(move |_, v| {
@@ -2907,7 +3086,12 @@ fn app_actions(ui: &Rc<Ui>) {
             glib::spawn_future_local(async move {
                 let now = ask(named!({"cmd": "call"})).await.unwrap_or_default();
                 if now["call"]["id"].as_str() == Some(call.as_str()) {
-                    if let Err(e) = ask(with_formats(named!({"cmd": cmd}))).await {
+                    let req = if name == "answer-voice" {
+                        named!({"cmd": cmd, "format_names": [crate::call::VOICE_FORMAT]})
+                    } else {
+                        with_formats(named!({"cmd": cmd}))
+                    };
+                    if let Err(e) = ask(req).await {
                         say(&u, &e, None);
                     }
                 }
@@ -3704,6 +3888,12 @@ fn draw_call(ui: &Rc<Ui>, call: &Value, view: &View) {
         c.voices.borrow_mut().clear();
         c.theirs.set_can_target(true);
         c.faces.set_visible(false);
+        c.call_id.borrow_mut().take();
+        c.shows.set(false);
+        c.ask_line.set_visible(false);
+        c.hide.set_visible(false);
+        c.voice_answer.set_visible(false);
+        place_controls(c, false, false);
         fill_with_video(c, false);
         c.picture.set_visible(true);
         c.trouble.set_text("");
@@ -3722,7 +3912,22 @@ fn draw_call(ui: &Rc<Ui>, call: &Value, view: &View) {
     c.name.set_text(name);
     let state = call["state"].as_str().unwrap_or_default();
     let seconds = call["seconds"].as_u64().unwrap_or(0);
+    // Each call asks again before showing anyone's video; one started here
+    // as a video call is the person's yes.
+    let id = call["id"].as_str().map(str::to_owned);
+    if *c.call_id.borrow() != id {
+        *c.call_id.borrow_mut() = id;
+        // A ring is theirs: what was clicked here is for a call of one's own.
+        if state == "ringing" {
+            c.camera_first.set(false);
+        }
+        c.shows.set(c.camera_first.get());
+    }
+    let video_ring = model::offers_video(call);
     let mut line = model::call_line(state, seconds);
+    if state == "ringing" && video_ring {
+        line = "Is calling you with video".to_owned();
+    }
     if let (Some(people), "live") = (call["people"].as_u64(), state) {
         line = format!("{line} · {people} on the call");
     }
@@ -3736,6 +3941,8 @@ fn draw_call(ui: &Rc<Ui>, call: &Value, view: &View) {
         _ => "End call",
     });
     c.answer.set_visible(state == "ringing");
+    c.voice_answer
+        .set_visible(state == "ringing" && !group && video_ring);
     c.mute.set_visible(state == "live");
     // A group's files are not in the one folder yet.
     *c.with.borrow_mut() = call["who"].as_str().filter(|_| !group).map(str::to_owned);
@@ -3768,7 +3975,16 @@ fn draw_call(ui: &Rc<Ui>, call: &Value, view: &View) {
                     .as_array()
                     .is_some_and(|t| t.iter().any(|f| f.as_str() == Some(&video_format)))
             };
-            *c.sound.borrow_mut() = Some(CallAudio::start(group, video));
+            let sound = CallAudio::start(group, video);
+            // Their video is shown only once the person says so; the
+            // camera is off unless they started a video call.
+            let camera = c.camera_first.take();
+            if let Some(v) = &sound.video {
+                v.show
+                    .store(c.shows.get(), std::sync::atomic::Ordering::Relaxed);
+            }
+            *c.sound.borrow_mut() = Some(sound);
+            c.camera.set_active(camera);
             // In a group the faces take clicks, each its own.
             c.theirs.set_can_target(!group);
             c.faces.set_visible(group);
@@ -3776,11 +3992,13 @@ fn draw_call(ui: &Rc<Ui>, call: &Value, view: &View) {
                 c.stage.set_visible(true);
                 c.picture.set_visible(false);
                 fill_with_video(c, true);
+                place_controls(c, true, false);
                 show_video(ui);
             }
         }
-        c.camera
-            .set_visible(c.sound.borrow().as_ref().is_some_and(|s| s.video.is_some()));
+        let has_video = c.sound.borrow().as_ref().is_some_and(|s| s.video.is_some());
+        c.camera.set_visible(has_video);
+        c.hide.set_visible(has_video && c.shows.get());
         let trouble = c.sound.borrow().as_ref().and_then(CallAudio::trouble);
         c.trouble.set_text(trouble.unwrap_or_default());
         // The clock on the page has no news to wake it.
@@ -3830,11 +4048,22 @@ fn contained(w: i32, h: i32, vw: i32, vh: i32) -> (i32, i32, i32, i32) {
 
 /// The self-view, `size`, on the lower right corner of the picture drawn at
 /// `at` (left, top, width, height in the room), a little in from its edges.
-fn place_self_view(c: &CallPage, at: (i32, i32, i32, i32), size: (i32, i32)) {
+fn place_self_view(
+    c: &CallPage,
+    at: (i32, i32, i32, i32),
+    size: (i32, i32),
+    row_band: Option<(i32, i32, i32, i32)>,
+) {
     const IN: i32 = 14;
     let (x, y, w, h) = at;
     let left = (x + w - size.0 - IN).max(0);
-    let top = (y + h - size.1 - IN).max(0);
+    let mut top = (y + h - size.1 - IN).max(0);
+    // Above the compact row, where the two would meet.
+    if let Some(r) = row_band {
+        if let Some(t) = lifted_above(r, (left, top, size.0, size.1)) {
+            top = t.max(0);
+        }
+    }
     if c.mine_view.margin_start() != left {
         c.mine_view.set_margin_start(left);
     }
@@ -3929,6 +4158,7 @@ fn draw_faces(
     video: &std::sync::Arc<crate::call::CallVideo>,
     vw: i32,
     vh: i32,
+    row_band: Option<(i32, i32, i32, i32)>,
 ) -> Option<(i32, i32, i32, i32)> {
     use crate::faces::{LARGE, SMALL};
     let c = &ui.calling;
@@ -3968,6 +4198,7 @@ fn draw_faces(
         }
     }
     let mut fresh = std::mem::take(&mut *video.pictures.lock().unwrap_or_else(|e| e.into_inner()));
+    let shows = video.show.load(std::sync::atomic::Ordering::Relaxed);
     let mut tiles = c.tiles.borrow_mut();
     tiles.retain(|voice, t| {
         let keep = layout.tiles.iter().any(|x| &x.voice == voice);
@@ -3993,12 +4224,17 @@ fn draw_faces(
             t.rect.set(Some(rect));
         }
         let came = match fresh.remove(&tile.voice) {
-            Some(f) => {
+            Some(f) if shows => {
                 *t.frame.borrow_mut() = Some(f);
                 true
             }
-            None => false,
+            _ => false,
         };
+        // Hidden: their picture goes, and their face waits in its place.
+        if !shows && t.frame.borrow_mut().take().is_some() {
+            t.picture.set_paintable(None::<&gdk::Paintable>);
+            t.waiting.set_visible(true);
+        }
         if came || moved {
             if let Some(f) = t.frame.borrow().as_ref() {
                 // Their picture fills the face, keeping its centre.
@@ -4039,6 +4275,15 @@ fn draw_faces(
             t.name.set_visible(who.is_some());
             *t.named.borrow_mut() = Some((who.clone(), size));
         }
+        // A name the compact row would cover sits just above it.
+        let name_h = t.name.height().max(20);
+        let name_at = (x + 8, y + h - 8 - name_h, t.name.width().max(1), name_h);
+        let lift = row_band
+            .and_then(|r| lifted_above(r, name_at))
+            .map_or(0, |top| name_at.1 - top);
+        if t.name.margin_bottom() != 8 + lift {
+            t.name.set_margin_bottom(8 + lift);
+        }
         if t.pin.is_visible() != tile.pinned {
             t.pin.set_visible(tile.pinned);
             t.root.set_tooltip_text(Some(if tile.pinned {
@@ -4054,6 +4299,9 @@ fn draw_faces(
             "pinned": tile.pinned,
             "picture": t.frame.borrow().as_ref().map(|f| [f.width, f.height]),
             "name": who.as_ref().map(|v| v.name.clone()),
+            "name_at": t.name.compute_bounds(&c.theirs).map(|b| {
+                [b.x().round() as i32, b.y().round() as i32, b.width().round() as i32, b.height().round() as i32]
+            }),
             "placeholder": who.as_ref().and_then(|v| v.picture.clone()),
         }));
     }
@@ -4062,10 +4310,24 @@ fn draw_faces(
         let mut drawn = video.drawn.lock().unwrap_or_else(|e| e.into_inner());
         drawn["faces"] = serde_json::json!(report);
         drawn["mode"] = serde_json::json!(format!("{:?}", layout.mode));
+        drawn["levels_said"] =
+            serde_json::json!(*video.levels_said.lock().unwrap_or_else(|e| e.into_inner()));
         drawn["hidden"] =
             serde_json::json!(layout.hidden.iter().map(hex::encode).collect::<Vec<_>>());
     }
     layout.corner().map(|t| px(&t.rect))
+}
+
+/// Where the top of `thing` (x, y, w, h) goes to sit just above `row`, the
+/// compact row of a call's buttons, if the two would overlap; in the same
+/// room.
+fn lifted_above(row: (i32, i32, i32, i32), thing: (i32, i32, i32, i32)) -> Option<i32> {
+    const GAP: i32 = 6;
+    let (rx, ry, rw, rh) = row;
+    let (x, y, w, h) = thing;
+    let across = x < rx + rw && rx < x + w;
+    let down = y < ry + rh && ry < y + h + GAP;
+    (across && down).then_some(ry - GAP - h)
 }
 
 /// A reticle around the centred part `r` of a self-view `w` by `h`: what
@@ -4122,9 +4384,49 @@ fn show_video(ui: &Rc<Ui>) {
         // see what this person sees: the room it fills, or, shown whole,
         // the picture's own shape.
         let (vw, vh) = (c.theirs.width(), c.theirs.height());
+        let shows = video.show.load(std::sync::atomic::Ordering::Relaxed);
+        // The compact row: slimmer in a picture taller than wide, and gone
+        // after a while with nothing moving, unless the pointer is on it.
+        place_controls(c, true, vh > vw);
+        let on_row = c.row_hover.contains_pointer();
+        if !c.faded.get() && !on_row && c.stirred.get().elapsed() >= CONTROLS_STAY {
+            fade_controls(&c.buttons, &c.faded, true);
+        }
+        // What the row covers of the bottom of the picture, while it shows.
+        let row_band = (!c.faded.get())
+            .then(|| c.buttons.compute_bounds(&c.theirs))
+            .flatten()
+            .map(|b| {
+                (
+                    b.x().round() as i32,
+                    b.y().round() as i32,
+                    b.width().round() as i32,
+                    b.height().round() as i32,
+                )
+            });
+        // Before the person says to show it, a quiet line asks: between two
+        // once their video comes, in a group from the start, since nothing
+        // is asked of anyone until then.
+        let coming = video
+            .hidden_at
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(3));
+        let asks = !shows && (video.group || coming);
+        if asks {
+            let says = if video.group {
+                "Video from others is hidden.".to_owned()
+            } else {
+                format!("{} is sharing video.", c.name.text())
+            };
+            if c.ask_says.text() != says {
+                c.ask_says.set_text(&says);
+            }
+        }
+        c.ask_line.set_visible(asks);
         // In a group, the faces, and the one the self-view sits on.
         let on = if video.group {
-            draw_faces(&ui, &video, vw, vh)
+            draw_faces(&ui, &video, vw, vh, row_band)
         } else {
             None
         };
@@ -4180,7 +4482,7 @@ fn show_video(ui: &Rc<Ui>) {
                 let (w, h) = self_view_size(cw, ch, picture_at.2, picture_at.3);
                 c.mine
                     .set_paintable(Some(&texture(&crate::viewport::cut(&f, union, w, h))));
-                place_self_view(c, picture_at, (w, h));
+                place_self_view(c, picture_at, (w, h), row_band);
                 let at = crate::viewport::reticle(&crops);
                 if at != c.reticle_at.get() {
                     c.reticle_at.set(at);
@@ -4204,6 +4506,24 @@ fn show_video(ui: &Rc<Ui>) {
                 drawn["at"] = serde_json::json!([x as f64 + sx, y as f64 + sy]);
             }
             drawn["fill"] = serde_json::json!(!c.whole.get());
+            drawn["show"] = serde_json::json!(shows);
+            drawn["asks"] = serde_json::json!(asks.then(|| c.ask_says.text().to_string()));
+            drawn["video_shown"] =
+                serde_json::json!(video.shown.load(std::sync::atomic::Ordering::Relaxed));
+            drawn["video_hidden"] =
+                serde_json::json!(video.hidden.load(std::sync::atomic::Ordering::Relaxed));
+            drawn["video_sent"] =
+                serde_json::json!(video.sent.load(std::sync::atomic::Ordering::Relaxed));
+            drawn["viewports_sent"] =
+                serde_json::json!(video.views_sent.load(std::sync::atomic::Ordering::Relaxed));
+            drawn["camera"] =
+                serde_json::json!(video.camera.load(std::sync::atomic::Ordering::Relaxed));
+            drawn["controls"] = serde_json::json!({
+                "compact": c.compact.get(),
+                "faded": c.faded.get(),
+                "slim": c.buttons.has_css_class("slim"),
+                "band": row_band.map(|(x, y, w, h)| [x, y, w, h]),
+            });
             if let Some((w, h)) = shown {
                 drawn["theirs"] = serde_json::json!([w, h]);
             }
@@ -4255,6 +4575,7 @@ fn start_call(ui: &Rc<Ui>) {
     let ui = ui.clone();
     glib::spawn_future_local(async move {
         if let Err(e) = ask(with_formats(about("call-start", &id, named!({})))).await {
+            ui.calling.camera_first.set(false);
             say(&ui, &e, None);
         }
         refresh(&ui);
@@ -4265,7 +4586,7 @@ fn start_call(ui: &Rc<Ui>) {
 /// computer can do it. Other commands are as they are.
 fn with_formats(mut v: Value) -> Value {
     let calls = matches!(v["cmd"].as_str(), Some("call-start" | "call-answer"));
-    if calls && v.get("group").is_none() {
+    if calls && v.get("group").is_none() && v.get("format_names").is_none() {
         // Named always, so a window with no video says so: voice only.
         v["format_names"] = if video_here() {
             named!([crate::call::VOICE_FORMAT, crate::call::VIDEO_FORMAT])
@@ -4280,6 +4601,91 @@ fn with_formats(mut v: Value) -> Value {
 fn video_here() -> bool {
     static HERE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *HERE.get_or_init(crate::camera::video_present)
+}
+
+/// Takes a ring with voice alone: no video comes either way on the call.
+fn answer_with_voice(ui: &Rc<Ui>) {
+    let ui = ui.clone();
+    glib::spawn_future_local(async move {
+        let req = named!({"cmd": "call-answer", "format_names": [crate::call::VOICE_FORMAT]});
+        if let Err(e) = ask(req).await {
+            say(&ui, &e, None);
+        }
+        refresh(&ui);
+    });
+}
+
+/// The person's yes to seeing others' video on this call, for everyone on
+/// it, or their Hide video, which takes it back.
+fn show_their_video(ui: &Rc<Ui>, show: bool) {
+    let c = &ui.calling;
+    c.shows.set(show);
+    let video = c.sound.borrow().as_ref().and_then(|s| s.video.clone());
+    if let Some(v) = &video {
+        v.show.store(show, std::sync::atomic::Ordering::Relaxed);
+        if !show {
+            v.theirs.lock().unwrap_or_else(|e| e.into_inner()).take();
+            v.pictures.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        }
+    }
+    if !show {
+        c.theirs.set_paintable(None::<&gtk::gdk::Paintable>);
+        c.stage_face
+            .set_visible(!video.as_ref().is_some_and(|v| v.group));
+    }
+    c.hide.set_visible(show && video.is_some());
+    c.ask_line.set_visible(false);
+}
+
+/// For tests: where each of the call's buttons is on the screen while it is
+/// shown, and whether the compact row has faded, written to `file` a few
+/// times a second, so that a test clicks what the window shows wherever it
+/// is drawn.
+fn report_buttons(ui: &Rc<Ui>, file: std::path::PathBuf) {
+    let ui = ui.clone();
+    let mut last = String::new();
+    glib::timeout_add_local(std::time::Duration::from_millis(250), move || {
+        let c = &ui.calling;
+        let (sx, sy) = ui.window.surface_transform();
+        let mut out = serde_json::Map::new();
+        let named: [(&str, &gtk::Widget); 10] = [
+            ("answer", c.answer.upcast_ref()),
+            ("voice_answer", c.voice_answer.upcast_ref()),
+            ("mute", c.mute.upcast_ref()),
+            ("camera", c.camera.upcast_ref()),
+            ("hide", c.hide.upcast_ref()),
+            ("end", c.end.upcast_ref()),
+            ("show", c.ask_show.upcast_ref()),
+            ("shared", c.shared.upcast_ref()),
+            ("call", ui.chat.call.upcast_ref()),
+            ("video_call", ui.chat.video_call.upcast_ref()),
+        ];
+        for (name, w) in named {
+            // A faded row is still where it was: moving there brings it back.
+            let usable = w.is_drawable() && w.is_sensitive() && w.opacity() > 0.0;
+            if !usable {
+                continue;
+            }
+            if let Some(b) = w.compute_bounds(&ui.window) {
+                out.insert(
+                    name.to_owned(),
+                    serde_json::json!([
+                        (f64::from(b.x()) + sx).round(),
+                        (f64::from(b.y()) + sy).round(),
+                        f64::from(b.width()).round(),
+                        f64::from(b.height()).round()
+                    ]),
+                );
+            }
+        }
+        out.insert("faded".to_owned(), serde_json::json!(c.faded.get()));
+        let now = serde_json::Value::Object(out).to_string();
+        if now != last {
+            let _ = std::fs::write(&file, &now);
+            last = now;
+        }
+        glib::ControlFlow::Continue
+    });
 }
 
 fn call_command(ui: &Rc<Ui>, cmd: &'static str) {
@@ -4456,6 +4862,7 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
     // A group that ended here is kept to read, and nothing more.
     draw_writing(ui, c);
     chat.call.set_visible(c.open());
+    chat.video_call.set_visible(c.open() && video_here());
     chat.leave.set_visible(c.open());
     let about_what = if c.is_group() {
         "About this group"
@@ -4475,6 +4882,14 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
     } else {
         "Call"
     }));
+    let video_says = if c.is_group() {
+        "Video call with everyone"
+    } else {
+        "Video call"
+    };
+    chat.video_call.set_tooltip_text(Some(video_says));
+    chat.video_call
+        .update_property(&[Property::Label(video_says)]);
     chat.entry
         .set_placeholder_text(Some(&format!("Message {}", c.name)));
     chat.panel_title.set_text(&format!("About {}", c.name));
@@ -8840,6 +9255,21 @@ fn connect(ui: &Rc<Ui>) {
         .answer
         .connect_clicked(move |_| call_command(&u, "call-answer"));
     let u = ui.clone();
+    ui.calling
+        .voice_answer
+        .connect_clicked(move |_| answer_with_voice(&u));
+    let u = ui.clone();
+    ui.calling
+        .ask_show
+        .connect_clicked(move |_| show_their_video(&u, true));
+    let u = ui.clone();
+    ui.calling
+        .hide
+        .connect_clicked(move |_| show_their_video(&u, false));
+    if let Some(file) = std::env::var_os("CARDINAL_UI_BUTTONS") {
+        report_buttons(ui, std::path::PathBuf::from(file));
+    }
+    let u = ui.clone();
     ui.calling.camera.connect_toggled(move |b| {
         if let Some(v) = u
             .calling
@@ -8906,7 +9336,15 @@ fn connect(ui: &Rc<Ui>) {
         }
     });
     let u = ui.clone();
-    chat.call.connect_clicked(move |_| start_call(&u));
+    chat.call.connect_clicked(move |_| {
+        u.calling.camera_first.set(false);
+        start_call(&u);
+    });
+    let u = ui.clone();
+    chat.video_call.connect_clicked(move |_| {
+        u.calling.camera_first.set(true);
+        start_call(&u);
+    });
     let u = ui.clone();
     chat.entry.on_send(move || send(&u));
     let u = ui.clone();
@@ -9234,5 +9672,26 @@ impl ForFilter for gtk::ListBoxRow {
             .ok()?;
         let name = words.first_child()?.downcast::<gtk::Label>().ok()?;
         Some(name.text().to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::lifted_above;
+
+    /// A face's name, or the self-view, that the compact row would cover
+    /// goes just above it; one beside it, or above it already, stays.
+    #[test]
+    fn what_the_compact_row_would_cover_sits_above_it() {
+        let row = (300, 620, 400, 40);
+        // A name at the bottom left of a face over the row's left end.
+        assert_eq!(lifted_above(row, (308, 630, 60, 20)), Some(594));
+        // Beside it.
+        assert_eq!(lifted_above(row, (20, 630, 60, 20)), None);
+        assert_eq!(lifted_above(row, (700, 630, 60, 20)), None);
+        // Well above it.
+        assert_eq!(lifted_above(row, (308, 400, 60, 20)), None);
+        // Just above, but too close: a gap is kept.
+        assert_eq!(lifted_above(row, (308, 597, 60, 20)), Some(594));
     }
 }

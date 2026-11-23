@@ -211,8 +211,12 @@ pub fn clip_is_news(
 }
 
 /// What a ringing call says.
-pub fn ringing_line(name: &str) -> String {
-    format!("{name} is calling")
+pub fn ringing_line(name: &str, video: bool) -> String {
+    if video {
+        format!("{name} is calling with video")
+    } else {
+        format!("{name} is calling")
+    }
 }
 
 /// What a call that rang here and was not answered says.
@@ -313,6 +317,12 @@ mod tests {
     use super::*;
     use crate::api::{self, Value};
     use crate::named;
+
+    #[test]
+    fn a_ring_with_video_says_so() {
+        assert_eq!(ringing_line("Ana", false), "Ana is calling");
+        assert_eq!(ringing_line("Ana", true), "Ana is calling with video");
+    }
 
     fn said(id: &str, mine: bool, time: u64) -> Said {
         Said {

@@ -243,6 +243,14 @@ pub const VIDEO_FORMAT: &str = "video vp8 1";
 #[derive(Default)]
 pub struct CallVideo {
     pub camera: AtomicBool,
+    /// Whether the person said to show others' video on this call: until
+    /// they do, nothing of theirs is decoded or shown, no viewport is said,
+    /// and in a group every sender is asked for nothing (level 0).
+    pub show: AtomicBool,
+    /// When video of theirs last came while it was not shown, for the
+    /// window to ask; and how many packets came so.
+    pub hidden_at: Mutex<Option<Instant>>,
+    pub hidden: AtomicU64,
     pub theirs: Mutex<Option<crate::camera::Frame>>,
     pub mine: Mutex<Option<crate::camera::Frame>>,
     pub trouble: Mutex<Option<String>>,
@@ -289,6 +297,8 @@ pub type Voice = Vec<u8>;
 /// The rate each size is sent at, in bits a second.
 const SMALL_RATE: u32 = 150_000;
 const LARGE_RATE: u32 = 900_000;
+/// A group's key pictures come mostly when asked for; unasked, this often.
+const GROUP_KEY_EVERY: u32 = 60;
 /// A key picture is asked of a sender at most this often for each size.
 const KEY_EVERY: Duration = Duration::from_secs(1);
 /// A size of someone's not come for this long is let go.
@@ -507,13 +517,17 @@ where
 }
 
 /// Sends this person's camera while it is on, as frames of the video
-/// format, and keeps the picture it sends for the window.
+/// format, cut to what the other keeps of it (`basics/video.md#viewports`),
+/// and keeps the whole picture for the window.
 fn send_video(stop: &AtomicBool, video: &CallVideo, link: &Socket) {
+    use crate::camera::{CallCamera, Encoder, VIDEO_HEIGHT, VIDEO_WIDTH};
     if video.group {
         return send_group_video(stop, video, link);
     }
     let format = draft_format_bytes(VIDEO_FORMAT);
-    let mut camera: Option<crate::camera::VideoOut> = None;
+    let forced = sent_size_for_tests();
+    let mut camera: Option<CallCamera> = None;
+    let mut encoder: Option<Encoder> = None;
     let mut told: Option<(u16, u16)> = None;
     while !stop.load(Ordering::Relaxed) {
         if tell_view(video, link, &mut told).is_err() {
@@ -521,41 +535,95 @@ fn send_video(stop: &AtomicBool, video: &CallVideo, link: &Socket) {
         }
         if !video.camera.load(Ordering::Relaxed) {
             camera = None;
-            *video.mine.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            encoder = None;
+            *hold(&video.mine) = None;
             std::thread::sleep(Duration::from_millis(100));
             continue;
         }
         if camera.is_none() {
-            match crate::camera::VideoOut::start() {
+            match CallCamera::start(VIDEO_WIDTH, VIDEO_HEIGHT) {
                 Ok(c) => {
                     camera = Some(c);
-                    *video.trouble.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                    *hold(&video.trouble) = None;
                 }
                 Err(e) => {
-                    *video.trouble.lock().unwrap_or_else(|e| e.into_inner()) = Some(e);
+                    *hold(&video.trouble) = Some(e);
                     video.camera.store(false, Ordering::Relaxed);
                     continue;
                 }
             }
         }
         let Some(c) = &camera else { continue };
-        if let Some(f) = c.preview() {
-            *video.mine.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
+        if let Some(f) = c.frame(Duration::from_millis(20)) {
+            let (crop, (w, h)) = sent_cut(&f, video, forced);
+            let fits = encoder
+                .as_ref()
+                .is_some_and(|e| (e.width, e.height) == (w, h));
+            if !fits {
+                // A new shape is a new stream, which begins with a key picture.
+                encoder = match Encoder::start(w, h, PAIR_RATE, PAIR_KEY_EVERY) {
+                    Ok(e) => Some(e),
+                    Err(e) => {
+                        *hold(&video.trouble) = Some(e);
+                        None
+                    }
+                };
+            }
+            if let Some(e) = &encoder {
+                e.push(&crate::viewport::cut(&f, crop, w, h));
+            }
+            *hold(&video.mine) = Some(f);
         }
-        let Some(packet) = c.packet(Duration::from_millis(20)) else {
-            continue;
-        };
-        let frame = Frame::Other {
-            frame: packet,
-            format: format.clone(),
-            from: None,
-            size: None,
-        };
-        if service::send(link, &api::frame_message(&frame)).is_err() {
-            return;
+        let Some(e) = &encoder else { continue };
+        while let Some(packet) = e.packet() {
+            let frame = Frame::Other {
+                frame: packet,
+                format: format.clone(),
+                from: None,
+                size: None,
+            };
+            if service::send(link, &api::frame_message(&frame)).is_err() {
+                return;
+            }
+            video.sent.fetch_add(1, Ordering::Relaxed);
         }
-        video.sent.fetch_add(1, Ordering::Relaxed);
     }
+}
+
+/// The rate a call between two sends its video at, in bits a second, and
+/// how often it makes a key picture unasked, the other having no way to ask.
+const PAIR_RATE: u32 = 500_000;
+const PAIR_KEY_EVERY: u32 = 30;
+
+/// For tests, `CARDINAL_UI_SEND_SIZE`, such as `208x360`: the shape a call
+/// between two sends at, whatever the other keeps, as a phone held upright
+/// sends, cut from the middle of the camera's picture, never stretched.
+fn sent_size_for_tests() -> Option<(i32, i32)> {
+    let v = std::env::var("CARDINAL_UI_SEND_SIZE").ok()?;
+    let (w, h) = v.split_once('x')?;
+    let (w, h): (i32, i32) = (w.parse().ok()?, h.parse().ok()?);
+    (w >= 2 && h >= 2).then_some((w & !1, h & !1))
+}
+
+/// What of a picture goes to the other on a call between two, and at what
+/// size: the part they keep, at its own pixels, even each way, as the
+/// encoder wants; or for a test the shape it forces.
+fn sent_cut(
+    f: &crate::camera::Frame,
+    video: &CallVideo,
+    forced: Option<(i32, i32)>,
+) -> (crate::viewport::Crop, (i32, i32)) {
+    let source = f64::from(f.width) / f64::from(f.height.max(1));
+    if let Some((w, h)) = forced {
+        return (
+            crate::viewport::Crop::of(source, f64::from(w) / f64::from(h)),
+            (w, h),
+        );
+    }
+    let crops = hold(&video.viewports).crops(f.width, f.height, Instant::now());
+    let union = crate::viewport::union(&crops);
+    let (_, _, cw, ch) = union.pixels(f.width, f.height);
+    (union, (cw.max(2) & !1, ch.max(2) & !1))
 }
 
 /// This window's viewport, when it first has one and as it changes; the
@@ -565,6 +633,11 @@ fn tell_view(
     link: &Socket,
     told: &mut Option<(u16, u16)>,
 ) -> std::io::Result<()> {
+    // Nothing of theirs is shown until the person says so: nor is the shape
+    // it would be shown in said.
+    if !video.show.load(Ordering::Relaxed) {
+        return Ok(());
+    }
     let view = *hold(&video.view);
     if let Some((width, height)) = view.filter(|v| *told != Some(*v)) {
         let frame = Frame::Viewport {
@@ -584,9 +657,10 @@ fn tell_view(
 /// encoded apart, a key picture when one is asked for; and the level this
 /// window asks of each sender, as it changes.
 fn send_group_video(stop: &AtomicBool, video: &CallVideo, link: &Socket) {
-    use crate::camera::{Encoder, GroupCamera};
+    use crate::camera::{CallCamera, Encoder, GROUP_HEIGHT, GROUP_WIDTH};
     let format = draft_format_bytes(VIDEO_FORMAT);
-    let mut camera: Option<GroupCamera> = None;
+    let mut camera: Option<CallCamera> = None;
+    let mut zeroed: Vec<Voice> = Vec::new();
     let mut encoders: [Option<Encoder>; 2] = [None, None];
     let mut told: Option<(u16, u16)> = None;
     let mut said: Vec<(Voice, u8)> = Vec::new();
@@ -595,8 +669,17 @@ fn send_group_video(stop: &AtomicBool, video: &CallVideo, link: &Socket) {
         if tell_view(video, link, &mut told).is_err() {
             return;
         }
-        let levels = hold(&video.levels).clone();
-        for (voice, level) in crate::faces::to_say(&mut said, &levels) {
+        let mut levels = hold(&video.levels).clone();
+        // Until the person says to show video, every sender is asked for
+        // nothing, plainly, once each.
+        if !video.show.load(Ordering::Relaxed) {
+            for l in levels.iter_mut() {
+                l.1 = crate::faces::NONE;
+            }
+        }
+        let mut asks = crate::faces::to_say(&mut said, &levels);
+        asks.extend(crate::faces::zeros_to_say(&mut zeroed, &said, &levels));
+        for (voice, level) in asks {
             hold(&video.levels_said).push((hex::encode(&voice), level));
             let frame = Frame::Level {
                 level: level.into(),
@@ -614,7 +697,7 @@ fn send_group_video(stop: &AtomicBool, video: &CallVideo, link: &Socket) {
             continue;
         }
         if camera.is_none() {
-            match GroupCamera::start() {
+            match CallCamera::start(GROUP_WIDTH, GROUP_HEIGHT) {
                 Ok(c) => {
                     camera = Some(c);
                     *hold(&video.trouble) = None;
@@ -650,7 +733,7 @@ fn send_group_video(stop: &AtomicBool, video: &CallVideo, link: &Socket) {
                     } else {
                         SMALL_RATE
                     };
-                    encoders[i] = match Encoder::start(w, h, rate) {
+                    encoders[i] = match Encoder::start(w, h, rate, GROUP_KEY_EVERY) {
                         Ok(e) => Some(e),
                         Err(e) => {
                             *hold(&video.trouble) = Some(e);
@@ -726,6 +809,14 @@ fn group_picture(
 ) {
     let now = Instant::now();
     hold(&video.faces).heard(from, now);
+    if !video.show.load(Ordering::Relaxed) {
+        // Asked for nothing, yet sent: not looked at.
+        incoming.streams.clear();
+        incoming.shown.clear();
+        video.hidden.fetch_add(1, Ordering::Relaxed);
+        *hold(&video.hidden_at) = Some(now);
+        return;
+    }
     incoming
         .streams
         .retain(|_, s| now.saturating_duration_since(s.came) < STREAM_GONE);
@@ -804,6 +895,15 @@ fn show_frame(
     decoder: &mut Option<crate::camera::VideoIn>,
     failed: &mut bool,
 ) {
+    if !video.show.load(Ordering::Relaxed) {
+        // Until the person says to show it, it is neither decoded nor
+        // shown: the window says that it comes. A decoder from before a
+        // Hide starts again, from the next key picture.
+        *decoder = None;
+        video.hidden.fetch_add(1, Ordering::Relaxed);
+        *hold(&video.hidden_at) = Some(Instant::now());
+        return;
+    }
     if decoder.is_none() && !*failed {
         match crate::camera::VideoIn::start() {
             Ok(d) => *decoder = Some(d),
@@ -1102,6 +1202,8 @@ fn run(
         let report = json!({
             "video_sent": video.as_ref().map(|v| v.sent.load(Ordering::Relaxed)),
             "video_shown": video.as_ref().map(|v| v.shown.load(Ordering::Relaxed)),
+            "video_hidden": video.as_ref().map(|v| v.hidden.load(Ordering::Relaxed)),
+            "show": video.as_ref().map(|v| v.show.load(Ordering::Relaxed)),
             "viewports_sent": video.as_ref().map(|v| v.views_sent.load(Ordering::Relaxed)),
             "viewports_heard": video.as_ref().map(|v| v.views_heard.load(Ordering::Relaxed)),
             "viewport": video.as_ref().and_then(|v| *hold(&v.view)),
@@ -1129,6 +1231,44 @@ fn run(
 
 #[cfg(test)]
 mod tests {
+
+    fn picture(w: i32, h: i32) -> crate::camera::Frame {
+        let stride = (w as usize * 3).div_ceil(4) * 4;
+        crate::camera::Frame {
+            width: w,
+            height: h,
+            stride,
+            data: vec![0; stride * h as usize],
+        }
+    }
+
+    /// Between two, what goes is the part the other keeps at its own
+    /// pixels, never stretched: all of it before they say a shape, the
+    /// middle of it for a phone held upright, or what a test forces.
+    #[test]
+    fn a_call_between_two_sends_what_the_other_keeps() {
+        let video = CallVideo::default();
+        let f = picture(640, 360);
+        let (crop, size) = sent_cut(&f, &video, None);
+        assert_eq!((crop, size), (crate::viewport::Crop::WHOLE, (640, 360)));
+        hold(&video.viewports).set(None, (9, 16), Instant::now());
+        let (crop, size) = sent_cut(&f, &video, None);
+        assert_eq!(crop.pixels(640, 360), (218, 0, 203, 360));
+        assert_eq!(size, (202, 360));
+        let (crop, size) = sent_cut(&f, &video, Some((208, 360)));
+        assert_eq!(crop.pixels(640, 360), (216, 0, 208, 360));
+        assert_eq!(size, (208, 360));
+    }
+
+    #[test]
+    fn a_test_can_force_the_shape_sent() {
+        std::env::set_var("CARDINAL_UI_SEND_SIZE", "209x361");
+        assert_eq!(sent_size_for_tests(), Some((208, 360)));
+        std::env::set_var("CARDINAL_UI_SEND_SIZE", "wide");
+        assert_eq!(sent_size_for_tests(), None);
+        std::env::remove_var("CARDINAL_UI_SEND_SIZE");
+        assert_eq!(sent_size_for_tests(), None);
+    }
 
     #[test]
     fn voices_are_mixed_each_in_its_place() {

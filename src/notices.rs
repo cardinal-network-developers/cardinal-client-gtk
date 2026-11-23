@@ -147,13 +147,25 @@ impl Notices {
         let (rang, missed) = notify::missed_or_not(self.rang.take(), now, declined, ended);
         match &rang {
             Some(r) if self.ringing.as_deref() != Some(r.id.as_str()) => {
-                let n = gio::Notification::new(&notify::ringing_line(&r.name));
-                n.set_body(Some("Cardinal call"));
+                let video = crate::model::offers_video(call);
+                let n = gio::Notification::new(&notify::ringing_line(&r.name, video));
+                n.set_body(Some(if video {
+                    "Cardinal video call"
+                } else {
+                    "Cardinal call"
+                }));
                 n.set_priority(gio::NotificationPriority::Urgent);
                 n.set_category(Some("call.incoming"));
                 n.set_default_action("app.show");
                 let target = r.id.to_variant();
                 n.add_button_with_target_value("Answer", "app.answer", Some(&target));
+                if video {
+                    n.add_button_with_target_value(
+                        "Answer with voice",
+                        "app.answer-voice",
+                        Some(&target),
+                    );
+                }
                 n.add_button_with_target_value("Decline", "app.decline", Some(&target));
                 self.app.send_notification(Some(notify::RING_ID), &n);
                 self.ringing = Some(r.id.clone());

@@ -393,6 +393,30 @@ pub fn to_say(said: &mut Vec<(Voice, u8)>, now: &[(Voice, u8)]) -> Vec<(Voice, u
     out
 }
 
+/// The senders to be told plainly that nothing is asked of them (level 0),
+/// beyond what `to_say` said (`asked`): each of `now` at level 0 never yet
+/// told so, as a window that has not said to show video tells everyone on
+/// the call. `zeroed` keeps who has been.
+pub fn zeros_to_say(
+    zeroed: &mut Vec<Voice>,
+    asked: &[(Voice, u8)],
+    now: &[(Voice, u8)],
+) -> Vec<(Voice, u8)> {
+    for (v, l) in asked {
+        if *l == NONE && !zeroed.contains(v) {
+            zeroed.push(v.clone());
+        }
+    }
+    let mut out = Vec::new();
+    for (v, l) in now {
+        if *l == NONE && !zeroed.contains(v) {
+            zeroed.push(v.clone());
+            out.push((v.clone(), NONE));
+        }
+    }
+    out
+}
+
 /// The size a picture is encoded at for a crop `cw` by `ch` of the camera:
 /// about 320 pixels wide for small and 960 for large at the camera's shape,
 /// the same number of pixels at another shape, never more than the crop
@@ -418,6 +442,36 @@ pub fn encoded_size(size: u8, cw: i32, ch: i32) -> (i32, i32) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn everyone_is_told_once_that_nothing_is_asked_of_them() {
+        let (a, b) = (vec![1u8], vec![2u8]);
+        let mut said = Vec::new();
+        let mut zeroed = Vec::new();
+        let hidden = vec![(a.clone(), NONE), (b.clone(), NONE)];
+        let asked = to_say(&mut said, &hidden);
+        assert!(asked.is_empty());
+        assert_eq!(
+            zeros_to_say(&mut zeroed, &asked, &hidden),
+            vec![(a.clone(), NONE), (b.clone(), NONE)]
+        );
+        // Said once: not again.
+        let asked = to_say(&mut said, &hidden);
+        assert!(zeros_to_say(&mut zeroed, &asked, &hidden).is_empty());
+        // Shown, then hidden again: the change is said once, by to_say.
+        let shown = vec![(a.clone(), LARGE), (b.clone(), SMALL)];
+        let asked = to_say(&mut said, &shown);
+        assert_eq!(asked, shown);
+        assert!(zeros_to_say(&mut zeroed, &asked, &shown).is_empty());
+        let asked = to_say(&mut said, &hidden);
+        assert_eq!(asked, hidden);
+        assert!(zeros_to_say(&mut zeroed, &asked, &hidden).is_empty());
+        // Someone new, while hidden: told at once.
+        let c = vec![3u8];
+        let three = vec![(a, NONE), (b, NONE), (c.clone(), NONE)];
+        let asked = to_say(&mut said, &three);
+        assert_eq!(zeros_to_say(&mut zeroed, &asked, &three), vec![(c, NONE)]);
+    }
+
     use super::*;
 
     fn v(n: u8) -> Voice {

@@ -94,3 +94,31 @@ row:drop(active), button:drop(active) {
   color: white;
   font-size: smaller;
 }
+/* A call's buttons over its video: one compact row that fades when nothing
+   moves, slimmer in a picture taller than wide. */
+.call-controls.compact {
+  padding: 6px 8px;
+  border-radius: 22px;
+  background-color: alpha(black, 0.45);
+  transition: opacity 400ms ease-out;
+}
+.call-controls.compact button {
+  min-height: 26px;
+  padding: 2px 12px;
+  font-size: 0.9em;
+}
+.call-controls.compact.slim { padding: 4px 6px; }
+.call-controls.compact.slim button {
+  min-height: 22px;
+  padding: 1px 7px;
+  font-size: 0.82em;
+}
+.call-controls.faded { opacity: 0; }
+/* Before anything of theirs is shown: a quiet line that asks. */
+.video-ask {
+  padding: 4px 6px 4px 14px;
+  border-radius: 16px;
+  background-color: alpha(black, 0.55);
+  color: white;
+}
+.video-ask button { color: white; font-weight: bold; }
