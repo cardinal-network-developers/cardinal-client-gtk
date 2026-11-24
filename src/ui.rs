@@ -533,6 +533,8 @@ struct Ui {
     /// The page's title in the content's header bar, or the chat's head.
     header_title: gtk::Stack,
     page_title: adw::WindowTitle,
+    /// At one pane's width, the conversation's Call, Video and Details.
+    head_more: gtk::MenuButton,
     /// "No chats yet", with Invite someone.
     no_chats: adw::StatusPage,
     invite_first: gtk::Button,
@@ -2424,7 +2426,7 @@ fn place_controls(c: &CallPage, compact: bool, portrait: bool) {
                 o.remove_overlay(&c.buttons);
             }
         }
-        let (w, h) = if compact { (-1, -1) } else { (88, 56) };
+        let (w, h) = if compact { (-1, -1) } else { (88, -1) };
         for b in [
             c.answer.upcast_ref::<gtk::Widget>(),
             c.mute.upcast_ref(),
@@ -2460,21 +2462,33 @@ fn place_controls(c: &CallPage, compact: bool, portrait: bool) {
 
 /// A call's button: its icon, with its words under it, named by them.
 fn call_button(b: &gtk::Button, icon: &str, words: &str) {
-    let inside = column(2);
+    let inside = column(4);
+    // The icon in a 56 px circle, the words under it (design language §5);
+    // over video, the compact row draws them as one pill instead.
+    let circle = row(0);
+    circle.add_css_class("call-circle");
+    circle.set_halign(gtk::Align::Center);
     let image = gtk::Image::from_icon_name(icon);
-    image.set_pixel_size(20);
-    inside.append(&image);
+    image.set_pixel_size(22);
+    image.set_hexpand(true);
+    image.set_halign(gtk::Align::Center);
+    circle.append(&image);
+    inside.append(&circle);
     inside.append(&gtk::Label::new(Some(words)));
     b.set_child(Some(&inside));
     b.add_css_class("call-button");
-    b.set_size_request(88, 56);
+    b.set_size_request(88, -1);
     set_call_words(b, icon, words);
 }
 
 /// Changes what a call's button says, and its icon.
 fn set_call_words(b: &gtk::Button, icon: &str, words: &str) {
     if let Some(inside) = b.child() {
-        if let Some(i) = inside.first_child().and_downcast::<gtk::Image>() {
+        if let Some(i) = inside
+            .first_child()
+            .and_then(|c| c.first_child())
+            .and_downcast::<gtk::Image>()
+        {
             i.set_icon_name(Some(icon));
         }
         if let Some(l) = inside.last_child().and_downcast::<gtk::Label>() {
@@ -3568,9 +3582,19 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
     header_title.set_hhomogeneous(false);
     let content_head = adw::HeaderBar::new();
     content_head.set_title_widget(Some(&header_title));
-    content_head.pack_end(&chat.about);
-    content_head.pack_end(&chat.video_call);
-    content_head.pack_end(&chat.call);
+    // At one pane's width they go into a menu, so that the name keeps its
+    // room (design language §3: one line, ellipsized, not crushed).
+    let head_actions = row(0);
+    head_actions.append(&chat.call);
+    head_actions.append(&chat.video_call);
+    head_actions.append(&chat.about);
+    content_head.pack_end(&head_actions);
+    let head_more = gtk::MenuButton::new();
+    head_more.set_icon_name("view-more-symbolic");
+    head_more.set_tooltip_text(Some("Call and details"));
+    head_more.update_property(&[Property::Label("Call and details")]);
+    head_more.set_visible(false);
+    content_head.pack_end(&head_more);
     let content_view = adw::ToolbarView::new();
     content_view.add_top_bar(&content_head);
     content_view.add_top_bar(&call_bar);
@@ -3633,6 +3657,7 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
     one_pane.add_setter(&split, "collapsed", Some(&true.to_value()));
     one_pane.add_setter(&chat.panel, "collapsed", Some(&true.to_value()));
     one_pane.add_setter(&files.by_time, "visible", Some(&false.to_value()));
+    one_pane.add_setter(&head_actions, "visible", Some(&false.to_value()));
     window.add_breakpoint(one_pane.clone());
     let one_pane = one_pane.clone();
     // For tests: `CARDINAL_UI_SIZE=360x640` starts the window at that size.
@@ -3666,6 +3691,7 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
         whole,
         header_title,
         page_title,
+        head_more,
         no_chats,
         invite_first,
         network_close,
@@ -4096,6 +4122,8 @@ fn narrowed(ui: &Rc<Ui>, narrow: bool) {
         return;
     }
     ui.state.borrow_mut().narrow = narrow;
+    let chat = ui.header_title.visible_child_name().as_deref() == Some("chat");
+    ui.head_more.set_visible(chat && narrow);
     if ui.state.borrow().view == View::Files {
         ui.state.borrow_mut().listed.clear();
         refresh(ui);
@@ -4239,6 +4267,8 @@ fn head_for_page(ui: &Rc<Ui>) {
         p.set_title(&title);
     }
     ui.chat.about.set_visible(chat);
+    ui.head_more
+        .set_visible(chat && ui.state.borrow().narrow);
     if chat {
         // Back from a call or Files: the conversation's own buttons.
         let open = who(ui).and_then(|id| person(ui, &id)).is_some_and(|c| c.open());
@@ -5409,7 +5439,7 @@ fn draw_call(ui: &Rc<Ui>, call: &Value, view: &View) {
                 c.stage.set_visible(true);
                 c.picture.set_visible(false);
                 fill_with_video(c, true);
-                place_controls(c, true, false);
+                // The row goes over the picture once one shows (`show_video`).
                 show_video(ui);
             }
         }
@@ -5835,11 +5865,26 @@ fn show_video(ui: &Rc<Ui>) {
         // the picture's own shape.
         let (vw, vh) = (c.theirs.width(), c.theirs.height());
         let shows = video.show.load(std::sync::atomic::Ordering::Relaxed);
+        // Only while a picture shows (design language §5): theirs, this
+        // person's own camera, or in a group, faces shown with a camera on.
+        // Otherwise the round buttons stay below the name, and never fade.
+        let pictured = c.theirs.paintable().is_some()
+            || video.camera.load(std::sync::atomic::Ordering::Relaxed)
+            || (video.group
+                && shows
+                && c.cameras
+                    .borrow()
+                    .as_ref()
+                    .is_none_or(|l| l.iter().any(|x| x.2)));
         // The compact row: slimmer in a picture taller than wide, and gone
         // after a while with nothing moving, unless the pointer is on it.
-        place_controls(c, true, vh > vw);
+        place_controls(c, pictured, vh > vw);
         let on_row = c.row_hover.contains_pointer();
-        if !c.faded.get() && !on_row && c.stirred.get().elapsed() >= CONTROLS_STAY {
+        if pictured
+            && !c.faded.get()
+            && !on_row
+            && c.stirred.get().elapsed() >= CONTROLS_STAY
+        {
             fade_controls(&c.buttons, &c.faded, true);
         }
         // What the row covers of the bottom of the picture, while it shows.
@@ -11850,6 +11895,35 @@ fn connect(ui: &Rc<Ui>) {
     let u = ui.clone();
     chat.attached_stop
         .connect_clicked(move |_| send_no_files(&u));
+    // The narrow header's menu: what the hidden buttons would offer now.
+    for (name, button) in [
+        ("chat-call", chat.call.clone()),
+        ("chat-video", chat.video_call.clone()),
+    ] {
+        let a = gio::SimpleAction::new(name, None);
+        a.connect_activate(move |_, _| button.emit_clicked());
+        ui.window.add_action(&a);
+    }
+    let details = gio::SimpleAction::new("chat-details", None);
+    let u = ui.clone();
+    details.connect_activate(move |_, _| u.chat.about.set_active(!u.chat.about.is_active()));
+    ui.window.add_action(&details);
+    let u = ui.clone();
+    ui.head_more.set_create_popup_func(move |b| {
+        let menu = gio::Menu::new();
+        let usable = |w: &gtk::Widget| w.is_visible() && w.is_sensitive();
+        for (w, action) in [
+            (u.chat.call.upcast_ref::<gtk::Widget>(), "win.chat-call"),
+            (u.chat.video_call.upcast_ref(), "win.chat-video"),
+            (u.chat.about.upcast_ref(), "win.chat-details"),
+        ] {
+            if usable(w) {
+                let words = w.tooltip_text().unwrap_or_default();
+                menu.append(Some(&words), Some(action));
+            }
+        }
+        b.set_menu_model(Some(&menu));
+    });
     let u = ui.clone();
     chat.about.connect_toggled(move |b| {
         u.chat.panel.set_show_sidebar(b.is_active());

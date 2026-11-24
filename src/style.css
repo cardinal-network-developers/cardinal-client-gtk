@@ -164,18 +164,35 @@ row:drop(active), button:drop(active) {
 .destructive-text { color: @error_color; }
 .destructive-text:disabled { color: alpha(@error_color, 0.5); }
 .hero-button { min-width: 44px; min-height: 44px; }
-/* A call's buttons: round-cornered, 56 px tall, words under the icon
-   (design language §5). Answer is green at 5.3:1 with white. */
-.call-button {
-  border-radius: 18px;
-  padding: 4px 10px;
+/* A call's buttons: a round 56 px icon with its words under it (design
+   language §5). Answer is green at 5.3:1 with white; End call red. */
+.call-controls:not(.compact) .call-button {
+  background: none;
+  box-shadow: none;
+  padding: 2px 4px;
+  border-radius: 12px;
 }
-.call-answer {
-  background-color: #1b7b48;
-  color: white;
+.call-circle {
+  min-width: 56px;
+  min-height: 56px;
+  border-radius: 9999px;
+  background-color: alpha(currentColor, 0.1);
 }
-.call-answer:hover { background-color: #208a52; }
-.call-controls.compact .call-button { min-height: 0; padding: 2px 8px; }
+.call-button:hover .call-circle { background-color: alpha(currentColor, 0.15); }
+.call-button:active .call-circle,
+.call-button:checked .call-circle { background-color: alpha(currentColor, 0.28); }
+.call-controls:not(.compact) .call-button.destructive-action { color: @window_fg_color; }
+.call-button.destructive-action .call-circle {
+  background-color: @destructive_bg_color;
+  color: @destructive_fg_color;
+}
+.call-button.destructive-action:hover .call-circle { background-color: shade(@destructive_bg_color, 1.1); }
+.call-controls:not(.compact) .call-answer { color: @window_fg_color; }
+.call-answer .call-circle { background-color: #1b7b48; color: white; }
+.call-answer:hover .call-circle { background-color: #208a52; }
+.call-controls.compact .call-answer { background-color: #1b7b48; color: white; }
+.call-controls.compact .call-button { min-height: 0; padding: 2px 8px; border-radius: 18px; }
+.call-controls.compact .call-circle { min-width: 0; min-height: 0; background: none; }
 /* The conversation is a list, drawn as none: its rows are messages. */
 .messages-list { background: none; }
 .messages-list > row { padding: 0; background: none; }
