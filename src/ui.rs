@@ -2472,14 +2472,14 @@ fn place_controls(c: &CallPage, compact: bool, portrait: bool) {
 
 /// A call's button: its icon, with its words under it, named by them.
 fn call_button(b: &gtk::Button, icon: &str, words: &str) {
-    let inside = column(4);
+    let inside = column(2);
     // The icon in a 56 px circle, the words under it (design language §5);
     // over video, the compact row draws them as one pill instead.
     let circle = row(0);
     circle.add_css_class("call-circle");
     circle.set_halign(gtk::Align::Center);
     let image = gtk::Image::from_icon_name(icon);
-    image.set_pixel_size(22);
+    image.set_pixel_size(20);
     image.set_hexpand(true);
     image.set_halign(gtk::Align::Center);
     circle.append(&image);

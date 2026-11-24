@@ -172,6 +172,7 @@ row:drop(active), button:drop(active) {
   padding: 2px 4px;
   border-radius: 12px;
 }
+.call-controls:not(.compact) .call-circle { margin-bottom: 2px; }
 .call-circle {
   min-width: 56px;
   min-height: 56px;
