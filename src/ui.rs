@@ -6529,7 +6529,13 @@ fn draw_people(ui: &Rc<Ui>, list: Vec<Conversation>) {
             // beside a page not yet given its width would be given less
             // than none.
             let u = ui.clone();
-            glib::idle_add_local_once(move || u.chat.about.set_active(about));
+            ui.chat.panel.add_tick_callback(move |panel, _| {
+                if panel.width() == 0 {
+                    return glib::ControlFlow::Continue;
+                }
+                u.chat.about.set_active(about);
+                glib::ControlFlow::Break
+            });
         }
     }
 }
