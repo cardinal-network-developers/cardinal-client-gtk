@@ -122,6 +122,20 @@ impl Notices {
         }
     }
 
+    /// An offer to host this person, new here: told of as a message is,
+    /// and opening the conversation with the host, where its card is.
+    pub fn host_offer(&mut self, conversation: &str, title: &str) {
+        let n = gio::Notification::new(title);
+        n.set_priority(gio::NotificationPriority::High);
+        n.set_category(Some("im.received"));
+        let target = conversation.to_variant();
+        n.set_default_action_and_target_value("app.open", Some(&target));
+        n.add_button_with_target_value("Open", "app.open", Some(&target));
+        self.app
+            .send_notification(Some(&format!("host-offer-{conversation}")), &n);
+        let _ = sound("message-new-instant", false);
+    }
+
     /// The call under way, as the service says it: rings while it rings,
     /// and tells of one missed. `ended` is how the last call ended, and
     /// `open` the conversation in front.

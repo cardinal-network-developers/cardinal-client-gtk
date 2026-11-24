@@ -2332,6 +2332,186 @@ pub fn host_end_says(h: &Hosting) -> String {
     }
 }
 
+// ---- A hosting as a card in the conversation ----
+
+/// Where a hosting a card shows stands, as this device last saw it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, Deserialize)]
+pub enum CardState {
+    #[default]
+    Offered,
+    Accepted,
+    Declined,
+    Ended,
+}
+
+/// An offer to host, or to be hosted, as a card in the conversation with
+/// the other person, where it came: in time order, when this device first
+/// saw it. The service lists only what stands, and says nothing of when an
+/// offer came or how one ended, so the window keeps what it saw.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, Deserialize)]
+#[serde(default)]
+pub struct HostCard {
+    /// The other person's id, as `hosting` gives it.
+    pub who: String,
+    pub name: String,
+    /// This person offered to host them.
+    pub mine: bool,
+    /// When this device first saw the offer, in milliseconds.
+    pub at: u64,
+    pub state: CardState,
+    /// The host's devices keep mail for the person hosted (a mailbox);
+    /// otherwise they only pass messages on.
+    pub mail: bool,
+    /// This device ended it, or declined it.
+    pub ended_here: bool,
+}
+
+impl HostCard {
+    /// Whether it is with `who`, as the list of people names them.
+    pub fn is(&self, who: &str) -> bool {
+        Hosting {
+            who: self.who.clone(),
+            ..Default::default()
+        }
+        .is(who)
+    }
+
+    pub fn stands(&self) -> bool {
+        matches!(self.state, CardState::Offered | CardState::Accepted)
+    }
+
+    /// What the card says, short and plain.
+    pub fn line(&self) -> String {
+        let n = &self.name;
+        match (self.mine, self.state, self.mail) {
+            (false, CardState::Offered, true) => {
+                format!("{n} offers to keep your mail on their always-on devices.")
+            }
+            (false, CardState::Offered, false) => {
+                format!("{n} offers to pass your messages on through their always-on devices.")
+            }
+            (false, CardState::Accepted, true) => format!("{n} keeps your mail"),
+            (false, CardState::Accepted, false) => format!("{n} passes your messages on"),
+            (false, CardState::Declined, _) => format!("You declined {n}'s offer"),
+            (true, CardState::Offered, true) => format!("You offered to keep {n}'s mail"),
+            (true, CardState::Offered, false) => {
+                format!("You offered to pass {n}'s messages on")
+            }
+            (true, CardState::Accepted, _) => format!("{n} accepted"),
+            (true, CardState::Declined, _) => format!("{n} declined"),
+            (_, CardState::Ended, _) => "Hosting ended".to_owned(),
+        }
+    }
+
+    /// Accept and Decline are on it.
+    pub fn asks(&self) -> bool {
+        !self.mine && self.state == CardState::Offered
+    }
+}
+
+/// Whether the host's devices keep mail: one of them gives a mailbox, or
+/// the service does not say what they give.
+fn keeps_mail(h: &Hosting) -> bool {
+    h.serving.is_empty() || h.serving.iter().any(|d| d.services.iter().any(|s| s == "mailbox"))
+}
+
+/// The cards, with what `hosting` lists now folded in: a hosting new to
+/// this device is a card from `now`; one that stands takes its state; one
+/// gone ended (declined, where it was never accepted: by this person here
+/// when it was offered to them, by the other when this person offered it).
+/// Also gives the offers to this person new here, to be told of.
+pub fn fold_host_cards(
+    known: &[HostCard],
+    list: &HostingList,
+    now: u64,
+) -> (Vec<HostCard>, Vec<HostCard>) {
+    let mut cards: Vec<HostCard> = known.to_vec();
+    let mut new_offers = Vec::new();
+    let standing: Vec<&Hosting> = list.hosting.iter().filter(|h| !h.ended).collect();
+    let mut matched = vec![false; cards.len()];
+    for h in &standing {
+        let at = cards
+            .iter()
+            .position(|c| c.stands() && c.mine == h.mine && c.is(&h.who));
+        let state = if h.accepted {
+            CardState::Accepted
+        } else {
+            CardState::Offered
+        };
+        match at {
+            Some(i) => {
+                let c = &mut cards[i];
+                c.state = state;
+                c.name.clone_from(&h.name);
+                c.mail = keeps_mail(h);
+                matched[i] = true;
+            }
+            None => {
+                let c = HostCard {
+                    who: h.who.clone(),
+                    name: h.name.clone(),
+                    mine: h.mine,
+                    at: now,
+                    state,
+                    mail: keeps_mail(h),
+                    ended_here: false,
+                };
+                if c.asks() {
+                    new_offers.push(c.clone());
+                }
+                cards.push(c);
+                matched.push(true);
+            }
+        }
+    }
+    for (c, seen) in cards.iter_mut().zip(matched) {
+        if seen || !c.stands() {
+            continue;
+        }
+        c.state = match (c.state, c.mine, c.ended_here) {
+            (CardState::Offered, false, true) | (CardState::Offered, true, false) => {
+                CardState::Declined
+            }
+            _ => CardState::Ended,
+        };
+    }
+    (cards, new_offers)
+}
+
+/// The cards of the conversation with `who`, oldest first.
+pub fn host_cards_of<'a>(cards: &'a [HostCard], who: &str) -> Vec<&'a HostCard> {
+    let mut of: Vec<&HostCard> = cards.iter().filter(|c| c.is(who)).collect();
+    of.sort_by_key(|c| c.at);
+    of
+}
+
+/// Where a card goes among the messages shown: before the first that came
+/// after it.
+pub fn card_place(said: &[Message], at: u64) -> usize {
+    said.iter()
+        .position(|m| m.time.is_some_and(|t| t > at))
+        .unwrap_or(said.len())
+}
+
+pub fn read_host_cards(text: &str) -> Vec<HostCard> {
+    serde_json::from_str(text).unwrap_or_default()
+}
+
+pub fn write_host_cards(cards: &[HostCard]) -> String {
+    serde_json::to_string_pretty(cards).unwrap_or_default()
+}
+
+/// The notification of an offer new here.
+pub fn host_offer_told(name: &str, mail: bool) -> String {
+    if mail {
+        format!("{name} offers to keep your mail")
+    } else {
+        format!("{name} offers to pass your messages on")
+    }
+}
+
+pub const HOST_MORE: &str = "More info";
+
 // ---- Whether a contact can be reached now (D86) ----
 
 /// In About a person: whether their devices can be reached now, as
@@ -3913,6 +4093,133 @@ mod tests {
             let (spec, _) = api::encode_request(&req).unwrap();
             assert_eq!(Some(spec.name), req["cmd"].as_str());
         }
+    }
+
+    fn hosting(who: &str, mine: bool, accepted: bool, services: &[&str]) -> Hosting {
+        Hosting {
+            who: who.to_owned(),
+            name: if mine { "Grandma" } else { "Daniel" }.to_owned(),
+            mine,
+            accepted,
+            serving: vec![Hostable {
+                name: "Den".into(),
+                services: services.iter().map(|s| s.to_string()).collect(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    fn listing(h: Vec<Hosting>) -> HostingList {
+        HostingList {
+            hosting: h,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn an_offer_to_this_person_is_a_card_that_follows_it() {
+        let who = "ab".repeat(32);
+        let offered = listing(vec![hosting(&who, false, false, &["mailbox", "relay"])]);
+        let (cards, new) = fold_host_cards(&[], &offered, 1000);
+        assert_eq!(new.len(), 1, "a new offer is told of");
+        assert_eq!(cards[0].at, 1000);
+        assert!(cards[0].asks());
+        assert_eq!(
+            cards[0].line(),
+            "Daniel offers to keep your mail on their always-on devices."
+        );
+        assert_eq!(host_offer_told("Daniel", true), "Daniel offers to keep your mail");
+        // Seen again: no news, and the card keeps its place.
+        let (again, new) = fold_host_cards(&cards, &offered, 5000);
+        assert!(new.is_empty());
+        assert_eq!(again[0].at, 1000);
+        // Accepted, on whichever device: no buttons.
+        let accepted = listing(vec![hosting(&who, false, true, &["mailbox"])]);
+        let (cards, _) = fold_host_cards(&again, &accepted, 6000);
+        assert_eq!(cards[0].line(), "Daniel keeps your mail");
+        assert!(!cards[0].asks());
+        // Gone once accepted: it ended.
+        let (cards, _) = fold_host_cards(&cards, &listing(vec![]), 7000);
+        assert_eq!(cards[0].line(), "Hosting ended");
+        // Offered again: a card of its own, from then.
+        let (cards, new) = fold_host_cards(&cards, &offered, 8000);
+        assert_eq!((cards.len(), new.len()), (2, 1));
+        let of = host_cards_of(&cards, &who[..16]);
+        assert_eq!(of.iter().map(|c| c.at).collect::<Vec<_>>(), [1000, 8000]);
+    }
+
+    #[test]
+    fn a_declined_offer_says_so_on_each_side() {
+        let who = "cd".repeat(32);
+        let to_me = listing(vec![hosting(&who, false, false, &["mailbox"])]);
+        let (mut cards, _) = fold_host_cards(&[], &to_me, 1);
+        cards[0].ended_here = true;
+        let (cards, _) = fold_host_cards(&cards, &listing(vec![]), 2);
+        assert_eq!(cards[0].line(), "You declined Daniel's offer");
+        // Declined elsewhere, or taken back by the host: it ended.
+        let (cards, _) = fold_host_cards(&[], &to_me, 1);
+        let (cards, _) = fold_host_cards(&cards, &listing(vec![]), 2);
+        assert_eq!(cards[0].line(), "Hosting ended");
+        // The host's side.
+        let mine = listing(vec![hosting(&who, true, false, &["mailbox"])]);
+        let (cards, new) = fold_host_cards(&[], &mine, 1);
+        assert!(new.is_empty(), "one's own offer is not news");
+        assert_eq!(cards[0].line(), "You offered to keep Grandma's mail");
+        assert!(!cards[0].asks());
+        let (gone, _) = fold_host_cards(&cards, &listing(vec![]), 2);
+        assert_eq!(gone[0].line(), "Grandma declined");
+        let (yes, _) = fold_host_cards(
+            &cards,
+            &listing(vec![hosting(&who, true, true, &["mailbox"])]),
+            2,
+        );
+        assert_eq!(yes[0].line(), "Grandma accepted");
+        let mut taken_back = cards.clone();
+        taken_back[0].ended_here = true;
+        let (gone, _) = fold_host_cards(&taken_back, &listing(vec![]), 2);
+        assert_eq!(gone[0].line(), "Hosting ended");
+    }
+
+    #[test]
+    fn devices_with_no_mailbox_keep_no_mail() {
+        let who = "ef".repeat(32);
+        let (cards, _) = fold_host_cards(
+            &[],
+            &listing(vec![hosting(&who, false, false, &["rendezvous", "relay"])]),
+            1,
+        );
+        assert_eq!(
+            cards[0].line(),
+            "Daniel offers to pass your messages on through their always-on devices."
+        );
+        assert_eq!(
+            host_offer_told("Daniel", false),
+            "Daniel offers to pass your messages on"
+        );
+    }
+
+    #[test]
+    fn a_card_goes_where_it_came_and_is_kept() {
+        let said: Vec<Message> = [10u64, 20, 30]
+            .iter()
+            .map(|t| Message {
+                id: t.to_string(),
+                time: Some(*t),
+                ..Default::default()
+            })
+            .collect();
+        assert_eq!(card_place(&said, 5), 0);
+        assert_eq!(card_place(&said, 25), 2);
+        assert_eq!(card_place(&said, 99), 3);
+        let who = "ab".repeat(32);
+        let (cards, _) = fold_host_cards(
+            &[],
+            &listing(vec![hosting(&who, false, false, &[])]),
+            7,
+        );
+        assert_eq!(read_host_cards(&write_host_cards(&cards)), cards);
+        assert!(read_host_cards("not json").is_empty());
     }
 
     #[test]

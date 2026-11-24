@@ -92,6 +92,10 @@ struct State {
     /// devices can host someone (D87), as last listed; none from a service
     /// that cannot say.
     hosting: Option<model::HostingList>,
+    /// Each hosting as a card in the conversation, as this device saw it,
+    /// and whose they are (kept under `cardinal-gtk` in the data directory).
+    host_cards: Vec<model::HostCard>,
+    host_cards_whose: Option<String>,
 }
 
 /// The page a call takes over.
@@ -224,6 +228,9 @@ struct Chat {
     empty: gtk::Label,
     scroller: gtk::ScrolledWindow,
     messages: gtk::Box,
+    /// The hosting cards among the messages, and what they were drawn from.
+    host_cards: RefCell<Vec<gtk::Widget>>,
+    host_cards_drawn: RefCell<Option<(String, Vec<model::HostCard>, Vec<String>)>>,
     entry: crate::writing::Writing,
     send: gtk::Button,
     about: gtk::ToggleButton,
@@ -1575,6 +1582,8 @@ fn build_chat() -> (gtk::Box, Chat) {
         empty,
         scroller,
         messages,
+        host_cards: RefCell::new(Vec::new()),
+        host_cards_drawn: RefCell::new(None),
         entry,
         send,
         about,
@@ -2905,6 +2914,8 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
             ended: None,
             ticked: Default::default(),
             hosting: None,
+            host_cards: Vec::new(),
+            host_cards_whose: None,
         }),
     });
     connect(&ui);
@@ -3678,6 +3689,9 @@ async fn load(ui: &Rc<Ui>) {
             .await
             .ok()
             .and_then(|v| api::from_value::<model::HostingList>(v).ok());
+        if let (Some(h), Some(me)) = (&hosting, status["identity"].as_str()) {
+            fold_host_cards(ui, me, h, &list);
+        }
         ui.state.borrow_mut().hosting = hosting;
         draw_waiting(ui, &list, offers, intros);
         draw_people(ui, list.clone());
@@ -5095,9 +5109,13 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
                 .append(&message_widget(ui, m, &said, &c.name, &now));
         }
         *chat.shown.borrow_mut() = said;
+        *chat.host_cards_drawn.borrow_mut() = None;
     } else {
         // Nothing older came: nothing above moves.
         chat.adding_older.set(false);
+    }
+    if !c.is_group() {
+        draw_host_cards(ui, c);
     }
 }
 
@@ -5364,11 +5382,9 @@ fn draw_hosting_of(ui: &Rc<Ui>, c: &Conversation) {
     }
 }
 
-/// One hosting, as the page of the person and the list in Settings show
-/// it: what it is, its quota and what waits; for an offer to this person,
-/// what the host sees, with Accept and Decline; for this person's own,
-/// Change… and End; and End for one accepted from them.
-fn hosting_card(ui: &Rc<Ui>, h: &model::Hosting, list: &model::HostingList) -> gtk::Box {
+/// What a hosting is, its quota and what waits, and each device that
+/// hosts them with what it gives.
+fn hosting_detail(h: &model::Hosting) -> gtk::Box {
     let card = column(6);
     let line = label(&h.line(), &[]);
     line.set_selectable(true);
@@ -5389,6 +5405,15 @@ fn hosting_card(ui: &Rc<Ui>, h: &model::Hosting, list: &model::HostingList) -> g
         l.set_selectable(true);
         card.append(&l);
     }
+    card
+}
+
+/// One hosting, as the page of the person and the list in Settings show
+/// it: what it is, its quota and what waits; for an offer to this person,
+/// what the host sees, with Accept and Decline; for this person's own,
+/// Change… and End; and End for one accepted from them.
+fn hosting_card(ui: &Rc<Ui>, h: &model::Hosting, list: &model::HostingList) -> gtk::Box {
+    let card = hosting_detail(h);
     let buttons = row(8);
     if !h.mine && !h.accepted {
         let sees = label(&h.sees, &["small"]);
@@ -5443,6 +5468,206 @@ fn hosting_card(ui: &Rc<Ui>, h: &model::Hosting, list: &model::HostingList) -> g
     }
     card.append(&buttons);
     card
+}
+
+/// Where this window keeps the hosting cards of one person's data.
+fn host_cards_at(whose: &str) -> std::path::PathBuf {
+    let name: String = whose.chars().filter(char::is_ascii_alphanumeric).collect();
+    glib::user_data_dir()
+        .join("cardinal-gtk")
+        .join(format!("host-cards-{name}.json"))
+}
+
+fn keep_host_cards(whose: &str, cards: &[model::HostCard]) {
+    let at = host_cards_at(whose);
+    if let Some(dir) = at.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(at, model::write_host_cards(cards));
+}
+
+/// Folds what `hosting` lists into the cards, kept; an offer to this person
+/// new here is told of, as a message is.
+fn fold_host_cards(ui: &Rc<Ui>, me: &str, list: &model::HostingList, people: &[Conversation]) {
+    let known = {
+        let mut st = ui.state.borrow_mut();
+        if st.host_cards_whose.as_deref() != Some(me) {
+            st.host_cards = std::fs::read_to_string(host_cards_at(me))
+                .map(|t| model::read_host_cards(&t))
+                .unwrap_or_default();
+            st.host_cards_whose = Some(me.to_owned());
+        }
+        st.host_cards.clone()
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let (cards, new) = model::fold_host_cards(&known, list, now);
+    if cards != known {
+        keep_host_cards(me, &cards);
+        ui.state.borrow_mut().host_cards = cards;
+    }
+    for offer in new {
+        let conversation = people
+            .iter()
+            .find(|c| !c.is_group() && offer.is(&c.id))
+            .map(|c| c.id.clone());
+        if let Some(conversation) = conversation {
+            ui.notices.borrow_mut().host_offer(
+                &conversation,
+                &model::host_offer_told(&offer.name, offer.mail),
+            );
+        }
+    }
+}
+
+/// The hosting cards of the conversation with a person, each among the
+/// messages where it came; drawn again only when it or the messages change.
+fn draw_host_cards(ui: &Rc<Ui>, c: &Conversation) {
+    let chat = &ui.chat;
+    let cards: Vec<model::HostCard> = model::host_cards_of(&ui.state.borrow().host_cards, &c.id)
+        .into_iter()
+        .cloned()
+        .collect();
+    let said = chat.shown.borrow().clone();
+    let key = (
+        c.id.clone(),
+        cards.clone(),
+        said.iter().map(|m| m.id.clone()).collect::<Vec<_>>(),
+    );
+    if chat.host_cards_drawn.borrow().as_ref() == Some(&key) {
+        return;
+    }
+    *chat.host_cards_drawn.borrow_mut() = Some(key);
+    if let Some(f) = gtk::prelude::GtkWindowExt::focus(&ui.window) {
+        if chat.host_cards.borrow().iter().any(|w| f.is_ancestor(w) || &f == w) {
+            gtk::prelude::GtkWindowExt::set_focus(&ui.window, None::<&gtk::Widget>);
+        }
+    }
+    for w in chat.host_cards.borrow_mut().drain(..) {
+        if w.parent().as_ref() == Some(chat.messages.upcast_ref()) {
+            chat.messages.remove(&w);
+        }
+    }
+    // The messages' own widgets, in order, before any card goes in.
+    let mut shown = Vec::new();
+    let mut child = chat.messages.first_child();
+    while let Some(w) = child {
+        child = w.next_sibling();
+        shown.push(w);
+    }
+    let mut last: Option<(usize, gtk::Widget)> = None;
+    for card in &cards {
+        let place = model::card_place(&said, card.at).min(shown.len());
+        let after = match &last {
+            Some((p, w)) if *p == place => Some(w.clone()),
+            _ => place.checked_sub(1).map(|i| shown[i].clone()),
+        };
+        let w = host_card_widget(ui, card).upcast::<gtk::Widget>();
+        chat.messages.insert_child_after(&w, after.as_ref());
+        last = Some((place, w.clone()));
+        chat.host_cards.borrow_mut().push(w);
+    }
+    if !cards.is_empty() {
+        chat.empty.set_visible(false);
+    }
+}
+
+/// One hosting card: what it is, and for an offer to this person Accept and
+/// Decline; More info while it stands.
+fn host_card_widget(ui: &Rc<Ui>, card: &model::HostCard) -> gtk::Box {
+    let b = column(6);
+    b.add_css_class("card");
+    b.set_halign(gtk::Align::Center);
+    margins(&b, 8, 12);
+    let line = label(&card.line(), &[]);
+    line.set_selectable(true);
+    line.set_max_width_chars(58);
+    b.append(&line);
+    let buttons = row(8);
+    buttons.set_halign(gtk::Align::Center);
+    if card.asks() {
+        let yes = gtk::Button::with_label(model::HOST_ACCEPT);
+        yes.add_css_class("suggested-action");
+        yes.update_property(&[Property::Label(&format!(
+            "Accept {}'s offer to host you",
+            card.name
+        ))]);
+        let (u, who, name) = (ui.clone(), card.who.clone(), card.name.clone());
+        yes.connect_clicked(move |b| {
+            b.set_sensitive(false);
+            host_accept(&u, &who, &name);
+        });
+        buttons.append(&yes);
+        let no = gtk::Button::with_label(model::HOST_DECLINE);
+        let (u, who, name) = (ui.clone(), card.who.clone(), card.name.clone());
+        no.connect_clicked(move |b| {
+            b.set_sensitive(false);
+            host_end(&u, &who, model::host_declined(&name));
+        });
+        buttons.append(&no);
+    }
+    if card.stands() {
+        let more = gtk::Button::with_label(model::HOST_MORE);
+        let (u, card2) = (ui.clone(), card.clone());
+        more.connect_clicked(move |_| host_more_info(&u, &card2));
+        buttons.append(&more);
+    }
+    if buttons.first_child().is_some() {
+        b.append(&buttons);
+    }
+    b
+}
+
+/// More info on a hosting card: what the page about the person says of it
+/// (the devices, what each gives, and what they see).
+fn host_more_info(ui: &Rc<Ui>, card: &model::HostCard) {
+    let list = ui.state.borrow().hosting.clone().unwrap_or_default();
+    let Some(h) = list
+        .hosting
+        .iter()
+        .find(|h| !h.ended && h.mine == card.mine && h.is(&card.who))
+        .cloned()
+    else {
+        return;
+    };
+    let title = format!("Hosting with {}", h.name);
+    let win = gtk::Window::builder()
+        .title(&title)
+        .transient_for(&ui.window)
+        .modal(true)
+        .default_width(440)
+        .build();
+    closes_on_escape(&win);
+    let col = column(10);
+    margins(&col, 16, 16);
+    col.append(&label(&title, &["heading"]));
+    let detail = hosting_detail(&h);
+    // Its lines can be selected, but not given the keyboard, which would
+    // select the first of them whole.
+    let mut line = detail.first_child();
+    while let Some(l) = line {
+        l.set_focusable(false);
+        line = l.next_sibling();
+    }
+    col.append(&detail);
+    if !h.sees.is_empty() {
+        let sees = label(&h.sees, &["small"]);
+        sees.set_selectable(true);
+        sees.set_focusable(false);
+        col.append(&sees);
+    }
+    let close = gtk::Button::with_label("Close");
+    close.set_halign(gtk::Align::End);
+    let w = win.clone();
+    close.connect_clicked(move |_| w.close());
+    col.append(&close);
+    win.set_child(Some(&col));
+    // The keyboard on Close, not on the first line, which it would select.
+    win.set_default_widget(Some(&close));
+    win.present();
+    close.grab_focus();
 }
 
 /// Above the list of people, until answered: each contact's offer to host
@@ -5677,6 +5902,16 @@ fn host_accept(ui: &Rc<Ui>, who: &str, name: &str) {
 /// Ends a hosting either way, or declines an offer; nothing undoes it.
 fn host_end(ui: &Rc<Ui>, who: &str, done: String) {
     let req = named!({"cmd": "host-end", "who": api::id(who)});
+    // So that its card says who ended it.
+    {
+        let mut st = ui.state.borrow_mut();
+        for c in st.host_cards.iter_mut().filter(|c| c.stands() && c.is(who)) {
+            c.ended_here = true;
+        }
+        if let Some(whose) = st.host_cards_whose.clone() {
+            keep_host_cards(&whose, &st.host_cards);
+        }
+    }
     let u = ui.clone();
     glib::spawn_future_local(async move {
         match ask(req).await {

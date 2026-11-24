@@ -133,6 +133,20 @@ taking one away), and End, asked first, ends it either way (`host-end`).
 The service gives the quota, not what was relayed, so the list says only
 the quota.
 
+Each hosting is also a card in the conversation with the other person,
+where it came: "Daniel offers to keep your mail on their always-on
+devices." with Accept, Decline and More info (the devices, what each gives,
+and what they see), then "Daniel keeps your mail", "You declined Daniel's
+offer" or "Hosting ended"; on the host's side "You offered to keep
+Grandma's mail", then "Grandma accepted" or "Grandma declined". Where none
+of the host's devices gives a mailbox, the card says it passes messages on
+instead. An offer new here is told of as a message is. The service lists
+only what stands, with no time and nothing of how one ended, so the window
+keeps the cards it has seen, when it first saw each, under `cardinal-gtk` in the
+user's data directory: another
+device of the person shows the same state, from the
+relationship space, placed at the time it first saw it.
+
 ## Groups that move on
 
 Nobody is taken out of a group in place: its owner moves it on, to one that
@@ -372,6 +386,9 @@ it.
                            # offer with the device picker and a quota, the sees sentence in
                            # her window and Accept, his Hosting list in Settings, a new quota;
                            # End from her page and from his list, and Decline
+    scripts/host_card.py   # the offer as a card in the conversation, between the messages
+                           # around it: Accept, Decline, More info, a notification; her
+                           # second device sees it accepted; ended, offered again, declined
     scripts/recovering.py  # a whole recovery from the welcome page through two guardians who
                            # are strangers, with no host: an invitation for the one there, who
                            # says whom it is for; new words, devices to pair again; no group
