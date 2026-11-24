@@ -4239,7 +4239,12 @@ fn head_for_page(ui: &Rc<Ui>) {
         p.set_title(&title);
     }
     ui.chat.about.set_visible(chat);
-    if !chat {
+    if chat {
+        // Back from a call or Files: the conversation's own buttons.
+        let open = who(ui).and_then(|id| person(ui, &id)).is_some_and(|c| c.open());
+        ui.chat.call.set_visible(open);
+        ui.chat.video_call.set_visible(open && video_here());
+    } else {
         ui.chat.shared.set_visible(false);
         ui.chat.call.set_visible(false);
         ui.chat.video_call.set_visible(false);
@@ -6410,8 +6415,10 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
     draw_moves(ui, c);
     // A group that ended here is kept to read, and nothing more.
     draw_writing(ui, c);
-    chat.call.set_visible(c.open());
-    chat.video_call.set_visible(c.open() && video_here());
+    // In the header only while the conversation is the page on show.
+    let on_chat = ui.stack.visible_child_name().as_deref() == Some("chat");
+    chat.call.set_visible(c.open() && on_chat);
+    chat.video_call.set_visible(c.open() && video_here() && on_chat);
     chat.leave.set_visible(c.open());
     let about_what = if c.is_group() {
         "Group details"
