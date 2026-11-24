@@ -7,6 +7,10 @@ license = "MIT OR Apache-2.0"
 
 [dependencies]
 gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
+# GNOME's widgets and its look (libadwaita 1.5, as in Ubuntu 24.04): split
+# views that fold to one pane on a phone-sized window, boxed lists,
+# preferences, dialogs and toasts.
+adw = { package = "libadwaita", version = "0.9", features = ["v1_5"] }
 # For a notification's category, which GLib has had since 2.70.
 gio = { version = "0.22", features = ["v2_70"] }
 # The base encoding the service speaks (`encoding.md`), from the node
