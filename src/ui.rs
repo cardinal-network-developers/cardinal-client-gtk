@@ -333,7 +333,10 @@ struct Chat {
     introduce: adw::ActionRow,
     /// The view follows the newest message.
     pinned: Cell<bool>,
-    shown: RefCell<Vec<Message>>,
+    /// The messages the list was drawn from; none where it is to be drawn
+    /// again whatever comes, as for another conversation. An empty one is
+    /// a conversation drawn with no messages, not one not drawn.
+    shown: RefCell<Option<Vec<Message>>>,
     /// How many of the newest messages are asked for, for the conversation
     /// whose id is beside it: a page more each time the person scrolls to
     /// the top, where `older` says there are more.
@@ -2190,7 +2193,7 @@ fn build_chat() -> (adw::OverlaySplitView, Chat) {
         met,
         introduce,
         pinned: Cell::new(true),
-        shown: RefCell::new(Vec::new()),
+        shown: RefCell::new(None),
         wanted: RefCell::new((String::new(), MESSAGES_PAGE)),
         older: Cell::new(false),
         adding_older: Cell::new(false),
@@ -4403,7 +4406,7 @@ fn set_text_size(ui: &Rc<Ui>, size: u32) {
     let _ = std::fs::write(at, size.to_string());
     if (was >= 150) != (size >= 150) {
         // Bubbles may take more of the column: drawn again.
-        ui.chat.shown.borrow_mut().clear();
+        *ui.chat.shown.borrow_mut() = None;
         refresh(ui);
     }
     if let Some(s) = ui.settings.text_size.as_ref() {
@@ -4773,6 +4776,14 @@ fn show(ui: &Rc<Ui>, view: View) {
         ui.chat.entry.set_text(draft.as_deref().unwrap_or(""));
         ui.chat.entry.to_end();
         ui.chat.details_nav.pop_to_tag("details");
+        // Nothing of the conversation left behind stays on show while the
+        // next one is asked for, nor after, where it has no messages.
+        while let Some(w) = ui.chat.messages.first_child() {
+            ui.chat.messages.remove(&w);
+        }
+        ui.chat.host_cards.borrow_mut().clear();
+        *ui.chat.host_cards_drawn.borrow_mut() = None;
+        ui.chat.empty.set_visible(false);
     }
     {
         let mut s = ui.state.borrow_mut();
@@ -4797,7 +4808,7 @@ fn show(ui: &Rc<Ui>, view: View) {
     select_place(ui, &view);
     ui.chat.about.set_active(false);
     ui.chat.pinned.set(true);
-    ui.chat.shown.borrow_mut().clear();
+    *ui.chat.shown.borrow_mut() = None;
     // An answer, a change or files were for the person left behind.
     stop_doing(ui);
     send_no_files(ui);
@@ -6742,7 +6753,7 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
     ui.state.borrow_mut().drawing = false;
 
     chat.empty.set_visible(said.is_empty());
-    if *chat.shown.borrow() != said {
+    if chat.shown.borrow().as_ref() != Some(&said) {
         // Changed in place, message by message, so that the keyboard and a
         // screen reader stay where they were. The cards go back in after.
         for w in chat.host_cards.borrow_mut().drain(..) {
@@ -6779,7 +6790,7 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
             child = w.next_sibling();
             chat.messages.remove(&w);
         }
-        *chat.shown.borrow_mut() = said;
+        *chat.shown.borrow_mut() = Some(said);
         *chat.host_cards_drawn.borrow_mut() = None;
     } else {
         // Nothing older came: nothing above moves.
@@ -7227,7 +7238,7 @@ fn draw_host_cards(ui: &Rc<Ui>, c: &Conversation) {
         .into_iter()
         .cloned()
         .collect();
-    let said = chat.shown.borrow().clone();
+    let said = chat.shown.borrow().clone().unwrap_or_default();
     let key = (
         c.id.clone(),
         cards.clone(),

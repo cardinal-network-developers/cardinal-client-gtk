@@ -284,6 +284,19 @@ def main():
             xdo("windowfocus", win[0])
         shot(OUT / "groups-0-list.png")
 
+        # A conversation with Bo is open, with messages in it, when the
+        # group is made. The first of his two is never the list's preview.
+        for text in ("only between us", "and this"):
+            bo.ask({"cmd": "say", "who": "Ana", "text": text})
+        last = lambda: next((c.get("last") or {}).get("text") for c in ana.ask({"cmd": "conversations"})
+                            ["conversations"] if c["name"] == "Bo")
+        until(lambda: last() == "and this", "bo writes to ana", 20)
+        time.sleep(1.5)
+        tap("Bo")
+        lines = lambda: guardians.lines(drive.W, "Cardinal")
+        check("the conversation with Bo shows his messages",
+              guardians.until_true(lambda: "only between us" in lines(), 10))
+
         tap("New chat")
         time.sleep(0.6)
         tap("New group")
@@ -301,6 +314,12 @@ def main():
         until(lambda: made(), "the group is made", 10)
         g = made()[0]
         check("New group makes a group of three", g["name"] == "Family" and g["members"] == 3)
+        # It opens on its own conversation, which has nothing in it yet:
+        # nothing of Bo's is left on show.
+        check("a new group opens on its own empty conversation, nothing of the one open before",
+              guardians.until_true(lambda: {"No messages yet", "Message Family"} <= set(lines()), 10)
+              and guardians.until_true(lambda: "only between us" not in lines(), 3))
+        shot(OUT / "groups-2b-new-empty.png")
         for p in (bo, cy):
             until(lambda: p.ask({"cmd": "groups"})["offers"], f"{p.name} is offered it", 20)
             o = p.ask({"cmd": "groups"})["offers"][0]
