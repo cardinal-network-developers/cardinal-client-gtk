@@ -159,6 +159,12 @@ struct CallPage {
     camera_first: Cell<bool>,
     /// The folder shared with the one called, while the call goes on.
     shared: gtk::Button,
+    /// Over video, the compact row's own: who, how the call stands, and
+    /// Shared files, in place of the lines below the picture.
+    row_title: gtk::Box,
+    row_name: gtk::Label,
+    row_line: gtk::Label,
+    row_shared: gtk::Button,
     /// Whom a call with one person is with, by id.
     with: RefCell<Option<String>>,
     /// The sound, while the call is live.
@@ -2229,10 +2235,31 @@ fn build_call() -> (gtk::Overlay, CallPage) {
     let camera = gtk::ToggleButton::new();
     call_button(camera.upcast_ref(), "camera-video-symbolic", "Camera");
     camera.set_visible(false);
+    // Over video the row says who and how long too, and has Shared files,
+    // so that none of it is stacked below to take room from the picture
+    // (as on Android).
+    let row_name = one_line("", &["caption-heading"]);
+    let row_line = one_line("", &["caption"]);
+    row_name.set_max_width_chars(18);
+    row_line.set_max_width_chars(18);
+    let row_title = column(0);
+    row_title.append(&row_name);
+    row_title.append(&row_line);
+    row_title.set_valign(gtk::Align::Center);
+    row_title.set_margin_start(8);
+    row_title.set_margin_end(6);
+    row_title.set_visible(false);
+    let row_shared = gtk::Button::new();
+    call_button(row_shared.upcast_ref(), "folder-symbolic", "Files");
+    row_shared.update_property(&[Property::Label("Shared files")]);
+    row_shared.set_tooltip_text(Some("Shared files"));
+    row_shared.set_visible(false);
+    buttons.append(&row_title);
     buttons.append(&answer);
     buttons.append(&mute);
     buttons.append(&camera);
     buttons.append(&hide);
+    buttons.append(&row_shared);
     buttons.append(&end);
     // Their picture fills the room it has, keeping its centre
     // (`basics/video.md#viewports`); clicked, it shows whole, with bars of
@@ -2361,6 +2388,10 @@ fn build_call() -> (gtk::Overlay, CallPage) {
         answering: Cell::new(false),
         camera_first: Cell::new(false),
         shared,
+        row_title,
+        row_name,
+        row_line,
+        row_shared,
         with: RefCell::new(None),
         sound: RefCell::new(None),
         theirs,
@@ -2451,9 +2482,20 @@ fn place_controls(c: &CallPage, compact: bool, portrait: bool) {
             c.mute.upcast_ref(),
             c.camera.upcast_ref(),
             c.hide.upcast_ref(),
+            c.row_shared.upcast_ref(),
             c.end.upcast_ref(),
         ] {
             b.set_size_request(w, h);
+        }
+        // Over video, one row: who and how long, and Shared files, are in
+        // it, and nothing is stacked below the picture.
+        c.row_title.set_visible(compact);
+        for w in [
+            c.name.upcast_ref::<gtk::Widget>(),
+            c.standing.upcast_ref(),
+            c.shared.upcast_ref(),
+        ] {
+            w.set_visible(!compact);
         }
         if compact {
             c.buttons.add_css_class("compact");
@@ -2476,6 +2518,15 @@ fn place_controls(c: &CallPage, compact: bool, portrait: bool) {
         c.buttons.add_css_class("slim");
     } else {
         c.buttons.remove_css_class("slim");
+    }
+    let shared = compact && c.shared.is_sensitive();
+    if c.row_shared.is_visible() != shared {
+        c.row_shared.set_visible(shared);
+    }
+    // Below the picture only when it says something.
+    let trouble = !compact || !c.trouble.text().is_empty();
+    if c.trouble.is_visible() != trouble {
+        c.trouble.set_visible(trouble);
     }
 }
 
@@ -5478,6 +5529,7 @@ fn draw_call(ui: &Rc<Ui>, call: &Value, view: &View) {
         ));
     }
     c.name.set_text(name);
+    c.row_name.set_text(name);
     let state = call["state"].as_str().unwrap_or_default();
     let seconds = call["seconds"].as_u64().unwrap_or(0);
     // Each call asks again before showing anyone's video, a video call
@@ -5503,6 +5555,7 @@ fn draw_call(ui: &Rc<Ui>, call: &Value, view: &View) {
         line = format!("{line} · {people} on the call");
     }
     c.standing.set_text(&line);
+    c.row_line.set_text(&line);
     let group = !call["group"].is_null();
     // Who each face is; the service says again when someone new is heard.
     *c.voices.borrow_mut() = model::call_voices(call);
@@ -6167,6 +6220,9 @@ fn show_video(ui: &Rc<Ui>) {
                 "faded": c.faded.get(),
                 "slim": c.buttons.has_css_class("slim"),
                 "band": row_band.map(|(x, y, w, h)| [x, y, w, h]),
+                // Who and how long in the row, or in lines below the picture.
+                "titled": c.row_title.is_drawable(),
+                "stacked": c.name.is_drawable() || c.shared.is_drawable(),
             });
             if let Some((w, h)) = shown {
                 drawn["theirs"] = serde_json::json!([w, h]);
@@ -6324,7 +6380,7 @@ fn report_buttons(ui: &Rc<Ui>, file: std::path::PathBuf) {
         let c = &ui.calling;
         let (sx, sy) = ui.window.surface_transform();
         let mut out = serde_json::Map::new();
-        let named: [(&str, &gtk::Widget); 9] = [
+        let named: [(&str, &gtk::Widget); 10] = [
             ("answer", c.answer.upcast_ref()),
             ("mute", c.mute.upcast_ref()),
             ("camera", c.camera.upcast_ref()),
@@ -6332,6 +6388,7 @@ fn report_buttons(ui: &Rc<Ui>, file: std::path::PathBuf) {
             ("end", c.end.upcast_ref()),
             ("show", c.ask_show.upcast_ref()),
             ("shared", c.shared.upcast_ref()),
+            ("shared", c.row_shared.upcast_ref()),
             ("call", ui.chat.call.upcast_ref()),
             ("video_call", ui.chat.video_call.upcast_ref()),
         ];
@@ -12025,13 +12082,18 @@ fn connect(ui: &Rc<Ui>) {
         }
     });
     let u = ui.clone();
-    ui.calling.shared.connect_clicked(move |_| {
+    let shared_files = move || {
         let with = u.calling.with.borrow().clone();
         if let Some(id) = with {
             u.state.borrow_mut().call_aside = true;
             open_shared(&u, &id);
         }
-    });
+    };
+    let s = shared_files.clone();
+    ui.calling.shared.connect_clicked(move |_| s());
+    ui.calling
+        .row_shared
+        .connect_clicked(move |_| shared_files());
     let u = ui.clone();
     ui.call_bar_back.connect_clicked(move |_| {
         u.state.borrow_mut().call_aside = false;

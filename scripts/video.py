@@ -401,6 +401,13 @@ def main():
         check("one row, low on the picture, a small part of it",
               band_a and band_a[1] + band_a[3] <= da["view"][1] and band_a[1] > da["view"][1] * 0.75
               and band_a[3] <= 56)
+        check("the row says who and how long, and nothing is stacked below the picture",
+              da["controls"].get("titled") is True and da["controls"].get("stacked") is False
+              and ds["controls"].get("titled") is True and ds["controls"].get("stacked") is False)
+        sh = a.buttons().get("shared")
+        check(f"Shared files is in the row ({sh})", sh is not None and band_a is not None
+              and abs((sh[1] + sh[3] / 2) - (da["at"][1] + band_a[1] + band_a[3] / 2)) < 12)
+        check(f"so the picture takes the page's height ({da['view']})", da["view"][1] > 620)
         check("in Sam's tall window, the same buttons, slimmer",
               ds["controls"]["slim"] and not da["controls"]["slim"] and band_s[3] <= band_a[3])
         check("the self-view sits above the row where they would meet",
