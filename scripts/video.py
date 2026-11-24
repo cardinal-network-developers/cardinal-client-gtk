@@ -18,10 +18,12 @@ the bytes drop back, and the line asks again.
 
 Ana's window is wide; Sam's is made tall during the call. Each window tells
 the other the shape its picture is shown in (`basics/video.md#viewports`),
-fills that shape with the centre of the picture, cuts its own self-view to
-what the other keeps, and sends only that. The buttons are one compact row
-over the bottom of the picture, slimmer in Sam's tall window, which fades
-with nothing moving and comes back when the pointer moves.
+fills that shape with the centre of the picture, and cuts its own self-view
+to what the other keeps; but sends its whole picture, so that the other,
+clicking, sees all of it. The buttons are one compact row over the bottom
+of the picture, with who and how long and Shared files in it, and nothing
+stacked below the picture; slimmer in Sam's tall window, it fades with
+nothing moving and comes back when the pointer moves.
 
 A call started with Call asks nothing at the start, cameras off; Ana's
 camera on asks Sam; his own on, he is asked nothing and sees her, and she
@@ -425,6 +427,10 @@ def main():
         time.sleep(2)
         s.shot("video-4-tall-sam-whole.png", TALL_SHOT)
         check("moved over and clicked, the faded picture shows whole", drawn(heard_s).get("fill") is False)
+        time.sleep(1)
+        th = drawn(heard_s).get("theirs")
+        check(f"and whole is all of Ana's picture, though Sam's view is tall: 640 by 360 came ({th})",
+              th == [640, 360])
         s.tap(middle)
         s.xdo("mousemove", 150, 400)
         time.sleep(6)
@@ -506,8 +512,8 @@ def main():
               abs(sv[0] / sv[1] - vs[0] / vs[1]) < 0.05 * (vs[0] / vs[1]))
         th = ds.get("theirs") or [1, 1]
         print("Sam was sent", th, "for a view of", vs)
-        check("Ana sends only what Sam keeps: his picture of her has his view's shape",
-              th[1] == 360 and abs(th[0] / th[1] - vs[0] / vs[1]) < 0.02)
+        check("Ana sends all of her picture, whatever Sam's view: his picture of her is 640 by 360",
+              th == [640, 360])
         check("between two, no reticle", da.get("reticle") is False and ds.get("reticle") is False)
         check("each window fills its view at the end", da.get("fill") is True and ds.get("fill") is True)
 
@@ -661,7 +667,7 @@ def shapes(ana, sam, name, root):
         aside(s)
         time.sleep(1.5)
         out["after tall whole"] = measure(s, "tall-whole", report_box(heard_s), shot=TALL_SHOT)
-        # Sam's ball, cut by his window to Ana's wide view.
+        # Sam's ball, sent whole, cut by Ana's window to her wide view.
         s.press("camera")
         until(lambda: (drawn(heard_a).get("video_shown") or 0) > 20, "Ana sees Sam's ball", 20)
         aside(a)

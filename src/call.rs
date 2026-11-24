@@ -525,8 +525,7 @@ where
 }
 
 /// Sends this person's camera while it is on, as frames of the video
-/// format, cut to what the other keeps of it (`basics/video.md#viewports`),
-/// and keeps the whole picture for the window.
+/// format, the whole picture (`sent_cut`), and keeps it for the window.
 fn send_video(stop: &AtomicBool, video: &CallVideo, link: &Socket) {
     use crate::camera::{CallCamera, Encoder, VIDEO_HEIGHT, VIDEO_WIDTH};
     if video.group {
@@ -574,7 +573,7 @@ fn send_video(stop: &AtomicBool, video: &CallVideo, link: &Socket) {
                 *hold(&video.mine) = Some(f);
                 continue;
             }
-            let (crop, (w, h)) = sent_cut(&f, video, forced);
+            let (crop, (w, h)) = sent_cut(&f, forced);
             let fits = encoder
                 .as_ref()
                 .is_some_and(|e| (e.width, e.height) == (w, h));
@@ -625,11 +624,14 @@ fn sent_size_for_tests() -> Option<(i32, i32)> {
 }
 
 /// What of a picture goes to the other on a call between two, and at what
-/// size: the part they keep, at its own pixels, even each way, as the
-/// encoder wants; or for a test the shape it forces.
+/// size: all of it, at its own pixels, even each way, as the encoder wants,
+/// whatever shape they show it in; or for a test the shape it forces. The
+/// receiver cuts it to fill its view, and can show it whole: a picture cut
+/// before it went could not be (`basics/video.md#viewports` lets a sender
+/// cut; this one never does). Their viewport is still heard, for the
+/// self-view.
 fn sent_cut(
     f: &crate::camera::Frame,
-    video: &CallVideo,
     forced: Option<(i32, i32)>,
 ) -> (crate::viewport::Crop, (i32, i32)) {
     let source = f64::from(f.width) / f64::from(f.height.max(1));
@@ -639,10 +641,10 @@ fn sent_cut(
             (w, h),
         );
     }
-    let crops = hold(&video.viewports).crops(f.width, f.height, Instant::now());
-    let union = crate::viewport::union(&crops);
-    let (_, _, cw, ch) = union.pixels(f.width, f.height);
-    (union, (cw.max(2) & !1, ch.max(2) & !1))
+    (
+        crate::viewport::Crop::WHOLE,
+        (f.width.max(2) & !1, f.height.max(2) & !1),
+    )
 }
 
 /// Whether this person's camera is on, said to the service when the call's
@@ -686,9 +688,9 @@ fn tell_view(
 }
 
 /// Sends this person's camera on a group call (`basics/video.md#groups`):
-/// each size asked of it, cut to the union of what its receivers keep and
-/// encoded apart, a key picture when one is asked for; and the level this
-/// window asks of each sender, as it changes.
+/// each size asked of it, the whole picture, encoded apart, a key picture
+/// when one is asked for; and the level this window asks of each sender, as
+/// it changes. Each receiver cuts what it shows (`sent_cut`).
 fn send_group_video(stop: &AtomicBool, video: &CallVideo, link: &Socket) {
     use crate::camera::{CallCamera, Encoder, GROUP_HEIGHT, GROUP_WIDTH};
     let format = draft_format_bytes(VIDEO_FORMAT);
@@ -745,9 +747,7 @@ fn send_group_video(stop: &AtomicBool, video: &CallVideo, link: &Socket) {
         let Some(c) = &camera else { continue };
         if let Some(f) = c.frame(Duration::from_millis(10)) {
             let (small, large) = *hold(&video.asked);
-            let crops = hold(&video.viewports).crops(f.width, f.height, Instant::now());
-            let union = crate::viewport::union(&crops);
-            let (_, _, cw, ch) = union.pixels(f.width, f.height);
+            let (cw, ch) = (f.width, f.height);
             for (i, wanted) in [small, large].into_iter().enumerate() {
                 let size = i as u8 + 1;
                 if !wanted {
@@ -779,7 +779,12 @@ fn send_group_video(stop: &AtomicBool, video: &CallVideo, link: &Socket) {
                     if video.key_wanted[i].swap(false, Ordering::Relaxed) && e.key() {
                         video.keys_made.fetch_add(1, Ordering::Relaxed);
                     }
-                    e.push(&crate::viewport::cut(&f, union, w, h));
+                    e.push(&crate::viewport::cut(
+                        &f,
+                        crate::viewport::Crop::WHOLE,
+                        w,
+                        h,
+                    ));
                 }
             }
             *hold(&video.mine) = Some(f);
@@ -1275,20 +1280,18 @@ mod tests {
         }
     }
 
-    /// Between two, what goes is the part the other keeps at its own
-    /// pixels, never stretched: all of it before they say a shape, the
-    /// middle of it for a phone held upright, or what a test forces.
+    /// Between two, what goes is the whole picture at its own pixels,
+    /// whatever shape the other shows it in, so that they can fill their
+    /// view or see all of it; or the middle of it in a shape a test forces.
     #[test]
-    fn a_call_between_two_sends_what_the_other_keeps() {
-        let video = CallVideo::default();
+    fn a_call_between_two_sends_the_whole_picture() {
         let f = picture(640, 360);
-        let (crop, size) = sent_cut(&f, &video, None);
+        let (crop, size) = sent_cut(&f, None);
         assert_eq!((crop, size), (crate::viewport::Crop::WHOLE, (640, 360)));
-        hold(&video.viewports).set(None, (9, 16), Instant::now());
-        let (crop, size) = sent_cut(&f, &video, None);
-        assert_eq!(crop.pixels(640, 360), (218, 0, 203, 360));
-        assert_eq!(size, (202, 360));
-        let (crop, size) = sent_cut(&f, &video, Some((208, 360)));
+        // An odd size goes even, as the encoder wants.
+        let (crop, size) = sent_cut(&picture(641, 361), None);
+        assert_eq!((crop, size), (crate::viewport::Crop::WHOLE, (640, 360)));
+        let (crop, size) = sent_cut(&f, Some((208, 360)));
         assert_eq!(crop.pixels(640, 360), (216, 0, 208, 360));
         assert_eq!(size, (208, 360));
     }

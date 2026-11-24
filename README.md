@@ -342,12 +342,16 @@ hidden."), with Show video, as before. A call started with Video call
 turns the camera on; the person's own camera stays off on answering until
 they turn it on. Between two the
 camera is encoded and sent only while the other side takes video (`call`'s
-`they_take`), cut to what the other keeps of it; what comes is shown at the
-shape it was sent. While there is video, the call's buttons
-are one compact row over the bottom of the picture, slimmer in a picture
-taller than wide, which fades after four seconds with nothing moving and
-comes back when the pointer moves; a face's name it would cover sits above
-it.
+`they_take`), and always whole, whatever shape the other shows it in
+(in a group too): the window that shows it cuts it to fill its view, and
+shows all of it when clicked, which a picture cut before it was sent could
+not do. Viewports are still said and heard, for the self-view. While there
+is video, the call's buttons are one compact row over the bottom of the
+picture, with who the call is with, how long it has gone, and Shared
+files in it, so that nothing is stacked below the picture; slimmer in a
+picture taller than wide, it fades after four seconds with nothing moving
+and comes back when the pointer moves; a face's name it would cover sits
+above it.
 
 ## Tests
 

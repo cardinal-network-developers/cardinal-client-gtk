@@ -13,7 +13,8 @@ Show; Cy turns her camera on and is asked nothing, seeing the others; Bo's
 camera on, Ana, hers on, sees both unasked. Cy's window is made tall.
 Everyone speaking alike, each window shows the others in a grid. Bo and Cy
 mute: in Bo's window Ana, speaking, is large and asked for large, Cy small
-and asked for small, and the pictures come at those sizes. Ana pins Cy:
+and asked for small, and the pictures come at those sizes, whole, each
+window cutting them to its faces. Ana pins Cy:
 Cy is large in her window though nobody speaks. Dee joins, with a window
 that shows no faces: it asks nobody for anything and is given no picture,
 while the others see her. Ana's self-view, cut to the union of what Bo and
@@ -312,6 +313,10 @@ def main():
         area = lambda p: p[0] * p[1]
         check("Ana's picture comes large (about 960 by 540's pixels), Cy's small (320 by 180's)",
               area(big["picture"]) > 0.8 * 960 * 540 and area(small["picture"]) <= 1.05 * 320 * 180)
+        shape = lambda p: p[0] / p[1]
+        check(f"each sends the whole picture, whatever the faces' shapes: both 16 by 9 "
+              f"({big['picture']} for a face of {big['rect'][2:]}, {small['picture']})",
+              abs(shape(big["picture"]) - 16 / 9) < 0.03 and abs(shape(small["picture"]) - 16 / 9) < 0.03)
 
         # Ana pins Cy: large in her window, though nobody speaks.
         until(lambda: drawn(reports["Ana"]).get("mode") == "Grid", "nobody has the floor for Ana", 20)
