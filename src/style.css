@@ -32,7 +32,7 @@
 .bubble-box.run-theirs { border-bottom-left-radius: 6px; }
 .bubble-box label.bubble { background: none; padding: 0; }
 .bubble-time { font-size: 0.75em; opacity: 0.75; }
-.bubble-box.mine .bubble-time { opacity: 0.85; }
+.bubble-box.mine .bubble-time { opacity: 1; }
 .bubble-quote {
   border-left: 3px solid #1c71d8;
   padding: 2px 8px;
@@ -181,3 +181,6 @@ row:drop(active), button:drop(active) {
 .messages-list > row { padding: 0; background: none; }
 .messages-list > row:focus-visible { outline: none; }
 .messages-list > row:focus-visible .bubble-box { box-shadow: 0 0 0 2px @accent_color; }
+/* Measured (ui-review/gtk/after/contrast.txt): small dim text at 4.5:1 or
+   better; libadwaita's dim-label is 3.1:1 on the sidebar. */
+.navigation-sidebar .dim-label { opacity: 0.75; }
