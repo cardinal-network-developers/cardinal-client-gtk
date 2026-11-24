@@ -11598,6 +11598,24 @@ fn connect(ui: &Rc<Ui>) {
         glib::Propagation::Stop
     });
     ui.chat.scroller.add_controller(wheel);
+    // A touchpad's or touchscreen's pinch, from the size at its start, to
+    // the nearest stop.
+    let pinch = gtk::GestureZoom::new();
+    let from = Rc::new(Cell::new(100u32));
+    let (u, f) = (ui.clone(), from.clone());
+    pinch.connect_begin(move |_, _| f.set(u.state.borrow().text_size));
+    let (u, f) = (ui.clone(), from.clone());
+    pinch.connect_scale_changed(move |_, scale| {
+        let want = f64::from(f.get()) * scale;
+        let near = *model::TEXT_SIZES
+            .iter()
+            .min_by(|a, b| (f64::from(**a) - want).abs().total_cmp(&(f64::from(**b) - want).abs()))
+            .unwrap_or(&100);
+        if near != u.state.borrow().text_size {
+            set_text_size(&u, near);
+        }
+    });
+    ui.chat.scroller.add_controller(pinch);
     // Light or dark, for the few colours of this window's own.
     let w = ui.window.clone();
     let dark = move |m: &adw::StyleManager| {
