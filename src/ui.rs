@@ -9027,27 +9027,24 @@ fn delete_file(ui: &Rc<Ui>, path: &str, name: &str, shared_with: Option<&str>) {
         Some(who) => format!("It goes for {who} too."),
         None => "It goes from all your devices.".to_owned(),
     };
-    let dialog = gtk::AlertDialog::builder()
-        .message(format!("Delete {name}?"))
-        .detail(detail)
-        .buttons(["Cancel", "Delete"])
-        .cancel_button(0)
-        .default_button(0)
-        .modal(true)
-        .build();
     let (u, path) = (ui.clone(), path.to_owned());
-    dialog.choose(Some(&ui.window), gio::Cancellable::NONE, move |chosen| {
-        if chosen != Ok(1) {
-            return;
-        }
-        let (u, path) = (u.clone(), path.clone());
-        glib::spawn_future_local(async move {
-            if let Err(e) = ask(named!({"cmd": "remove", "path": path})).await {
-                say(&u, &e, None);
-            }
-            refresh(&u);
-        });
-    });
+    asking(
+        ui,
+        &format!("Delete {name}?"),
+        &detail,
+        None,
+        "Delete",
+        true,
+        move || {
+            let (u, path) = (u.clone(), path.clone());
+            glib::spawn_future_local(async move {
+                if let Err(e) = ask(named!({"cmd": "remove", "path": path})).await {
+                    say(&u, &e, None);
+                }
+                refresh(&u);
+            });
+        },
+    );
 }
 
 /// Copies files from this computer into the folder shown.

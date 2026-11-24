@@ -18,28 +18,36 @@ out_arg = sys.argv[1] if len(sys.argv) > 1 else None
 sys.argv = sys.argv[:1]
 import drive
 from drive import click, key, shot, type_text, xdo
+import guardians
+from words import Win
 import scene
 from scene import CLIENT, Person, until
 
 OUT = Path(out_arg or scene.HERE / "shots")
-FILES = (69, 572)
-FIRST_ROW = (700, 265)
-SECOND_ROW = (700, 318)
-FIRST_ROW_MENU = (1057, 265)
-SECOND_ROW_MENU = (1057, 318)
-TO_THE_TOP = (360, 150)  # Files, where the folder is shown to be
-ADD_FILES = (820, 92)
-NEW_FOLDER = (923, 92)
-CONVERSATION = (150, 140)
-# The items of a file's menu, below a menu opened on the first row of a
-# shared folder: Open, Show in folder, Save a copy, Save to my files, ...
-SHARED_ITEM = {"Save to my files": (1040, 416)}
-# ... and on the second row of the top, which has no Save to my files:
-# ..., Share with, Move to, Rename, Delete.
-TOP_ITEM = {"Share with": (1040, 469), "Rename": (1040, 537), "Delete": (1040, 571)}
-# Dialogs open at the screen's corner, with no window manager here.
-SHARE_MESSAGE = (190, 383)
-DELETE_YES = (176, 84)
+# Clicked by words (scripts/words.py), through drive.tap.
+def tap(words, window="Cardinal", nth=0):
+    guardians.tap(drive.W, words, window, nth=nth)
+
+
+def place(words, label=True, where=lambda p: p["x"] > 330):
+    """Where `words` show in the page (not the list of chats), once two
+    reports agree."""
+    end = time.time() + 20
+    last = None
+    while time.time() < end:
+        hits = [p for p in guardians.found(drive.W, words, "Cardinal", sensitive=None, label=label)
+                if where(p)]
+        if hits:
+            at = (int(hits[0]["x"]), int(hits[0]["y"]))
+            if at == last:
+                return at
+            last = at
+            time.sleep(0.5)
+            continue
+        time.sleep(0.2)
+    raise SystemExit(f"nothing shows {words!r}")
+
+
 results = []
 
 
@@ -80,7 +88,10 @@ def main():
         env = {**os.environ, "DISPLAY": drive.DISPLAY, "GDK_BACKEND": "x11", "GSK_RENDERER": "cairo",
                "CARDINAL_SOCKET": str(ana.sock), "NO_AT_BRIDGE": "1", "XDG_DATA_HOME": str(Path(root) / "data"),
                "CARDINAL_UI_ALWAYS_ACTIVE": "1", "XDG_CACHE_HOME": str(root / "cache"),
-               "CARDINAL_UI_OPENED": str(opened), "CARDINAL_UI_PICK": str(root / "photo.jpg")}
+               "CARDINAL_UI_OPENED": str(opened), "CARDINAL_UI_PICK": str(root / "photo.jpg"),
+               "CARDINAL_UI_PLACES": str(root / "places.json")}
+        drive.W = Win(drive.DISPLAY, root / "places.json", xdo, OUT)
+        guardians.call.OUT = OUT
         env.pop("WAYLAND_DISPLAY", None)
         client = subprocess.Popen([CLIENT], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         time.sleep(2)
@@ -88,37 +99,38 @@ def main():
         if win:
             xdo("windowfocus", win[0])
 
-        click(FILES)
-        click(FIRST_ROW)  # People
-        click(FIRST_ROW)  # Bo
+        tap("Files")
+        click(place("People"))
+        click(place("Bo"))
         time.sleep(0.5)
         shot(OUT / "files-1-shared.png")
-        click(FIRST_ROW)  # plan.txt
+        click(place("plan.txt"))
         until(opened.exists, "the file opened", 10)
         seen = Path(opened.read_text().strip())
         check("a file in a shared folder opens", seen.name == "plan.txt")
         check("and what opens is what Bo put there", seen.read_text() == "the plan\n")
 
-        click(FIRST_ROW_MENU)
-        click(SHARED_ITEM["Save to my files"])
+        tap("What to do with plan.txt")
+        tap("Save to my files")
         until(lambda: "plan.txt" in names(ana), "kept in Ana's files", 10)
         check("Save to my files keeps a copy", True)
 
-        click(ADD_FILES)
+        tap("More")
+        tap("Add files")
         until(lambda: "photo.jpg" in names(bo, "People/Ana"), "added for Bo", 15)
         check("Add files puts a file where Bo sees it", True)
 
-        click(TO_THE_TOP)
+        click(place("Files", label=False))
         time.sleep(0.5)
         shot(OUT / "files-2-top.png")
         check("the top holds People and Ana's own files", names(ana) == ["People", "plan.txt"])
 
-        click(SECOND_ROW_MENU)
-        click(TOP_ITEM["Share with"])
+        tap("What to do with plan.txt")
+        tap("Share with…")
         time.sleep(0.6)
         type_text("Bo")
         key("Return")
-        click(SHARE_MESSAGE)
+        tap("A message, if you like", None)
         type_text("here it is")
         shot(OUT / "files-3-share.png")
         key("Return")
@@ -127,24 +139,25 @@ def main():
         m = next(m for m in said() if m["text"] == "here it is")
         check("Share with sends it with a message", [a["name"] for a in m["attachments"]] == ["plan.txt"])
 
-        click(SECOND_ROW_MENU)
-        click(TOP_ITEM["Rename"])
+        tap("What to do with plan.txt")
+        tap("Rename")
         time.sleep(0.6)
         type_text("plan-2.txt")
         key("Return")
         until(lambda: "plan-2.txt" in names(ana), "renamed", 10)
         check("Rename renames", "plan.txt" not in names(ana))
 
-        click(SECOND_ROW_MENU)
-        click(TOP_ITEM["Delete"])
+        tap("What to do with plan-2.txt")
+        tap("Delete")
         time.sleep(0.6)
         shot(OUT / "files-4-delete.png")
         check("Delete asks first", "plan-2.txt" in names(ana))
-        click(DELETE_YES)
+        tap("Delete", nth=-1)
         until(lambda: "plan-2.txt" not in names(ana), "deleted", 10)
         check("and then deletes", True)
 
-        click(NEW_FOLDER)
+        tap("More")
+        tap("New folder")
         time.sleep(0.6)
         type_text("trip")
         key("Return")
@@ -153,7 +166,7 @@ def main():
 
         bo.ask({"cmd": "say", "who": "Ana", "text": "a picture", "attach": [str(root / "photo.jpg")]})
         until(lambda: ana.ask({"cmd": "conversations"})["conversations"][0]["unread"], "the picture arrives", 15)
-        click(CONVERSATION)
+        click(place("Bo", label=False, where=lambda p: p["x"] < 330))
         kept = lambda: list((root / "cache/cardinal-gtk/pictures").glob("*photo.jpg"))
         until(kept, "the picture kept to show", 15)
         time.sleep(1)

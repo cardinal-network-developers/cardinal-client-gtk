@@ -16,6 +16,7 @@ the mouse and keys, and taken from the selection. That needs python3-gi
 with GTK 4 for /usr/bin/python3; without it the words are not checked, and
 it says so.
 """
+import json
 import os
 import shutil
 import subprocess
@@ -34,7 +35,9 @@ from scene import BIN, CLIENT, Person, until
 
 OUT = Path(out_arg or scene.HERE / "shots")
 # The middle of the page, where the window says why there is nothing to show.
-SAID = (700, 380)
+# What the page says is found by its place (CARDINAL_UI_PLACES): the line
+# under the page's title.
+PLACES = None
 OLD_DATA = ("Cardinal's data on this device was written by an earlier version, and this version "
             "cannot read it. Nothing was changed. Keep using the earlier version, or copy out the "
             "files you want with it and then start again here.")
@@ -91,9 +94,25 @@ def answers(p):
         return False
 
 
+def said_at():
+    """Where the line under "Cardinal isn't running" is."""
+    end = time.time() + 10
+    while time.time() < end:
+        try:
+            listed = json.loads(PLACES.read_text())
+        except (OSError, ValueError):
+            listed = []
+        title = [p for p in listed if p["words"] == "Cardinal isn't running"]
+        under = [p for p in listed if title and p.get("label") and p["y"] > title[0]["y"]]
+        if under:
+            return (int(under[0]["x"]), int(under[0]["y"]))
+        time.sleep(0.3)
+    return (560, 420)
+
+
 def said_on_screen(env):
     """What the page says, marked and read from the selection, on one line."""
-    click(SAID)
+    click(said_at())
     key("ctrl+a")
     time.sleep(0.4)
     r = subprocess.run(["/usr/bin/python3", "-c", READ_SELECTION], env={**env, "GDK_BACKEND": "x11"},
@@ -122,7 +141,10 @@ def main():
         # the program it asks speaks of this data and no other.
         env = {**ana.env, "DISPLAY": drive.DISPLAY, "GDK_BACKEND": "x11", "GSK_RENDERER": "cairo",
                "NO_AT_BRIDGE": "1", "XDG_DATA_HOME": str(Path(root) / "data"), "CARDINAL_UI_ALWAYS_ACTIVE": "1",
-               "CARDINAL_BIN": BIN, "XDG_CACHE_HOME": str(root / "cache")}
+               "CARDINAL_BIN": BIN, "XDG_CACHE_HOME": str(root / "cache"),
+               "CARDINAL_UI_PLACES": str(root / "places.json")}
+        global PLACES
+        PLACES = root / "places.json"
         env.pop("WAYLAND_DISPLAY", None)
 
         def opened_on(whose, marker, words, picture, why="this version cannot read it"):
