@@ -1029,9 +1029,9 @@ fn message_widget(
     r.update_property(&[Property::Label(&says)]);
     // The message's actions: right click, a long press, the Menu key or
     // Shift+F10.
+    // Bubbling, so that a picture in it offers its own menu first.
     let click = gtk::GestureClick::new();
     click.set_button(3);
-    click.set_propagation_phase(gtk::PropagationPhase::Capture);
     let (u, w, msg) = (ui.clone(), bubble.clone(), m.clone());
     click.connect_pressed(move |g, _, _, _| {
         g.set_state(gtk::EventSequenceState::Claimed);

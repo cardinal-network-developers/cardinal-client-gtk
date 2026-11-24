@@ -208,9 +208,12 @@ def main():
 
         # Daniel's list, in Preferences › Helping others, and a new quota there.
         tap(d, "Menu", "Cardinal")
-        time.sleep(0.8)
-        tap(d, "Preferences", "Cardinal")
-        time.sleep(0.8)
+        check("the main menu offers Preferences",
+              until_true(lambda: found(d, "Preferences", "Cardinal"), 5))
+        d.xdo("key", "Escape")
+        time.sleep(0.4)
+        d.xdo("key", "ctrl+comma")
+        time.sleep(1.2)
         tap(d, "Helping others", "Cardinal")
         def hosts_line_shown():
             return next((l for l in lines(d, "Cardinal") if l.startswith(f"You keep {her}'s messages on ")

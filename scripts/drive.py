@@ -353,9 +353,11 @@ def main():
         # nothing above the page moved what was clicked before.
         check("no network seen, nothing asked", ana.ask({"cmd": "network"})["ask"] is False)
         tap("Menu")
-        time.sleep(0.6)
-        tap("Preferences")
-        time.sleep(1)
+        check("the main menu offers Preferences",
+              guardians.until_true(lambda: guardians.found(W, "Preferences", "Cardinal"), 5))
+        key("Escape")
+        key("ctrl+comma")
+        time.sleep(1.2)
         shot(out / "drive-settings.png")
         markers = ana.ask({"cmd": "read-markers"})
         if markers.get("ok") is False:
