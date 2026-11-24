@@ -4832,6 +4832,15 @@ fn note_places_in(
             if selectable.is_some() {
                 place["label"] = serde_json::json!(true);
             }
+            // A note at the bottom covers what is under it for a while.
+            let mut a = w.parent();
+            while let Some(x) = a {
+                if x.type_().name() == "AdwToastWidget" {
+                    place["toast"] = serde_json::json!(true);
+                    break;
+                }
+                a = x.parent();
+            }
             out.push(place);
         }
     }

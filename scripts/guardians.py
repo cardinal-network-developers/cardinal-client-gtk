@@ -107,6 +107,15 @@ def tap(screen, words, window=None, nth=0, sensitive=True, secs=20):
                 last = None
                 continue
             at = (int(p["x"]), int(p["y"]))
+            # A note at the bottom covers it: wait for the note to go.
+            try:
+                notes = [q for q in json.loads(screen.places.read_text()) if q.get("toast")]
+            except (OSError, ValueError):
+                notes = []
+            if any(abs(q["y"] - at[1]) < 32 and q["window"] == p["window"] for q in notes):
+                last = None
+                time.sleep(0.5)
+                continue
             if at != last:
                 last = at
                 time.sleep(0.5)
