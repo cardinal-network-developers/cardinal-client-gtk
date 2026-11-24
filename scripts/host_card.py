@@ -4,22 +4,26 @@
 Daniel's device can host (plugged in, reachable from outside); Grandma has
 two devices, her first and Tablet. With all three windows open on the
 conversation, Daniel writes, offers to host her, and writes again: on
-Grandma's first device the offer is a card between the two messages, "Daniel
-offers to keep your mail on their always-on devices.", with Accept, Decline
-and More info, and a notification says "Daniel offers to keep your mail".
+Grandma's first device the offer is a card between the two messages,
+"Daniel offers to keep your messages while you're offline.", with Accept,
+Decline and More info, and a notification says so. It is nowhere else: not
+above the chats, where Daniel's row says "Offers to keep your messages".
 More info shows the devices, what they give and what they see. Daniel's
-window reads "You offered to keep Grandma's mail". She accepts on the card:
-it reads "Daniel keeps your mail", with no buttons, on her first device and
-on Tablet, which saw the offer only through her relationship space; his
-reads "Grandma accepted". He ends it: "Hosting ended" on all three. He offers
-again, and she declines on the card: "You declined Daniel's offer" on hers,
-"Grandma declined" on his. Judged by what the services hold and what the
-windows say, with screenshots. Same isolation as scene.py.
+window reads "You offered to keep Grandma's messages · Waiting". She
+accepts on the card: it becomes one line, "✓ Daniel keeps your messages ·
+<time>", which opens More info, on her first device and on Tablet, which saw
+the offer only through her relationship space; his reads "Grandma accepted
+· <time>". He ends it: "Daniel no longer keeps your messages" on hers. He
+offers again, and only the new card is live; she declines it: "You
+declined Daniel's offer" on hers, "Grandma declined" on his (design
+language §2). Judged by what the services hold and what the windows say,
+with screenshots. Same isolation as scene.py.
 
     scripts/host_card.py [shots-directory]
 
 CARD_DISPLAYS names the three displays (default :171,:172,:173).
 """
+import json
 import os
 import sys
 import tempfile
@@ -42,8 +46,23 @@ call.OUT = OUT
 DISPLAYS = os.environ.get("CARD_DISPLAYS", ":171,:172,:173").split(",")
 
 
+def on_screen(screen):
+    """Every line and button the main window shows, top first."""
+    try:
+        listed = json.loads(screen.places.read_text())
+    except (OSError, ValueError):
+        return []
+    return [p for p in listed if p["window"] == "Cardinal"]
+
+
+def shows(screen, start):
+    """Whether a line or button starts with `start`: a system line ends
+    with its time."""
+    return any(p["words"].startswith(start) for p in on_screen(screen))
+
+
 def label_y(screen, words):
-    hits = found(screen, words, "Cardinal", label=True)
+    hits = [p for p in on_screen(screen) if p["words"].startswith(words)]
     return hits[0]["y"] if hits else None
 
 
@@ -127,20 +146,25 @@ def main():
         offered = daniel.ask({"cmd": "host-offer", "who": her})
         check("Daniel offers to host her, on his device with a mailbox",
               any("mailbox" in o["services"] for o in offered.get("on") or []))
-        offer_line = f"{him} offers to keep your mail on their always-on devices."
+        offer_line = f"{him} offers to keep your messages while you're offline."
         check("Grandma's window shows the offer as a card",
               until_true(lambda: offer_line in lines(g, "Cardinal"), 30))
         for b in ("Accept", "Decline", "More info"):
             check(f"with {b} on it", until_true(lambda: under(g, offer_line, b), 10))
         check("and a notification says so",
-              until_true(lambda: any(n["summary"] == f"{him} offers to keep your mail"
+              until_true(lambda: any(n["summary"] == f"{him} offers to keep your messages"
                                      for n in server.notes(mark)), 20))
-        mine_line = f"You offered to keep {her}'s mail"
-        check("Daniel's window reads that he offered",
-              until_true(lambda: mine_line in lines(d, "Cardinal"), 30))
+        check("the offer is not copied above the chats",
+              not any("offers to keep your messages while" in p["words"] and p["x"] < 330
+                      for p in on_screen(g)))
+        check("Daniel's row in Chats says he offers, as its preview",
+              until_true(lambda: shows(g, "Offers to keep your messages"), 10))
+        mine_line = f"You offered to keep {her}'s messages · Waiting"
+        check("Daniel's window reads that he offered, waiting",
+              until_true(lambda: shows(d, mine_line), 30))
         check("with no Accept on his", not under(d, mine_line, "Accept"))
         check("Tablet shows the offer too, from her relationship space",
-              until_true(lambda: f"{him_t} offers to keep your mail on their always-on devices."
+              until_true(lambda: f"{him_t} offers to keep your messages while you're offline."
                          in lines(t, "Cardinal"), 60))
         time.sleep(1.5)
         daniel.cli("say", her, after)
@@ -155,7 +179,7 @@ def main():
 
         # More info: today's detail.
         tap_under(g, offer_line, "More info")
-        title = f"Hosting with {him}"
+        title = f"Keeping messages with {him}"
         check("More info opens the detail", until_true(lambda: found(g, "Close", title), 10))
         shown = lines(g, title)
         sees = hostings(grandma, False)[0]["sees"]
@@ -171,18 +195,22 @@ def main():
         tap_under(g, offer_line, "Accept")
         check("Accept on the card: Daniel hosts her",
               until_true(lambda: [h["accepted"] for h in hostings(daniel, True)] == [True], 30))
-        kept = f"{him} keeps your mail"
-        check("her card reads that he keeps her mail",
-              until_true(lambda: kept in lines(g, "Cardinal"), 20))
+        kept = f"✓ {him} keeps your messages · "
+        check("her card becomes one line, with its time, that he keeps her messages",
+              until_true(lambda: shows(g, kept), 20))
         check("with no Accept or Decline left",
               not under(g, kept, "Accept") and not under(g, kept, "Decline"))
-        check("and More info still there", bool(under(g, kept, "More info")))
+        line = next(p["words"] for p in on_screen(g) if p["words"].startswith(kept))
+        tap(g, line, "Cardinal")
+        check("the line opens More info", until_true(lambda: found(g, "Close", title), 10))
+        tap(g, "Close", title)
+        until_true(lambda: not found(g, "Close", title), 10)
         check("Tablet, her second device, shows it accepted",
-              until_true(lambda: f"{him_t} keeps your mail" in lines(t, "Cardinal"), 60))
+              until_true(lambda: shows(t, f"✓ {him_t} keeps your messages · "), 60))
         check("with no buttons to answer",
-              not under(t, f"{him_t} keeps your mail", "Accept"))
+              not under(t, f"✓ {him_t} keeps your messages", "Accept"))
         check("Daniel's card reads that she accepted",
-              until_true(lambda: f"{her} accepted" in lines(d, "Cardinal"), 30))
+              until_true(lambda: shows(d, f"{her} accepted · "), 30))
         time.sleep(1)
         g.shot("card-5-grandma-accepted.png")
         t.shot("card-6-tablet-accepted.png")
@@ -192,9 +220,11 @@ def main():
         daniel.ask({"cmd": "host-end", "who": her})
         check("ended through his service",
               until_true(lambda: not hostings(daniel) and not hostings(grandma), 30))
-        for s, who in ((g, "Grandma"), (t, "Tablet"), (d, "Daniel")):
-            check(f"{who}'s card reads Hosting ended",
-                  until_true(lambda: "Hosting ended" in lines(s, "Cardinal"), 60))
+        for s, who, says in ((g, "Grandma", f"{him} no longer keeps your messages · "),
+                             (t, "Tablet", f"{him_t} no longer keeps your messages · "),
+                             (d, "Daniel", f"You no longer keep {her}'s messages · ")):
+            check(f"{who}'s card says it ended, with its time",
+                  until_true(lambda: shows(s, says), 60))
         time.sleep(1)
         g.shot("card-8-grandma-ended.png")
 
@@ -202,14 +232,19 @@ def main():
         daniel.ask({"cmd": "host-offer", "who": her})
         check("a new offer is a card of its own",
               until_true(lambda: offer_line in lines(g, "Cardinal") and under(g, offer_line, "Decline"), 30))
+        check("only the newest card is live: one Accept",
+              len(found(g, "Accept", "Cardinal")) == 1)
+        g.shot("card-8b-grandma-offered-again.png")
         tap_under(g, offer_line, "Decline")
         check("Decline on the card ends the offer",
               until_true(lambda: not hostings(daniel) and not hostings(grandma), 30))
         check("her card reads that she declined",
-              until_true(lambda: f"You declined {him}'s offer" in lines(g, "Cardinal"), 20))
+              until_true(lambda: shows(g, f"You declined {him}'s offer · "), 20))
         check("his reads that she declined",
-              until_true(lambda: f"{her} declined" in lines(d, "Cardinal"), 30))
-        check("the earlier card still reads Hosting ended", "Hosting ended" in lines(g, "Cardinal"))
+              until_true(lambda: shows(d, f"{her} declined · "), 30))
+        check("the earlier card still says it ended",
+              shows(g, f"{him} no longer keeps your messages · "))
+        check("and no card is live", not found(g, "Accept", "Cardinal"))
         # After the note at the bottom has gone.
         time.sleep(5)
         g.shot("card-9-grandma-declined.png")

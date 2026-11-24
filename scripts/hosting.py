@@ -45,8 +45,6 @@ from guardians import finish, found, lines, meet, people, tap, until_true, windo
 OUT = Path(out_arg or scene.HERE / "shots")
 call.OUT = OUT
 DISPLAYS = os.environ.get("HOST_DISPLAYS", ":171,:172").split(",")
-MENU = (970, 27)
-MENU_SETTINGS = (900, 78)
 OUTSIDE = "Reachable from outside. Gives a mailbox, introductions and relay."
 SESSIONS = "Only through its own sessions. Gives introductions and relay."
 REACH = ("Reachable now", "Looking for them now", "Last seen", "Not reachable now", "Not reached yet")
@@ -83,6 +81,22 @@ def panel_end(screen):
     for _ in range(20):
         screen.xdo("click", 5)
     time.sleep(0.6)
+
+
+def tap_line(screen, words, secs=20):
+    """Clicks the line that shows `words`: a tab of Preferences, say."""
+    end = time.time() + secs
+    while time.time() < end:
+        hits = found(screen, words, "Cardinal", label=True)
+        if hits:
+            time.sleep(0.5)
+            again = found(screen, words, "Cardinal", label=True)
+            if again and (again[0]["x"], again[0]["y"]) == (hits[0]["x"], hits[0]["y"]):
+                screen.click((int(hits[0]["x"]), int(hits[0]["y"])))
+                return
+        time.sleep(0.2)
+    screen.shot(f"stopped-{screen.display[1:]}.png")
+    raise SystemExit(f"no line shows {words!r} on {screen.display}")
 
 
 def typed(screen, field, window, text):
@@ -137,21 +151,24 @@ def main():
         screens = [d, g]
 
         # Grandma cannot host: the button is greyed, and the page says why.
-        check(f"Grandma's page for {him} shows Host {him}… greyed",
-              until_true(lambda: found(g, f"Host {him}…", "Cardinal", sensitive=False), 20))
-        check("and not one she can click", not found(g, f"Host {him}…", "Cardinal"))
+        offer_his = f"Offer to keep {him}'s messages…"
+        check(f"Grandma's Details for {him} show {offer_his} greyed",
+              until_true(lambda: found(g, offer_his, "Cardinal", sensitive=False), 20))
+        check("and not one she can click", not found(g, offer_his, "Cardinal"))
         check("with the service's why_not under it", until_true(lambda: why_not in lines(g, "Cardinal"), 10))
-        check("and the page says plainly whether he can be reached now",
-              until_true(lambda: any(l.startswith(REACH) for l in lines(g, "Cardinal")), 15))
         time.sleep(1)
         g.shot("hosting-1-grandma-cannot.png")
+        # Whether he can be reached is one level down, in Connection.
+        tap(g, "Connection", "Cardinal")
+        check("Details › Connection says plainly whether he can be reached now",
+              until_true(lambda: any(l.startswith(REACH) for l in lines(g, "Cardinal")), 15))
 
         # Daniel offers, choosing among his devices that can host.
-        until_true(lambda: found(d, f"Host {her}…", "Cardinal"), 20)
-        panel_end(d)
-        tap(d, f"Host {her}…", "Cardinal")
-        title = f"Host {her}"
-        check("Host Grandma… opens the offer, with both his devices that can host as choices",
+        offer_hers = f"Offer to keep {her}'s messages…"
+        until_true(lambda: found(d, offer_hers, "Cardinal"), 20)
+        tap(d, offer_hers, "Cardinal")
+        title = f"Offer to keep {her}'s messages"
+        check("Offer to keep Grandma's messages… opens the offer, with both his devices that can host",
               until_true(lambda: all(found(d, n, title) for n in can), 10))
         shown = lines(d, title)
         check("his first says it is reached from outside and gives a mailbox, introductions and relay",
@@ -160,9 +177,9 @@ def main():
               SESSIONS in shown)
         check("each says what it sees, in the service's words",
               by_name["Den"]["sees"] in shown and by_name[first]["sees"] in shown)
-        check("before offering, it says her trusted contacts will learn where they are",
-              f"{her}'s trusted contacts will learn where these devices are." in shown)
-        typed(d, "Envelopes waiting, at most", title, "100")
+        check("before offering, it says her contacts will learn where they are",
+              f"{her}'s contacts will learn where these devices are." in shown)
+        typed(d, "Waiting messages, at most", title, "100")
         time.sleep(0.6)
         d.shot("hosting-2-daniel-offer.png")
         tap(d, "Offer", title)
@@ -180,26 +197,29 @@ def main():
         check("Grandma's window shows what the host's devices see",
               until_true(lambda: sees in lines(g, "Cardinal"), 20))
         check("and that Daniel offers", until_true(
-            lambda: any(l.startswith(f"{him} offers to host you") for l in lines(g, "Cardinal")), 10))
+            lambda: any(l.startswith(f"{him} offers to keep your messages") for l in lines(g, "Cardinal")), 10))
         time.sleep(1)
         g.shot("hosting-3-grandma-offered.png")
         tap(g, "Accept", "Cardinal")
         check("Accept in her window: Daniel hosts her",
               until_true(lambda: [h["accepted"] for h in hostings(daniel, True)] == [True], 30))
-        check("and her page says so", until_true(lambda: f"{him} hosts you." in lines(g, "Cardinal"), 20))
+        check("and her Details say so",
+              until_true(lambda: f"{him} keeps your messages while you're offline." in lines(g, "Cardinal"), 20))
 
-        # Daniel's Hosting list, in Settings, and a new quota there.
-        d.click(MENU)
+        # Daniel's list, in Preferences › Helping others, and a new quota there.
+        tap(d, "Menu", "Cardinal")
         time.sleep(0.8)
-        d.click(MENU_SETTINGS)
+        tap(d, "Preferences", "Cardinal")
+        time.sleep(0.8)
+        tap_line(d, "Helping others")
         def hosts_line_shown():
-            return next((l for l in lines(d, "Cardinal") if l.startswith(f"You host {her} on ")
+            return next((l for l in lines(d, "Cardinal") if l.startswith(f"You keep {her}'s messages on ")
                          and all(n in l for n in can)), None)
-        check("Settings lists whom Daniel hosts, on both devices", until_true(hosts_line_shown, 20))
+        check("Preferences lists whose messages Daniel keeps, on both devices", until_true(hosts_line_shown, 20))
         check("with each device serving her, and what it gives",
               f"{first}: reachable from outside; gives a mailbox, introductions and relay." in lines(d, "Cardinal")
               and "Den: only through its own sessions; gives introductions and relay." in lines(d, "Cardinal"))
-        check("with the quota", "Up to 100 envelopes waiting, and 50 MB relayed a day." in lines(d, "Cardinal"))
+        check("with the quota", "Up to 100 waiting messages, and 50 MB passed on a day." in lines(d, "Cardinal"))
         check("and what waits for her there",
               any(l.endswith(f"for {her} on this device.") for l in lines(d, "Cardinal")))
         tap(d, "Change…", "Cardinal")
@@ -207,27 +227,27 @@ def main():
         d.shot("hosting-4-daniel-change.png")
         check("Change… shows the devices already hosting her, kept",
               until_true(lambda: all(found(d, n, title, sensitive=False) for n in can), 10))
-        typed(d, "Envelopes waiting, at most", title, "300")
+        typed(d, "Waiting messages, at most", title, "300")
         tap(d, "Save", title)
         check("Save gives her the new quota",
               until_true(lambda: [h["envelopes"] for h in hostings(daniel, True)] == [300], 20))
         check("and the list shows it",
-              until_true(lambda: "Up to 300 envelopes waiting, and 50 MB relayed a day."
+              until_true(lambda: "Up to 300 waiting messages, and 50 MB passed on a day."
                          in lines(d, "Cardinal"), 20))
         time.sleep(1)
         d.shot("hosting-5-daniel-list.png")
 
         # Grandma ends it, from her page.
         panel_end(g)
-        tap(g, "End", "Cardinal")
-        ask = f"Stop being hosted by {him}?"
-        until_true(lambda: found(g, "End", ask), 10)
+        tap(g, "End hosting", "Cardinal")
+        ask = f"Stop {him} keeping your messages?"
+        until_true(lambda: ask in lines(g, "Cardinal"), 10)
         g.shot("hosting-6-grandma-end.png")
-        tap(g, "End", ask)
+        tap(g, "End hosting", "Cardinal", nth=-1)
         check("End on Grandma's side ends it for both",
               until_true(lambda: not hostings(daniel) and not hostings(grandma), 30))
         check("and his list says he hosts nobody",
-              until_true(lambda: "You host nobody, and nobody hosts you." in lines(d, "Cardinal"), 20))
+              until_true(lambda: "You keep nobody's messages, and nobody keeps yours." in lines(d, "Cardinal"), 20))
 
         # Again, and Daniel ends it from his list.
         daniel.ask({"cmd": "host-offer", "who": her})
@@ -235,11 +255,11 @@ def main():
         grandma.ask({"cmd": "host-accept", "who": him})
         until_true(lambda: [h["accepted"] for h in hostings(daniel, True)] == [True], 30)
         check("offered and accepted again, through the services",
-              until_true(lambda: (hosts_line_shown() or "").startswith(f"You host {her} on "), 20))
-        tap(d, "End", "Cardinal")
-        ask = f"Stop hosting {her}?"
-        until_true(lambda: found(d, "End", ask), 10)
-        tap(d, "End", ask)
+              until_true(lambda: (hosts_line_shown() or "").startswith(f"You keep {her}'s messages on "), 20))
+        tap(d, "End hosting", "Cardinal")
+        ask = f"Stop keeping {her}'s messages?"
+        until_true(lambda: ask in lines(d, "Cardinal"), 10)
+        tap(d, "End hosting", "Cardinal", nth=-1)
         check("End on Daniel's side ends it for both",
               until_true(lambda: not hostings(daniel) and not hostings(grandma), 30))
 

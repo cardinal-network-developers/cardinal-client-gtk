@@ -620,6 +620,7 @@ fn menu_item(words: &str, icon: &str) -> gtk::Button {
     b.set_child(Some(&line));
     b.add_css_class("flat");
     b.update_property(&[Property::Label(words)]);
+    note_words(&b, words);
     b
 }
 
@@ -1073,6 +1074,7 @@ fn picture(
     pic.add_css_class("picture");
     pic.update_property(&[Property::Label(name)]);
     pic.set_tooltip_text(Some(name));
+    note_words(&pic, name);
     let who = who(ui).unwrap_or_default();
     let message = m.id.clone();
     let kept = cache("pictures").join(format!("{who}-{message}-{index}-{name}"));
@@ -1256,6 +1258,13 @@ fn act_on(ui: &Rc<Ui>, at: &gtk::Widget, m: &Message, picture: Option<(usize, St
             p.popdown();
             l.clipboard().set_text(&text);
         });
+        // Part of it, chosen: the bubble itself is not a text field.
+        let select = item("Select text…");
+        let (u, p, text) = (ui.clone(), pop.clone(), m.text.clone());
+        select.connect_clicked(move |_| {
+            p.popdown();
+            select_text(&u, &text);
+        });
     }
     if m.mine {
         let change = item("Edit");
@@ -1265,11 +1274,27 @@ fn act_on(ui: &Rc<Ui>, at: &gtk::Widget, m: &Message, picture: Option<(usize, St
             start_doing(&u, None, Some(msg.id.clone()), &msg.text);
         });
         let gone = item("Delete for everyone");
-        gone.add_css_class("destructive-action");
+        gone.add_css_class("destructive-text");
         let (u, p, id) = (ui.clone(), pop.clone(), m.id.clone());
         gone.connect_clicked(move |_| {
             p.popdown();
-            take_back(&u, &id);
+            // Confirmed, saying what the others will see (draft 2, §3).
+            let others = who(&u)
+                .and_then(|w| person(&u, &w))
+                .map(|c| c.name)
+                .unwrap_or_default();
+            let (u2, id) = (u.clone(), id.clone());
+            asking(
+                &u,
+                "Delete for everyone?",
+                &format!(
+                    "It goes from {others}'s devices and yours. {others} may have read it already."
+                ),
+                None,
+                "Delete",
+                true,
+                move || take_back(&u2, &id),
+            );
         });
     }
     pop.set_child(Some(&menu));
@@ -1536,6 +1561,29 @@ fn react(ui: &Rc<Ui>, id: &str, text: &str) {
         }
         refresh(&ui);
     });
+}
+
+/// A message's text, to select part of it and copy.
+fn select_text(ui: &Rc<Ui>, text: &str) {
+    let l = label(text, &[]);
+    l.set_selectable(true);
+    margins(&l, 12, 18);
+    let view = adw::ToolbarView::new();
+    view.add_top_bar(&adw::HeaderBar::new());
+    view.set_content(Some(
+        &gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_height(true)
+            .child(&l)
+            .build(),
+    ));
+    let d = adw::Dialog::builder()
+        .title("Select text")
+        .content_width(420)
+        .child(&view)
+        .build();
+    d.present(Some(&ui.window));
+    l.grab_focus();
 }
 
 fn take_back(ui: &Rc<Ui>, id: &str) {
@@ -2082,24 +2130,27 @@ fn build_call() -> (gtk::Overlay, CallPage) {
     trouble.set_lines(2);
     trouble.set_size_request(-1, 44);
     trouble.set_valign(gtk::Align::Start);
+    // Round buttons with their words under them (design language §5):
+    // Answer green; then Mute · Camera · End call, End call red and set
+    // apart; the state said by icon and words ("Unmute").
     let buttons = row(12);
     buttons.set_halign(gtk::Align::Center);
     buttons.add_css_class("call-controls");
-    let answer = gtk::Button::with_label("Answer");
-    answer.add_css_class("suggested-action");
-    answer.set_size_request(120, 44);
-    let hide = gtk::Button::with_label("Hide video");
-    hide.set_size_request(120, 44);
+    let answer = gtk::Button::new();
+    call_button(answer.upcast_ref(), "call-start-symbolic", "Answer");
+    answer.add_css_class("call-answer");
+    let hide = gtk::Button::new();
+    call_button(hide.upcast_ref(), "view-conceal-symbolic", "Hide video");
     hide.set_visible(false);
-    let mute = gtk::ToggleButton::with_label("Mute");
-    mute.set_size_request(120, 44);
-    let end = gtk::Button::with_label("End call");
+    let mute = gtk::ToggleButton::new();
+    call_button(mute.upcast_ref(), "microphone-sensitivity-high-symbolic", "Mute");
+    let end = gtk::Button::new();
+    call_button(end.upcast_ref(), "call-stop-symbolic", "End call");
     end.add_css_class("destructive-action");
-    end.set_size_request(120, 44);
-    let camera = gtk::ToggleButton::with_label("Camera");
-    camera.set_size_request(120, 44);
+    end.set_margin_start(12);
+    let camera = gtk::ToggleButton::new();
+    call_button(camera.upcast_ref(), "camera-video-symbolic", "Camera");
     camera.set_visible(false);
-    camera.set_tooltip_text(Some("Show them your camera"));
     buttons.append(&answer);
     buttons.append(&mute);
     buttons.append(&camera);
@@ -2316,7 +2367,7 @@ fn place_controls(c: &CallPage, compact: bool, portrait: bool) {
                 o.remove_overlay(&c.buttons);
             }
         }
-        let (w, h) = if compact { (-1, -1) } else { (120, 44) };
+        let (w, h) = if compact { (-1, -1) } else { (88, 56) };
         for b in [
             c.answer.upcast_ref::<gtk::Widget>(),
             c.mute.upcast_ref(),
@@ -2348,6 +2399,33 @@ fn place_controls(c: &CallPage, compact: bool, portrait: bool) {
     } else {
         c.buttons.remove_css_class("slim");
     }
+}
+
+/// A call's button: its icon, with its words under it, named by them.
+fn call_button(b: &gtk::Button, icon: &str, words: &str) {
+    let inside = column(2);
+    let image = gtk::Image::from_icon_name(icon);
+    image.set_pixel_size(20);
+    inside.append(&image);
+    inside.append(&gtk::Label::new(Some(words)));
+    b.set_child(Some(&inside));
+    b.add_css_class("call-button");
+    b.set_size_request(88, 56);
+    set_call_words(b, icon, words);
+}
+
+/// Changes what a call's button says, and its icon.
+fn set_call_words(b: &gtk::Button, icon: &str, words: &str) {
+    if let Some(inside) = b.child() {
+        if let Some(i) = inside.first_child().and_downcast::<gtk::Image>() {
+            i.set_icon_name(Some(icon));
+        }
+        if let Some(l) = inside.last_child().and_downcast::<gtk::Label>() {
+            l.set_text(words);
+        }
+    }
+    b.update_property(&[Property::Label(words)]);
+    note_words(b, words);
 }
 
 fn build_files() -> (gtk::ScrolledWindow, Files) {
@@ -3750,6 +3828,27 @@ fn app_actions(ui: &Rc<Ui>) {
         app.add_action(&a);
         app.set_accels_for_action(&format!("app.{name}"), &[keys]);
     }
+    // In a call, anywhere in the window (draft 2, §5): Ctrl+Shift+M mutes,
+    // Ctrl+Shift+O turns the camera on or off, Ctrl+Shift+H ends it.
+    for (name, keys) in [
+        ("call-mute", "<Control><Shift>m"),
+        ("call-camera", "<Control><Shift>o"),
+        ("call-end", "<Control><Shift>h"),
+    ] {
+        let a = gio::SimpleAction::new(name, None);
+        let u = ui.clone();
+        a.connect_activate(move |_, _| {
+            let c = &u.calling;
+            match name {
+                "call-mute" if c.mute.is_visible() => c.mute.set_active(!c.mute.is_active()),
+                "call-camera" if c.camera.is_visible() => c.camera.set_active(!c.camera.is_active()),
+                "call-end" if c.end.is_visible() => c.end.emit_clicked(),
+                _ => {}
+            }
+        });
+        app.add_action(&a);
+        app.set_accels_for_action(&format!("app.{name}"), &[keys]);
+    }
     let shortcuts = gio::SimpleAction::new("shortcuts", None);
     let u = ui.clone();
     shortcuts.connect_activate(move |_, _| show_shortcuts(&u));
@@ -4508,6 +4607,7 @@ fn note_places_in(
         // An icon button by what it is called.
         b.label()
             .map(|l| l.to_string())
+            .filter(|l| !l.is_empty())
             .or_else(|| b.tooltip_text().map(|t| t.to_string()))
     } else if w.type_().name() == "GtkModelButton" {
         // A menu's item.
@@ -4515,10 +4615,11 @@ fn note_places_in(
     } else if let Some(b) = w.downcast_ref::<gtk::MenuButton>() {
         b.label()
             .map(|l| l.to_string())
+            .filter(|l| !l.is_empty())
             .or_else(|| b.tooltip_text().map(|t| t.to_string()))
     } else if let Some(c) = w.downcast_ref::<gtk::CheckButton>() {
         c.label().map(|l| l.to_string())
-    } else if w.is::<gtk::Entry>() || w.is::<gtk::PasswordEntry>() {
+    } else if w.is::<gtk::Entry>() || w.is::<gtk::PasswordEntry>() || w.is::<gtk::SearchEntry>() {
         w.property::<Option<String>>("placeholder-text")
     } else if let Some(d) = w.downcast_ref::<gtk::DropDown>() {
         // what is chosen
@@ -4530,13 +4631,44 @@ fn note_places_in(
     };
     if let Some(words) = words {
         let middle = gtk::graphene::Point::new(w.width() as f32 / 2.0, w.height() as f32 / 2.0);
-        if let Some(p) = w.compute_point(win, &middle) {
+        // Only what is on the window: a sidebar slid away stays mapped.
+        let inside = |p: &gtk::graphene::Point| {
+            p.x() >= 0.0 && p.y() >= 0.0 && p.x() < win.width() as f32 && p.y() < win.height() as f32
+        };
+        // Nor what a scrolled list has scrolled out of its view.
+        let in_view = || {
+            let mut a = w.parent();
+            while let Some(s) = a {
+                if s.is::<gtk::ScrolledWindow>() {
+                    let seen = w.compute_point(&s, &middle).is_some_and(|q| {
+                        q.x() >= 0.0
+                            && q.y() >= 0.0
+                            && q.x() < s.width() as f32
+                            && q.y() < s.height() as f32
+                    });
+                    if !seen {
+                        return false;
+                    }
+                }
+                a = s.parent();
+            }
+            true
+        };
+        // Below the window, a list's row is still reported, to be scrolled to.
+        let across = |p: &gtk::graphene::Point| p.x() >= 0.0 && p.x() < win.width() as f32;
+        let in_view = in_view();
+        if let Some(p) = w
+            .compute_point(win, &middle)
+            .filter(|p| inside(p) || (!in_view && across(p)))
+        {
             let mut place = serde_json::json!({
                 "words": words,
                 "window": title,
                 "x": (p.x() as f64 + at.0).round(),
                 "y": (p.y() as f64 + at.1).round(),
                 "sensitive": w.is_sensitive(),
+                // Scrolled out of its list's view: to be scrolled to first.
+                "in_view": in_view,
             });
             if selectable.is_some() {
                 place["label"] = serde_json::json!(true);
@@ -5036,7 +5168,7 @@ fn draw_call(ui: &Rc<Ui>, call: &Value, view: &View) {
     let group = !call["group"].is_null();
     // Who each face is; the service says again when someone new is heard.
     *c.voices.borrow_mut() = model::call_voices(call);
-    c.end.set_label(match (state, group) {
+    set_call_words(&c.end, "call-stop-symbolic", match (state, group) {
         ("ringing", _) => "Decline",
         (_, true) => "Leave call",
         _ => "End call",
@@ -6726,19 +6858,13 @@ fn host_card_widget(ui: &Rc<Ui>, card: &model::HostCard, live: bool) -> gtk::Wid
     b.append(&top);
     let failed = label("", &["error", "small"]);
     failed.set_visible(false);
-    // They wrap on a narrow window.
-    let buttons = gtk::FlowBox::new();
-    buttons.set_selection_mode(gtk::SelectionMode::None);
-    buttons.set_column_spacing(8);
-    buttons.set_row_spacing(8);
-    buttons.set_max_children_per_line(3);
+    // Small enough to sit in one row on a phone-sized window.
+    let buttons = row(6);
     buttons.set_halign(gtk::Align::End);
     let yes = gtk::Button::with_label(model::HOST_ACCEPT);
     yes.add_css_class("suggested-action");
-    yes.add_css_class("pill");
     yes.update_property(&[Property::Label(&format!("Accept {}'s offer", card.name))]);
     let no = gtk::Button::with_label(model::HOST_DECLINE);
-    no.add_css_class("pill");
     no.update_property(&[Property::Label(&format!("Decline {}'s offer", card.name))]);
     let more = gtk::Button::with_label(model::HOST_MORE);
     more.add_css_class("flat");
@@ -6783,12 +6909,6 @@ fn host_card_widget(ui: &Rc<Ui>, card: &model::HostCard, live: bool) -> gtk::Wid
     more.connect_clicked(move |_| host_more_info(&u, &card2));
     for w in [&more, &no, &yes] {
         buttons.append(w);
-    }
-    // Only the buttons take the keyboard, not the boxes around them.
-    let mut c = buttons.first_child();
-    while let Some(w) = c {
-        w.set_focusable(false);
-        c = w.next_sibling();
     }
     b.append(&buttons);
     b.append(&failed);
@@ -7450,9 +7570,9 @@ fn member_menu(
     menu
 }
 
-/// A small dialog over the window: a heading, what is said, what is put
-/// under it, and Cancel beside the answer, which `act` carries out. The
-/// dialog closes when the answer is given.
+/// A confirmation over the window (AdwAlertDialog): a heading, what is
+/// said, what is put under it, and Cancel beside the answer, which `act`
+/// carries out; a destructive answer is red (design language §3).
 fn asking(
     ui: &Rc<Ui>,
     title: &str,
@@ -7462,40 +7582,24 @@ fn asking(
     destructive: bool,
     act: impl Fn() + 'static,
 ) {
-    let win = gtk::Window::builder()
-        .title(title)
-        .transient_for(&ui.window)
-        .modal(true)
-        .default_width(400)
-        .build();
-    let col = column(12);
-    margins(&col, 16, 16);
-    col.append(&label(title, &["heading"]));
-    col.append(&label(says, &[]));
+    let d = adw::AlertDialog::new(Some(title), Some(says));
     if let Some(w) = under {
-        col.append(w);
+        d.set_extra_child(Some(w));
     }
-    let buttons = row(8);
-    buttons.set_halign(gtk::Align::End);
-    let cancel = gtk::Button::with_label("Cancel");
-    let yes = gtk::Button::with_label(answer);
-    yes.add_css_class(if destructive {
-        "destructive-action"
-    } else {
-        "suggested-action"
-    });
-    buttons.append(&cancel);
-    buttons.append(&yes);
-    col.append(&buttons);
-    win.set_child(Some(&col));
-    let w = win.clone();
-    cancel.connect_clicked(move |_| w.close());
-    let w = win.clone();
-    yes.connect_clicked(move |_| {
-        act();
-        w.close();
-    });
-    win.present();
+    d.add_response("cancel", "Cancel");
+    d.add_response("yes", answer);
+    d.set_response_appearance(
+        "yes",
+        if destructive {
+            adw::ResponseAppearance::Destructive
+        } else {
+            adw::ResponseAppearance::Suggested
+        },
+    );
+    d.set_default_response(Some(if destructive { "cancel" } else { "yes" }));
+    d.set_close_response("cancel");
+    d.connect_response(Some("yes"), move |_, _| act());
+    d.present(Some(&ui.window));
 }
 
 /// Asks before taking someone out of a group, saying what it does, and
@@ -8352,6 +8456,7 @@ fn move_dialog(ui: &Rc<Ui>, from: &str) {
                 line.append(&one_line(&e.name, &[]));
                 let r = gtk::ListBoxRow::new();
                 r.set_child(Some(&line));
+                note_words(&r, &e.name);
                 r.set_widget_name(&inside);
                 list.append(&r);
             }
@@ -11309,6 +11414,19 @@ fn connect(ui: &Rc<Ui>) {
             }
         });
     }
+    // Any key brings a call's faded buttons back.
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let u = ui.clone();
+    keys.connect_key_pressed(move |_, _, _, _| {
+        let c = &u.calling;
+        c.stirred.set(std::time::Instant::now());
+        if c.faded.get() {
+            fade_controls(&c.buttons, &c.faded, false);
+        }
+        glib::Propagation::Proceed
+    });
+    ui.window.add_controller(keys);
     // The content's header follows the page on show.
     let u = ui.clone();
     ui.stack
@@ -11413,7 +11531,12 @@ fn connect(ui: &Rc<Ui>) {
     });
     let u = ui.clone();
     ui.calling.mute.connect_toggled(move |b| {
-        b.set_label(if b.is_active() { "Unmute" } else { "Mute" });
+        if b.is_active() {
+            set_call_words(b.upcast_ref(), "microphone-disabled-symbolic", "Unmute");
+        } else {
+            set_call_words(b.upcast_ref(), "microphone-sensitivity-high-symbolic", "Mute");
+        }
+        announce(&u, if b.is_active() { "Muted" } else { "Unmuted" });
         if let Some(s) = u.calling.sound.borrow().as_ref() {
             s.set_muted(b.is_active());
         }

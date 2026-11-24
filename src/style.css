@@ -164,3 +164,15 @@ row:drop(active), button:drop(active) {
 .destructive-text { color: @error_color; }
 .destructive-text:disabled { color: alpha(@error_color, 0.5); }
 .hero-button { min-width: 44px; min-height: 44px; }
+/* A call's buttons: round-cornered, 56 px tall, words under the icon
+   (design language §5). Answer is green at 5.3:1 with white. */
+.call-button {
+  border-radius: 18px;
+  padding: 4px 10px;
+}
+.call-answer {
+  background-color: #1b7b48;
+  color: white;
+}
+.call-answer:hover { background-color: #208a52; }
+.call-controls.compact .call-button { min-height: 0; padding: 2px 8px; }

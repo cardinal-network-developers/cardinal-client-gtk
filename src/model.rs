@@ -2516,7 +2516,9 @@ impl HostCard {
             (false, CardState::Ended, _) if self.ended_here => {
                 format!("You stopped {n} keeping your messages")
             }
-            (false, CardState::Ended, _) => format!("{n} stopped keeping your messages"),
+            // Ended elsewhere: by them, or on another device of this
+            // person's, which the window cannot tell apart.
+            (false, CardState::Ended, _) => format!("{n} no longer keeps your messages"),
             (true, CardState::Offered, true) => format!("You offered to keep {n}'s messages"),
             (true, CardState::Offered, false) => {
                 format!("You offered to pass {n}'s messages on")
@@ -2526,9 +2528,7 @@ impl HostCard {
             (true, CardState::Ended, _) if self.ended_here => {
                 format!("You stopped keeping {n}'s messages")
             }
-            (true, CardState::Ended, _) => {
-                format!("{n} no longer wants you to keep their messages")
-            }
+            (true, CardState::Ended, _) => format!("You no longer keep {n}'s messages"),
         }
     }
 
@@ -4341,7 +4341,7 @@ mod tests {
         assert!(!cards[0].asks());
         // Gone once accepted: it ended.
         let (cards, _) = fold_host_cards(&cards, &listing(vec![]), 7000);
-        assert_eq!(cards[0].line(), "Daniel stopped keeping your messages");
+        assert_eq!(cards[0].line(), "Daniel no longer keeps your messages");
         // Offered again: a card of its own, from then.
         let (cards, new) = fold_host_cards(&cards, &offered, 8000);
         assert_eq!((cards.len(), new.len()), (2, 1));

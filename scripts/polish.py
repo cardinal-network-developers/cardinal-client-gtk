@@ -24,8 +24,10 @@ sys.path.insert(0, str(Path(__file__).parent))
 out_arg = sys.argv[1] if len(sys.argv) > 1 else None
 sys.argv = sys.argv[:1]
 import copies
+import guardians
 import scene
 from scene import CLIENT, Person, until
+from words import Win
 
 TOOLS = scene.HERE.parent / ".tools/root"
 OUT = Path(out_arg or scene.HERE / "shots")
@@ -33,31 +35,38 @@ DISPLAY = ":91"
 HOLD = os.environ.get("POLISH_HOLD")
 results = []
 
-# Where things are in a 1120x720 window with Yaru, no window manager.
-FILES = (69, 572)
-DEVICES = (97, 613)
-CONVERSATION = (150, 140)
-ROW = [265, 318, 371, 424, 477, 530]  # the rows of a folder, from the top
-ROW_X = 650
-CRUMB_FILES = (363, 150)
-SEARCH = (970, 150)
-BY = {"Name": (420, 202), "Modified": (821, 202), "Size": (970, 202)}
-MENU_MOVE = (56, 175)       # Move to… in a row's menu, from where it was opened
-MOVE_SECOND = (67, 152)     # the second folder in Move's window, at the screen's corner
-MOVE_HERE = (313, 387)
-RENAME_THIS = (1048, 163)   # Rename, by this device and the next
-RENAME_OTHER = (1048, 226)
-PLUS = (338, 688)
-TAKE_PHOTO = (345, 565)
-PICK_PHOTO = (351, 599)
-SHUTTER = (497, 391)        # Take photo, in the camera's window at the screen's corner
-CAMERA_ICON = (282, 557, 12, 12)  # where the camera's icon is in the "+" menu: x, y, w, h
-PICTURE = (444, 238)        # the picture Bo sends, the first message
-SHARED_FILES = (1001, 79)   # in a conversation's header
-CALL = (1043, 79)
-OPEN_CONVERSATION = (690, 92)  # in a shared folder's header
-CALL_SHARED_FILES = (709, 489)  # on the call page
-BACK_TO_CALL = (1040, 80)
+# The window says where its buttons and lines are, by their words
+# (scripts/words.py); a test clicks words, not places that move.
+W = None
+
+
+def tap(words, window="Cardinal", nth=0, secs=20):
+    guardians.tap(W, words, window, nth=nth, secs=secs)
+
+
+def place(words, label=True, window="Cardinal", where=None, secs=20):
+    """Where `words` show, once two reports agree: a line by default."""
+    end = time.time() + secs
+    last = None
+    while time.time() < end:
+        hits = [p for p in guardians.found(W, words, window, sensitive=None, label=label)
+                if where is None or where(p)]
+        if hits:
+            at = (int(hits[0]["x"]), int(hits[0]["y"]))
+            if at == last:
+                return at
+            last = at
+            time.sleep(0.5)
+            continue
+        time.sleep(0.2)
+    shot(f"stopped-{words[:20]}.png")
+    raise SystemExit(f"nothing shows {words!r}")
+
+
+def crumb_files():
+    """Files, where the folder is: the first step of the path, not the
+    place in the sidebar."""
+    return place("Files", label=False, where=lambda p: p["x"] > 330)
 
 
 def check(what, ok):
@@ -148,7 +157,8 @@ def window(root, sock, extra, wrap=()):
            "CARDINAL_SOCKET": str(sock), "NO_AT_BRIDGE": "1",
            "CARDINAL_UI_ALWAYS_ACTIVE": "1", "XDG_DATA_HOME": str(root / "data"),
            "XDG_CACHE_HOME": str(root / "cache"), "XDG_CONFIG_HOME": str(root / "config"),
-           "CARDINAL_UI_OPENED": str(root / "opened.txt"), **extra}
+           "CARDINAL_UI_OPENED": str(root / "opened.txt"),
+           "CARDINAL_UI_PLACES": str(root / "places.json"), **extra}
     env.pop("WAYLAND_DISPLAY", None)
     p = subprocess.Popen([*wrap, CLIENT], env=env, stdout=subprocess.DEVNULL,
                          stderr=open(root / "window.log", "ab"))
@@ -197,6 +207,9 @@ def main():
         bo.ask({"cmd": "put", "from": str(root / "list.txt"), "to": "People/Ana"})
         until(lambda: "list.txt" in names(ana, "People/Bo"), "Bo's file at Ana's", 20)
 
+        global W
+        W = Win(DISPLAY, root / "places.json", xdo, OUT)
+        guardians.call.OUT = OUT
         xvfb = subprocess.Popen(["Xvfb", DISPLAY, "-screen", "0", "1120x720x24", "-nolisten", "tcp"],
                                 stderr=subprocess.DEVNULL)
         time.sleep(0.6)
@@ -212,17 +225,17 @@ def main():
         files_drawn = lambda: [t for t in thumbs.glob("file-*.png")] if thumbs.exists() else []
 
         # Files: small pictures, two columns, who added what.
-        click(FILES)
+        tap("Files")
         until(lambda: len(files_drawn()) == 2, "the picture and the PDF drawn small", 20)
         time.sleep(1)
         shot("polish-gtk-1-files.png")
         check("a picture and a PDF are drawn small, and nothing else", len(files_drawn()) == 2)
-        click(BY["Size"])
+        tap("Size")
         shot("polish-gtk-2-by-size.png")
-        click(BY["Modified"])
+        tap("Modified")
         shot("polish-gtk-3-by-modified.png")
-        click(BY["Name"])
-        click(SEARCH)
+        tap("Name")
+        tap("Search this folder")
         type_text("pla")
         time.sleep(1)
         shot("polish-gtk-4-search.png")
@@ -231,48 +244,47 @@ def main():
         time.sleep(1)
 
         # Dragged onto a folder, and onto where the folder is.
-        drag((ROW_X, ROW[5]), (ROW_X, ROW[1]))  # plan.txt onto Trip
+        drag(place("plan.txt"), place("Trip"))
         until(lambda: "plan.txt" in names(ana, "Trip"), "plan.txt dragged into Trip", 10)
         check("a file dragged onto a folder moves into it", "plan.txt" not in names(ana))
-        click((ROW_X, ROW[1]))  # into Trip
+        click(place("Trip"))
         time.sleep(1)
         shot("polish-gtk-5-in-trip.png")
-        drag((ROW_X, ROW[0]), CRUMB_FILES)
+        drag(place("plan.txt"), crumb_files())
         until(lambda: "plan.txt" in names(ana), "plan.txt dragged back up", 10)
         check("and dragged onto Files, where it is, moves it back", "plan.txt" not in names(ana, "Trip"))
-        click(CRUMB_FILES)
+        click(crumb_files())
         time.sleep(1)
 
         # Move to…, from a right click.
-        at = (ROW_X, ROW[2])  # big.bin
-        click(at, 3)
+        click(place("big.bin"), 3)
         shot("polish-gtk-6-menu.png")
-        click((at[0] + MENU_MOVE[0], at[1] + MENU_MOVE[1]))
+        tap("Move to…")
         time.sleep(1)
-        click(MOVE_SECOND)  # Trip
+        tap("Trip", "Move big.bin")
         time.sleep(1)
         shot("polish-gtk-7-move-to.png")
-        click(MOVE_HERE)
+        tap("Move here", "Move big.bin")
         until(lambda: "big.bin" in names(ana, "Trip"), "big.bin moved", 10)
         check("Move to… moves a file into the folder chosen", "big.bin" not in names(ana))
 
         # Who added a file, where someone else did.
-        click((ROW_X, ROW[0]))  # People
+        click(place("People"))
         time.sleep(0.8)
-        click((ROW_X, ROW[0]))  # Bo
+        click(place("Bo", where=lambda p: p["x"] > 330))
         time.sleep(1)
         shot("polish-gtk-8-added-by.png")
         listed = ana.ask({"cmd": "files", "path": "People/Bo"})["files"]
         check("the service says who added a file", next(f for f in listed if f["name"] == "list.txt")
               .get("added_by") == "Bo")
-        click(CRUMB_FILES)
+        click(crumb_files())
 
         # Devices: this one and the other, renamed.
-        click(DEVICES)
+        tap("Your devices")
         time.sleep(1)
         shot("polish-gtk-9-devices.png")
-        for at, now in ((RENAME_OTHER, "Desk"), (RENAME_THIS, "Laptop")):
-            click(at)
+        for nth, now in ((1, "Desk"), (0, "Laptop")):
+            tap("Rename", nth=nth)
             time.sleep(0.8)
             key("ctrl+a")
             type_text(now)
@@ -289,29 +301,30 @@ def main():
         # A picture in the conversation, in place of its name.
         bo.ask({"cmd": "say", "who": "Ana", "text": "a picture", "attach": [str(root / "photo.jpg")]})
         until(lambda: ana.ask({"cmd": "conversations"})["conversations"][0]["unread"], "the picture arrives", 15)
-        click(CONVERSATION)
+        tap("Bo")
         said = ana.ask({"cmd": "messages", "who": who})["messages"]
         until(lambda: list(thumbs.glob("*-" + said[-1]["id"] + "-0.png")), "the picture drawn small", 15)
         time.sleep(1.5)
         shot("polish-gtk-11-picture.png")
         check("a picture in a conversation is drawn small", True)
-        click(PICTURE)
+        click(place("photo.jpg", label=False))
         opened = root / "opened.txt"
         until(opened.exists, "the picture opened", 10)
         check("a click on it opens it", opened.read_text().strip().endswith("photo.jpg"))
-        click(PICTURE, 3)
+        click(place("photo.jpg", label=False), 3)
         shot("polish-gtk-11b-picture-menu.png")
         key("Escape")
 
         # The "+": a photo from the camera (GStreamer's test source), and one picked.
-        click(PLUS)
+        tap("Add a photo or file")
         time.sleep(1.5)
         shot("polish-gtk-12-plus.png")
-        check("with a camera, the + offers Take a photo", dark(OUT / "polish-gtk-12-plus.png", CAMERA_ICON))
-        click(TAKE_PHOTO)
+        check("with a camera, the + offers Take a photo",
+              guardians.until_true(lambda: guardians.found(W, "Take a photo", "Cardinal"), 5))
+        tap("Take a photo")
         time.sleep(3)
         shot("polish-gtk-13-camera.png")
-        click(SHUTTER)
+        tap("Take photo", None)
         time.sleep(1.5)
         type_text("from the camera")
         key("Return")
@@ -327,8 +340,8 @@ def main():
         check("of what the camera saw", size == "320 240")
         time.sleep(2)
         shot("polish-gtk-14-sent.png")
-        click(PLUS)
-        click(PICK_PHOTO)
+        tap("Add a photo or file")
+        tap("Photo or video")
         type_text("picked")
         key("Return")
         until(lambda: any(m["text"] == "picked" for m in theirs()), "the picked photo at Bo's", 15)
@@ -338,40 +351,43 @@ def main():
         # The conversation and its shared folder, both ways, and from a call.
         opened = root / "opened.txt"
         seen_open = lambda: (opened.read_text().split() or [""])[-1] if opened.exists() else ""
-        click(SHARED_FILES)
+        # Files shared with Bo: from the conversation's Details.
+        tap("Details")
+        time.sleep(0.8)
+        click(place("Files", label=False, where=lambda p: p["x"] > 330))
         time.sleep(1.5)
         shot("polish-gtk-16-shared-from-chat.png")
-        click((ROW_X, ROW[0]))
+        click(place("list.txt"))
         until(lambda: seen_open().endswith("list.txt"), "Bo's file opened", 10)
         check("Shared files in a conversation opens the folder shared with them", True)
-        click(OPEN_CONVERSATION)
+        tap("Open conversation")
         time.sleep(1)
         type_text("back here")
         key("Return")
         until(lambda: any(m["text"] == "back here" for m in theirs()), "said in the conversation", 10)
         check("Open conversation in the folder goes back to the conversation", True)
-        click(CALL)
+        tap("Call")
         until(lambda: bo.ask({"cmd": "call"})["call"], "Bo rung", 15)
         bo.ask({"cmd": "call-answer"})
         live = lambda: (ana.ask({"cmd": "call"})["call"] or {}).get("state") == "live"
         until(live, "the call live", 15)
         time.sleep(1.5)
         shot("polish-gtk-17-call.png")
-        click(CALL_SHARED_FILES)
+        tap("Shared files")
         time.sleep(1.5)
         shot("polish-gtk-18-shared-from-call.png")
         opened.write_text("")
-        click((ROW_X, ROW[0] + 42))  # below the call's bar
+        click(place("list.txt"))
         until(lambda: seen_open().endswith("list.txt"), "Bo's file opened in the call", 10)
         check("from a call, Shared files opens the folder, and the call goes on", live())
-        click((OPEN_CONVERSATION[0], OPEN_CONVERSATION[1] + 42))
+        tap("Open conversation")
         time.sleep(1.2)
         shot("polish-gtk-19-conversation-in-call.png")
         type_text("during the call")
         key("Return")
         until(lambda: any(m["text"] == "during the call" for m in theirs()), "said in the call", 10)
         check("and Open conversation goes to the conversation, the call still on", live())
-        click(BACK_TO_CALL)
+        tap("Back to call")
         time.sleep(1.2)
         shot("polish-gtk-20-back-to-call.png")
         bo.ask({"cmd": "call-end"})
@@ -387,12 +403,13 @@ def main():
                 "mount -t tmpfs none /sys/class/video4linux; mount -t tmpfs none /run/udev; exec \"$0\"")
         client = window(root, ana.sock, {"XDG_RUNTIME_DIR": str(run)},
                         wrap=("unshare", "-Urm", "sh", "-c", hide))
-        click(CONVERSATION)
-        click(PLUS)
+        tap("Bo")
+        tap("Add a photo or file")
         time.sleep(2.5)
         shot("polish-gtk-15-no-camera.png")
         check("where no camera is found, Take a photo is not offered",
-              not dark(OUT / "polish-gtk-15-no-camera.png", CAMERA_ICON))
+              guardians.found(W, "Photo or video", "Cardinal")
+              and not guardians.found(W, "Take a photo", "Cardinal"))
     finally:
         stop(client)
         if xvfb:

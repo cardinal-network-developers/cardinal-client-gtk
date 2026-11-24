@@ -98,9 +98,11 @@ def tap(screen, words, window=None, nth=0, sensitive=True, secs=20):
         hits = found(screen, words, window, sensitive)
         if len(hits) > nth:
             p = hits[nth]
-            if p["window"] == "Cardinal" and not 60 < p["y"] < 700:
-                screen.xdo("mousemove", 700, 400)
-                screen.xdo("click", 5 if p["y"] >= 700 else 4)
+            # Scrolled out of its list's view, or under the screen's bottom
+            # edge, it is scrolled to first, where it is.
+            if p["window"] == "Cardinal" and (not p.get("in_view", True) or p["y"] >= 700):
+                screen.xdo("mousemove", int(p["x"]), 400)
+                screen.xdo("click", 5 if p["y"] >= 360 else 4)
                 time.sleep(0.6)
                 last = None
                 continue
