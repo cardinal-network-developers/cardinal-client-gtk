@@ -1727,9 +1727,9 @@ fn build_chat() -> (adw::OverlaySplitView, Chat) {
     messages.add_css_class("messages-list");
     messages.update_property(&[Property::Label("Messages")]);
     margins(&messages, 18, 12);
-    // From the top, under the header: a short conversation leaves no gap
-    // above it.
-    messages.set_valign(gtk::Align::Start);
+    // At the bottom, by the entry: a short conversation sits just above
+    // where you write, as in other messengers.
+    messages.set_valign(gtk::Align::End);
     let empty = label("No messages yet", &["dim-label"]);
     empty.set_halign(gtk::Align::Center);
     empty.set_valign(gtk::Align::Center);
