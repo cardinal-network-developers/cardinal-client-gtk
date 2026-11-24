@@ -65,11 +65,18 @@ notes what is there and asks about none of it. A group it already names itself i
 Chats and the page beside it are an AdwNavigationSplitView, each with its
 header bar; below 600 sp it folds to one pane, and it works down to 360 px
 wide. A conversation's header has its face, name and presence (Online, Not
-connected), and Call, Video and Details. Details sits beside the
+connected), and Call, Video and Details, which go into a menu at one
+pane's width so that the name keeps its room. Details sits beside the
 conversation, or over it below 900 sp: the person's picture and name with
 Call, Video and Files; Name and picture; Keeping in touch; Connection, one
-level down, for how they are reached; and Refuse, last. Preferences
-(Ctrl+,) is a dialog of its own. The words are those of
+level down, for how they are reached; and Refuse, last (a group's
+Leave group…, in red text, asks first). Preferences (Ctrl+,) is a dialog
+of its own: General (Profile, with your name; Devices; Conversations; On
+this computer; About Cardinal), Recovery, Storage, Helping others and
+Network. In a call, Mute, Camera and End call are round buttons with
+their words under them; they go over the picture, and fade, only while a
+picture shows. Speaker is not offered: the window plays through the
+system's default output, which GNOME's own sound menu chooses. The words are those of
 `ui-review/design-language.md`, in `src/glossary.rs`, whose test fails on
 the words never shown on everyday screens (hosts, envelopes, routers, …).
 The conversation's text size (Ctrl+plus, minus and 0, Ctrl with the wheel,
@@ -154,8 +161,9 @@ Each hosting is also a card in the conversation with the other person,
 where it came, and nowhere else: not above the chats, where the row's
 preview says "Offers to keep your messages" and counts as unread. Only the
 newest card of a relationship is live: "Daniel offers to keep your
-messages while you're offline." with Accept, Decline and More info (the
-devices, what each gives, and what they see); a pressed button shows a
+messages while you're offline." with Accept, Decline and More info (a
+dialog that says what it gives, the devices by name and what they see, in
+plain words, with the service's own under Technical details); a pressed button shows a
 spinner, and a failure is said beside the card. Every other card is one
 centred line with its time: "✓ Daniel keeps your messages · 10:42", "You
 declined Daniel's offer · Tue", "Daniel no longer keeps your messages · 12
@@ -214,7 +222,7 @@ also says how many devices hold the person's files: a device that has not
 answered lately is not heard from and not counted until it answers
 (`unconfirmed`), and never said to be lost for being silent.
 
-Guardians are on Your devices. A person asks contacts they trust to be
+Guardians are in Preferences › Recovery. A person asks contacts they trust to be
 guardians (`guardians-ask`); each accepts on their own device, under People
 you guard (`guarding-accept`). The page and the choosing dialog say who was
 asked and who accepted (`asked`, `ready`). The first guardians are chosen
@@ -386,7 +394,7 @@ it.
                            # storage: each space's Files, history, log as the service counts
                            # them, and Empty now on this device emptying the history
     scripts/names.py       # set up with a person's name, the device named after the machine;
-                           # your name changed under Your devices; a contact's name cleared
+                           # your name changed in Preferences' Profile; a contact's name cleared
                            # to theirs; a picture from the conversation, and one from Files,
                            # used as theirs and shown in the list of people
     scripts/notify.py      # closed, it keeps running; Sam's messages told of, replaced, marked
