@@ -455,6 +455,8 @@ struct Add {
     code: gtk::Label,
     copy: gtk::Button,
     show_qr: gtk::Button,
+    /// The raw code, hidden until asked for.
+    show_code: gtk::Button,
     qr: gtk::DrawingArea,
     page: gtk::ScrolledWindow,
     accept: gtk::Entry,
@@ -3031,12 +3033,15 @@ fn build_add() -> (gtk::ScrolledWindow, Add) {
     let more = gtk::Expander::new(Some("Advanced"));
     more.set_child(Some(&advanced));
     invite.append(&more);
+    // The invitation is ready: Copy, or a QR code, with the raw code
+    // itself behind Show code (design language §10, the same in all three).
     let made = column(8);
     let code = label("", &["mono"]);
     code.set_selectable(true);
-    made.append(&code);
+    code.set_visible(false);
     made.append(&label(
-        "Send it the way you would send a house key: whoever uses it becomes your contact.",
+        "Your invitation is ready. Send it the way you would send a house key: whoever \
+         uses it becomes your contact.",
         &[],
     ));
     made.append(&label(
@@ -3046,9 +3051,12 @@ fn build_add() -> (gtk::ScrolledWindow, Add) {
     let buttons = row(8);
     let copy = gtk::Button::with_label("Copy");
     let show_qr = gtk::Button::with_label("Show QR code");
+    let show_code = gtk::Button::with_label("Show code");
     buttons.append(&copy);
     buttons.append(&show_qr);
+    buttons.append(&show_code);
     made.append(&buttons);
+    made.append(&code);
     let qr = gtk::DrawingArea::builder()
         .accessible_role(gtk::AccessibleRole::Img)
         .halign(gtk::Align::Start)
@@ -3086,6 +3094,7 @@ fn build_add() -> (gtk::ScrolledWindow, Add) {
             code,
             copy,
             show_qr,
+            show_code,
             qr,
             page: s,
             accept,
@@ -11383,6 +11392,8 @@ fn make_invitation(ui: &Rc<Ui>) {
                 ui.add.code.set_text(&code);
                 ui.add.made.set_visible(true);
                 ui.add.copy.set_label("Copy");
+                ui.add.code.set_visible(false);
+                ui.add.show_code.set_label("Show code");
                 draw_qr(&ui.add.qr, &code);
                 ui.state.borrow_mut().invitation = Some(code);
             }
@@ -11458,7 +11469,7 @@ fn use_invitation(ui: &Rc<Ui>) {
                 ui.add.accept.set_text("");
                 ui.add.said.set_text(
                     "That is the new device of someone you guard. Their recovery is under \
-                     People you guard, on Your devices.",
+                     People you guard, in Preferences › Recovery.",
                 );
                 refresh(&ui);
             }
@@ -11477,7 +11488,7 @@ fn use_invitation(ui: &Rc<Ui>) {
                 // An error stays beside its field, in words, and keeps what
                 // was typed (§9).
                 ui.add.said.add_css_class("error");
-                ui.add.said.set_text(&e.why);
+                ui.add.said.set_text(&model::invitation_error(&e.why));
             }
         }
     });
@@ -12315,6 +12326,12 @@ fn connect(ui: &Rc<Ui>) {
         if shown {
             scroll_to(&u.add.page, &u.add.qr);
         }
+    });
+    let u = ui.clone();
+    ui.add.show_code.connect_clicked(move |b| {
+        let shown = !u.add.code.is_visible();
+        u.add.code.set_visible(shown);
+        b.set_label(if shown { "Hide code" } else { "Show code" });
     });
     let u = ui.clone();
     ui.add.connect.connect_clicked(move |_| use_invitation(&u));

@@ -2789,6 +2789,18 @@ pub fn host_offer_told(name: &str, mail: bool) -> String {
 
 pub const HOST_MORE: &str = "More info";
 
+/// What Use an invitation says when it fails: a sentence that says what to
+/// do (design language §1), the same in all three clients. The service's
+/// "that is not an invitation" becomes ours; anything else is said as the
+/// service says it.
+pub fn invitation_error(why: &str) -> String {
+    if why.to_lowercase().contains("not an invitation") {
+        "This isn't a Cardinal invitation. Ask them to send it again.".to_owned()
+    } else {
+        why.to_owned()
+    }
+}
+
 /// More info, in a plain sentence: what keeping someone's messages gives.
 pub fn host_gives(h: &Hosting) -> String {
     if h.mine {
@@ -2929,6 +2941,15 @@ fn ago(secs: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_bad_invitation_says_what_to_do() {
+        assert_eq!(
+            invitation_error("that is not an invitation"),
+            "This isn't a Cardinal invitation. Ask them to send it again."
+        );
+        assert_eq!(invitation_error("it has expired"), "it has expired");
+    }
+
     #[test]
     fn more_info_names_devices_never_their_ids() {
         let mut h = Hosting {
