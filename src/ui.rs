@@ -5348,13 +5348,22 @@ fn draw_call(ui: &Rc<Ui>, call: &Value, view: &View) {
         }
         return;
     };
-    show_face(&c.picture, &initial_of(name), call["picture"].as_str(), 112);
-    show_face(
-        &c.stage_face,
-        &initial_of(name),
-        call["picture"].as_str(),
-        112,
-    );
+    // Their colour, as in Chats: a group's by the group (design language §7).
+    let face_id = call["group"]
+        .as_str()
+        .or_else(|| call["who"].as_str())
+        .unwrap_or_default();
+    let in_group = !call["group"].is_null();
+    for slot in [&c.picture, &c.stage_face] {
+        clear(slot);
+        slot.append(&face_of(
+            face_id,
+            &initial_of(name),
+            call["picture"].as_str(),
+            112,
+            in_group,
+        ));
+    }
     c.name.set_text(name);
     let state = call["state"].as_str().unwrap_or_default();
     let seconds = call["seconds"].as_u64().unwrap_or(0);
@@ -6419,7 +6428,14 @@ async fn load_chat(ui: &Rc<Ui>, id: &str) {
 fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
     let chat = &ui.chat;
     chat.title.set_text(&c.name);
-    show_face(&chat.face, &c.initial(), c.picture.as_deref(), 32);
+    clear(&chat.face);
+    chat.face.append(&face_of(
+        &c.id,
+        &c.initial(),
+        c.picture.as_deref(),
+        32,
+        c.is_group(),
+    ));
     if !c.is_group() {
         let theirs = c.their_name_line();
         let theirs = theirs
