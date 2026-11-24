@@ -698,9 +698,14 @@ fn face(initial: &str, picture: Option<&str>, size: i32) -> gtk::Widget {
         }
         return a.upcast();
     };
-    let pic = gtk::Picture::for_filename(file);
-    pic.set_content_fit(gtk::ContentFit::Cover);
-    pic.set_can_shrink(true);
+    // The middle square of it, so that the face is round and exactly the
+    // size asked, centred where it is put, whatever the picture's shape: a
+    // picture wider than tall would otherwise ask for its own width.
+    let Some(texture) = square_of(file, size) else {
+        return avatar(initial, size).upcast();
+    };
+    let pic = gtk::Image::from_paintable(Some(&texture));
+    pic.set_pixel_size(size);
     pic.set_size_request(size, size);
     pic.set_halign(gtk::Align::Center);
     pic.set_valign(gtk::Align::Center);
@@ -708,6 +713,23 @@ fn face(initial: &str, picture: Option<&str>, size: i32) -> gtk::Widget {
     pic.add_css_class("avatar");
     pic.add_css_class("face");
     pic.upcast()
+}
+
+/// The middle square of the picture in `file`, twice `size` across at most
+/// (for a screen of two pixels to a point), read no larger than it needs.
+fn square_of(file: &std::path::Path, size: i32) -> Option<gdk::Texture> {
+    let most = (size * 2).max(1);
+    let (_, w, h) = gtk::gdk_pixbuf::Pixbuf::file_info(file)?;
+    let p = if w.max(h) > most * 4 {
+        gtk::gdk_pixbuf::Pixbuf::from_file_at_scale(file, most * 4, most * 4, true).ok()?
+    } else {
+        gtk::gdk_pixbuf::Pixbuf::from_file(file).ok()?
+    };
+    let side = p.width().min(p.height()).max(1);
+    let square = p.new_subpixbuf((p.width() - side) / 2, (p.height() - side) / 2, side, side);
+    let px = most.min(side);
+    let small = square.scale_simple(px, px, gtk::gdk_pixbuf::InterpType::Bilinear)?;
+    Some(gdk::Texture::for_pixbuf(&small))
 }
 
 /// Puts someone's picture in a place kept for it.
@@ -12578,7 +12600,28 @@ impl ForFilter for gtk::ListBoxRow {
 
 #[cfg(test)]
 mod tests {
-    use super::{lifted_above, with_formats};
+    use super::{lifted_above, square_of, with_formats};
+    use gtk::prelude::*;
+
+    /// A face from a picture of any shape is its middle square, so that it
+    /// is round and centred where it is put: twice the size across, for a
+    /// screen of two pixels to a point, or the picture's own if smaller.
+    #[test]
+    fn a_face_is_the_middle_square_of_its_picture() {
+        let dir = std::env::temp_dir().join(format!("cardinal-face-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (w, h, size, side) in [(640, 480, 112, 224), (300, 900, 40, 80), (50, 30, 112, 30)] {
+            let p = gtk::gdk_pixbuf::Pixbuf::new(gtk::gdk_pixbuf::Colorspace::Rgb, false, 8, w, h)
+                .unwrap();
+            p.fill(0x3366ccff);
+            let file = dir.join(format!("{w}x{h}.png"));
+            p.savev(&file, "png", &[]).unwrap();
+            let t = square_of(&file, size).unwrap();
+            assert_eq!((t.width(), t.height()), (side, side), "{w}x{h} at {size}");
+        }
+        assert!(square_of(&dir.join("none.png"), 40).is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// An answer takes voice alone, whatever the ring offered: video is
     /// taken later, on Show video, by a new answer.
