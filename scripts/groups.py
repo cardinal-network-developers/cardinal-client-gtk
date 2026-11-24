@@ -37,42 +37,33 @@ out_arg = sys.argv[1] if len(sys.argv) > 1 else None
 sys.argv = sys.argv[:1]
 import drive
 from drive import click, key, shot, type_text, xdo
+import guardians
+from words import Win
 import scene
 from scene import CLIENT, Person, until
 
 OUT = Path(out_arg or scene.HERE / "shots")
 PROBE = os.environ.get("GROUPS_PROBE")
-NEW_GROUP = (274, 80)
-# In the New group dialog, which opens at the screen's corner with no
-# window manager here: its name, then a row for each person, then Make group.
-GROUP_NAME = (190, 63)
-FIRST_PICK = (31, 136)
-SECOND_PICK = (31, 168)
-MAKE_GROUP = (310, 427)
-FIRST_ROW = (150, 140)
-ABOUT = (1085, 79)
-# Where About is while the panel beside the conversation is open.
-ABOUT_OPEN = (747, 79)
-# The first card waiting above the list, and its first answer.
-WAITING_YES = (60, 158)
-# A group offered that has to ask first: its three answers, one to a line.
-JOIN_SHARING = (155, 241)
-JOIN_NOT_SHARING = (155, 281)
-# Someone new in a group who can see the address: the two answers.
-KEEP_SHARING = (90, 197)
-STOP_SHARING = (222, 197)
-# In About a group of five that this person does not manage.
-SHARE_HERE = (805, 357)
-# An always-on device that is new: the first group to tick, and Share.
-SHARE_DEVICE = (61, 215)
-# About a person: Refuse them, and the yes it asks for first.
-REFUSE = (947, 437)
-REFUSE_YES = (870, 498)
-# What is asked of someone refused who still sees the address: Stop
-# sharing it there.
-STOP_SHARING_THERE = (103, 179)
-# The second conversation in the list.
-SECOND_ROW = (150, 194)
+# Clicked by their words (scripts/words.py).
+def tap(words, window="Cardinal", nth=0):
+    guardians.tap(drive.W, words, window, nth=nth)
+
+
+def tap_text(words):
+    """Clicks the line that shows `words`: a tick's own words."""
+    end = time.time() + 20
+    while time.time() < end:
+        hits = guardians.found(drive.W, words, "Cardinal", label=True)
+        if hits:
+            time.sleep(0.5)
+            again = guardians.found(drive.W, words, "Cardinal", label=True)
+            if again and (again[0]["x"], again[0]["y"]) == (hits[0]["x"], hits[0]["y"]):
+                click((int(hits[0]["x"]), int(hits[0]["y"])))
+                return
+        time.sleep(0.2)
+    raise SystemExit(f"no line shows {words!r}")
+
+
 results = []
 
 
@@ -130,7 +121,7 @@ def always_on(ana, bo, root, people):
     if PROBE == "device":
         raise SystemExit(0)
     # Unticked, Share would stop it there: shared after Share, it was ticked.
-    click(SHARE_DEVICE)
+    tap("Share")
     time.sleep(3)
     check("the question shows Family ticked, and Share keeps it shared",
           reach(ana, "Family")["shared"] is True)
@@ -150,7 +141,7 @@ def always_on(ana, bo, root, people):
         raise SystemExit(0)
     plain = ana.ask({"cmd": "group-join", "group": club})
     check("without an answer nothing joins", plain.get("ok") is False and not joined(ana, "Club"))
-    click(JOIN_NOT_SHARING)
+    tap("Join without sharing it")
     until(lambda: joined(ana, "Club"), "ana joins Club", 20)
     time.sleep(1)
     r = reach(ana, "Club")
@@ -158,7 +149,7 @@ def always_on(ana, bo, root, people):
           r["shared"] is False and r["ask"] is False)
 
     offered("Choir")
-    click(JOIN_SHARING)
+    tap("Join and share it")
     until(lambda: joined(ana, "Choir") and reach(ana, "Choir")["shared"], "ana joins Choir, sharing", 20)
     check("Join and share it joins, and the group is shown the address",
           reach(ana, "Choir")["shared"] is True and reach(ana, "Club")["shared"] is False)
@@ -166,7 +157,7 @@ def always_on(ana, bo, root, people):
     shot(OUT / "groups-8-joined.png")
 
     choir = next(g["group"] for g in bo.ask({"cmd": "groups"})["groups"] if g["name"] == "Choir")
-    for who, answer, at_button in (("Fay", True, KEEP_SHARING), ("Gil", False, STOP_SHARING)):
+    for who, answer, at_button in (("Fay", True, "Keep sharing it"), ("Gil", False, "Stop sharing it")):
         bo.ask({"cmd": "group-add", "group": choir, "people": [who]})
         until(lambda: reach(ana, "Choir")["added"] == [who], f"ana is to be told of {who}", 30)
         time.sleep(1.5)
@@ -174,7 +165,7 @@ def always_on(ana, bo, root, people):
         if PROBE == "told":
             raise SystemExit(0)
         check(f"nothing is answered for her about {who}", reach(ana, "Choir")["shared"] is True)
-        click(at_button)
+        tap(at_button)
         until(lambda: reach(ana, "Choir")["added"] == [], f"ana has answered about {who}", 20)
         r = reach(ana, "Choir")
         if answer:
@@ -188,19 +179,19 @@ def always_on(ana, bo, root, people):
     bo.ask({"cmd": "say", "group": choir, "text": "hello choir"})
     until(lambda: ana.ask({"cmd": "groups"})["groups"][0]["name"] == "Choir", "choir is first", 20)
     time.sleep(1.5)
-    click(FIRST_ROW)
+    tap("Choir")
     time.sleep(0.8)
-    click(ABOUT)
+    tap("Details")
     time.sleep(0.8)
     shot(OUT / "groups-10-about.png")
     if PROBE == "about":
         raise SystemExit(0)
-    click(SHARE_HERE)
+    tap_text("Share my always-on device with this group")
     until(lambda: reach(ana, "Choir")["shared"] is True, "sharing from About the group", 15)
     check("About the group shares the always-on device with it", True)
     time.sleep(1)
     shot(OUT / "groups-11-about-shared.png")
-    click(SHARE_HERE)
+    tap_text("Share my always-on device with this group")
     until(lambda: reach(ana, "Choir")["shared"] is False, "sharing stopped from About the group", 15)
     check("and stops sharing it", True)
 
@@ -215,9 +206,11 @@ def someone_leaves(ana, cy, family):
     check("someone who left is not counted in the group, and is listed as having left",
           [m["name"] for m in members if m.get("left")] == ["Cy"] and len(members) == 3)
     time.sleep(1.5)
-    click(SECOND_ROW)
+    tap("Details")
+    time.sleep(0.6)
+    tap("Family")
     time.sleep(0.8)
-    click(ABOUT)
+    tap("Details")
     time.sleep(1)
     shot(OUT / "groups-12-left.png")
 
@@ -232,18 +225,18 @@ def refusing(ana, bo, client):
     until(lambda: first().get("name") == "Bo" and (first().get("last") or {}).get("text") == "see you",
           "bo writes to ana", 20)
     time.sleep(1.5)
-    click(ABOUT_OPEN)
+    tap("Details")
     time.sleep(0.5)
-    click(FIRST_ROW)
+    tap("Bo")
     time.sleep(0.8)
-    click(ABOUT)
+    tap("Details")
     time.sleep(0.8)
     shot(OUT / "groups-13-about-bo.png")
     if PROBE == "refuse":
         raise SystemExit(0)
-    click(REFUSE)
+    tap("Refuse Bo…")
     time.sleep(0.5)
-    click(REFUSE_YES)
+    tap("Refuse")
     refused = lambda: any(c["name"] == "Bo" and c.get("refused")
                           for c in ana.ask({"cmd": "contacts", "all": True})["contacts"])
     until(refused, "ana refuses bo", 10)
@@ -253,7 +246,7 @@ def refusing(ana, bo, client):
         raise SystemExit(0)
     check("refusing someone leaves what the group is shown for her to say",
           reach(ana, "Family")["shared"] is True)
-    click(STOP_SHARING_THERE)
+    tap("Stop sharing it there")
     until(lambda: reach(ana, "Family")["shared"] is False, "ana stops sharing with Family", 15)
     check("Stop sharing it there empties what the group is shown", client.poll() is None)
     time.sleep(1)
@@ -279,7 +272,10 @@ def main():
         time.sleep(0.6)
         env = {**os.environ, "DISPLAY": drive.DISPLAY, "GDK_BACKEND": "x11", "GSK_RENDERER": "cairo",
                "CARDINAL_SOCKET": str(ana.sock), "NO_AT_BRIDGE": "1", "XDG_DATA_HOME": str(Path(root) / "data"),
-               "CARDINAL_UI_ALWAYS_ACTIVE": "1", "XDG_CACHE_HOME": str(root / "cache")}
+               "CARDINAL_UI_ALWAYS_ACTIVE": "1", "XDG_CACHE_HOME": str(root / "cache"),
+               "CARDINAL_UI_PLACES": str(root / "places.json")}
+        drive.W = Win(drive.DISPLAY, root / "places.json", xdo, OUT)
+        guardians.call.OUT = OUT
         env.pop("WAYLAND_DISPLAY", None)
         client = subprocess.Popen([CLIENT], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         time.sleep(2)
@@ -288,17 +284,19 @@ def main():
             xdo("windowfocus", win[0])
         shot(OUT / "groups-0-list.png")
 
-        click(NEW_GROUP)
+        tap("New chat")
+        time.sleep(0.6)
+        tap("New group")
         time.sleep(0.8)
         shot(OUT / "groups-1-new.png")
         if PROBE == "new":
             return 0
-        click(GROUP_NAME)
+        tap("Name", "New group")
         type_text("Family")
-        click(FIRST_PICK)
-        click(SECOND_PICK)
+        tap("Bo", "New group", nth=-1)
+        tap("Cy", "New group", nth=-1)
         shot(OUT / "groups-2-picked.png")
-        click(MAKE_GROUP)
+        tap("Make group", "New group")
         made = lambda: ana.ask({"cmd": "groups"})["groups"]
         until(lambda: made(), "the group is made", 10)
         g = made()[0]
@@ -318,20 +316,20 @@ def main():
         until(lambda: ("Ana", "hello all") in said(cy, group), "ana's message reaches cy", 20)
         check("a message typed in a group reaches everyone, saying who", True)
         check("Cy sees Bo's message by the name Ana gave him", ("Bo", "hi from bo") in said(cy, group))
-        click(ABOUT)
+        tap("Details")
         time.sleep(0.8)
         shot(OUT / "groups-4-members.png")
         if PROBE == "members":
             return 0
         # Taking someone out, and changing a role, are scripts/succession.py.
-        click(ABOUT_OPEN)
+        tap("Details")
 
         # Bo introduces Dee to Ana: it waits above the list until Ana says yes.
         bo.ask({"cmd": "introduce", "who": "Dee", "to": "Ana"})
         until(lambda: ana.ask({"cmd": "introductions"})["introductions"], "the introduction", 20)
         time.sleep(3)
         shot(OUT / "groups-5-introduction.png")
-        click(WAITING_YES)
+        tap("Meet")
         until(lambda: dee.ask({"cmd": "introductions"})["introductions"], "dee hears ana said yes", 20)
         i = dee.ask({"cmd": "introductions"})["introductions"][0]
         dee.ask({"cmd": "introduction-accept", "id": i["id"]})
