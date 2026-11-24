@@ -3014,6 +3014,69 @@ pub fn attachment_file(
         .join(attachment_name(name))
 }
 
+/// One earlier or current version of a file, as `history` lists it.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct FileVersion {
+    pub version: u64,
+    #[serde(default)]
+    pub time: Option<u64>,
+    /// The name of the device it was written on.
+    #[serde(default)]
+    pub device: String,
+    #[serde(default)]
+    pub size: Option<u64>,
+    #[serde(default)]
+    pub current: bool,
+    /// Whether its content is on this device.
+    #[serde(default = "yes")]
+    pub here: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// A version's line in Versions: when, newest first in the list.
+pub fn version_title(v: &FileVersion, now: &glib::DateTime) -> String {
+    let when = v.time.map(|t| when(t, now)).unwrap_or_default();
+    match (v.current, when.is_empty()) {
+        (true, true) => "Now".to_owned(),
+        (true, false) => format!("{when} · Now"),
+        (false, true) => format!("Version {}", v.version),
+        (false, false) => when,
+    }
+}
+
+/// Under it: on which device, and how large. A device known only by its
+/// id is one of the person's devices, never the id.
+pub fn version_line(v: &FileVersion) -> String {
+    let by = match device_name(&v.device) {
+        Some(n) => format!("From {n}"),
+        None => "From one of your devices".to_owned(),
+    };
+    let mut parts = vec![by];
+    if let Some(n) = v.size {
+        parts.push(size(n));
+    }
+    if !v.here {
+        parts.push("Not on this device".to_owned());
+    }
+    parts.join(" · ")
+}
+
+/// The versions newest first, as Versions shows them.
+pub fn versions_shown(mut v: Vec<FileVersion>) -> Vec<FileVersion> {
+    v.sort_by_key(|v| std::cmp::Reverse(v.version));
+    v
+}
+
+/// Whether Versions is offered for something in Files: a file of the
+/// person's own files. The service keeps no list of a shared folder's
+/// versions to ask for yet.
+pub fn offers_versions(e: &FileEntry, place: &Place) -> bool {
+    !e.folder && !e.category && !place.shared() && !place.category()
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -3046,6 +3109,65 @@ mod tests {
         assert_eq!(attachment_name(".."), "File");
         assert_eq!(attachment_name(""), "File");
         assert_eq!(attachment_name("a\\b.txt"), "b.txt");
+    }
+
+    #[test]
+    fn versions_name_devices_never_ids() {
+        let v = FileVersion {
+            version: 1,
+            device: "Laptop".into(),
+            size: Some(2048),
+            here: true,
+            ..FileVersion::default()
+        };
+        assert_eq!(version_line(&v), format!("From Laptop · {}", size(2048)));
+        let gone = FileVersion {
+            device: "3e7bc4e7".into(),
+            size: None,
+            here: false,
+            ..v.clone()
+        };
+        assert_eq!(
+            version_line(&gone),
+            "From one of your devices · Not on this device"
+        );
+        let now = glib::DateTime::now_local().unwrap();
+        let cur = FileVersion {
+            current: true,
+            time: None,
+            ..v.clone()
+        };
+        assert_eq!(version_title(&cur, &now), "Now");
+        assert_eq!(version_title(&v, &now), "Version 1");
+        let listed: Vec<FileVersion> = vec![
+            v.clone(),
+            FileVersion {
+                version: 2,
+                ..v.clone()
+            },
+        ];
+        let shown: Vec<u64> = versions_shown(listed).iter().map(|v| v.version).collect();
+        assert_eq!(shown, [2, 1]);
+    }
+
+    #[test]
+    fn versions_are_offered_for_own_files_only() {
+        let file = FileEntry {
+            name: "a.txt".into(),
+            ..FileEntry::default()
+        };
+        let mine = Place::default();
+        assert!(offers_versions(&file, &mine));
+        let folder = FileEntry {
+            folder: true,
+            ..file.clone()
+        };
+        assert!(!offers_versions(&folder, &mine));
+        let shared = Place {
+            kind: "shared".into(),
+            ..Place::default()
+        };
+        assert!(!offers_versions(&file, &shared));
     }
 
     #[test]

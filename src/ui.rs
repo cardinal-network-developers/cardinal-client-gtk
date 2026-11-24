@@ -9194,6 +9194,10 @@ fn file_popover(
             _ => {}
         }
     }
+    if model::offers_versions(e, place) {
+        let (p, n) = (path.clone(), e.name.clone());
+        add("Versions…", Box::new(move |u| versions_dialog(u, &p, &n)));
+    }
     let (p, n) = (path.clone(), e.name.clone());
     add(
         "Share with…",
@@ -9344,6 +9348,133 @@ fn save_to_mine(ui: &Rc<Ui>, path: &str) {
             Err(e) => say(&ui, &e, None),
         }
     });
+}
+
+/// What loads a list again.
+type Loader = Rc<dyn Fn()>;
+
+/// The versions of a file, newest first, each with when and on which
+/// device: the one there now opens, an earlier one is restored. Restoring
+/// keeps what is there now as an earlier version.
+fn versions_dialog(ui: &Rc<Ui>, path: &str, name: &str) {
+    let title = format!("Versions of {name}");
+    let win = gtk::Window::builder()
+        .title(&title)
+        .transient_for(&ui.window)
+        .modal(true)
+        .default_width(420)
+        .default_height(440)
+        .build();
+    let col = column(10);
+    margins(&col, 16, 16);
+    col.append(&label(&title, &["heading"]));
+    col.append(&label(
+        "Restoring an earlier version keeps the one there now among these.",
+        &["dim-label", "small"],
+    ));
+    let list = gtk::ListBox::new();
+    list.add_css_class("boxed-list");
+    list.set_selection_mode(gtk::SelectionMode::None);
+    let scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vexpand(true)
+        .child(&list)
+        .build();
+    col.append(&scroll);
+    let close = gtk::Button::with_label("Close");
+    close.set_halign(gtk::Align::End);
+    col.append(&close);
+    win.set_child(Some(&col));
+    let w = win.clone();
+    close.connect_clicked(move |_| w.close());
+    let load: Rc<RefCell<Option<Loader>>> = Rc::new(RefCell::new(None));
+    let (u, l, p, n, again) = (
+        ui.clone(),
+        list.clone(),
+        path.to_owned(),
+        name.to_owned(),
+        load.clone(),
+    );
+    let fill: Loader = Rc::new(move || {
+        let (u, list, p, n, again) = (u.clone(), l.clone(), p.clone(), n.clone(), again.clone());
+        glib::spawn_future_local(async move {
+            let got = ask(named!({"cmd": "history", "path": p})).await;
+            clear_list(&list);
+            let versions = match got {
+                Ok(v) => api::from_value::<Vec<model::FileVersion>>(v["versions"].clone())
+                    .unwrap_or_default(),
+                Err(e) => {
+                    let r = gtk::ListBoxRow::new();
+                    let l = label(&e, &["dim-label"]);
+                    margins(&l, 10, 10);
+                    r.set_child(Some(&l));
+                    r.set_activatable(false);
+                    list.append(&r);
+                    return;
+                }
+            };
+            let now = glib::DateTime::now_local().ok();
+            for v in model::versions_shown(versions) {
+                let when = now
+                    .as_ref()
+                    .map(|now| model::version_title(&v, now))
+                    .unwrap_or_default();
+                let r = adw::ActionRow::builder()
+                    .title(&when)
+                    .subtitle(model::version_line(&v))
+                    .build();
+                if v.current {
+                    let open = gtk::Button::with_label("Open");
+                    open.add_css_class("flat");
+                    open.set_valign(gtk::Align::Center);
+                    open.update_property(&[Property::Label(&format!("Open {n}"))]);
+                    let (u, p, n) = (u.clone(), p.clone(), n.clone());
+                    open.connect_clicked(move |_| open_file(&u, &p, &n));
+                    r.add_suffix(&open);
+                } else {
+                    let restore = gtk::Button::with_label("Restore");
+                    restore.add_css_class("flat");
+                    restore.set_valign(gtk::Align::Center);
+                    restore.update_property(&[Property::Label(&format!(
+                        "Restore the version of {when}"
+                    ))]);
+                    let (u, p, again, number) = (u.clone(), p.clone(), again.clone(), v.version);
+                    restore.connect_clicked(move |b| {
+                        b.set_sensitive(false);
+                        let (u, p, again) = (u.clone(), p.clone(), again.clone());
+                        glib::spawn_future_local(async move {
+                            let req = named!({"cmd": "restore", "path": p, "version": number});
+                            match ask(req).await {
+                                Ok(_) => say(&u, "Restored", None),
+                                Err(e) => say(&u, &e, None),
+                            }
+                            if let Some(f) = again.borrow().clone() {
+                                f();
+                            }
+                            refresh(&u);
+                        });
+                    });
+                    r.add_suffix(&restore);
+                }
+                list.append(&r);
+            }
+        });
+    });
+    *load.borrow_mut() = Some(fill.clone());
+    // Closed, the loop between the list and its loader is let go.
+    win.connect_close_request(move |_| {
+        load.borrow_mut().take();
+        glib::Propagation::Proceed
+    });
+    fill();
+    win.present();
+}
+
+/// Takes every row out of a list.
+fn clear_list(list: &gtk::ListBox) {
+    while let Some(r) = list.first_child() {
+        list.remove(&r);
+    }
 }
 
 /// Asks for a name, in a small window of its own.

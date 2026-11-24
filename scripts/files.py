@@ -180,6 +180,37 @@ def main():
         until(lambda: "plan-2.txt" in names(ana), "renamed", 10)
         check("Rename renames", "plan.txt" not in names(ana))
 
+        # Versions: changed, then the earlier one restored.
+        (root / "changed.txt").write_text("a changed plan\n")
+        ana.ask({"cmd": "write", "from": str(root / "changed.txt"), "path": "plan-2.txt"})
+        content = lambda: (ana.ask({"cmd": "save", "path": "plan-2.txt", "to": str(root / "now.txt")}),
+                           (root / "now.txt").read_text(), (root / "now.txt").unlink())[1]
+        until(lambda: content() == "a changed plan\n", "changed", 10)
+        tap("What to do with plan-2.txt")
+        tap("Versions…")
+        title = "Versions of plan-2.txt"
+        until(lambda: guardians.found(drive.W, "Restore", title), "Versions lists the earlier one", 10)
+        time.sleep(0.8)
+        shot(OUT / "files-3b-versions.png")
+        lines = guardians.lines(drive.W, title)
+        check(f"Versions says on which device, never an id ({lines})",
+              any(l.startswith("From ") for l in lines)
+              and not any(len(w) >= 8 and all(c in "0123456789abcdef" for c in w)
+                          for l in lines for w in l.replace("·", " ").split()))
+        tap("Open", title)
+        until(lambda: opened.read_text().split()[-1:] and opened.read_text().split()[-1].endswith("plan-2.txt"),
+              "the version there now opened", 10)
+        check("the version there now opens", True)
+        tap("Restore", title)
+        until(lambda: content() == "the plan\n", "the earlier version restored", 15)
+        versions = ana.ask({"cmd": "history", "path": "plan-2.txt"})["versions"]
+        check(f"Restore brings the earlier version back, and keeps the changed one ({len(versions)})",
+              len(versions) == 3 and versions[-1]["current"])
+        time.sleep(1)
+        shot(OUT / "files-3c-restored.png")
+        tap("Close", title)
+        time.sleep(0.5)
+
         tap("What to do with plan-2.txt")
         tap("Delete")
         time.sleep(0.6)
