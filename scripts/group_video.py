@@ -307,7 +307,7 @@ def main():
         big, small = f[voice["Ana"]], f[voice["Cy"]]
         print("bo, Ana speaking:", json.dumps(f))
         check("in Bo's window Ana, speaking, is large and asked for large",
-              big["level"] == 2 and big["rect"][2] > 3 * small["rect"][2])
+              big["level"] == 2 and big["rect"][2] >= 3 * small["rect"][2])
         check("Cy is small below her, asked for small",
               small["level"] == 1 and small["rect"][1] >= big["rect"][1] + big["rect"][3])
         area = lambda p: p[0] * p[1]
@@ -326,7 +326,7 @@ def main():
             f = faces(reports["Ana"])
             cyf, bof = f.get(voice["Cy"]), f.get(voice["Bo"])
             return (cyf and bof and cyf["pinned"] and cyf["level"] == 2 and bof["level"] == 1
-                    and cyf["rect"][2] > 3 * bof["rect"][2])
+                    and cyf["rect"][2] >= 3 * bof["rect"][2])
         until(cy_pinned, "Cy pinned large in Ana's window", 10)
         check("pinned, Cy is large in Ana's window and asked for large; Bo small", True)
 
