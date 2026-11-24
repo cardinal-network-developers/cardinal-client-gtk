@@ -310,10 +310,38 @@ def main():
         click(place("photo.jpg", label=False))
         opened = root / "opened.txt"
         until(opened.exists, "the picture opened", 10)
-        check("a click on it opens it", opened.read_text().strip().endswith("photo.jpg"))
+        seen = Path(opened.read_text().split()[-1])
+        check(f"a click on it opens it, under its own name ({seen.name})", seen.name == "photo.jpg")
+        check("kept in a folder of the conversation's, as it came",
+              (root / "cache/cardinal-gtk/conversations") in seen.parents
+              and seen.read_bytes() == (root / "photo.jpg").read_bytes())
         click(place("photo.jpg", label=False), 3)
         shot("polish-gtk-11b-picture-menu.png")
         key("Escape")
+
+        # A file that is not a picture opens under its own name, from its
+        # menu; two of one name in two messages are two files.
+        notes = root / "notes.txt"
+        for n, text in enumerate(("first notes\n", "second notes\n")):
+            notes.write_text(text)
+            bo.ask({"cmd": "say", "who": "Ana", "text": f"notes {n}", "attach": [str(notes)]})
+        tiles = lambda: guardians.found(W, "notes.txt", "Cardinal", sensitive=None, label=True)
+        until(lambda: len(tiles()) == 2, "both notes shown", 15)
+        time.sleep(1)
+        got = []
+        for nth in (0, 1):
+            opened.write_text("")
+            at = tiles()[nth]
+            click((int(at["x"]), int(at["y"])), 3)
+            time.sleep(0.6)
+            shot(f"polish-gtk-11c-file-menu-{nth}.png")
+            tap("Open")
+            until(lambda: opened.read_text().strip(), "the notes opened", 10)
+            got.append(Path(opened.read_text().split()[-1]))
+        check(f"a file from the conversation opens under its own name ({[g.name for g in got]})",
+              [g.name for g in got] == ["notes.txt", "notes.txt"])
+        check("two files of one name are two files, each as it came",
+              got[0] != got[1] and sorted(g.read_text() for g in got) == ["first notes\n", "second notes\n"])
 
         # The "+": a photo from the camera (GStreamer's test source), and one picked.
         tap("Add a photo or file")

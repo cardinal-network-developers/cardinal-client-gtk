@@ -2977,6 +2977,43 @@ pub fn shared_files_line(c: &Conversation) -> String {
     }
 }
 
+/// The name a file that came with a message is opened under: its own,
+/// as one name, never a path; "File" if it has none.
+pub fn attachment_name(name: &str) -> String {
+    let last = name.rsplit(['/', '\\']).next().unwrap_or_default().trim();
+    match last {
+        "" | "." | ".." => "File".to_owned(),
+        n => n.to_owned(),
+    }
+}
+
+/// Where a file that came with a message is kept to be opened: under its
+/// own name, in a folder of its conversation, one folder for each file of
+/// each message, so that two files of one name are never the same file.
+pub fn attachment_file(
+    cache: &std::path::Path,
+    who: &str,
+    message: &str,
+    index: usize,
+    name: &str,
+) -> std::path::PathBuf {
+    let safe = |s: &str| -> String {
+        s.chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect()
+    };
+    cache
+        .join(safe(who))
+        .join(format!("{}-{index}", safe(message)))
+        .join(attachment_name(name))
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -2989,6 +3026,26 @@ mod tests {
         c.group = Some("ab".into());
         c.name = "Trip".into();
         assert_eq!(shared_files_line(&c), "The folder everyone in Trip shares");
+    }
+
+    #[test]
+    fn an_attachment_opens_under_its_own_name() {
+        let cache = std::path::Path::new("/c");
+        let a = attachment_file(cache, "ce12f4", "9a7b", 0, "photo.jpg");
+        assert_eq!(a.file_name().unwrap(), "photo.jpg");
+        assert_eq!(a.extension().unwrap(), "jpg");
+        // two of one name, in two messages or one, are two files
+        let b = attachment_file(cache, "ce12f4", "1c2d", 0, "photo.jpg");
+        let c = attachment_file(cache, "ce12f4", "9a7b", 1, "photo.jpg");
+        assert!(a != b && a != c && b != c);
+        // in a folder of the conversation
+        assert!(a.starts_with("/c/ce12f4"));
+        assert!(attachment_file(cache, "g:ab", "m", 0, "x").starts_with("/c/g_ab"));
+        // a name is a name, never a way out of the folder
+        assert_eq!(attachment_name("../../etc/passwd"), "passwd");
+        assert_eq!(attachment_name(".."), "File");
+        assert_eq!(attachment_name(""), "File");
+        assert_eq!(attachment_name("a\\b.txt"), "b.txt");
     }
 
     #[test]

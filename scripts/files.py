@@ -200,7 +200,7 @@ def main():
         bo.ask({"cmd": "say", "who": "Ana", "text": "a picture", "attach": [str(root / "photo.jpg")]})
         until(lambda: ana.ask({"cmd": "conversations"})["conversations"][0]["unread"], "the picture arrives", 15)
         click(place("Bo", label=False, where=lambda p: p["x"] < 330))
-        kept = lambda: list((root / "cache/cardinal-gtk/pictures").glob("*photo.jpg"))
+        kept = lambda: list((root / "cache/cardinal-gtk/conversations").glob("*/*/photo.jpg"))
         until(kept, "the picture kept to show", 15)
         time.sleep(1)
         shot(OUT / "files-5-picture.png")

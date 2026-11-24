@@ -998,6 +998,21 @@ fn message_widget(
         note_words(&save, "Save");
         let (u, id, n) = (ui.clone(), m.id.clone(), a.name.clone());
         save.connect_clicked(move |_| save_file(&u, &id, i, &n));
+        // A right click or a long press: Open, under its own name, and Save.
+        let menu = gtk::GestureClick::new();
+        menu.set_button(3);
+        let (u, at, msg, n) = (ui.clone(), save.clone(), m.clone(), a.name.clone());
+        menu.connect_pressed(move |g, _, _, _| {
+            g.set_state(gtk::EventSequenceState::Claimed);
+            act_on(&u, at.upcast_ref(), &msg, Some((i, n.clone())));
+        });
+        save.add_controller(menu);
+        let press = gtk::GestureLongPress::new();
+        let (u, at, msg, n) = (ui.clone(), save.clone(), m.clone(), a.name.clone());
+        press.connect_pressed(move |_, _, _| {
+            act_on(&u, at.upcast_ref(), &msg, Some((i, n.clone())))
+        });
+        save.add_controller(press);
         // A picture this device holds is shown instead of its name.
         if a.kind.starts_with("image/") {
             let file = row(0);
@@ -1183,7 +1198,7 @@ fn picture(
     note_words(&pic, name);
     let who = who(ui).unwrap_or_default();
     let message = m.id.clone();
-    let kept = cache("pictures").join(format!("{who}-{message}-{index}-{name}"));
+    let kept = attached_file(&who, &message, index, name);
     let small = cache("thumbs").join(format!("{who}-{message}-{index}.png"));
     if small.exists() {
         show_picture(&pic, &small);
@@ -1191,7 +1206,7 @@ fn picture(
     } else {
         pic.set_visible(false);
         if ui.state.borrow_mut().fetching.insert(kept.clone()) {
-            let _ = std::fs::create_dir_all(cache("pictures"));
+            make_parent(&kept);
             let req = about(
                 "save-attachment",
                 &who,
@@ -1264,14 +1279,26 @@ fn show_picture(pic: &gtk::Picture, small: &std::path::Path) {
     pic.set_filename(Some(small));
 }
 
-/// Opens a picture that came with a message, fetching it again if this
-/// window's cache has lost it.
+/// Where a file that came with a message is kept to be opened: under its
+/// own name, in a folder of the conversation's.
+fn attached_file(who: &str, message: &str, index: usize, name: &str) -> std::path::PathBuf {
+    model::attachment_file(&cache("conversations"), who, message, index, name)
+}
+
+fn make_parent(file: &std::path::Path) {
+    if let Some(dir) = file.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+}
+
+/// Opens a file that came with a message, under its own name, fetching it
+/// first if this window's cache does not hold it.
 fn open_picture(ui: &Rc<Ui>, message: &str, index: usize, kept: &std::path::Path) {
     if kept.exists() {
         return launch(ui, kept);
     }
     let Some(who) = who(ui) else { return };
-    let _ = std::fs::create_dir_all(cache("pictures"));
+    make_parent(kept);
     let req = about(
         "save-attachment",
         &who,
@@ -1288,18 +1315,14 @@ fn open_picture(ui: &Rc<Ui>, message: &str, index: usize, kept: &std::path::Path
 
 /// What can be done with a message: answer it, react, copy it, and change or
 /// take back one's own.
-fn act_on(ui: &Rc<Ui>, at: &gtk::Widget, m: &Message, picture: Option<(usize, String)>) {
+fn act_on(ui: &Rc<Ui>, at: &gtk::Widget, m: &Message, file: Option<(usize, String)>) {
     let pop = gtk::Popover::new();
     pop.set_parent(at);
     let menu = column(4);
     margins(&menu, 6, 6);
-    // On a picture: open it or save it, first.
-    let opens = picture.map(|(index, name)| {
-        let kept = cache("pictures").join(format!(
-            "{}-{}-{index}-{name}",
-            who(ui).unwrap_or_default(),
-            m.id
-        ));
+    // On a file: open it or save it, first.
+    let opens = file.map(|(index, name)| {
+        let kept = attached_file(&who(ui).unwrap_or_default(), &m.id, index, &name);
         (index, name, kept)
     });
     let reactions = row(2);
@@ -1338,10 +1361,11 @@ fn act_on(ui: &Rc<Ui>, at: &gtk::Widget, m: &Message, picture: Option<(usize, St
             p.popdown();
             save_file(&u, &id, index, &n);
         });
-        // With one person: their picture, as this person sees them.
+        // A picture, with one person: their picture, as this person sees
+        // them.
         let with = who(ui)
             .and_then(|w| person(ui, &w))
-            .filter(|c| !c.is_group());
+            .filter(|c| !c.is_group() && thumbs::is_picture(&name));
         if let Some(c) = with {
             let use_it = item(&format!("Use as picture for {}", c.name));
             let (u, p, id) = (ui.clone(), pop.clone(), m.id.clone());
@@ -11393,7 +11417,7 @@ fn picture_from_message(
     if kept.exists() {
         return set_picture(ui, whose, &kept.display().to_string());
     }
-    let _ = std::fs::create_dir_all(cache("pictures"));
+    make_parent(kept);
     let req = about(
         "save-attachment",
         whose,
