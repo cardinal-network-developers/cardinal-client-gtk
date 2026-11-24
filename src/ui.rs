@@ -2771,7 +2771,7 @@ fn build_settings(
     dialog.set_title("Preferences");
     dialog.set_search_enabled(false);
     // Room for five tabs' words, "Helping others" whole.
-    dialog.set_content_width(760);
+    dialog.set_content_width(900);
 
     let general = adw::PreferencesPage::builder()
         .title("General")
