@@ -6,15 +6,19 @@ microphone either.
 
 Ana has a picture for Cy. Ana, Bo and Cy go live: before any video, each
 face in Ana's window is named as the service names that voice, Cy's with
-Ana's picture of her waiting in its place. They turn their cameras on;
-Cy's window is made tall.
+Ana's picture of her waiting in its place. Nobody is asked anything with
+the cameras off (`basics/video.md#cameras`). Ana turns her camera on: Bo
+and Cy are asked "Ana is sharing video. Show?", Ana nothing. Bo clicks
+Show; Cy turns her camera on and is asked nothing, seeing the others; Bo's
+camera on, Ana, hers on, sees both unasked. Cy's window is made tall.
 Everyone speaking alike, each window shows the others in a grid. Bo and Cy
 mute: in Bo's window Ana, speaking, is large and asked for large, Cy small
 and asked for small, and the pictures come at those sizes. Ana pins Cy:
 Cy is large in her window though nobody speaks. Dee joins, with a window
 that shows no faces: it asks nobody for anything and is given no picture,
 while the others see her. Ana's self-view, cut to the union of what Bo and
-Cy keep, marks with the yellow reticle what both of them see.
+Cy keep, marks with the yellow reticle what both of them see. Bo's camera
+off takes his picture from Ana's face of him, asking nothing.
 
     scripts/group_video.py [shots-directory]
 """
@@ -181,30 +185,42 @@ def main():
                       for (pr, pg, pb) in row if pr > 170 and pg < 80 and pb > 170)
         print("magenta pixels in the faces:", magenta)
         check("and it shows: Ana's picture of Cy where her video will be", magenta > 1000)
-        for n, s in (("Ana", a), ("Bo", b), ("Cy", c)):
-            camera_on(s, reports[n], n)
-        # Cameras on, but nobody has said to show video: nothing is asked of
-        # anyone, so nothing is sent, and every window asks quietly.
+        # The cameras off: nobody is asked anything, nothing is asked of
+        # anyone, and nothing is sent.
         time.sleep(4)
-        a.shot("gv-0b-asked-ana.png", WIDE)
+        a.shot("gv-0b-unasked-ana.png", WIDE)
         before = {n: drawn(reports[n]) for n in ("Ana", "Bo", "Cy")}
         for n, dn in before.items():
-            print(n, "before yes:", json.dumps({k: dn.get(k) for k in (
-                "show", "asks", "video_shown", "video_sent", "levels_said")}),
+            print(n, "cameras off:", json.dumps({k: dn.get(k) for k in (
+                "show", "asks", "video_shown", "video_sent", "levels_said", "their_camera")}),
                 [f.get("picture") for f in dn.get("faces") or []])
-        check("before anyone says yes, no window shows a picture",
+        check("no prompt at call start with the cameras off: no window asks",
+              all(d.get("asks") is None for d in before.values())
+              and not any("show" in x.buttons() for x in (a, b, c)))
+        check("and the service says each voice's camera is off",
+              all(d.get("their_camera") and len(d["their_camera"]) == 2
+                  and not any(on for _, on in d["their_camera"]) for d in before.values()))
+        check("no window shows a picture",
               all(d.get("show") is False and d.get("video_shown") == 0
                   and not any(f.get("picture") for f in d.get("faces") or []) for d in before.values()))
         check("each asked every sender for nothing (level 0), and nothing more",
               all(d.get("levels_said") and all(l == 0 for _, l in d["levels_said"])
                   and len({v for v, _ in d["levels_said"]}) == 2 for d in before.values()))
         check("so no camera's pictures went anywhere", all(d.get("video_sent") == 0 for d in before.values()))
-        check("each window asks: 'Video from others is hidden.' with Show video",
-              all(d.get("asks") == "Video from others is hidden." for d in before.values())
-              and all("show" in x.buttons() for x in (a, b, c)))
-        for x in (a, b, c):
-            x.press("show")
-            x.xdo("mousemove", 5, 5)
+        # Ana's camera on: Bo and Cy are asked, Ana is not.
+        camera_on(a, reports["Ana"], "Ana")
+        until(lambda: all(drawn(reports[n]).get("asks") == "Ana is sharing video. Show?" for n in ("Bo", "Cy")),
+              "Bo and Cy are asked", 20)
+        b.shot("gv-0c-asked-bo.png", WIDE)
+        check("prompt when another turns her camera on: Bo and Cy asked 'Ana is sharing video. Show?'",
+              all("show" in x.buttons() for x in (b, c)))
+        check("and Ana, her own camera on, is asked nothing",
+              drawn(reports["Ana"]).get("asks") is None and "show" not in a.buttons())
+        # Bo says yes; Cy turns her camera on and is asked nothing; then Bo's.
+        b.press("show")
+        b.xdo("mousemove", 5, 5)
+        camera_on(c, reports["Cy"], "Cy")
+        camera_on(b, reports["Bo"], "Bo")
         # Each learns the others' voices from their sound, and their pictures come.
         until(lambda: all(len(faces(reports[n])) == 2 and
                           all(f["picture"] for f in faces(reports[n]).values())
@@ -214,8 +230,11 @@ def main():
         fa, fb, fc = (set(faces(reports[n])) for n in ("Ana", "Bo", "Cy"))
         voice = {"Ana": (fb & fc).pop(), "Bo": (fa & fc).pop(), "Cy": (fa & fb).pop()}
         print("voices", voice)
-        check("one Show video covers everyone: each window shows both others",
-              all(len(faces(reports[n])) == 2 for n in ("Ana", "Bo", "Cy")))
+        check("each window shows both others", all(len(faces(reports[n])) == 2 for n in ("Ana", "Bo", "Cy")))
+        now = {n: drawn(reports[n]) for n in ("Ana", "Bo", "Cy")}
+        check("no prompt when one's own camera is on: Ana and Cy see the others unasked, none asks",
+              all(d.get("asks") is None and d.get("show") is True for d in now.values())
+              and not any("show" in x.buttons() for x in (a, b, c)))
 
         # Bo's camera is the moving ball, cut by his window to what Ana and
         # Cy keep: round in Ana's face of him.
@@ -363,6 +382,22 @@ def main():
         check("unpinned and everyone speaking, Ana's window is a grid of three", True)
         dd = drawn(reports["Dee"])
         check("Dee's window shows no faces", not dd.get("faces"))
+
+        # Bo's camera off: his picture goes from Ana's face of him, nothing asked.
+        b.press("camera")
+        b.xdo("mousemove", 5, 5)
+
+        def bo_hidden():
+            f = faces(reports["Ana"]).get(voice["Bo"]) or {}
+            return f.get("camera") is False and f.get("picture") is None
+        until(bo_hidden, "Bo's picture goes from Ana's window", 20)
+        time.sleep(1.5)
+        a.shot("gv-9-bo-camera-off-ana.png", WIDE)
+        fa = faces(reports["Ana"])
+        check("camera off hides: Bo's face in Ana's window has no picture, the others theirs",
+              fa[voice["Bo"]]["picture"] is None and fa[voice["Cy"]]["picture"] and fa[voice["Dee"]]["picture"])
+        check("and nothing is asked", drawn(reports["Ana"]).get("asks") is None
+              and drawn(reports["Cy"]).get("asks") is None)
 
         for p in people:
             p.ask({"cmd": "call-end"})
