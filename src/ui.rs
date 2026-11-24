@@ -105,8 +105,10 @@ struct State {
     drafts: std::collections::HashMap<String, String>,
     /// Preferences is open: what it shows is asked for.
     prefs_open: bool,
-    /// The window is narrow: one pane, and Files without its time column.
+    /// The window is narrow: one pane.
     narrow: bool,
+    /// Files is too narrow for its time column, beside Chats or alone.
+    files_narrow: bool,
 }
 
 /// The page a call takes over.
@@ -364,6 +366,8 @@ struct Files {
     talk: gtk::Button,
     /// Where the folder is, each step a place to go and to drop on.
     crumbs: gtk::Box,
+    /// The line of it, with `talk`: shown inside a folder.
+    crumbs_line: gtk::Box,
     search: gtk::SearchEntry,
     /// Above the list, what it can be sorted by.
     by_name: gtk::Button,
@@ -527,6 +531,8 @@ struct Ui {
     window: adw::ApplicationWindow,
     /// The window is one pane wide.
     one_pane: adw::Breakpoint,
+    /// Files is too narrow for its time column.
+    files_narrow: adw::Breakpoint,
     /// Preferences, a dialog of its own (Ctrl+,).
     prefs: adw::PreferencesDialog,
     /// Notes for a moment, at the bottom (`say`).
@@ -2515,7 +2521,15 @@ fn set_call_words(b: &gtk::Button, icon: &str, words: &str) {
 }
 
 fn build_files() -> (gtk::ScrolledWindow, Files) {
-    let (s, inner) = page();
+    // As wide as the window: a folder's names and columns use the room.
+    let inner = column(18);
+    margins(&inner, 18, 24);
+    let s = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vexpand(true)
+        .hexpand(true)
+        .child(&inner)
+        .build();
     let head = row(8);
     let words = column(0);
     words.set_hexpand(true);
@@ -2536,7 +2550,14 @@ fn build_files() -> (gtk::ScrolledWindow, Files) {
     let talk = gtk::Button::with_label("Open conversation");
     talk.set_valign(gtk::Align::Center);
     talk.set_visible(false);
-    head.append(&talk);
+    // On the title's line, between it and the menu, at its end.
+    let search = gtk::SearchEntry::new();
+    search.set_placeholder_text(Some("Search this folder"));
+    search.update_property(&[Property::Label("Search this folder")]);
+    search.set_width_chars(10);
+    search.set_max_width_chars(22);
+    search.set_valign(gtk::Align::Center);
+    head.append(&search);
     // Add files, New folder and Open folder in a menu of their own, so the
     // title is not crushed (draft 2, §3).
     let more = column(0);
@@ -2564,17 +2585,25 @@ fn build_files() -> (gtk::ScrolledWindow, Files) {
     let two = label("", &["banner"]);
     two.set_visible(false);
     inner.append(&two);
-    let tools = row(8);
+    // Inside a folder, where it is (scrolled sideways if it is long, so that
+    // it never makes the page wider than the window), and in one shared
+    // with someone, the conversation with them; at the top, the title says.
     let crumbs = row(0);
-    crumbs.set_hexpand(true);
     crumbs.set_valign(gtk::Align::Center);
-    let search = gtk::SearchEntry::new();
-    search.set_placeholder_text(Some("Search this folder"));
-    search.update_property(&[Property::Label("Search this folder")]);
-    search.set_width_chars(22);
-    tools.append(&crumbs);
-    tools.append(&search);
-    inner.append(&tools);
+    let crumbs_line = row(8);
+    crumbs_line.append(
+        &gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::External)
+            .vscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_width(true)
+            .propagate_natural_height(true)
+            .hexpand(true)
+            .child(&crumbs)
+            .build(),
+    );
+    crumbs_line.append(&talk);
+    crumbs_line.set_visible(false);
+    inner.append(&crumbs_line);
     let sorts = column(0);
     let heads = row(12);
     margins(&heads, 0, 12);
@@ -2624,6 +2653,7 @@ fn build_files() -> (gtk::ScrolledWindow, Files) {
             open,
             talk,
             crumbs,
+            crumbs_line,
             search,
             by_name,
             by_time,
@@ -3717,6 +3747,16 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
     ));
     over.add_setter(&chat.panel, "collapsed", Some(&true.to_value()));
     window.add_breakpoint(over);
+    // Beside Chats, Files has no room for its time column below about
+    // 760 px: with it, the page would be wider than the window.
+    let files_narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+        adw::BreakpointConditionLengthType::MaxWidth,
+        760.0,
+        adw::LengthUnit::Sp,
+    ));
+    files_narrow.add_setter(&chat.panel, "collapsed", Some(&true.to_value()));
+    files_narrow.add_setter(&files.by_time, "visible", Some(&false.to_value()));
+    window.add_breakpoint(files_narrow.clone());
     let one_pane = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
         adw::BreakpointConditionLengthType::MaxWidth,
         600.0,
@@ -3753,6 +3793,7 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
         window,
         prefs,
         one_pane,
+        files_narrow,
         toasts,
         toast: RefCell::new(None),
         split,
@@ -3818,6 +3859,7 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
             network: None,
             text_size: read_text_size(),
             narrow: false,
+            files_narrow: false,
             prefs_open: false,
             drafts: Default::default(),
         }),
@@ -4192,6 +4234,14 @@ fn narrowed(ui: &Rc<Ui>, narrow: bool) {
     ui.state.borrow_mut().narrow = narrow;
     let chat = ui.header_title.visible_child_name().as_deref() == Some("chat");
     ui.head_more.set_visible(chat && narrow);
+}
+
+/// Files with its time column or without, as the window's width allows.
+fn files_narrowed(ui: &Rc<Ui>, narrow: bool) {
+    if ui.state.borrow().files_narrow == narrow {
+        return;
+    }
+    ui.state.borrow_mut().files_narrow = narrow;
     if ui.state.borrow().view == View::Files {
         ui.state.borrow_mut().listed.clear();
         refresh(ui);
@@ -4330,7 +4380,10 @@ fn head_for_page(ui: &Rc<Ui>) {
     };
     ui.header_title
         .set_visible_child_name(if chat { "chat" } else { "page" });
-    ui.page_title.set_title(&title);
+    // Files and Your devices say their name at the top of the page, with
+    // what goes with it: not in the header as well.
+    let titled = matches!(page.as_str(), "files" | "devices");
+    ui.page_title.set_title(if titled { "" } else { &title });
     if let Some(p) = ui.split.content() {
         p.set_title(&title);
     }
@@ -8372,6 +8425,7 @@ async fn load_files(ui: &Rc<Ui>, status: &Value) {
 fn draw_crumbs(ui: &Rc<Ui>, path: &str) {
     clear(&ui.files.crumbs);
     // At the top, the title says where it is.
+    ui.files.crumbs_line.set_visible(!path.is_empty());
     if path.is_empty() {
         return;
     }
@@ -8596,7 +8650,7 @@ fn file_row(
     let time = e.time.filter(|_| !e.folder).map(|t| model::when(t, now));
     let size = e.size.filter(|_| !e.folder).map(model::size);
     // Narrow, the time gives way to the name.
-    if !ui.state.borrow().narrow {
+    if !ui.state.borrow().files_narrow {
         line.append(&column_of(time.unwrap_or_default(), TIME_WIDTH, false));
     }
     line.append(&column_of(size.unwrap_or_default(), SIZE_WIDTH, true));
@@ -11805,11 +11859,19 @@ fn connect(ui: &Rc<Ui>) {
     let manager = adw::StyleManager::default();
     dark(&manager);
     manager.connect_dark_notify(dark);
-    // Narrow or not, for what breakpoints cannot set: Files' rows.
+    // Narrow or not, for what breakpoints cannot set: the header's menu.
     let u = ui.clone();
     ui.one_pane.connect_apply(move |_| narrowed(&u, true));
     let u = ui.clone();
     ui.one_pane.connect_unapply(move |_| narrowed(&u, false));
+    // Files' rows say the time only where the column for it shows.
+    let u = ui.clone();
+    ui.window.connect_current_breakpoint_notify(move |w| {
+        let narrow = w
+            .current_breakpoint()
+            .is_some_and(|b| b == u.files_narrow || b == u.one_pane);
+        files_narrowed(&u, narrow);
+    });
     // Preferences closed: no longer asked for.
     let u = ui.clone();
     ui.prefs

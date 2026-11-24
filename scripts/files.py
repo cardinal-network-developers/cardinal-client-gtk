@@ -2,7 +2,8 @@
 """Files, by real clicks: the folder shared with someone, opening a file,
 keeping a copy, adding from this computer, sharing with a message, renaming,
 deleting, a new folder, and a picture in a conversation. Judged by what the
-services hold. Same isolation as scene.py; nothing is opened in another
+services hold. Files and Your devices say their names once, on the page;
+Files has its search on that line, and fills a window made larger. Same isolation as scene.py; nothing is opened in another
 application (`CARDINAL_UI_OPENED`).
 """
 import os
@@ -124,6 +125,38 @@ def main():
         time.sleep(0.5)
         shot(OUT / "files-2-top.png")
         check("the top holds People and Ana's own files", names(ana) == ["People", "plan.txt"])
+
+        def shown(words, label=True):
+            """Where `words` show in the page, once two reports agree."""
+            last = None
+            for _ in range(20):
+                now = [(int(p["x"]), int(p["y"])) for p in
+                       guardians.found(drive.W, words, "Cardinal", sensitive=None, label=label)
+                       if p["x"] > 330]
+                if now == last:
+                    return now
+                last = now
+                time.sleep(0.4)
+            return last or []
+        titles, search, more = shown("Files"), shown("Search this folder", False), shown("More", False)
+        check(f"Files says its name once, on the page ({titles})", len(titles) == 1)
+        check(f"its search is on the title's line, between it and the menu ({titles} {search} {more})",
+              titles and search and more and abs(search[0][1] - titles[0][1]) < 30
+              and titles[0][0] < search[0][0] < more[0][0])
+        xdo("search", "--name", "^Cardinal$", "windowsize", 1500, 900)
+        time.sleep(1.5)
+        wide = shown("More", False)
+        shot(OUT / "files-2b-wide.png")
+        check(f"made larger, Files fills the window: its menu is at the right edge ({wide})",
+              wide and wide[0][0] > 1500 - 80)
+        xdo("search", "--name", "^Cardinal$", "windowsize", 1120, 720)
+        time.sleep(1.5)
+        tap("Your devices")
+        time.sleep(1)
+        devices = shown("Your devices")
+        check(f"Your devices says its name once, on the page ({devices})", len(devices) == 1)
+        tap("Files")
+        time.sleep(1)
 
         tap("What to do with plan.txt")
         tap("Share with…")
