@@ -223,6 +223,14 @@ def main():
         until(lambda: not said("Shared with everyone in Family") and said("Family"),
               "Family's conversation", 10)
         check("Open conversation opens the group's", True)
+        # And back: the group's Details has Shared files, its folder.
+        tap("Details")
+        time.sleep(0.8)
+        shot(OUT / "files-7-group-details.png")
+        tap("Shared files")
+        until(lambda: said("Shared with everyone in Family"), "Family's folder from Details", 10)
+        shot(OUT / "files-8-group-shared.png")
+        check("a group's Details opens its shared folder", True)
     finally:
         if client:
             client.terminate()

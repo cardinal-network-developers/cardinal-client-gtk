@@ -351,10 +351,12 @@ def main():
         # The conversation and its shared folder, both ways, and from a call.
         opened = root / "opened.txt"
         seen_open = lambda: (opened.read_text().split() or [""])[-1] if opened.exists() else ""
-        # Files shared with Bo: from the conversation's Details.
+        # Files shared with Bo: from the conversation's Details, its Shared
+        # files row.
         tap("Details")
         time.sleep(0.8)
-        click(place("Files", label=False, where=lambda p: p["x"] > 330))
+        shot("polish-gtk-15b-details.png")
+        tap("Shared files")
         time.sleep(1.5)
         shot("polish-gtk-16-shared-from-chat.png")
         click(place("list.txt"))

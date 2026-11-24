@@ -277,6 +277,10 @@ struct Chat {
     hero_video_box: gtk::Box,
     hero_files: gtk::Button,
     hero_files_box: gtk::Box,
+    /// Shared files: the conversation's folder in Files, for a person and
+    /// for a group (D88).
+    shared_row: adw::ActionRow,
+    group_shared_row: adw::ActionRow,
     /// Keeping in touch: a line per direction, and Introduce.
     hosting_rows: gtk::ListBox,
     /// Details, and Connection one level down.
@@ -1908,6 +1912,10 @@ fn build_chat() -> (adw::OverlaySplitView, Chat) {
     let (hero_files_box, hero_files) = hero_button("folder-symbolic", "Files");
     hero.append(&hero_buttons);
     person.append(&hero);
+    // Shared files, where it can be found by its words as well as the
+    // hero's icon: the folder this conversation shares, in Files.
+    let shared_row = shared_files_row();
+    person.append(&boxed(&shared_row));
 
     // Name and picture.
     let naming = adw::PreferencesGroup::builder()
@@ -2049,6 +2057,8 @@ fn build_chat() -> (adw::OverlaySplitView, Chat) {
     group.append(&members);
     let add_people = gtk::Button::with_label("Add people");
     group.append(&add_people);
+    let group_shared_row = shared_files_row();
+    group.append(&boxed(&group_shared_row));
     group.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     let share_here = choice(model::SHARE_HERE);
     let sharing = column(14);
@@ -2159,6 +2169,8 @@ fn build_chat() -> (adw::OverlaySplitView, Chat) {
         hero_video_box,
         hero_files,
         hero_files_box,
+        shared_row,
+        group_shared_row,
         hosting_rows,
         details_nav,
         connection_row,
@@ -6708,6 +6720,12 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
     chat.about.set_tooltip_text(Some("Details"));
     chat.about.update_property(&[Property::Label(about_what)]);
     chat.shared.set_visible(true);
+    let row = if c.is_group() {
+        &chat.group_shared_row
+    } else {
+        &chat.shared_row
+    };
+    row.set_subtitle(&model::shared_files_line(c));
     let shared_says = format!("Files shared with {}", c.name);
     chat.shared.set_tooltip_text(Some(&shared_says));
     chat.shared
@@ -8596,6 +8614,26 @@ fn move_into(ui: &Rc<Ui>, from: &str, folder: &str) {
         }
         refresh(&u);
     });
+}
+
+/// A row of Details that opens the conversation's shared folder in Files.
+fn shared_files_row() -> adw::ActionRow {
+    let r = adw::ActionRow::builder()
+        .title("Shared files")
+        .activatable(true)
+        .build();
+    r.add_prefix(&gtk::Image::from_icon_name("folder-symbolic"));
+    r.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+    r
+}
+
+/// One row in a boxed list of its own.
+fn boxed(r: &impl IsA<gtk::Widget>) -> gtk::ListBox {
+    let list = gtk::ListBox::new();
+    list.add_css_class("boxed-list");
+    list.set_selection_mode(gtk::SelectionMode::None);
+    list.append(r);
+    list
 }
 
 /// Opens the folder shared with someone: found by who it is shared with,
@@ -12339,6 +12377,10 @@ fn connect(ui: &Rc<Ui>) {
     let u = ui.clone();
     chat.hero_files
         .connect_clicked(move |_| u.chat.shared.emit_clicked());
+    for r in [&chat.shared_row, &chat.group_shared_row] {
+        let u = ui.clone();
+        r.connect_activated(move |_| u.chat.shared.emit_clicked());
+    }
     let u = ui.clone();
     chat.name.connect_entry_activated(move |_| rename(&u));
     let u = ui.clone();

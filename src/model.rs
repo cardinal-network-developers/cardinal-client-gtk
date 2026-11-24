@@ -2967,8 +2967,30 @@ fn ago(secs: u64) -> String {
     format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" })
 }
 
+/// What Details' Shared files row says under its title: whose folder it
+/// is, in Files (D88).
+pub fn shared_files_line(c: &Conversation) -> String {
+    if c.is_group() {
+        format!("The folder everyone in {} shares", c.name)
+    } else {
+        format!("The folder you and {} share", c.name)
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn shared_files_says_whose_folder() {
+        let mut c = Conversation {
+            name: "Bo".into(),
+            ..Conversation::default()
+        };
+        assert_eq!(shared_files_line(&c), "The folder you and Bo share");
+        c.group = Some("ab".into());
+        c.name = "Trip".into();
+        assert_eq!(shared_files_line(&c), "The folder everyone in Trip shares");
+    }
+
     #[test]
     fn a_bad_invitation_says_what_to_do() {
         assert_eq!(
