@@ -6390,8 +6390,7 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
         chat.hero_video_box.set_visible(c.open() && video_here());
         chat.hero_files_box.set_visible(true);
         chat.connection_row.set_subtitle(c.connection());
-        chat.conn_state
-            .set_text(&format!("{}. {}.", c.connection(), c.route()));
+        chat.conn_state.set_text(&format!("{}.", c.connection()));
         chat.reach_through
             .set_title(&format!("Let others reach you through {}", c.name));
         chat.refuse.set_label(&format!("Refuse {}…", c.name));

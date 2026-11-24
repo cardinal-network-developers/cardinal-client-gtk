@@ -1328,15 +1328,6 @@ impl Conversation {
         }
     }
 
-    /// How their devices are reached, for Details › Connection.
-    pub fn route(&self) -> &'static str {
-        if self.trusted {
-            "Directly"
-        } else {
-            "Through always-on devices only"
-        }
-    }
-
     /// How this device is in touch with them right now, for Details ›
     /// Connection.
     pub fn connection(&self) -> &'static str {
@@ -3178,7 +3169,6 @@ mod tests {
     fn nobody_is_told_a_technical_word() {
         let c = Conversation::default();
         assert_eq!(c.standing(), "Not connected");
-        assert_eq!(c.route(), "Through always-on devices only");
         for word in ["host", "key", "session", "token", "identity"] {
             assert!(!c.standing().to_lowercase().contains(word));
             for s in ["waiting", "sent", "read"] {
