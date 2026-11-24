@@ -6425,7 +6425,7 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
     } else {
         "Details"
     };
-    chat.about.set_tooltip_text(Some(about_what));
+    chat.about.set_tooltip_text(Some("Details"));
     chat.about.update_property(&[Property::Label(about_what)]);
     // A group's files are not in the one folder yet.
     chat.shared.set_visible(!c.is_group());
