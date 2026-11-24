@@ -24,6 +24,7 @@ judged by her service's `space-usage`. Same isolation as scene.py.
 
     scripts/settings.py [shots-directory]
 """
+import json
 import os
 import subprocess
 import sys
@@ -44,22 +45,51 @@ OUT = Path(out_arg or scene.HERE / "shots")
 call.OUT = OUT
 
 # Where things are in a 1120x720 window with the default theme.
-NOTICE_NO = (1003, 79)
-NOTICE_YES = (1069, 79)
-MENU = (970, 27)
-MENU_SETTINGS = (900, 78)
-MY_NETWORK = (1066, 229)
-ASK_ROUTERS = (1066, 333)
-THIS_DEVICE = (1066, 389)
-READ_MARKERS = (1066, 477)
-BLUETOOTH = (1066, 565)
-BLUETOOTH_CLOSED = (1066, 617)
-# The line under the switches, with the second one shown, and without.
-BLUETOOTH_SAID = (500, 662)
-BLUETOOTH_SAID_OFF = (500, 610)
-FIRST_ROW = (150, 140)
-CLOSE = (1096, 23)  # the title bar's close button: the window hides, and keeps running
-FILES = (69, 572)
+# Clicked by their words (CARDINAL_UI_PLACES); the rows by their titles.
+NOTICE_NO = "No"
+NOTICE_YES = "Yes, it's mine"
+MY_NETWORK = "This is my network"
+ASK_ROUTERS = "Ask routers on my networks"
+THIS_DEVICE = "This device asks too"
+READ_MARKERS = "Let others see when I've read their messages"
+BLUETOOTH = "Bluetooth: find people nearby with no network"
+BLUETOOTH_CLOSED = "Also while Cardinal is closed"
+CLOSE = (1092, 29)  # the header bar's close button: the window hides, and keeps running
+
+
+def prefs(screen, tab):
+    """Preferences (Ctrl+,), on one of its tabs."""
+    # With no window manager, the keyboard goes to the window under the pointer.
+    screen.xdo("mousemove", 700, 400)
+    screen.xdo("key", "Escape")
+    time.sleep(0.3)
+    screen.xdo("key", "ctrl+comma")
+    time.sleep(1.2)
+    tap(screen, tab, "Cardinal")
+    time.sleep(0.8)
+
+
+def said_line(screen, start, secs=10):
+    """Where a line starting with `start` is, Bluetooth's being last on its
+    page: the page is scrolled to its end first."""
+    screen.xdo("mousemove", 560, 400)
+    for _ in range(10):
+        screen.xdo("click", 5)
+    time.sleep(0.8)
+    end = time.time() + secs
+    while time.time() < end:
+        hits = [p for p in found_all(screen) if p.get("label") and p["words"].startswith(start)]
+        if hits:
+            return (int(hits[0]["x"]), int(hits[0]["y"]))
+        time.sleep(0.3)
+    return None
+
+
+def found_all(screen):
+    try:
+        return json.loads(screen.places.read_text())
+    except (OSError, ValueError):
+        return []
 
 
 def person(root, name, router):
@@ -143,41 +173,42 @@ def bluetooth(a, ana):
         print("  the service said:", b)
         return
     check("with no radio to use, the service says why", bool(b.get("why_not")))
-    a.click(MENU)
-    time.sleep(0.8)
-    a.click(MENU_SETTINGS)
-    time.sleep(1.5)
+    prefs(a, "Network")
     a.shot("settings-8-bluetooth-off.png")
-    said = said_at(a, BLUETOOTH_SAID_OFF)
     want = "Bluetooth can't be used now. " + plainly(b["why_not"])
+    at = said_line(a, "Bluetooth can't")
+    said = said_at(a, at) if at else ""
     if said is None:
         print("the selection cannot be read here (python3-gi with GTK 4): the words are not checked")
     else:
         check("the page says why it cannot be used, in the service's words, while off", said == want)
         if said != want:
             print(f"  said: {said!r}\n  want: {want!r}")
-    a.click(BLUETOOTH)
+    tap(a, BLUETOOTH, "Cardinal")
     until(lambda: bt()["mode"] == "open", "on while open", 10)
     check("the first switch: on while Cardinal is open", bt()["mode"] == "open")
     check("the window is shown, and says so on its watch", bt().get("windows", 0) >= 1)
     check("and nothing is on, with no radio to use", bt()["on"] is False)
     time.sleep(1)
     a.shot("settings-9-bluetooth-open.png")
-    a.click(BLUETOOTH_CLOSED)
+    tap(a, BLUETOOTH_CLOSED, "Cardinal")
     until(lambda: bt()["mode"] == "always", "on while closed too", 10)
     check("the second switch: also while Cardinal is closed", bt()["mode"] == "always")
     time.sleep(1)
     a.shot("settings-10-bluetooth-always.png")
-    said = said_at(a, BLUETOOTH_SAID)
+    at = said_line(a, "Bluetooth can't")
+    said = said_at(a, at) if at else ""
     if said is not None:
         check("still saying why it cannot be used", said == want)
-    a.click(BLUETOOTH_CLOSED)
+    tap(a, BLUETOOTH_CLOSED, "Cardinal")
     until(lambda: bt()["mode"] == "open", "the second off", 10)
     check("the second off again: on while open", bt()["mode"] == "open")
-    a.click(BLUETOOTH)
+    tap(a, BLUETOOTH, "Cardinal")
     until(lambda: bt()["mode"] == "off", "off", 10)
     check("the first off: Bluetooth off", bt()["mode"] == "off")
     # Closed (hidden), the window no longer watches as shown.
+    a.xdo("key", "Escape")
+    time.sleep(0.6)
     a.click(CLOSE)
     until(lambda: bt().get("windows") == 0, "the window closed", 10)
     check("closed, the window no longer counts as open", bt().get("windows") == 0)
@@ -209,21 +240,19 @@ def too_old(root):
         print("Di's Bluetooth:", {k: b.get(k) for k in ("mode", "on", "available", "too_old", "why_not")},
               flush=True)
         check("a radio too old says so", b.get("too_old") is True and b.get("available") is False)
-        d = Screen(":89", di, 440, Path(root) / "d.json", "")
+        d = window(":89", di, root, "")
         time.sleep(2)
-        d.click(MENU)
-        time.sleep(0.8)
-        d.click(MENU_SETTINGS)
-        time.sleep(1.5)
+        prefs(d, "Network")
         d.shot("settings-11-bluetooth-too-old.png")
-        said = said_at(d, BLUETOOTH_SAID_OFF)
+        at = said_line(d, "This computer's Bluetooth")
+        said = said_at(d, at) if at else ""
         if said is None:
             print("the selection cannot be read here (python3-gi with GTK 4): the words are not checked")
         else:
             check("the page says the radio is too old, plainly", said == TOO_OLD)
             if said != TOO_OLD:
                 print(f"  said: {said!r}\n  want: {TOO_OLD!r}")
-        d.click(BLUETOOTH)
+        tap(d, BLUETOOTH, "Cardinal", sensitive=None)
         time.sleep(1.5)
         check("the switch stays off", bt().get("mode") == "off" and bt().get("on") is False)
         d.shot("settings-12-bluetooth-stays-off.png")
@@ -274,6 +303,10 @@ def storage(root):
               until_true(lambda: held()["history_bytes"] >= 600 << 10, 30))
         e = window(":89", eve, root, "settings")
         time.sleep(2)
+        tap(e, "Storage", "Cardinal")
+        time.sleep(0.8)
+        tap(e, "Technical details", "Cardinal")
+        time.sleep(0.8)
         tap(e, "Empty now on this device")  # scrolled to: the section is last
         # the click above empties at once; the lines before it were drawn
         # from what the service said as the page opened
@@ -326,12 +359,12 @@ def main():
         check("Ana's service asks whether this is her network", network(ana)["ask"] is True)
         check("Ben's service sees no network, and asks nothing", network(ben)["ask"] is False)
 
-        a = Screen(":89", ana, 440, Path(root) / "a.json", "about:Ben")
+        a = window(":89", ana, root, "about:Ben")
         screens = [a]
         seen.append(a)
         time.sleep(2)
         a.shot("settings-1-notice.png")
-        a.click(NOTICE_NO)
+        tap(a, NOTICE_NO, "Cardinal")
         until(lambda: network(ana)["answered"], "the answer is kept", 10)
         n = network(ana)
         check("No from the notice is kept: not hers, and not asked again",
@@ -339,30 +372,29 @@ def main():
         time.sleep(1)
         a.shot("settings-2-said-no.png")
 
-        a.click(MENU)
+        tap(a, "Menu", "Cardinal")
         time.sleep(0.8)
         a.shot("settings-3-menu.png")
-        a.click(MENU_SETTINGS)
-        time.sleep(1.2)
+        prefs(a, "Network")
         a.shot("settings-4-page.png")
-        a.click(MY_NETWORK)
+        tap(a, MY_NETWORK, "Cardinal")
         until(lambda: network(ana)["mine"] is True, "marked hers", 10)
-        check("Settings marks the network hers", True)
-        a.click(MY_NETWORK)
+        check("Preferences marks the network hers", True)
+        tap(a, MY_NETWORK, "Cardinal")
         until(lambda: network(ana)["mine"] is False, "marked not hers", 10)
         check("and not hers again", network(ana)["answered"] is True)
 
-        a.click(ASK_ROUTERS)
+        tap(a, ASK_ROUTERS, "Cardinal")
         until(lambda: router(ana)["everywhere"] is False, "routers off everywhere", 10)
         check("asking routers is turned off for all her devices", router(ana)["on"] is False)
-        a.click(ASK_ROUTERS)
+        tap(a, ASK_ROUTERS, "Cardinal")
         until(lambda: router(ana)["everywhere"] is True, "routers on everywhere", 10)
         check("and on again", True)
-        a.click(THIS_DEVICE)
+        tap(a, THIS_DEVICE, "Cardinal")
         until(lambda: router(ana)["this_device"] is False, "routers off here", 10)
         r = router(ana)
         check("this device alone stops asking", r["everywhere"] is True and r["on"] is False)
-        a.click(THIS_DEVICE)
+        tap(a, THIS_DEVICE, "Cardinal")
         until(lambda: router(ana)["this_device"] is True, "routers on here", 10)
         check("and asks again", router(ana)["on"] is True)
 
@@ -371,7 +403,8 @@ def main():
             check("no read-marker switch where the service has none", True)
         else:
             check("read markers are on unless turned off", markers["on"] is True)
-            a.click(READ_MARKERS)
+            prefs(a, "General")
+            tap(a, READ_MARKERS, "Cardinal")
             until(lambda: ana.ask({"cmd": "read-markers"})["on"] is False, "read markers off", 10)
             check("the switch turns read markers off", True)
             time.sleep(0.8)
@@ -379,32 +412,33 @@ def main():
             ben.cli("say", "Ana", "did you read this?")
             until(lambda: any(c["unread"] for c in ana.ask({"cmd": "conversations"})["conversations"]),
                   "Ben's message arrives", 20)
-            a.click(FIRST_ROW)
+            a.xdo("key", "Escape")
+            time.sleep(0.6)
+            tap(a, "Ben", "Cardinal")
             time.sleep(3)
             check("with them off, Ben does not see that Ana read it",
                   last_state(ben, "did you read this?") != "read")
             a.shot("settings-6-read-unseen.png")
-            a.click(MENU)
-            time.sleep(0.8)
-            a.click(MENU_SETTINGS)
-            time.sleep(1.2)
-            a.click(READ_MARKERS)
+            prefs(a, "General")
+            tap(a, READ_MARKERS, "Cardinal")
             until(lambda: ana.ask({"cmd": "read-markers"})["on"] is True, "read markers on", 10)
             ben.cli("say", "Ana", "and this?")
             until(lambda: any(c["unread"] for c in ana.ask({"cmd": "conversations"})["conversations"]),
                   "the second arrives", 20)
-            a.click(FIRST_ROW)
+            a.xdo("key", "Escape")
+            time.sleep(0.6)
+            tap(a, "Ben", "Cardinal")
             until(lambda: last_state(ben, "and this?") == "read", "Ben sees it read", 20)
             check("on again, Ben sees what she read", True)
         bluetooth(a, ana)
         a.close()
         screens = []
 
-        c = Screen(":89", cy, 440, Path(root) / "c.json", "")
+        c = window(":89", cy, root, "")
         screens = [c]
         seen.append(c)
         time.sleep(2)
-        c.click(NOTICE_YES)
+        tap(c, NOTICE_YES, "Cardinal")
         until(lambda: network(cy)["answered"], "Cy's answer is kept", 10)
         check("Yes from the notice marks Cy's network his", network(cy)["mine"] is True)
         time.sleep(1)
