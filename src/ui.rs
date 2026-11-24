@@ -118,8 +118,9 @@ struct CallPage {
     /// whether the compact row has faded for want of that.
     stirred: Rc<Cell<std::time::Instant>>,
     faded: Rc<Cell<bool>>,
-    /// The quiet line that asks before anything of theirs is shown:
-    /// "Video from Ana is hidden." and Show video.
+    /// The quiet line that asks before anything of theirs is shown, once
+    /// their camera is on: "Ana is sharing video. Show?"; or from a service
+    /// from before cameras, "Video from Ana is hidden." and Show video.
     ask_line: gtk::Box,
     ask_says: gtk::Label,
     ask_show: gtk::Button,
@@ -127,6 +128,12 @@ struct CallPage {
     call_id: RefCell<Option<String>>,
     /// Whether the person said to show others' video on this call.
     shows: Cell<bool>,
+    /// Whose cameras are on, of the others on the call, as the service last
+    /// said (`model::call_cameras`); none from one from before cameras.
+    cameras: RefCell<Option<Vec<model::Camera>>>,
+    /// The person said Hide video, and has not turned their camera on since:
+    /// others' video waits for their Show.
+    hid: Cell<bool>,
     /// Between two, a Show or Hide video said to the service and not yet
     /// answered: another click waits for it.
     answering: Cell<bool>,
@@ -1797,6 +1804,8 @@ fn build_call() -> (gtk::Overlay, CallPage) {
         ask_show,
         call_id: RefCell::new(None),
         shows: Cell::new(false),
+        cameras: RefCell::default(),
+        hid: Cell::new(false),
         answering: Cell::new(false),
         camera_first: Cell::new(false),
         shared,
@@ -3941,6 +3950,8 @@ fn draw_call(ui: &Rc<Ui>, call: &Value, view: &View) {
         c.faces.set_visible(false);
         c.call_id.borrow_mut().take();
         c.shows.set(false);
+        c.cameras.borrow_mut().take();
+        c.hid.set(false);
         c.ask_line.set_visible(false);
         c.hide.set_visible(false);
         place_controls(c, false, false);
@@ -3974,6 +3985,7 @@ fn draw_call(ui: &Rc<Ui>, call: &Value, view: &View) {
             c.camera_first.set(false);
         }
         c.shows.set(false);
+        c.hid.set(false);
     }
     let video_ring = model::offers_video(call);
     let mut line = model::call_line(state, seconds);
@@ -4053,6 +4065,20 @@ fn draw_call(ui: &Rc<Ui>, call: &Value, view: &View) {
                 model::they_take_video(call),
                 std::sync::atomic::Ordering::Relaxed,
             );
+        }
+        // Whose cameras are on (`basics/video.md#cameras`): with this
+        // person's own on, the others' video shows without asking; a camera
+        // that goes off takes its picture with it.
+        let cameras = model::call_cameras(call, name);
+        let own = video
+            .as_ref()
+            .is_some_and(|v| v.camera.load(std::sync::atomic::Ordering::Relaxed));
+        *c.cameras.borrow_mut() = cameras.clone();
+        if video.is_some()
+            && !c.shows.get()
+            && model::shows_unasked(own, c.hid.get(), cameras.as_deref())
+        {
+            shown_or_hidden(ui, true);
         }
         let has_video = video.is_some();
         c.camera.set_visible(has_video);
@@ -4281,15 +4307,24 @@ fn draw_faces(
             c.faces.move_(&t.root, f64::from(x), f64::from(y));
             t.rect.set(Some(rect));
         }
+        // A sender whose camera has gone off: their picture goes, and
+        // their face waits in its place.
+        let off = c
+            .cameras
+            .borrow()
+            .as_ref()
+            .and_then(|l| l.iter().find(|x| x.0 == tile.voice).map(|x| !x.2))
+            .unwrap_or(false);
+        let visible = shows && !off;
         let came = match fresh.remove(&tile.voice) {
-            Some(f) if shows => {
+            Some(f) if visible => {
                 *t.frame.borrow_mut() = Some(f);
                 true
             }
             _ => false,
         };
         // Hidden: their picture goes, and their face waits in its place.
-        if !shows && t.frame.borrow_mut().take().is_some() {
+        if !visible && t.frame.borrow_mut().take().is_some() {
             t.picture.set_paintable(None::<&gdk::Paintable>);
             t.waiting.set_visible(true);
         }
@@ -4355,6 +4390,7 @@ fn draw_faces(
             "rect": [x, y, w, h],
             "level": tile.level,
             "pinned": tile.pinned,
+            "camera": !off,
             "picture": t.frame.borrow().as_ref().map(|f| [f.width, f.height]),
             "name": who.as_ref().map(|v| v.name.clone()),
             "name_at": t.name.compute_bounds(&c.theirs).map(|b| {
@@ -4465,18 +4501,44 @@ fn show_video(ui: &Rc<Ui>) {
         // Before the person says to show it, a quiet line asks: between two
         // once their video comes, in a group from the start, since nothing
         // is asked of anyone until then.
-        let asks = !shows;
-        if asks {
-            let says = if video.group {
-                "Video from others is hidden.".to_owned()
-            } else {
-                model::hidden_video_line(&c.name.text())
-            };
-            if c.ask_says.text() != says {
-                c.ask_says.set_text(&says);
+        // With a service that says whose cameras are on, only once someone's
+        // comes on, and never while this person's own is on.
+        let ask = model::video_ask(
+            shows,
+            video.camera.load(std::sync::atomic::Ordering::Relaxed),
+            c.cameras.borrow().as_deref(),
+            video.group,
+            &c.name.text(),
+        );
+        let asks = ask.is_some();
+        if let Some((says, button)) = &ask {
+            if c.ask_says.text() != *says {
+                c.ask_says.set_text(says);
+            }
+            if c.ask_show.label().as_deref() != Some(*button) {
+                c.ask_show.set_label(button);
             }
         }
         c.ask_line.set_visible(asks);
+        // Between two, their camera gone off: their picture goes with it,
+        // and their face waits in its place.
+        let their_off = !video.group
+            && c.cameras
+                .borrow()
+                .as_ref()
+                .and_then(|l| l.first())
+                .is_some_and(|x| !x.2);
+        if their_off {
+            video
+                .theirs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
+            if c.theirs.paintable().is_some() {
+                c.theirs.set_paintable(None::<&gtk::gdk::Paintable>);
+                c.stage_face.set_visible(true);
+            }
+        }
         // In a group, the faces, and the one the self-view sits on.
         let on = if video.group {
             draw_faces(&ui, &video, vw, vh, row_band)
@@ -4561,6 +4623,11 @@ fn show_video(ui: &Rc<Ui>) {
             drawn["fill"] = serde_json::json!(!c.whole.get());
             drawn["show"] = serde_json::json!(shows);
             drawn["asks"] = serde_json::json!(asks.then(|| c.ask_says.text().to_string()));
+            drawn["their_picture"] = serde_json::json!(c.theirs.paintable().is_some());
+            drawn["their_camera"] = serde_json::json!(c.cameras.borrow().as_ref().map(|l| l
+                .iter()
+                .map(|x| (hex::encode(&x.0), x.2))
+                .collect::<Vec<_>>()));
             drawn["video_shown"] =
                 serde_json::json!(video.shown.load(std::sync::atomic::Ordering::Relaxed));
             drawn["video_hidden"] =
@@ -9751,9 +9818,10 @@ fn connect(ui: &Rc<Ui>) {
         .ask_show
         .connect_clicked(move |_| show_their_video(&u, true));
     let u = ui.clone();
-    ui.calling
-        .hide
-        .connect_clicked(move |_| show_their_video(&u, false));
+    ui.calling.hide.connect_clicked(move |_| {
+        u.calling.hid.set(true);
+        show_their_video(&u, false)
+    });
     if let Some(file) = std::env::var_os("CARDINAL_UI_BUTTONS") {
         report_buttons(ui, std::path::PathBuf::from(file));
     }
@@ -9769,6 +9837,11 @@ fn connect(ui: &Rc<Ui>) {
             v.camera
                 .store(b.is_active(), std::sync::atomic::Ordering::Relaxed);
         }
+        // Turned on, it takes the others' video again, Hide video or not.
+        if b.is_active() {
+            u.calling.hid.set(false);
+        }
+        refresh(&u);
     });
     let u = ui.clone();
     ui.calling.end.connect_clicked(move |_| {

@@ -268,6 +268,10 @@ pub struct CallVideo {
     pub viewports: Mutex<crate::viewport::Viewports>,
     /// Viewports said, and heard; for tests.
     pub views_sent: AtomicU64,
+    /// What this window last said of its camera to the service, and how
+    /// many times it said it; for tests.
+    pub camera_said: Mutex<Option<bool>>,
+    pub cameras_said: AtomicU64,
     pub views_heard: AtomicU64,
     /// How the window drew the call, for a test's report.
     pub drawn: Mutex<serde_json::Value>,
@@ -534,7 +538,7 @@ fn send_video(stop: &AtomicBool, video: &CallVideo, link: &Socket) {
     let mut encoder: Option<Encoder> = None;
     let mut told: Option<(u16, u16)> = None;
     while !stop.load(Ordering::Relaxed) {
-        if tell_view(video, link, &mut told).is_err() {
+        if tell_view(video, link, &mut told).is_err() || tell_camera(video, link).is_err() {
             return;
         }
         if !video.camera.load(Ordering::Relaxed) {
@@ -641,6 +645,20 @@ fn sent_cut(
     (union, (cw.max(2) & !1, ch.max(2) & !1))
 }
 
+/// Whether this person's camera is on, said to the service when the call's
+/// connection opens and whenever it changes (`basics/video.md#cameras`):
+/// the service tells the others, who are asked whether to see it only then.
+fn tell_camera(video: &CallVideo, link: &Socket) -> std::io::Result<()> {
+    let on = video.camera.load(Ordering::Relaxed);
+    let mut said = hold(&video.camera_said);
+    if *said != Some(on) {
+        service::send(link, &api::frame_message(&Frame::Camera { on }))?;
+        *said = Some(on);
+        video.cameras_said.fetch_add(1, Ordering::Relaxed);
+    }
+    Ok(())
+}
+
 /// This window's viewport, when it first has one and as it changes; the
 /// service says it again while the call lasts.
 fn tell_view(
@@ -681,7 +699,7 @@ fn send_group_video(stop: &AtomicBool, video: &CallVideo, link: &Socket) {
     let mut said: Vec<(Voice, u8)> = Vec::new();
     let send = |f: &Frame| service::send(link, &api::frame_message(f));
     while !stop.load(Ordering::Relaxed) {
-        if tell_view(video, link, &mut told).is_err() {
+        if tell_view(video, link, &mut told).is_err() || tell_camera(video, link).is_err() {
             return;
         }
         let mut levels = hold(&video.levels).clone();
@@ -1075,7 +1093,7 @@ fn run(
                         }
                         continue;
                     }
-                    Frame::Key { .. } | Frame::Level { .. } => continue,
+                    Frame::Key { .. } | Frame::Level { .. } | Frame::Camera { .. } => continue,
                 };
 
                 if frame.len() < 4 {
@@ -1220,6 +1238,7 @@ fn run(
             "show": video.as_ref().map(|v| v.show.load(Ordering::Relaxed)),
             "viewports_sent": video.as_ref().map(|v| v.views_sent.load(Ordering::Relaxed)),
             "viewports_heard": video.as_ref().map(|v| v.views_heard.load(Ordering::Relaxed)),
+            "cameras_said": video.as_ref().map(|v| v.cameras_said.load(Ordering::Relaxed)),
             "viewport": video.as_ref().and_then(|v| *hold(&v.view)),
             "their_viewports": video.as_ref().map(|v| hold(&v.viewports).current(Instant::now())),
             "drawn": video.as_ref().map(|v| hold(&v.drawn).clone()),

@@ -278,16 +278,24 @@ application's notification, so where `canberra-gtk-play` is installed the
 sound theme's `message-new-instant` plays for a message, and
 `phone-incoming-call` while a call rings; without it, there is no sound.
 
-Seeing someone's video is the person's choice, each call. Answer takes a
-call with voice alone. Nothing of anyone's video is sent here until the
-person clicks Show video on the quiet line, "Video from Sam is hidden." (in
-a group, "Video from others is hidden."): between two that is a new answer
-taking video, and Hide video one taking voice alone again, said only when
-the person clicks, since older software ends a call on an answer it did not
-expect. In a group every sender is asked for nothing until then. One Show
-video covers everyone on the call. A call started with Video call turns the
-camera on, and asks before showing what comes like any other; the person's
-own camera stays off on answering until they turn it on. Between two the
+Seeing someone's video is the person's choice, each call, and nobody is
+asked until a camera is on (`basics/video.md#cameras`). The window tells
+the service whether its camera is on, when the call opens and as it
+changes, and the service says whose are on in `call`. Answer takes a call
+with voice alone. When another's camera comes on, a quiet line asks, "Sam
+is sharing video. Show?"; nothing is asked at the start of a call with the
+cameras off. Show is between two a new answer taking video, and Hide video
+one taking voice alone again, said only when the person clicks, since
+older software ends a call on an answer it did not expect. In a group every
+sender is asked for nothing until then, and one Show covers everyone on
+the call. With the person's own camera on nothing is asked and others'
+video shows (between two the service takes it itself), until they say Hide
+video; a camera going off takes its picture with it, and asks nothing. A
+service from before cameras says nothing of them: then the line asks from
+the start, "Video from Sam is hidden." (in a group, "Video from others is
+hidden."), with Show video, as before. A call started with Video call
+turns the camera on; the person's own camera stays off on answering until
+they turn it on. Between two the
 camera is encoded and sent only while the other side takes video (`call`'s
 `they_take`), cut to what the other keeps of it; what comes is shown at the
 shape it was sent. While there is video, the call's buttons
@@ -304,13 +312,15 @@ it.
                            # added from its welcome page, joining as an admin and saying so
     scripts/call.py        # a call between two windows, with a tone each way, then
                            # one through the window's own sound code and a fake microphone
-    scripts/video.py       # a video call: no video bytes reach a side, by its service's count,
-                           # until Show video, nor after Hide; viewports, the compact row
-                           # fading and back; cameras on, unasked, send nothing; a sender of
+    scripts/video.py       # a video call: nobody asked until a camera is on, none while one's
+                           # own is on; no video bytes reach a side, by its service's count,
+                           # until Show, nor after Hide; a camera off hides; viewports, the
+                           # compact row fading and back; a sender of
                            # 208 by 360 (CARDINAL_UI_SEND_SIZE) whose ball stays round in
                            # wide and tall windows, filling and whole; OLD_CLIENTS for before
-    scripts/group_video.py # a group video call of four: nothing asked or sent before Show
-                           # video, faces laid out by who speaks, a ball round in its face,
+    scripts/group_video.py # a group video call of four: nothing asked before a camera is on,
+                           # nor sent before Show or one's own camera; a camera off hides its
+                           # face's picture; faces laid out by who speaks, a ball round in its face,
                            # names clear of the compact row
     scripts/messages.py    # react, reply, edit, take back and send files, by real clicks
     scripts/files.py       # a shared folder, open, keep, add, share, rename, delete, pictures

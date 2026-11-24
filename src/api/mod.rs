@@ -716,6 +716,9 @@ pub enum Frame {
     /// A key picture of `size`: going out, asked of the sender `from`;
     /// coming in, without `from`, asked of this window's own.
     Key { from: Option<Vec<u8>>, size: u64 },
+    /// Whether this person's camera is on, from the window: when the
+    /// call's connection opens and as it changes (`basics/video.md#cameras`).
+    Camera { on: bool },
 }
 
 fn frame_kind(name: &str) -> &'static Request {
@@ -782,6 +785,13 @@ pub fn frame_message(f: &Frame) -> Vec<u8> {
             }
             return r.encode();
         }
+        Frame::Camera { on } => {
+            let kind = frame_kind("camera");
+            return Record::new()
+                .with(0, kind.n)
+                .with(frame_field(kind, "camera"), u64::from(*on))
+                .encode();
+        }
         Frame::Viewport {
             width,
             height,
@@ -839,6 +849,9 @@ pub fn read_frame(msg: &[u8]) -> Option<Frame> {
         "key" => Some(Frame::Key {
             from,
             size: uint("size")?,
+        }),
+        "camera" => Some(Frame::Camera {
+            on: at("camera").and_then(Wire::as_bool)?,
         }),
         "viewport" => {
             let side = |name: &str| {
@@ -1161,6 +1174,16 @@ mod tests {
             size: 1,
         };
         assert_eq!(read_frame(&frame_message(&key)), Some(key));
+        // Whether this person's camera is on: frame 7, a boolean.
+        for on in [true, false] {
+            let camera = Frame::Camera { on };
+            let msg = frame_message(&camera);
+            assert_eq!(
+                Record::decode(&msg).unwrap().to_string(),
+                format!("{{0: 7, 1: {}}}", u8::from(on))
+            );
+            assert_eq!(read_frame(&msg), Some(camera));
+        }
         let theirs = Record::new().with(0, 6u64).with(4, 2u64);
         assert_eq!(
             read_frame(&theirs.encode()),

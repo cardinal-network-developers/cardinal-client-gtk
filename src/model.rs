@@ -1858,6 +1858,79 @@ pub fn hidden_video_line(name: &str) -> String {
     format!("Video from {name} is hidden.")
 }
 
+/// Another's camera on a call: their voice (none between two), the name
+/// they are shown by, and whether it is on.
+pub type Camera = (Vec<u8>, String, bool);
+
+/// Whose cameras are on, of the others on a call (`basics/video.md#cameras`):
+/// by voice in a group, as `voices` says each one's `camera`; between two,
+/// one, the other side's, as `camera` says, named `name`. None from a
+/// service from before cameras, which says no `camera`: then the window
+/// asks from the start of a call, as before. In a group with nobody heard
+/// yet, none is on.
+pub fn call_cameras(call: &crate::api::Value, name: &str) -> Option<Vec<Camera>> {
+    if call["group"].is_null() {
+        return call["camera"]
+            .as_bool()
+            .map(|on| vec![(Vec::new(), name.to_owned(), on)]);
+    }
+    let voices = call["voices"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    voices
+        .iter()
+        .map(|v| {
+            let voice = hex::decode(v["voice"].as_str()?).ok()?;
+            let name = v["name"]
+                .as_str()
+                .filter(|n| !n.is_empty())
+                .unwrap_or("Someone")
+                .to_owned();
+            Some((voice, name, v["camera"].as_bool()?))
+        })
+        .collect()
+}
+
+/// What the quiet line over a call's video asks, if anything, and its
+/// button (`basics/video.md#cameras`): nothing while others' video shows;
+/// from a service from before cameras (`cameras` none), from the start, as
+/// before; otherwise only once someone's camera is on, "Ana is sharing
+/// video. Show?", and never while this person's own camera is on, since
+/// having one's camera on is taking the others' video.
+pub fn video_ask(
+    shows: bool,
+    own_camera: bool,
+    cameras: Option<&[Camera]>,
+    group: bool,
+    name: &str,
+) -> Option<(String, &'static str)> {
+    if shows {
+        return None;
+    }
+    let Some(cameras) = cameras else {
+        let line = if group {
+            "Video from others is hidden.".to_owned()
+        } else {
+            hidden_video_line(name)
+        };
+        return Some((line, "Show video"));
+    };
+    if own_camera {
+        return None;
+    }
+    let (_, who, _) = cameras.iter().find(|c| c.2)?;
+    Some((format!("{who} is sharing video. Show?"), "Show"))
+}
+
+/// Whether others' video shows without asking: this person's own camera is
+/// on and someone else's is too, and they have not said Hide video since
+/// turning theirs on (`basics/video.md#cameras`). Never from a service from
+/// before cameras.
+pub fn shows_unasked(own_camera: bool, hid: bool, cameras: Option<&[Camera]>) -> bool {
+    own_camera && !hid && cameras.is_some_and(|c| c.iter().any(|c| c.2))
+}
+
 /// Who a voice heard on a group call is, as `call` says in `voices`: the
 /// name this person knows them by, their picture where this person set
 /// one, and whether it is a device of this person's own.
@@ -2998,6 +3071,74 @@ mod tests {
             [crate::call::VOICE_FORMAT, crate::call::VIDEO_FORMAT]
         );
         assert_eq!(hidden_video_line("Ana"), "Video from Ana is hidden.");
+    }
+
+    /// Nobody is asked until a camera is on (`basics/video.md#cameras`).
+    #[test]
+    fn nobody_is_asked_until_a_camera_is_on() {
+        // Between two: the other side's camera, as `camera` says.
+        let off = call_cameras(&crate::named!({"camera": false}), "Ana");
+        let on = call_cameras(&crate::named!({"camera": true}), "Ana");
+        assert_eq!(off, Some(vec![(Vec::new(), "Ana".to_owned(), false)]));
+        assert_eq!(on, Some(vec![(Vec::new(), "Ana".to_owned(), true)]));
+        // At the start, cameras off: nothing asked.
+        assert_eq!(video_ask(false, false, off.as_deref(), false, "Ana"), None);
+        // Their camera comes on: asked, by name.
+        assert_eq!(
+            video_ask(false, false, on.as_deref(), false, "Ana"),
+            Some(("Ana is sharing video. Show?".to_owned(), "Show"))
+        );
+        // Own camera on: never asked, and shown without asking.
+        assert_eq!(video_ask(false, true, on.as_deref(), false, "Ana"), None);
+        assert!(shows_unasked(true, false, on.as_deref()));
+        assert!(!shows_unasked(true, false, off.as_deref()));
+        assert!(!shows_unasked(false, false, on.as_deref()));
+        // Hide video holds until their camera comes on again.
+        assert!(!shows_unasked(true, true, on.as_deref()));
+        // Shown: nothing to ask.
+        assert_eq!(video_ask(true, false, on.as_deref(), false, "Ana"), None);
+        // A service from before cameras: asked from the start, as before.
+        let old = call_cameras(&crate::named!({}), "Ana");
+        assert_eq!(old, None);
+        assert_eq!(
+            video_ask(false, false, None, false, "Ana"),
+            Some(("Video from Ana is hidden.".to_owned(), "Show video"))
+        );
+        assert_eq!(
+            video_ask(false, true, None, false, "Ana").map(|a| a.1),
+            Some("Show video")
+        );
+        assert!(!shows_unasked(true, false, None));
+
+        // In a group, each voice's camera.
+        let group = crate::named!({"group": "ab", "voices": [
+            {"voice": "0101010101010101", "name": "Bo", "camera": false},
+            {"voice": "0202020202020202", "name": "Cy", "camera": true},
+        ]});
+        let cams = call_cameras(&group, "Family").unwrap();
+        assert_eq!(cams.len(), 2);
+        assert!(!cams[0].2 && cams[1].2 && cams[1].0 == vec![2; 8]);
+        assert_eq!(
+            video_ask(false, false, Some(&cams), true, "Family")
+                .unwrap()
+                .0,
+            "Cy is sharing video. Show?"
+        );
+        // Nobody heard yet: none on, nothing asked.
+        let empty = call_cameras(&crate::named!({"group": "ab"}), "Family");
+        assert_eq!(empty, Some(Vec::new()));
+        assert_eq!(
+            video_ask(false, false, empty.as_deref(), true, "Family"),
+            None
+        );
+        // A service from before cameras names voices without one.
+        let old =
+            crate::named!({"group": "ab", "voices": [{"voice": "0101010101010101", "name": "Bo"}]});
+        assert_eq!(call_cameras(&old, "Family"), None);
+        assert_eq!(
+            video_ask(false, false, None, true, "Family").unwrap().0,
+            "Video from others is hidden."
+        );
     }
 
     #[test]
