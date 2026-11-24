@@ -39,12 +39,17 @@ out_arg = sys.argv[1] if len(sys.argv) > 1 else None
 sys.argv = sys.argv[:1]
 import copies
 import drive
+import guardians
+from words import Win
 from drive import click, shot, type_text, key, xdo
 import scene
 from scene import CLIENT, Person, until
 
 OUT = Path(out_arg or scene.HERE / "shots")
 PROBE = os.environ.get("SUCCESSION_PROBE")
+# The role chosen, and the answer to a note of who moved a group.
+READER_CHOICE = "Reader: Can read, and cannot write"
+OK_WORDS = ("OK", "Seen")
 FIRST_ROW = (150, 140)
 SECOND_ROW = (150, 194)
 # Post again, beside what waits under a group's name.
@@ -105,6 +110,23 @@ def menu_of(p, group, name):
     raise SystemExit(f"{name} is not in it")
 
 
+def tap(words, window="Cardinal", nth=0):
+    """Clicks by words (scripts/words.py)."""
+    guardians.tap(drive.W, words, window, nth=nth)
+
+
+def tap_text(words):
+    """Clicks the line that shows `words`: a choice's own words."""
+    end = time.time() + 20
+    while time.time() < end:
+        hits = [p for p in guardians.found(drive.W, words, "Cardinal", label=True)]
+        if hits:
+            click((int(hits[-1]["x"]), int(hits[-1]["y"])))
+            return
+        time.sleep(0.3)
+    raise SystemExit(f"no line shows {words!r}")
+
+
 def in_menu(menu, item):
     return (menu[0] + item[0], menu[1] + item[1])
 
@@ -122,7 +144,10 @@ class Window:
                "CARDINAL_SOCKET": str(p.sock), "NO_AT_BRIDGE": "1",
                "XDG_DATA_HOME": str(Path(root) / f"data-{p.name}"),
                "CARDINAL_UI_ALWAYS_ACTIVE": "1", "XDG_CACHE_HOME": str(Path(root) / "cache"),
-               "CARDINAL_UI_SAID": str(said_log)}
+               "CARDINAL_UI_SAID": str(said_log),
+               "CARDINAL_UI_PLACES": str(Path(root) / f"places-{p.name}.json")}
+        drive.W = Win(drive.DISPLAY, Path(root) / f"places-{p.name}.json", xdo, OUT)
+        guardians.call.OUT = OUT
         env.pop("WAYLAND_DISPLAY", None)
         self.proc = subprocess.Popen([CLIENT], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         time.sleep(2)
@@ -195,12 +220,12 @@ def held_back(root, ana, bo, cy, people):
           and band_of(cy)["group"] == now)
     window = Window(root, cy, root / "cy-said-2")
     first = (cy.ask({"cmd": "groups"})["groups"] or [{}])[0].get("name")
-    click(FIRST_ROW if first == "Band" else SECOND_ROW)
+    tap("Band")
     time.sleep(1.5)
     shot(OUT / "succession-9-held-back.png")
     if PROBE == "held":
         return window
-    click(POST_AGAIN)
+    tap("Post again")
     until(lambda: any(t == "written while away" for _, t in said(dee, now)), "dee has it", 30)
     check("Post again posts it, and Dee has it", band_of(cy).get("held_back") == 0)
     time.sleep(1.5)
@@ -244,26 +269,25 @@ def main():
         time.sleep(0.6)
         ana_said = root / "ana-said"
         window = Window(root, ana, ana_said)
-        click(FIRST_ROW)
+        tap("Choir")
         time.sleep(0.8)
-        click(ABOUT)
+        tap("Details")
         time.sleep(1)
         shot(OUT / "succession-1-members.png")
         if PROBE == "members":
             return 0
-        bo_menu = menu_of(ana, first, "Bo")
-        click(bo_menu)
+        tap("What to do about Bo")
         time.sleep(0.8)
         shot(OUT / "succession-2-menu.png")
         if PROBE == "menu":
             return 0
-        click(in_menu(bo_menu, MENU_TAKE_OUT))
+        tap("Take out of the group…")
         time.sleep(0.8)
         shot(OUT / "succession-3-take-out.png")
         if PROBE == "dialog":
             return 0
         check("nothing changes before the dialog is answered", choir(ana)["group"] == first)
-        click(DIALOG_YES)
+        tap("Take out", nth=-1)
         until(lambda: choir(ana)["group"] != first, "ana's Choir moves on", 30)
         second = choir(ana)["group"]
         g = choir(ana)
@@ -302,17 +326,16 @@ def main():
         shot(OUT / "succession-4-moved-on.png")
 
         # Lowering Cy to a reader: the owner's, and the group moves on again.
-        cy_menu = menu_of(ana, second, "Cy")
-        click(cy_menu)
+        tap("What to do about Cy")
         time.sleep(0.8)
-        click(in_menu(cy_menu, MENU_ROLE))
+        tap("Change role…")
         time.sleep(0.8)
         shot(OUT / "succession-5-role.png")
         if PROBE == "role":
             return 0
-        click(ROLE_READER)
+        tap_text(READER_CHOICE)
         time.sleep(0.3)
-        click(ROLE_YES)
+        tap("Change", nth=-1)
         until(lambda: choir(ana)["group"] != second, "ana's Choir moves on again", 30)
         third = choir(ana)["group"]
         check("a lower role moves the group on", choir(ana)["was"] == second)
@@ -337,7 +360,7 @@ def main():
 
         # Bo's window: Choir ended, kept to read.
         window = Window(root, bo, root / "bo-said")
-        click(FIRST_ROW)
+        tap("Choir")
         time.sleep(1.5)
         shot(OUT / "succession-7-ended.png")
         check("Bo's window shows the ended group", window.close())
@@ -349,12 +372,12 @@ def main():
               moved.get("by") == "Ana" and [(r["name"], r["to"]) for r in moved.get("roles", [])]
               == [("You", "reader")] or print("  moved:", moved))
         window = Window(root, cy, root / "cy-said")
-        click(FIRST_ROW)
+        tap("Choir")
         time.sleep(1.5)
         shot(OUT / "succession-8-followed.png")
         if PROBE == "ok":
             return 0
-        click(MOVED_OK)
+        tap(OK_WORDS[0] if guardians.found(drive.W, OK_WORDS[0], "Cardinal") else OK_WORDS[1])
         until(lambda: choir(cy).get("moved") is None, "the note is cleared", 15)
         check("OK clears the note", True)
         time.sleep(1.5)
@@ -377,12 +400,12 @@ def main():
               or print("  to_confirm:", g.get("to_confirm")))
         check("the phone itself is asked nothing", not choir(ana).get("confirm"))
         window = Window(root, laptop, root / "laptop-said")
-        click(FIRST_ROW)
+        tap("Choir")
         time.sleep(1.5)
         shot(OUT / "succession-8c-confirm.png")
         if PROBE == "confirm":
             return 0
-        click(MOVED_OK)
+        tap(OK_WORDS[0] if guardians.found(drive.W, OK_WORDS[0], "Cardinal") else OK_WORDS[1])
         until(lambda: not (choir(laptop) or {}).get("confirm"), "the move is confirmed", 15)
         check("OK confirms the move: nothing is left to confirm", True)
         until(lambda: (choir(laptop) or {}).get("moved") is None, "the note is cleared", 15)
