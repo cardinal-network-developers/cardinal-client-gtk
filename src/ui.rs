@@ -1709,7 +1709,7 @@ fn build_chat() -> (adw::OverlaySplitView, Chat) {
     margins(&foot, 8, 12);
     let entry = crate::writing::Writing::new("Your message");
     // Send is an arrow, disabled while there is nothing to send.
-    let send = gtk::Button::from_icon_name("paper-plane-symbolic");
+    let send = gtk::Button::from_icon_name("mail-send-symbolic");
     send.set_tooltip_text(Some("Send"));
     send.update_property(&[Property::Label("Send")]);
     send.add_css_class("suggested-action");
@@ -3442,7 +3442,7 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
     ));
     // No chats yet: one button, Invite someone (design language §10).
     let no_chats = adw::StatusPage::builder()
-        .icon_name("chat-bubbles-empty-symbolic")
+        .icon_name("chat-message-new-symbolic")
         .title("No chats yet")
         .build();
     no_chats.add_css_class("compact");
@@ -3516,7 +3516,7 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
 
     // Nothing chosen yet.
     let nobody = adw::StatusPage::builder()
-        .icon_name("chat-bubbles-symbolic")
+        .icon_name("chat-message-new-symbolic")
         .title("Cardinal")
         .description("Pick a chat, or invite someone.")
         .build();
