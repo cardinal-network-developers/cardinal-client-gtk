@@ -105,7 +105,7 @@ def main():
         env = {**os.environ, "DISPLAY": drive.DISPLAY, "GDK_BACKEND": "x11", "GSK_RENDERER": "cairo",
                "CARDINAL_SOCKET": str(ana.sock), "CARDINAL_UI_UNIQUE": "1", "NO_AT_BRIDGE": "1",
                "XDG_DATA_HOME": str(data), "XDG_CONFIG_HOME": str(root / "config"),
-               "XDG_CACHE_HOME": str(root / "cache"), "GTK_THEME": "Yaru",
+               "XDG_CACHE_HOME": str(root / "cache"),
                "CARDINAL_UI_ALWAYS_ACTIVE": "1"}
         env.pop("WAYLAND_DISPLAY", None)
         client = subprocess.Popen([CLIENT], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

@@ -207,7 +207,7 @@ def main():
         env = {**os.environ, "DISPLAY": DISPLAY, "GDK_BACKEND": "x11", "GSK_RENDERER": "cairo",
                "CARDINAL_SOCKET": str(ana.sock), "CARDINAL_UI_UNIQUE": "1", "NO_AT_BRIDGE": "1",
                "XDG_DATA_HOME": str(ana.home / "data"), "XDG_CONFIG_HOME": str(ana.home / "config"),
-               "GTK_THEME": "Yaru", "CARDINAL_UI_ALWAYS_ACTIVE": "1", "GTK_A11Y": "none",
+               "CARDINAL_UI_ALWAYS_ACTIVE": "1", "GTK_A11Y": "none",
                "CARDINAL_UI_SOUND": str(player),
                # A call answered here sends a tone, and opens no sound device.
                "CARDINAL_UI_AUDIO": f"tone:440:{root}/heard.json"}

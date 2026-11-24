@@ -91,9 +91,13 @@ class Screen:
                                      stderr=subprocess.DEVNULL)
         time.sleep(0.6)
         env = {**os.environ, "DISPLAY": display, "GDK_BACKEND": "x11", "GSK_RENDERER": "cairo",
-               "CARDINAL_SOCKET": str(person.sock), "NO_AT_BRIDGE": "1", "XDG_DATA_HOME": str(person.home / "data"), "GTK_THEME": "Yaru",
+               "CARDINAL_SOCKET": str(person.sock), "NO_AT_BRIDGE": "1", "XDG_DATA_HOME": str(person.home / "data"),
                "CARDINAL_UI_ALWAYS_ACTIVE": "1", "CARDINAL_UI_OPEN": opening,
                "CARDINAL_UI_BUTTONS": str(self.buttons_file), **(env or {})}
+        # libadwaita draws its own look: a GTK theme named here would be
+        # laid over it, half-applied.
+        if not env.get("GTK_THEME"):
+            env.pop("GTK_THEME", None)
         if alsa:
             env["ALSA_CONFIG_PATH"] = str(alsa)
         else:

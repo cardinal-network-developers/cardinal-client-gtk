@@ -1,6 +1,6 @@
 # Cardinal for the Linux desktop
 
-A window on the Cardinal service, in plain GTK 4. It speaks the service's
+A window on the Cardinal service, in GTK 4 and libadwaita. It speaks the service's
 local interface (`apps.md#the-local-interface` in the specification): one
 record in the base encoding to a message, over a Unix socket of type
 `SOCK_SEQPACKET`, its fields numbered by the specification's tables. It links
@@ -20,8 +20,9 @@ which) is left out, and the rest is shown.
 `cardinal api-trace --listen PATH`, with the window's `CARDINAL_SOCKET` at
 `PATH`, shows what the two say, by those names.
 
-It uses GTK without libadwaita on purpose: colors, fonts and widgets come from
-whatever theme the desktop provides, so it looks at home off GNOME too.
+It uses libadwaita 1.5 (as in Ubuntu 24.04), GNOME's own widgets: plain GTK 4
+looked at home nowhere, and libadwaita gives the split view that folds to one
+pane on a narrow window, boxed lists, dialogs and toasts that people know.
 
     cargo run
 

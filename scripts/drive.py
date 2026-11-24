@@ -17,40 +17,17 @@ sys.path.insert(0, str(Path(__file__).parent))
 sys.argv = sys.argv[:1]
 import scene
 from scene import CLIENT, Person, until
+import guardians
+from words import Win
 
 TOOLS = scene.HERE.parent / ".tools/root"
 DISPLAY = ":98"
-# Where things are in a 1120x720 window with the default theme.
-ADD_SOMEONE = (97, 654)
-FILES = (69, 572)
-ACCEPT_FIELD = (664, 419)
-CONNECT = (1048, 419)
-ADDRESS_FIELD = (700, 240)
-MAKE_INVITATION = (402, 311)
-SHOW_QR = (463, 449)
-FIRST_ROW = (150, 140)
-ABOUT = (1085, 79)
-CALL_THEM = (900, 154)
-RENAME = (1054, 154)
-RADIO_DIRECT = (805, 229)
-RADIO_HOSTS = (805, 271)
-REFUSE = (947, 437)
-REFUSE_YES = (870, 498)
-UNDO = (815, 616)
-NAME_FIELD = (560, 366)
-FIRST_DEVICE = (560, 414)
-WRITTEN_DOWN = (560, 516)
-FIRST_WORD = (560, 343)
-# On the welcome page, "I already use Cardinal on another device"; then
-# the device's name, and Show the code.
-ANOTHER_DEVICE = (560, 462)
-THIS_DEVICE_NAME = (560, 397)
-SHOW_CODE = (560, 445)
-SECOND_WORD = (560, 416)
-MENU = (970, 27)
-MENU_SETTINGS = (900, 78)
-# Where no network can be told, settings have no "This is my network".
-READ_MARKERS_SWITCH = (1066, 385)
+# The window says where its buttons are, by their words (scripts/words.py).
+W = None
+
+
+def tap(words, nth=0, secs=20):
+    guardians.tap(W, words, nth=nth, secs=secs)
 
 
 def xdo(*args):
@@ -90,31 +67,31 @@ def first_run(root, out, env):
             xdo("windowfocus", win[0])
         shot(out / "first-run-1.png")
         check("a device with no owner opens on setup", fresh.ask({"cmd": "status"})["identity"] is None)
-        click(NAME_FIELD)
+        tap("Your name")
         type_text("Maria")
-        click(FIRST_DEVICE)
+        tap("This is my first device")
         time.sleep(0.8)
         shot(out / "first-run-2.png")
         check("nothing is saved before the words are proved", fresh.ask({"cmd": "status"})["identity"] is None)
-        click(WRITTEN_DOWN)
+        tap("I have written them down")
         time.sleep(0.6)
         shot(out / "first-run-3.png")
         # The words on screen are for the person. A second `setup-begin` gives
         # this script a set of its own, which the service then holds the window
         # to, so what it types can be checked.
         again = fresh.ask({"cmd": "setup-begin"})
-        click(FIRST_WORD)
+        tap("Word", 0)
         type_text("wrongword")
-        click(SECOND_WORD)
+        tap("Word", 1)
         type_text("wrongword")
         key("Return")
         time.sleep(0.8)
         shot(out / "first-run-4.png")
         check("wrong words save nothing", fresh.ask({"cmd": "status"})["identity"] is None)
-        click(FIRST_WORD)
+        tap("Word", 0)
         key("ctrl+a")
         type_text(again["words"][again["ask"][0]])
-        click(SECOND_WORD)
+        tap("Word", 1)
         key("ctrl+a")
         type_text(again["words"][again["ask"][1]])
         key("Return")
@@ -151,13 +128,13 @@ def joining(root, out, env, ana):
         win = xdo("search", "--name", "^Cardinal$").split()
         if win:
             xdo("windowfocus", win[0])
-        click(ANOTHER_DEVICE)
+        tap("I already use Cardinal on another device")
         time.sleep(0.8)
-        click(THIS_DEVICE_NAME)
+        tap("This device's name")
         key("ctrl+a")
         type_text("second")
         before = udp_ports(new.proc.pid)
-        click(SHOW_CODE)
+        tap("Show the code")
         until(lambda: new.ask({"cmd": "pair-status"}).get("state") == "showing", "the code shows", 15)
         code = new.ask({"cmd": "pair-status"})["code"]
         time.sleep(0.5)
@@ -242,9 +219,13 @@ def main():
         xvfb = subprocess.Popen(["Xvfb", DISPLAY, "-screen", "0", "1120x720x24", "-nolisten", "tcp"],
                                 stderr=subprocess.DEVNULL)
         time.sleep(0.6)
+        places = Path(root) / "places.json"
         env = {**os.environ, "DISPLAY": DISPLAY, "GDK_BACKEND": "x11", "GSK_RENDERER": "cairo",
-               "CARDINAL_SOCKET": str(ana.sock), "NO_AT_BRIDGE": "1", "XDG_DATA_HOME": str(Path(root) / "data"), "GTK_THEME": "Yaru",
-               "CARDINAL_UI_ALWAYS_ACTIVE": "1"}
+               "CARDINAL_SOCKET": str(ana.sock), "NO_AT_BRIDGE": "1", "XDG_DATA_HOME": str(Path(root) / "data"),
+               "CARDINAL_UI_ALWAYS_ACTIVE": "1", "CARDINAL_UI_PLACES": str(places)}
+        global W
+        W = Win(DISPLAY, places, xdo, out)
+        guardians.call.OUT = out
         env.pop("WAYLAND_DISPLAY", None)
         first_run(root, out, env)
         joining(root, out, env, ana)
@@ -259,7 +240,7 @@ def main():
         # The newest conversation is first: Ben said something last.
         first = ana.ask({"cmd": "conversations"})["conversations"][0]["name"]
         check("the most recent conversation is first", first == "Ben")
-        click(FIRST_ROW)
+        tap("Ben")
         time.sleep(0.8)
         names = {c["name"]: c["unread"] for c in ana.ask({"cmd": "conversations"})["conversations"]}
         check("opening a conversation marks only it read", names["Ben"] == 0 and names["Sam"] == 1)
@@ -274,17 +255,26 @@ def main():
               "the typed message arrives", 10)
         check("a typed message reaches the other person", True)
 
-        click(ABOUT)
+        tap("Details")
         time.sleep(0.6)
         shot(out / "drive-about.png")
-        click(RADIO_HOSTS)
+        # How they are reached is one level down, in Details › Connection.
+        tap("Connection")
+        time.sleep(0.6)
+        shot(out / "drive-connection.png")
+        check("Details › Connection says how they are reached",
+              any(l.startswith("Connected") or l.startswith("Not connected")
+                  for l in guardians.lines(W, "Cardinal")))
+        tap("Through always-on devices only")
         until(lambda: contact(ana, "Ben").get("trusted") is False, "regard changes", 5)
         check("choosing always-on devices only is kept by the service", True)
-        click(RADIO_DIRECT)
+        tap("Directly")
         until(lambda: contact(ana, "Ben").get("trusted") is True, "regard changes back", 5)
         check("choosing directly is kept by the service", True)
+        tap("Back")
+        time.sleep(0.6)
 
-        click(CALL_THEM)
+        tap("Name you see")
         key("ctrl+a")
         type_text("Benjamin")
         key("Return")
@@ -292,46 +282,49 @@ def main():
         check("renaming someone is kept by the service", True)
         told = ben.ask({"cmd": "conversations"})["conversations"][0]["name"]
         check("the one renamed is told nothing", told == "Ana")
-        click(CALL_THEM)
+        tap("Name you see")
         key("ctrl+a")
         type_text("Ben")
-        click(RENAME)
+        key("Return")
         until(lambda: contact(ana, "Ben"), "renaming back", 5)
-        check("the button renames too", True)
+        check("and renaming back", True)
 
-        click(REFUSE)
-        time.sleep(0.4)
+        tap("Refuse Ben…")
+        time.sleep(0.6)
         shot(out / "drive-refuse.png")
         check("refusing asks first", contact(ana, "Ben").get("refused") is False)
-        click(REFUSE_YES)
+        tap("Refuse")
         until(lambda: contact(ana, "Ben").get("refused") is True, "refusal", 5)
         check("refusing is kept by the service", True)
         time.sleep(0.6)
         shot(out / "drive-refused.png")
         names = [c["name"] for c in ana.ask({"cmd": "conversations"})["conversations"]]
         check("a refused person leaves the list", names == ["Sam"])
-        click(UNDO)
+        tap("Undo")
         until(lambda: contact(ana, "Ben").get("refused") is False, "undo", 5)
         check("undo brings them back", True)
         ana.cli("contact", "Ben", "refuse")
         time.sleep(0.3)
 
         code = zoe.ask({"cmd": "invite", "address": f"127.0.0.1:{zoe.port}", "name": "Zoe"})["code"]
-        click(ADD_SOMEONE)
+        tap("New chat")
         time.sleep(0.5)
-        click(ACCEPT_FIELD)
+        tap("Use an invitation")
+        time.sleep(0.5)
+        tap("cardinal:")
         type_text(code)
-        click(CONNECT)
+        tap("Connect")
         until(lambda: any(c["name"] == "Zoe" for c in ana.ask({"cmd": "conversations"})["conversations"]),
               "invitation used in the window", 15)
         check("an invitation pasted in the window connects two people", True)
 
-        click(ADDRESS_FIELD)
+        tap("Advanced")
+        tap("203.0.113.9:7171")
         type_text(f"127.0.0.1:{ana.port}")
-        click(MAKE_INVITATION)
+        tap("Invite someone")
         until(lambda: ana.ask({"cmd": "invitations"})["invitations"], "an invitation made in the window", 10)
         check("the QR code waits to be asked for", not read_qr_now(out / "drive-invitation.png"))
-        click(SHOW_QR)
+        tap("Show QR code")
         time.sleep(0.6)
         seen = read_qr_now(out / "drive-qr.png")
         read = len(seen) == 1 and seen[0].startswith("cardinal:")
@@ -344,7 +337,7 @@ def main():
 
         code_before = len(ana.ask({"cmd": "conversations"})["conversations"])
         check("the list holds the new people", code_before == 3)
-        click(FILES)
+        tap("Files")
         time.sleep(0.6)
         shot(out / "drive-files.png")
 
@@ -356,19 +349,19 @@ def main():
         # No network is seen here (scene.py), so nothing asks about one, and
         # nothing above the page moved what was clicked before.
         check("no network seen, nothing asked", ana.ask({"cmd": "network"})["ask"] is False)
-        click(MENU)
+        tap("Menu")
         time.sleep(0.6)
-        click(MENU_SETTINGS)
+        tap("Preferences")
         time.sleep(1)
         shot(out / "drive-settings.png")
         markers = ana.ask({"cmd": "read-markers"})
         if markers.get("ok") is False:
             check("no read-marker switch where the service has none", True)
         else:
-            click(READ_MARKERS_SWITCH)
+            tap("Let others see when I've read their messages")
             until(lambda: ana.ask({"cmd": "read-markers"})["on"] is False, "read markers off", 10)
-            check("Settings, from the menu, turns read markers off", True)
-            click(READ_MARKERS_SWITCH)
+            check("Preferences, from the menu, turns read markers off", True)
+            tap("Let others see when I've read their messages")
             until(lambda: ana.ask({"cmd": "read-markers"})["on"] is True, "read markers on", 10)
             check("and on", True)
 

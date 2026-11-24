@@ -13,6 +13,7 @@ mod api;
 mod call;
 mod camera;
 mod faces;
+mod fraction;
 mod glossary;
 mod model;
 mod notices;
@@ -67,6 +68,7 @@ fn main() -> glib::ExitCode {
         }
         std::ops::ControlFlow::Continue(())
     });
+    app.connect_startup(|_| adw::init().expect("libadwaita starts"));
     app.connect_activate(move |app| ui::activate(app, hidden.replace(false)));
     app.connect_open(|app, files, _| {
         let paths = files.iter().filter_map(|f| f.path()).collect();

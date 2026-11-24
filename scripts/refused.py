@@ -121,7 +121,7 @@ def main():
         # The window is told where the data is, as the command is, so that
         # the program it asks speaks of this data and no other.
         env = {**ana.env, "DISPLAY": drive.DISPLAY, "GDK_BACKEND": "x11", "GSK_RENDERER": "cairo",
-               "NO_AT_BRIDGE": "1", "XDG_DATA_HOME": str(Path(root) / "data"), "GTK_THEME": "Yaru", "CARDINAL_UI_ALWAYS_ACTIVE": "1",
+               "NO_AT_BRIDGE": "1", "XDG_DATA_HOME": str(Path(root) / "data"), "CARDINAL_UI_ALWAYS_ACTIVE": "1",
                "CARDINAL_BIN": BIN, "XDG_CACHE_HOME": str(root / "cache")}
         env.pop("WAYLAND_DISPLAY", None)
 

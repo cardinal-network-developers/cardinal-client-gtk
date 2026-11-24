@@ -117,6 +117,18 @@ impl Writing {
         self.view.add_controller(keys);
     }
 
+    /// Calls `f` with what is written whenever it changes.
+    pub fn on_changed(&self, f: impl Fn(&str) + 'static) {
+        self.view.buffer().connect_changed(move |b| {
+            f(&b.text(&b.start_iter(), &b.end_iter(), false));
+        });
+    }
+
+    /// The view itself, whose text follows the conversation's text size.
+    pub fn view(&self) -> &gtk::TextView {
+        &self.view
+    }
+
     pub fn text(&self) -> String {
         let b = self.view.buffer();
         b.text(&b.start_iter(), &b.end_iter(), false).to_string()

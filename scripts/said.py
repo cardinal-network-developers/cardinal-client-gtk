@@ -98,7 +98,7 @@ def main():
                                 stderr=subprocess.DEVNULL)
         time.sleep(0.6)
         env = {**os.environ, "DISPLAY": drive.DISPLAY, "GDK_BACKEND": "x11", "GSK_RENDERER": "cairo",
-               "CARDINAL_SOCKET": str(root / "s"), "NO_AT_BRIDGE": "1", "GTK_THEME": "Yaru",
+               "CARDINAL_SOCKET": str(root / "s"), "NO_AT_BRIDGE": "1",
                "XDG_DATA_HOME": str(root / "data"), "XDG_CACHE_HOME": str(root / "cache"),
                "CARDINAL_UI_ALWAYS_ACTIVE": "1", "CARDINAL_UI_OPEN": "about:Choir"}
         env.pop("WAYLAND_DISPLAY", None)

@@ -96,6 +96,17 @@ struct State {
     /// and whose they are (kept under `cardinal-gtk` in the data directory).
     host_cards: Vec<model::HostCard>,
     host_cards_whose: Option<String>,
+    /// The network this device is on, by its router, as last said.
+    network: Option<String>,
+    /// The conversation's text size, in percent of the system's
+    /// (design language §6): this device's, kept in its data directory.
+    text_size: u32,
+    /// What was written and not sent, per conversation.
+    drafts: std::collections::HashMap<String, String>,
+    /// Preferences is open: what it shows is asked for.
+    prefs_open: bool,
+    /// The window is narrow: one pane, and Files without its time column.
+    narrow: bool,
 }
 
 /// The page a call takes over.
@@ -234,12 +245,34 @@ struct Chat {
     entry: crate::writing::Writing,
     send: gtk::Button,
     about: gtk::ToggleButton,
-    panel: gtk::Revealer,
+    /// The conversation's face, name and presence, in the header bar.
+    head: gtk::Box,
+    /// Details beside the conversation, or over it when narrow.
+    panel: adw::OverlaySplitView,
+    /// "Text size 130% · Reset", for a moment.
+    size_pill: gtk::Revealer,
+    size_says: gtk::Label,
+    size_reset: gtk::Button,
+    size_gen: Cell<u32>,
     panel_title: gtk::Label,
-    name: gtk::Entry,
-    rename: gtk::Button,
-    /// Under the name: the one they gave themselves, where it differs.
-    their_name: gtk::Label,
+    name: adw::EntryRow,
+    /// The name they gave themselves, where it differs.
+    their_row: adw::ActionRow,
+    /// The hero at the top of Details.
+    hero_name: gtk::Label,
+    hero_presence: gtk::Label,
+    hero_call: gtk::Button,
+    hero_call_box: gtk::Box,
+    hero_video: gtk::Button,
+    hero_video_box: gtk::Box,
+    hero_files: gtk::Button,
+    hero_files_box: gtk::Box,
+    /// Keeping in touch: a line per direction, and Introduce.
+    hosting_rows: gtk::ListBox,
+    /// Details, and Connection one level down.
+    details_nav: adw::NavigationView,
+    connection_row: adw::ActionRow,
+    conn_state: gtk::Label,
     /// Back to the name they gave themselves.
     clear_name: gtk::Button,
     /// The picture this person sees for them, and what changes it.
@@ -251,7 +284,8 @@ struct Chat {
     named: RefCell<(String, String)>,
     direct: gtk::CheckButton,
     hosts_only: gtk::CheckButton,
-    no_introductions: gtk::CheckButton,
+    /// "Let others reach you through them".
+    reach_through: adw::SwitchRow,
     told_nothing: gtk::Label,
     /// Whether they are told where this person's always-on devices are
     /// (D75), each one named to them, and what is said under it.
@@ -271,10 +305,6 @@ struct Chat {
     /// What the hosting part was last drawn from.
     hosting_drawn: RefCell<Option<HostingDrawn>>,
     refuse: gtk::Button,
-    refuse_asks: gtk::Box,
-    refuse_says: gtk::Label,
-    refuse_yes: gtk::Button,
-    refuse_no: gtk::Button,
     /// The panel for a person, and the one for a group.
     person: gtk::Box,
     group: gtk::Box,
@@ -290,7 +320,7 @@ struct Chat {
     leave: gtk::Button,
     /// How the two met.
     met: gtk::Label,
-    introduce: gtk::Button,
+    introduce: adw::ActionRow,
     /// The view follows the newest message.
     pinned: Cell<bool>,
     shown: RefCell<Vec<Message>>,
@@ -377,21 +407,21 @@ struct Devices {
 struct SettingsPage {
     network: gtk::Label,
     router: gtk::Label,
-    mine_row: gtk::Box,
+    mine_row: adw::ActionRow,
     mine: gtk::Switch,
     everywhere: gtk::Switch,
     this_device: gtk::Switch,
-    read_markers_row: gtk::Box,
+    read_markers_row: adw::ActionRow,
     read_markers: gtk::Switch,
     /// Bluetooth (D74): shown where the service has it.
-    bluetooth: gtk::Box,
+    bluetooth: adw::PreferencesGroup,
     nearby: gtk::Switch,
-    closed_too_row: gtk::Box,
+    closed_too_row: adw::ActionRow,
     closed_too: gtk::Switch,
     /// Why it cannot be used, or that it is on.
     bluetooth_said: gtk::Label,
     /// What this device holds of each space (D85), where the service says.
-    storage: gtk::Box,
+    storage: adw::PreferencesGroup,
     /// "Files X, history Y, log Z", in all.
     storage_total: gtk::Label,
     storage_spaces: gtk::Box,
@@ -402,10 +432,12 @@ struct SettingsPage {
     storage_said: gtk::Label,
     /// Whom this person hosts and who hosts them (D87), where the service
     /// says.
-    hosting: gtk::Box,
+    hosting: adw::PreferencesGroup,
     hosting_list: gtk::Box,
     /// What the list was last drawn from.
     hosting_drawn: RefCell<Option<Option<model::HostingList>>>,
+    /// Text size in conversations, with its preview.
+    text_size: Option<gtk::Scale>,
 }
 
 struct Add {
@@ -483,7 +515,26 @@ struct Setup {
 
 struct Ui {
     app: gtk::Application,
-    window: gtk::ApplicationWindow,
+    window: adw::ApplicationWindow,
+    /// The window is one pane wide.
+    one_pane: adw::Breakpoint,
+    /// Preferences, a dialog of its own (Ctrl+,).
+    prefs: adw::PreferencesDialog,
+    /// Notes for a moment, at the bottom (`say`).
+    toasts: adw::ToastOverlay,
+    /// The note on show, so a newer one replaces it.
+    toast: RefCell<Option<adw::Toast>>,
+    /// Chats beside the page, or one of them when narrow.
+    split: adw::NavigationSplitView,
+    /// The window as a whole: the two panes, setup, or "isn't running".
+    whole: gtk::Stack,
+    /// The page's title in the content's header bar, or the chat's head.
+    header_title: gtk::Stack,
+    page_title: adw::WindowTitle,
+    /// "No chats yet", with Invite someone.
+    no_chats: adw::StatusPage,
+    invite_first: gtk::Button,
+    network_close: gtk::Button,
     /// What the desktop is told of new messages and calls.
     notices: RefCell<Notices>,
     /// Above the page, while the call has stepped aside: who it is with,
@@ -500,9 +551,7 @@ struct Ui {
     kept_bar: gtk::Box,
     /// What the bar shows, as the service last listed it.
     kept_shown: RefCell<Vec<model::KeptChange>>,
-    side: gtk::Box,
     search: gtk::SearchEntry,
-    new_group: gtk::Button,
     waiting: gtk::Box,
     people: gtk::ListBox,
     places: gtk::ListBox,
@@ -518,10 +567,6 @@ struct Ui {
     add: Add,
     setup: Setup,
     calling: CallPage,
-    note: gtk::Revealer,
-    note_text: gtk::Label,
-    note_undo: gtk::Button,
-    note_gen: Cell<u64>,
     state: RefCell<State>,
 }
 
@@ -586,14 +631,17 @@ fn choice(text: &str) -> gtk::CheckButton {
     b
 }
 
+/// A page of the window: a column 600 px wide at most (design language
+/// §7), scrolled.
 fn page() -> (gtk::ScrolledWindow, gtk::Box) {
     let inner = column(18);
-    margins(&inner, 18, 24);
+    margins(&inner, 18, 12);
+    let clamp = adw::Clamp::builder().maximum_size(600).child(&inner).build();
     let s = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .vexpand(true)
         .hexpand(true)
-        .child(&inner)
+        .child(&clamp)
         .build();
     (s, inner)
 }
@@ -690,10 +738,21 @@ fn fill_person_row(r: &gtk::ListBoxRow, c: &Conversation, offer: bool) {
     line.append(&words);
     r.set_widget_name(&c.id);
     r.set_child(Some(&line));
+    note_words(r, &c.name);
     r.update_property(&[
         Property::Label(&says),
         Property::Description(&preview),
     ]);
+}
+
+fn widget_key(w: &gtk::Widget) -> String {
+    // SAFETY: set by `set_widget_key` as a String.
+    unsafe { w.data::<String>("cardinal-key").map(|p| p.as_ref().clone()) }.unwrap_or_default()
+}
+
+fn set_widget_key(w: &gtk::Widget, key: String) {
+    // SAFETY: read back as a String by `widget_key`.
+    unsafe { w.set_data("cardinal-key", key) };
 }
 
 fn row_key(r: &gtk::ListBoxRow) -> String {
@@ -739,9 +798,54 @@ fn place_row(name: &str, icon: &str, id: &str) -> gtk::ListBoxRow {
     let r = gtk::ListBoxRow::new();
     r.set_widget_name(id);
     r.set_child(Some(&line));
+    note_words(&r, name);
     r
 }
 
+/// Where a message stands among its neighbours (design language §4):
+/// whether it starts a day, and whether it starts or ends a run (one
+/// sender's messages within five minutes).
+#[derive(Debug, PartialEq)]
+struct Place {
+    new_day: Option<String>,
+    first: bool,
+    last: bool,
+}
+
+/// Five minutes, in milliseconds: a run's longest gap.
+const RUN_GAP: u64 = 5 * 60 * 1000;
+
+fn place_of(all: &[Message], i: usize, now: &glib::DateTime) -> Place {
+    let m = &all[i];
+    let same = |a: &Message, b: &Message| {
+        a.mine == b.mine
+            && a.from == b.from
+            && match (a.time, b.time) {
+                (Some(x), Some(y)) => x.abs_diff(y) <= RUN_GAP && model::same_day(x, y),
+                _ => true,
+            }
+    };
+    let before = i.checked_sub(1).map(|j| &all[j]);
+    let after = all.get(i + 1);
+    let new_day = match (before.and_then(|b| b.time), m.time) {
+        (Some(b), Some(t)) if model::same_day(b, t) => None,
+        (_, Some(t)) => Some(model::day_line(t, now)),
+        _ => None,
+    };
+    Place {
+        first: new_day.is_some() || before.is_none_or(|b| !same(b, m)),
+        last: after.is_none_or(|a| !same(m, a) || a.time.zip(m.time).is_some_and(|(x, y)| !model::same_day(x, y))),
+        new_day,
+    }
+}
+
+/// One message (design language §4): a day separator where a day starts;
+/// the sender's name in a group, at the start of a run; the bubble, with
+/// the reply quote, the files and pictures inside it, and the time and
+/// status inside the last bubble of a run; then the reactions as pills.
+/// The bubble is at most 80% of the column (88% at large text). The
+/// message is one item to the keyboard and a screen reader, whose actions
+/// open with the Menu key or Shift+F10.
 fn message_widget(
     ui: &Rc<Ui>,
     m: &Message,
@@ -749,75 +853,111 @@ fn message_widget(
     name: &str,
     now: &glib::DateTime,
 ) -> gtk::Box {
-    let b = column(3);
+    let i = all.iter().position(|o| o.id == m.id).unwrap_or(0);
+    let at = place_of(all, i, now);
+    let outer = column(2);
+    outer.set_widget_name(&m.id);
+    outer.add_css_class("message-row");
+    if let Some(day) = &at.new_day {
+        let d = label(day, &["day-separator"]);
+        d.set_xalign(0.5);
+        d.set_margin_top(12);
+        d.set_margin_bottom(6);
+        outer.append(&d);
+    }
+    if at.first && !at.new_day.is_some() {
+        outer.set_margin_top(8);
+    }
     let side = if m.mine {
         gtk::Align::End
     } else {
         gtk::Align::Start
     };
-    b.set_halign(side);
-    let first = all
-        .iter()
-        .position(|o| o.id == m.id)
-        .and_then(|i| i.checked_sub(1))
-        .and_then(|i| all.get(i))
-        .is_none_or(|before| before.from != m.from || before.mine);
-    if let (Some(from), false, true) = (&m.from, m.mine, first) {
-        let by = one_line(from, &["dim-label", "small", "heading"]);
+    if let (Some(from), false, true) = (&m.from, m.mine, at.first) {
+        let by = one_line(from, &["caption-heading", "dim-label"]);
         by.set_halign(side);
-        b.append(&by);
+        by.set_margin_start(12);
+        outer.append(&by);
+    }
+    let bubble = column(4);
+    bubble.add_css_class("bubble-box");
+    if m.mine {
+        bubble.add_css_class("mine");
+    }
+    if !at.last {
+        bubble.add_css_class(if m.mine { "run-mine" } else { "run-theirs" });
     }
     if let Some(to) = &m.reply_to {
         let original = all.iter().find(|o| &o.id == to);
         // In a group, what a reply quotes says who wrote it.
         let by = original.and_then(|o| o.from.as_deref()).unwrap_or(name);
-        let quote = one_line(&model::replying_to(original, by), &["dim-label", "small"]);
-        quote.set_halign(side);
-        b.append(&quote);
+        let quote = label(&model::replying_to(original, by), &["bubble-quote", "small"]);
+        quote.set_lines(2);
+        quote.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        bubble.append(&quote);
     }
     let text = label(&m.text, &["bubble"]);
     text.set_visible(!m.text.is_empty() || m.attachments.is_empty());
-    text.set_halign(side);
-    text.set_max_width_chars(58);
-    text.set_selectable(true);
-    if m.mine {
-        text.add_css_class("mine");
-    }
-    // A right click or a long press on a message is for doing something
-    // with it. Selecting and copying its text still work by keyboard.
-    let click = gtk::GestureClick::new();
-    click.set_button(3);
-    click.set_propagation_phase(gtk::PropagationPhase::Capture);
-    let (u, at, msg) = (ui.clone(), text.clone(), m.clone());
-    click.connect_pressed(move |g, _, _, _| {
-        g.set_state(gtk::EventSequenceState::Claimed);
-        act_on(&u, at.upcast_ref(), &msg, None);
-    });
-    text.add_controller(click);
-    let press = gtk::GestureLongPress::new();
-    let (u, at, msg) = (ui.clone(), text.clone(), m.clone());
-    press.connect_pressed(move |_, _, _| act_on(&u, at.upcast_ref(), &msg, None));
-    text.add_controller(press);
-    b.append(&text);
+    text.set_wrap(true);
+    text.set_natural_wrap_mode(gtk::NaturalWrapMode::Word);
+    bubble.append(&text);
     for (i, a) in m.attachments.iter().enumerate() {
-        let file = row(8);
-        file.set_halign(side);
-        file.append(&gtk::Image::from_icon_name("mail-attachment-symbolic"));
-        file.append(&one_line(&a.line(), &[]));
-        let save = gtk::Button::with_label("Save");
+        let tile = row(8);
+        tile.add_css_class("file-tile");
+        tile.append(&gtk::Image::from_icon_name(model::file_icon(&a.kind)));
+        let words = column(0);
+        words.append(&one_line(&a.name, &[]));
+        if let Some(n) = a.size {
+            words.append(&one_line(&model::size(n), &["caption"]));
+        }
+        tile.append(&words);
+        let save = gtk::Button::new();
+        save.set_child(Some(&tile));
+        save.add_css_class("flat");
+        save.add_css_class("file-button");
+        save.set_tooltip_text(Some(&format!("Save {}", a.name)));
         save.update_property(&[Property::Label(&format!("Save {}", a.name))]);
-        let (u, id, name) = (ui.clone(), m.id.clone(), a.name.clone());
-        save.connect_clicked(move |_| save_file(&u, &id, i, &name));
-        file.append(&save);
+        note_words(&save, "Save");
+        let (u, id, n) = (ui.clone(), m.id.clone(), a.name.clone());
+        save.connect_clicked(move |_| save_file(&u, &id, i, &n));
         // A picture this device holds is shown instead of its name.
         if a.kind.starts_with("image/") {
-            b.append(&picture(ui, m, i, &a.name, side, &file));
+            let file = row(0);
+            file.append(&save);
+            bubble.append(&picture(ui, m, i, &a.name, gtk::Align::Start, &file));
+            bubble.append(&file);
+        } else {
+            bubble.append(&save);
         }
-        b.append(&file);
     }
+    let when = m.time.map(|t| model::clock(t)).unwrap_or_default();
+    let (mark, status) = model::status_mark(m, name);
+    if at.last {
+        let foot = row(4);
+        foot.set_halign(gtk::Align::End);
+        let mut shown = Vec::new();
+        if m.edited {
+            shown.push("Edited".to_owned());
+        }
+        shown.push(when.clone());
+        let time = one_line(&shown.join(" · "), &["bubble-time"]);
+        foot.append(&time);
+        if let Some(mark) = mark {
+            let s = one_line(&mark, &["bubble-time"]);
+            s.update_property(&[Property::Label(&status)]);
+            s.set_tooltip_text(Some(&status));
+            foot.append(&s);
+        }
+        bubble.append(&foot);
+    }
+    // At most 80% of the column, 88% at large text.
+    let large = ui.state.borrow().text_size >= 150;
+    outer.append(&fraction_of(&bubble, m.mine, if large { 0.88 } else { 0.8 }));
     if !m.reactions.is_empty() {
         let shown = row(4);
         shown.set_halign(side);
+        shown.set_margin_start(10);
+        shown.set_margin_end(10);
         for r in &m.reactions {
             let words = if r.count > 1 {
                 format!("{} {}", r.text, r.count)
@@ -826,19 +966,88 @@ fn message_widget(
             };
             let one = gtk::ToggleButton::with_label(&words);
             one.set_active(r.mine);
-            one.add_css_class("flat");
-            one.add_css_class("small");
+            one.add_css_class("reaction-pill");
+            one.update_property(&[Property::Label(&model::reaction_words(r))]);
             // Taking one's own back, or giving the same.
             let (u, id, text, mine) = (ui.clone(), m.id.clone(), r.text.clone(), r.mine);
             one.connect_clicked(move |_| react(&u, &id, if mine { "" } else { &text }));
             shown.append(&one);
         }
-        b.append(&shown);
+        outer.append(&shown);
     }
-    let line = one_line(&model::message_line(m, name, now), &["dim-label", "small"]);
-    line.set_halign(side);
-    b.append(&line);
-    b
+    if at.last {
+        outer.set_margin_bottom(6);
+    }
+    // One item to the keyboard and a screen reader: "Sam, 10:42: Hello. Read."
+    outer.set_focusable(true);
+    outer.set_accessible_role(gtk::AccessibleRole::ListItem);
+    let who = if m.mine {
+        "You".to_owned()
+    } else {
+        m.from.clone().unwrap_or_else(|| name.to_owned())
+    };
+    let mut says = format!("{who}, {when}: {}", m.text);
+    for a in &m.attachments {
+        says.push_str(&format!(" {}.", a.name));
+    }
+    if !status.is_empty() {
+        says.push_str(&format!(" {status}."));
+    }
+    outer.update_property(&[Property::Label(&says)]);
+    // The message's actions: right click, a long press, the Menu key or
+    // Shift+F10.
+    let click = gtk::GestureClick::new();
+    click.set_button(3);
+    click.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let (u, w, msg) = (ui.clone(), bubble.clone(), m.clone());
+    click.connect_pressed(move |g, _, _, _| {
+        g.set_state(gtk::EventSequenceState::Claimed);
+        act_on(&u, w.upcast_ref(), &msg, None);
+    });
+    bubble.add_controller(click);
+    let press = gtk::GestureLongPress::new();
+    let (u, w, msg) = (ui.clone(), bubble.clone(), m.clone());
+    press.connect_pressed(move |_, _, _| act_on(&u, w.upcast_ref(), &msg, None));
+    bubble.add_controller(press);
+    let keys = gtk::EventControllerKey::new();
+    let (u, w, msg) = (ui.clone(), bubble.clone(), m.clone());
+    keys.connect_key_pressed(move |_, key, _, mods| {
+        let menu = key == gdk::Key::Menu
+            || (key == gdk::Key::F10 && mods.contains(gdk::ModifierType::SHIFT_MASK));
+        if menu {
+            act_on(&u, w.upcast_ref(), &msg, None);
+            return glib::Propagation::Stop;
+        }
+        glib::Propagation::Proceed
+    });
+    outer.add_controller(keys);
+    outer
+}
+
+/// Holds `child` at most `fraction` of the width it is given, at its start
+/// or its end, never less than its own minimum: a bubble's width as a
+/// fraction of the column, not a fixed size (design language §4).
+fn fraction_of(child: &impl IsA<gtk::Widget>, end: bool, fraction: f64) -> gtk::Widget {
+    let holder = adw::Bin::new();
+    holder.set_child(Some(child));
+    let layout = crate::fraction::Fraction::new(fraction, end);
+    holder.set_layout_manager(Some(layout));
+    holder.upcast()
+}
+
+/// What a message widget was drawn from: drawn again only when it changes.
+fn message_key(all: &[Message], i: usize, name: &str, size: u32) -> String {
+    let near = |j: Option<usize>| {
+        j.and_then(|j| all.get(j))
+            .map(|o| format!("{}{:?}{:?}", o.mine, o.from, o.time))
+            .unwrap_or_default()
+    };
+    format!(
+        "{:?}|{}|{}|{name}|{size}",
+        all[i],
+        near(i.checked_sub(1)),
+        near(Some(i + 1))
+    )
 }
 
 /// How large a picture in a conversation is drawn, at most.
@@ -1342,59 +1551,67 @@ fn take_back(ui: &Rc<Ui>, id: &str) {
     });
 }
 
-fn build_chat() -> (gtk::Box, Chat) {
-    let head = row(6);
-    margins(&head, 8, 12);
+fn build_chat() -> (adw::OverlaySplitView, Chat) {
+    // In the header bar (design language §3): face, name and presence on
+    // one line each, ellipsized; Call, Video and Details at the end.
+    let head = row(10);
     let face_slot = row(0);
     face_slot.set_valign(gtk::Align::Center);
-    face_slot.set_margin_end(4);
     head.append(&face_slot);
     let words = column(0);
-    words.set_hexpand(true);
-    let title = one_line("", &["title-3"]);
-    let standing = one_line("", &["dim-label", "small"]);
+    words.set_valign(gtk::Align::Center);
+    let title = one_line("", &["heading"]);
+    let standing = one_line("", &["dim-label", "caption"]);
     words.append(&title);
     words.append(&standing);
     head.append(&words);
-    let shared = icon_button("folder-remote-symbolic", "Shared files");
-    head.append(&shared);
+    let shared = icon_button("folder-symbolic", "Shared files");
     let video_call = icon_button("camera-video-symbolic", "Video call");
     video_call.set_visible(false);
-    head.append(&video_call);
     let call = icon_button("call-start-symbolic", "Call");
-    head.append(&call);
     let about = gtk::ToggleButton::new();
-    about.set_icon_name("dialog-information-symbolic");
+    about.set_icon_name("sidebar-show-right-symbolic");
     about.set_tooltip_text(Some("Details"));
     about.update_property(&[Property::Label("Details")]);
     about.add_css_class("flat");
-    head.append(&about);
 
-    let messages = column(12);
-    margins(&messages, 18, 18);
+    let messages = column(2);
+    margins(&messages, 18, 12);
     messages.set_valign(gtk::Align::End);
     let empty = label("No messages yet", &["dim-label"]);
     empty.set_halign(gtk::Align::Center);
     empty.set_valign(gtk::Align::Center);
     empty.set_vexpand(true);
     messages.set_vexpand(true);
-    let clamp = column(0);
-    clamp.append(&empty);
-    clamp.append(&messages);
+    let inner = column(0);
+    inner.append(&empty);
+    inner.append(&messages);
+    // The conversation's column is 720 px at most (design language §4).
+    let clamp = adw::Clamp::builder()
+        .maximum_size(720)
+        .tightening_threshold(560)
+        .child(&inner)
+        .vexpand(true)
+        .build();
     let scroller = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .vexpand(true)
         .child(&clamp)
         .build();
 
-    let foot = row(8);
-    margins(&foot, 10, 14);
+    let foot = row(6);
+    margins(&foot, 8, 12);
     let entry = crate::writing::Writing::new("Your message");
-    let send = gtk::Button::with_label("Send");
+    // Send is an arrow, disabled while there is nothing to send.
+    let send = gtk::Button::from_icon_name("paper-plane-symbolic");
+    send.set_tooltip_text(Some("Send"));
+    send.update_property(&[Property::Label("Send")]);
     send.add_css_class("suggested-action");
+    send.add_css_class("circular");
     let attach = gtk::MenuButton::new();
-    attach.set_icon_name("list-add-symbolic");
+    attach.set_icon_name("mail-attachment-symbolic");
     attach.add_css_class("flat");
+    attach.add_css_class("circular");
     attach.set_tooltip_text(Some("Add a photo or file"));
     attach.update_property(&[Property::Label("Add a photo or file")]);
     let attach_pop = gtk::Popover::new();
@@ -1431,10 +1648,18 @@ fn build_chat() -> (gtk::Box, Chat) {
     doing.append(&doing_says);
     doing.append(&doing_stop);
     doing.set_visible(false);
+    let compose_inner = column(0);
+    compose_inner.append(&doing);
+    compose_inner.append(&attached);
+    compose_inner.append(&foot);
     let compose = column(0);
-    compose.append(&doing);
-    compose.append(&attached);
-    compose.append(&foot);
+    compose.append(
+        &adw::Clamp::builder()
+            .maximum_size(720)
+            .tightening_threshold(560)
+            .child(&compose_inner)
+            .build(),
+    );
 
     let public = label("", &["dim-label", "small"]);
     public.set_margin_start(12);
@@ -1453,7 +1678,6 @@ fn build_chat() -> (gtk::Box, Chat) {
     unreadable.set_visible(false);
 
     let body = column(0);
-    body.append(&head);
     body.append(&public);
     body.append(&recovered);
     body.append(&unreadable);
@@ -1462,9 +1686,26 @@ fn build_chat() -> (gtk::Box, Chat) {
     moves.set_margin_bottom(8);
     moves.set_visible(false);
     body.append(&moves);
-    body.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    body.append(&scroller);
-    body.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    // The text size, said for a moment over the conversation.
+    let size_says = gtk::Label::new(None);
+    let size_reset = gtk::Button::with_label("Reset");
+    size_reset.add_css_class("flat");
+    let pill = row(8);
+    pill.add_css_class("text-size-pill");
+    pill.append(&size_says);
+    pill.append(&size_reset);
+    let size_pill = gtk::Revealer::new();
+    size_pill.set_child(Some(&pill));
+    size_pill.set_transition_type(gtk::RevealerTransitionType::Crossfade);
+    size_pill.set_halign(gtk::Align::Center);
+    size_pill.set_valign(gtk::Align::Start);
+    size_pill.set_margin_top(12);
+    let over_messages = gtk::Overlay::new();
+    over_messages.set_child(Some(&scroller));
+    over_messages.add_overlay(&size_pill);
+    messages.add_css_class("conversation-text");
+    entry.view().add_css_class("conversation-text");
+    body.append(&over_messages);
     body.append(&compose);
     let reading = label("", &["dim-label"]);
     margins(&reading, 14, 14);
@@ -1472,97 +1713,162 @@ fn build_chat() -> (gtk::Box, Chat) {
     body.append(&reading);
 
     let side = column(14);
-    margins(&side, 14, 18);
-    side.set_size_request(300, -1);
+    margins(&side, 12, 12);
     let panel_title = label("", &["title-3"]);
+    panel_title.set_visible(false);
     side.append(&panel_title);
-    let person = column(14);
-    person.append(&label("What you call them", &["heading"]));
-    let naming = row(8);
-    // The field fills the panel, and the panel stays as wide as it was.
-    naming.set_hexpand(false);
-    let name = gtk::Entry::new();
-    name.set_hexpand(true);
-    name.update_property(&[Property::Label("What you call them")]);
-    let rename = gtk::Button::with_label("Rename");
-    naming.append(&name);
-    naming.append(&rename);
-    person.append(&naming);
-    let how = label("How your devices reach them", &["heading"]);
-    person.append(&how);
-    let reach_now = label("", &[]);
-    reach_now.set_selectable(true);
-    reach_now.set_visible(false);
-    person.append(&reach_now);
-    let neighbour = label("", &["dim-label", "small"]);
-    neighbour.set_selectable(true);
-    neighbour.set_visible(false);
-    person.append(&neighbour);
-    let direct = choice("Directly, if they trust you too");
-    let hosts_only =
-        choice("Through always-on devices only. They do not learn where your devices are.");
-    hosts_only.set_group(Some(&direct));
-    person.append(&direct);
-    person.append(&hosts_only);
-    let no_introductions =
-        choice("Let nothing reach you through them. You still see what they write.");
-    person.append(&no_introductions);
-    let told_nothing = label("", &["dim-label", "small"]);
-    person.append(&told_nothing);
-    person.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    let refuse = gtk::Button::with_label("Refuse");
-    person.append(&refuse);
-    let refuse_asks = column(8);
-    let refuse_says = label("", &[]);
-    let answers = row(8);
-    answers.set_homogeneous(true);
-    let refuse_yes = gtk::Button::with_label("Refuse");
-    refuse_yes.add_css_class("destructive-action");
-    let refuse_no = gtk::Button::with_label("Cancel");
-    answers.append(&refuse_yes);
-    answers.append(&refuse_no);
-    refuse_asks.append(&refuse_says);
-    refuse_asks.append(&answers);
-    refuse_asks.set_visible(false);
-    person.append(&refuse_asks);
-    let met = label("", &["dim-label", "small"]);
-    met.set_halign(gtk::Align::Start);
-    let introduce = gtk::Button::with_label("Introduce to…");
-    person.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    person.append(&met);
-    person.append(&introduce);
-    // What they are called, as they say it, and their picture: below the
-    // rest, so that the rest stays where it was.
-    person.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    let their_name = label("", &["dim-label", "small"]);
-    their_name.set_halign(gtk::Align::Start);
-    their_name.set_visible(false);
-    person.append(&their_name);
-    let clear_name = gtk::Button::with_label("Use their own name");
-    clear_name.set_halign(gtk::Align::Start);
-    clear_name.set_tooltip_text(Some("Call them by the name they gave themselves"));
-    person.append(&clear_name);
-    person.append(&label("Their picture", &["heading"]));
-    let picturing = row(12);
+    // Details of a person (design language §3): the hero; name and
+    // picture; keeping in touch; Connection one level down; Refuse last.
+    let person = column(18);
+    let hero = column(6);
     let picture = row(0);
-    picture.set_valign(gtk::Align::Center);
-    picturing.append(&picture);
-    let picture_buttons = column(6);
-    picture_buttons.set_valign(gtk::Align::Center);
-    let set_picture = gtk::Button::with_label("Set picture…");
-    let clear_picture = gtk::Button::with_label("Clear picture");
-    picture_buttons.append(&set_picture);
-    picture_buttons.append(&clear_picture);
-    picturing.append(&picture_buttons);
-    person.append(&picturing);
-    person.append(&label(
-        "Only you see the name and picture you choose for them.",
-        &["dim-label", "small"],
-    ));
+    picture.set_halign(gtk::Align::Center);
+    hero.append(&picture);
+    let hero_name = label("", &["title-2"]);
+    hero_name.set_xalign(0.5);
+    hero_name.set_justify(gtk::Justification::Center);
+    hero.append(&hero_name);
+    let hero_presence = one_line("", &["dim-label"]);
+    hero_presence.set_xalign(0.5);
+    hero.append(&hero_presence);
+    let hero_buttons = row(18);
+    hero_buttons.set_halign(gtk::Align::Center);
+    hero_buttons.set_margin_top(6);
+    let hero_button = |icon: &str, words: &str| {
+        let b = gtk::Button::from_icon_name(icon);
+        b.add_css_class("circular");
+        b.add_css_class("hero-button");
+        b.set_tooltip_text(Some(words));
+        b.update_property(&[Property::Label(words)]);
+        let c = column(4);
+        c.append(&b);
+        let l = label(words, &["caption"]);
+        l.set_xalign(0.5);
+        c.append(&l);
+        hero_buttons.append(&c);
+        (c, b)
+    };
+    let (hero_call_box, hero_call) = hero_button("call-start-symbolic", "Call");
+    let (hero_video_box, hero_video) = hero_button("camera-video-symbolic", "Video");
+    let (hero_files_box, hero_files) = hero_button("folder-symbolic", "Files");
+    hero.append(&hero_buttons);
+    person.append(&hero);
+
+    // Name and picture.
+    let naming = adw::PreferencesGroup::builder()
+        .title("Name and picture")
+        .description("Only you see the name and picture you choose.")
+        .build();
+    let name = adw::EntryRow::builder()
+        .title("Name you see")
+        .show_apply_button(true)
+        .build();
+    naming.add(&name);
+    let their_row = adw::ActionRow::builder().title("Their own name").build();
+    let clear_name = gtk::Button::with_label("Use their own name");
+    clear_name.add_css_class("flat");
+    clear_name.set_valign(gtk::Align::Center);
+    their_row.add_suffix(&clear_name);
+    their_row.set_visible(false);
+    naming.add(&their_row);
+    let picture_row = adw::ActionRow::builder().title("Picture").build();
+    let set_picture = gtk::Button::with_label("Choose…");
+    set_picture.add_css_class("flat");
+    set_picture.set_valign(gtk::Align::Center);
+    set_picture.update_property(&[Property::Label("Choose a picture…")]);
+    let clear_picture = gtk::Button::with_label("Remove");
+    clear_picture.add_css_class("flat");
+    clear_picture.set_valign(gtk::Align::Center);
+    clear_picture.update_property(&[Property::Label("Remove the picture")]);
+    picture_row.add_suffix(&clear_picture);
+    picture_row.add_suffix(&set_picture);
+    naming.add(&picture_row);
+    person.append(&naming);
+
+    // Keeping in touch: one line per direction of keeping messages, and
+    // introducing them.
+    let keeping = adw::PreferencesGroup::builder()
+        .title("Keeping in touch")
+        .build();
+    let hosting_rows = gtk::ListBox::new();
+    hosting_rows.add_css_class("boxed-list");
+    hosting_rows.set_selection_mode(gtk::SelectionMode::None);
+    let introduce = adw::ActionRow::builder()
+        .title("Introduce to…")
+        .activatable(true)
+        .build();
+    introduce.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+    let met = gtk::Label::new(None);
+    hosting_rows.append(&introduce);
+    keeping.add(&hosting_rows);
+    person.append(&keeping);
+
+    // Connection ›, for the technical 10%.
+    let more = gtk::ListBox::new();
+    more.add_css_class("boxed-list");
+    more.set_selection_mode(gtk::SelectionMode::None);
+    let connection_row = adw::ActionRow::builder()
+        .title("Connection")
+        .activatable(true)
+        .build();
+    connection_row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+    more.append(&connection_row);
+    person.append(&more);
+
+    // Refuse, last, in red, confirmed.
+    let refuse = gtk::Button::with_label("Refuse…");
+    refuse.add_css_class("flat");
+    refuse.add_css_class("destructive-text");
+    person.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    person.append(&refuse);
+
+    // Details › Connection: how they are reached, in words, and what can
+    // be changed about it.
+    let conn = column(18);
+    margins(&conn, 12, 12);
+    let now_group = adw::PreferencesGroup::builder().title("Right now").build();
+    let now_box = column(6);
+    let conn_state = label("", &[]);
+    now_box.append(&conn_state);
+    let reach_now = label("", &["dim-label"]);
+    reach_now.set_visible(false);
+    now_box.append(&reach_now);
+    let neighbour = label("", &["dim-label", "caption"]);
+    neighbour.set_visible(false);
+    now_box.append(&neighbour);
+    now_group.add(&now_box);
+    conn.append(&now_group);
+    let route_group = adw::PreferencesGroup::builder()
+        .title("How your devices reach them")
+        .build();
+    let direct = gtk::CheckButton::new();
+    let hosts_only = gtk::CheckButton::new();
+    hosts_only.set_group(Some(&direct));
+    let direct_row = adw::ActionRow::builder()
+        .title("Directly")
+        .subtitle("If they trust you too")
+        .activatable_widget(&direct)
+        .build();
+    direct_row.add_prefix(&direct);
+    let hosts_row = adw::ActionRow::builder()
+        .title("Through always-on devices only")
+        .subtitle("They don't learn where your devices are.")
+        .activatable_widget(&hosts_only)
+        .build();
+    hosts_row.add_prefix(&hosts_only);
+    route_group.add(&direct_row);
+    route_group.add(&hosts_row);
+    let reach_through = adw::SwitchRow::builder()
+        .title("Let others reach you through them")
+        .subtitle("Off, you still see what they write.")
+        .build();
+    route_group.add(&reach_through);
+    conn.append(&route_group);
+    let told_nothing = label("", &["dim-label", "caption"]);
+    conn.append(&told_nothing);
     // Last, so that nothing above moves when it is shown: only where the
     // service says what they are told, and there is something to tell.
     let hosts = column(8);
-    hosts.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     hosts.append(&label("Your always-on devices", &["heading"]));
     let tell_where = choice("");
     hosts.append(&tell_where);
@@ -1573,15 +1879,14 @@ fn build_chat() -> (gtk::Box, Chat) {
     said_no.set_visible(false);
     hosts.append(&said_no);
     hosts.set_visible(false);
-    person.append(&hosts);
+    conn.append(&hosts);
     // Hosting them, last of all for the same reason.
     let hosting = column(8);
-    hosting.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    hosting.append(&label("Keeping in touch", &["heading"]));
+    hosting.append(&label("Keeping messages", &["heading"]));
     let hosting_list = column(8);
     hosting.append(&hosting_list);
     hosting.set_visible(false);
-    person.append(&hosting);
+    conn.append(&hosting);
     side.append(&person);
     let group = column(14);
     group.append(&label("In this group", &["heading"]));
@@ -1608,22 +1913,59 @@ fn build_chat() -> (gtk::Box, Chat) {
     let side_scroll = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .vexpand(true)
-        .child(&side)
+        .child(
+            &adw::Clamp::builder()
+                .maximum_size(600)
+                .child(&side)
+                .build(),
+        )
         .build();
-    side_scroll.add_css_class("background");
-    side_scroll.add_css_class("panel");
-    let panel = gtk::Revealer::new();
-    // What expands inside it must not make it take space while it is shut.
-    panel.set_hexpand(false);
-    panel.set_transition_type(gtk::RevealerTransitionType::SlideLeft);
-    panel.set_child(Some(&side_scroll));
+    let details_head = adw::HeaderBar::new();
+    details_head.set_show_end_title_buttons(false);
+    details_head.set_show_start_title_buttons(false);
+    let details_root = adw::ToolbarView::new();
+    details_root.add_top_bar(&details_head);
+    details_root.set_content(Some(&side_scroll));
+    let conn_head = adw::HeaderBar::new();
+    conn_head.set_show_end_title_buttons(false);
+    conn_head.set_show_start_title_buttons(false);
+    let conn_view = adw::ToolbarView::new();
+    conn_view.add_top_bar(&conn_head);
+    conn_view.set_content(Some(
+        &gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vexpand(true)
+            .child(&adw::Clamp::builder().maximum_size(600).child(&conn).build())
+            .build(),
+    ));
+    let details_nav = adw::NavigationView::new();
+    details_nav.add(
+        &adw::NavigationPage::builder()
+            .title("Details")
+            .tag("details")
+            .child(&details_root)
+            .build(),
+    );
+    details_nav.add(
+        &adw::NavigationPage::builder()
+            .title("Connection")
+            .tag("connection")
+            .child(&conn_view)
+            .build(),
+    );
+    let details_view = details_nav.clone();
 
-    // Beside the conversation, not over it: what this person wrote sits on
-    // the right, and they should not lose sight of it.
+    // Beside the conversation when wide, so that what this person wrote
+    // stays in sight; over it when narrow.
     body.set_hexpand(true);
-    let beside = row(0);
-    beside.append(&body);
-    beside.append(&panel);
+    let panel = adw::OverlaySplitView::new();
+    panel.set_sidebar_position(gtk::PackType::End);
+    panel.set_content(Some(&body));
+    panel.set_sidebar(Some(&details_view));
+    panel.set_show_sidebar(false);
+    panel.set_min_sidebar_width(300.0);
+    panel.set_max_sidebar_width(360.0);
+    let beside = panel.clone();
 
     let chat = Chat {
         face: face_slot,
@@ -1647,11 +1989,27 @@ fn build_chat() -> (gtk::Box, Chat) {
         entry,
         send,
         about,
+        head,
         panel,
+        size_pill,
+        size_says,
+        size_reset,
+        size_gen: Cell::new(0),
         panel_title,
         name,
-        rename,
-        their_name,
+        their_row,
+        hero_name,
+        hero_presence,
+        hero_call,
+        hero_call_box,
+        hero_video,
+        hero_video_box,
+        hero_files,
+        hero_files_box,
+        hosting_rows,
+        details_nav,
+        connection_row,
+        conn_state,
         clear_name,
         picture,
         set_picture,
@@ -1659,7 +2017,7 @@ fn build_chat() -> (gtk::Box, Chat) {
         named: RefCell::new((String::new(), String::new())),
         direct,
         hosts_only,
-        no_introductions,
+        reach_through,
         told_nothing,
         hosts,
         tell_where,
@@ -1671,10 +2029,6 @@ fn build_chat() -> (gtk::Box, Chat) {
         hosting_list,
         hosting_drawn: RefCell::new(None),
         refuse,
-        refuse_asks,
-        refuse_says,
-        refuse_yes,
-        refuse_no,
         person,
         group,
         members,
@@ -2019,9 +2373,29 @@ fn build_files() -> (gtk::ScrolledWindow, Files) {
     talk.set_valign(gtk::Align::Center);
     talk.set_visible(false);
     head.append(&talk);
-    head.append(&add);
-    head.append(&new_folder);
-    head.append(&open);
+    // Add files, New folder and Open folder in a menu of their own, so the
+    // title is not crushed (draft 2, §3).
+    let more = column(0);
+    for b in [&add, &new_folder, &open] {
+        b.add_css_class("flat");
+        if let Some(l) = b.child().and_downcast::<gtk::Label>() {
+            l.set_xalign(0.0);
+        }
+        more.append(b);
+    }
+    let pop = gtk::Popover::new();
+    pop.set_child(Some(&more));
+    for b in [&add, &new_folder, &open] {
+        let p = pop.clone();
+        b.connect_clicked(move |_| p.popdown());
+    }
+    let menu = gtk::MenuButton::new();
+    menu.set_icon_name("view-more-symbolic");
+    menu.set_tooltip_text(Some("More"));
+    menu.update_property(&[Property::Label("More")]);
+    menu.set_valign(gtk::Align::Center);
+    menu.set_popover(Some(&pop));
+    head.append(&menu);
     inner.append(&head);
     let two = label("", &["banner"]);
     two.set_visible(false);
@@ -2137,7 +2511,7 @@ fn build_devices() -> (gtk::ScrolledWindow, Devices) {
     inner.append(&adding);
     // Below the devices, so that they stay where they were.
     let about_you = column(4);
-    about_you.append(&label("About you", &["heading"]));
+    about_you.append(&label("Your name", &["heading"]));
     let naming = row(12);
     let you = one_line("", &["heading"]);
     you.set_hexpand(true);
@@ -2164,7 +2538,8 @@ fn build_devices() -> (gtk::ScrolledWindow, Devices) {
     guard.append(&ready);
     let changing = column(6);
     guard.append(&changing);
-    let buttons = row(8);
+    let buttons = column(8);
+    buttons.set_halign(gtk::Align::Start);
     let ask_guardians = gtk::Button::with_label("Ask someone to be a guardian…");
     let choose_guardians = gtk::Button::with_label("Choose guardians…");
     buttons.append(&ask_guardians);
@@ -2199,68 +2574,157 @@ fn build_devices() -> (gtk::ScrolledWindow, Devices) {
 }
 
 /// A setting that is on or off: its words, what it means, and the switch.
-fn switch_row(words: &str, why: &str) -> (gtk::Box, gtk::Switch) {
-    let line = row(18);
-    let said = column(2);
-    said.set_hexpand(true);
-    said.append(&label(words, &[]));
-    said.append(&label(why, &["dim-label", "small"]));
-    line.append(&said);
+/// A row with a switch at its end: its title and a line of why.
+fn switch_row(words: &str, why: &str) -> (adw::ActionRow, gtk::Switch) {
     let switch = gtk::Switch::new();
     switch.set_valign(gtk::Align::Center);
     switch.update_property(&[Property::Label(words)]);
-    line.append(&switch);
+    let line = adw::ActionRow::builder()
+        .title(words)
+        .subtitle(why)
+        .activatable_widget(&switch)
+        .build();
+    line.add_suffix(&switch);
     (line, switch)
 }
 
-fn build_settings() -> (gtk::ScrolledWindow, SettingsPage) {
-    let (s, inner) = page();
-    inner.append(&label("Preferences", &["title-2"]));
-    let net = column(10);
-    net.append(&label("This network", &["heading"]));
-    let network = label("", &[]);
-    net.append(&network);
-    let router = label("", &["dim-label", "small"]);
-    router.set_selectable(true);
-    net.append(&router);
-    let (mine_row, mine) = switch_row(model::MY_NETWORK, model::MY_NETWORK_WHY);
-    net.append(&mine_row);
-    inner.append(&net);
-    let asking = column(10);
-    asking.append(&label("Routers", &["heading"])); // technical: Network
-    let (all_row, everywhere) = switch_row(model::ASK_ROUTERS, model::ASK_ROUTERS_WHY);
-    asking.append(&all_row);
-    let (here_row, this_device) = switch_row(model::THIS_DEVICE_ASKS, model::THIS_DEVICE_ASKS_WHY);
-    asking.append(&here_row);
-    inner.append(&asking);
-    let messages = column(10);
-    messages.append(&label("Messages", &["heading"]));
+/// Preferences (design language §3, GNOME's word, Ctrl+,): one dialog that
+/// never replaces the conversation. General first; Helping others;
+/// Network, marked Advanced; Storage.
+fn build_settings() -> (adw::PreferencesDialog, SettingsPage) {
+    let dialog = adw::PreferencesDialog::new();
+    dialog.set_title("Preferences");
+    dialog.set_search_enabled(false);
+
+    // General: conversations, and the app on this computer.
+    let general = adw::PreferencesPage::builder()
+        .title("General")
+        .icon_name("preferences-system-symbolic")
+        .build();
+    let conversations = adw::PreferencesGroup::builder()
+        .title("Conversations")
+        .build();
+    // Text size in conversations, with a live preview.
+    let size_row = adw::PreferencesRow::new();
+    size_row.set_activatable(false);
+    let size_box = column(6);
+    margins(&size_box, 10, 12);
+    size_box.append(&label("Text size in conversations", &[]));
+    let text_size = gtk::Scale::with_range(
+        gtk::Orientation::Horizontal,
+        f64::from(model::TEXT_SIZES[0]),
+        f64::from(model::TEXT_SIZES[5]),
+        1.0,
+    );
+    for s in model::TEXT_SIZES {
+        text_size.add_mark(f64::from(s), gtk::PositionType::Bottom, Some(&format!("{s}%")));
+    }
+    text_size.set_value(f64::from(read_text_size()));
+    text_size.update_property(&[Property::Label("Text size in conversations")]);
+    size_box.append(&text_size);
+    let preview = label("Sunday at six? I'll bring bread.", &["bubble-box", "conversation-text"]);
+    preview.set_halign(gtk::Align::Start);
+    preview.set_margin_top(4);
+    size_box.append(&preview);
+    size_row.set_child(Some(&size_box));
+    conversations.add(&size_row);
     let (read_markers_row, read_markers) = switch_row(model::READ_MARKERS, model::READ_MARKERS_OFF);
-    messages.append(&read_markers_row);
-    inner.append(&messages);
     // A service that cannot turn them off shows nothing to turn off.
     read_markers_row.set_visible(false);
-    // Below the rest, so that what was there stays where it was.
-    let bluetooth = column(10);
-    bluetooth.append(&label("Bluetooth", &["heading"]));
+    conversations.add(&read_markers_row);
+    general.add(&conversations);
+    let on_computer = adw::PreferencesGroup::builder()
+        .title("On this computer")
+        .build();
+    for (words, why, action) in [
+        ("Open at login", "Cardinal starts with no window, and tells of messages and calls.", "app.autostart"),
+        ("Share from Files", "Files' right-click menu offers to share what is chosen.", "app.files-item"),
+    ] {
+        let switch = gtk::Switch::new();
+        switch.set_valign(gtk::Align::Center);
+        switch.set_action_name(Some(action));
+        switch.update_property(&[Property::Label(words)]);
+        let r = adw::ActionRow::builder()
+            .title(words)
+            .subtitle(why)
+            .activatable_widget(&switch)
+            .build();
+        r.add_suffix(&switch);
+        on_computer.add(&r);
+    }
+    general.add(&on_computer);
+    dialog.add(&general);
+
+    // Helping others: whom this person keeps messages for, and who keeps
+    // theirs.
+    let helping = adw::PreferencesPage::builder()
+        .title("Helping others")
+        .icon_name("network-server-symbolic")
+        .build();
+    let hosting = adw::PreferencesGroup::builder()
+        .title("Keeping messages")
+        .description(model::HOSTING_WHY)
+        .build();
+    let hosting_list = column(10);
+    hosting.add(&hosting_list);
+    hosting.set_visible(false);
+    helping.add(&hosting);
+    dialog.add(&helping);
+
+    // Network, for the technical 10%.
+    let net_page = adw::PreferencesPage::builder()
+        .title("Network")
+        .description("Advanced")
+        .icon_name("network-wired-symbolic")
+        .build();
+    let net = adw::PreferencesGroup::builder().title("This network").build();
+    let net_box = column(4);
+    margins(&net_box, 6, 0);
+    let network = label("", &[]);
+    net_box.append(&network);
+    let router = label("", &["dim-label", "caption"]);
+    router.set_selectable(true);
+    net_box.append(&router);
+    net.add(&net_box);
+    let (mine_row, mine) = switch_row(model::MY_NETWORK, model::MY_NETWORK_WHY);
+    net.add(&mine_row);
+    net_page.add(&net);
+    let asking = adw::PreferencesGroup::builder()
+        .title("Routers") // technical: Preferences › Network
+        .build();
+    let (all_row, everywhere) = switch_row(model::ASK_ROUTERS, model::ASK_ROUTERS_WHY);
+    asking.add(&all_row);
+    let (here_row, this_device) = switch_row(model::THIS_DEVICE_ASKS, model::THIS_DEVICE_ASKS_WHY);
+    asking.add(&here_row);
+    net_page.add(&asking);
+    let bluetooth = adw::PreferencesGroup::builder().title("Bluetooth").build();
     let (nearby_row, nearby) = switch_row(model::BLUETOOTH, model::BLUETOOTH_WHY);
-    bluetooth.append(&nearby_row);
+    bluetooth.add(&nearby_row);
     let (closed_too_row, closed_too) =
         switch_row(model::BLUETOOTH_CLOSED, model::BLUETOOTH_CLOSED_WHY);
-    bluetooth.append(&closed_too_row);
-    let bluetooth_said = label("", &["dim-label", "small"]);
+    bluetooth.add(&closed_too_row);
+    let bluetooth_said = label("", &["dim-label", "caption"]);
     bluetooth_said.set_selectable(true);
-    bluetooth.append(&bluetooth_said);
-    inner.append(&bluetooth);
+    bluetooth_said.set_margin_top(6);
+    bluetooth.add(&bluetooth_said);
     bluetooth.set_visible(false);
-    // Last, so that what was there stays where it was.
-    let storage = column(10);
-    storage.append(&label("Storage on this device", &["heading"]));
+    net_page.add(&bluetooth);
+    dialog.add(&net_page);
+
+    // Storage: plain totals; each space under Technical details.
+    let storage_page = adw::PreferencesPage::builder()
+        .title("Storage")
+        .icon_name("drive-harddisk-symbolic")
+        .build();
+    let storage = adw::PreferencesGroup::builder()
+        .title("Storage on this device")
+        .build();
+    let storage_box = column(10);
     let storage_total = label("", &[]);
     storage_total.set_selectable(true);
-    storage.append(&storage_total);
-    let retention = label("", &["dim-label", "small"]);
-    storage.append(&retention);
+    storage_box.append(&storage_total);
+    let retention = label("", &["dim-label", "caption"]);
+    storage_box.append(&retention);
     let keeping = row(8);
     keeping.append(&label("Keep history for", &[]));
     let keep_days = gtk::SpinButton::with_range(0.0, 3650.0, 1.0);
@@ -2270,31 +2734,28 @@ fn build_settings() -> (gtk::ScrolledWindow, SettingsPage) {
     keeping.append(&label("days", &[]));
     let keep = gtk::Button::with_label("Keep");
     keeping.append(&keep);
-    storage.append(&keeping);
+    storage_box.append(&keeping);
     // Each window empties its own device's history: it cannot reach the
     // person's others, so it says "on this device".
     let empty_all = gtk::Button::with_label("Empty now on this device");
+    empty_all.add_css_class("destructive-text");
     empty_all.set_halign(gtk::Align::Start);
     empty_all.update_property(&[Property::Label("Empty all history now on this device")]);
-    storage.append(&empty_all);
-    let storage_said = label("", &["dim-label", "small"]);
+    storage_box.append(&empty_all);
+    let storage_said = label("", &["dim-label", "caption"]);
     storage_said.set_selectable(true);
     storage_said.set_visible(false);
-    storage.append(&storage_said);
+    storage_box.append(&storage_said);
     let storage_spaces = column(6);
-    storage.append(&storage_spaces);
-    inner.append(&storage);
+    let technical = gtk::Expander::new(Some("Technical details"));
+    technical.set_child(Some(&storage_spaces));
+    storage_box.append(&technical);
+    storage.add(&storage_box);
     storage.set_visible(false);
-    // Last, so that what was there stays where it was.
-    let hosting = column(10);
-    hosting.append(&label("Helping others", &["heading"]));
-    hosting.append(&label(model::HOSTING_WHY, &["dim-label", "small"]));
-    let hosting_list = column(10);
-    hosting.append(&hosting_list);
-    inner.append(&hosting);
-    hosting.set_visible(false);
+    storage_page.add(&storage);
+    dialog.add(&storage_page);
     (
-        s,
+        dialog,
         SettingsPage {
             network,
             router,
@@ -2320,37 +2781,41 @@ fn build_settings() -> (gtk::ScrolledWindow, SettingsPage) {
             hosting,
             hosting_list,
             hosting_drawn: RefCell::new(None),
+            text_size: Some(text_size),
         },
     )
 }
 
 fn build_add() -> (gtk::ScrolledWindow, Add) {
     let (s, inner) = page();
-    let words = column(0);
-    words.append(&label("New chat", &["title-2"]));
-    words.append(&label(
+    inner.append(&label(
         "There are no usernames here. You meet by passing an invitation.",
         &["dim-label"],
     ));
-    inner.append(&words);
 
     let invite = column(10);
     invite.append(&label("Invite someone", &["heading"]));
+    let make = gtk::Button::with_label("Invite someone");
+    make.add_css_class("suggested-action");
+    make.add_css_class("pill");
+    make.set_halign(gtk::Align::Start);
+    invite.append(&make);
+    // The address, for the technical 10%, under Advanced (§10).
+    let advanced = column(8);
     let hosts_only = choice("Reach them through always-on devices only");
-    invite.append(&hosts_only);
-    invite.append(&label("Where they can reach this device", &["dim-label"]));
+    advanced.append(&hosts_only);
+    advanced.append(&label("Where they can reach this device", &["dim-label"]));
     let address = gtk::Entry::new();
     address.set_placeholder_text(Some("203.0.113.9:7171"));
     address.update_property(&[Property::Label("Where they can reach this device")]);
-    invite.append(&address);
-    invite.append(&label(
+    advanced.append(&address);
+    advanced.append(&label(
         "Left empty, your always-on device answers, or this one on this network if you have none.",
-        &["dim-label", "small"],
+        &["dim-label", "caption"],
     ));
-    let make = gtk::Button::with_label("Invite someone");
-    make.add_css_class("suggested-action");
-    make.set_halign(gtk::Align::Start);
-    invite.append(&make);
+    let more = gtk::Expander::new(Some("Advanced"));
+    more.set_child(Some(&advanced));
+    invite.append(&more);
     let made = column(8);
     let code = label("", &["mono"]);
     code.set_selectable(true);
@@ -2393,7 +2858,7 @@ fn build_add() -> (gtk::ScrolledWindow, Add) {
     line.append(&accept);
     line.append(&connect);
     using.append(&line);
-    let said = label("", &["dim-label"]);
+    let said = label("", &[]);
     using.append(&said);
     inner.append(&using);
     (
@@ -2417,13 +2882,12 @@ fn build_add() -> (gtk::ScrolledWindow, Add) {
 
 fn build_setup() -> (gtk::ScrolledWindow, Setup) {
     let steps = gtk::Stack::new();
+    steps.set_hhomogeneous(false);
     steps.set_valign(gtk::Align::Center);
-    steps.set_halign(gtk::Align::Center);
     steps.set_hhomogeneous(false);
     steps.set_vhomogeneous(false);
 
     let start = column(14);
-    start.set_size_request(460, -1);
     start.append(&label("Welcome to Cardinal", &["title-2"]));
     start.append(&label(
         "There is no account. Your name and your files stay on your own devices.",
@@ -2431,6 +2895,7 @@ fn build_setup() -> (gtk::ScrolledWindow, Setup) {
     ));
     start.append(&label("What should people call you?", &["heading"]));
     let name = gtk::Entry::new();
+    name.set_placeholder_text(Some("Your name"));
     name.update_property(&[Property::Label("Your name")]);
     name.set_tooltip_text(Some(
         "The name the people you invite see. They can call you something else.",
@@ -2448,7 +2913,6 @@ fn build_setup() -> (gtk::ScrolledWindow, Setup) {
 
     // Lost every device and the words: guardians give the person back.
     let asking = column(10);
-    asking.set_size_request(480, -1);
     asking.append(&label("Back with your guardians' help", &["title-2"]));
     let how = label(
         "Ask one of your guardians for a recovery invitation. They make it in \
@@ -2483,7 +2947,6 @@ fn build_setup() -> (gtk::ScrolledWindow, Setup) {
     steps.add_named(&asking, Some("recover"));
 
     let reading = column(10);
-    reading.set_size_request(520, -1);
     reading.append(&label("Read these words to each guardian", &["title-2"]));
     let read_how = label(
         "Out loud, face to face or by voice, so they know it is you. Each of them types \
@@ -2551,7 +3014,6 @@ fn build_setup() -> (gtk::ScrolledWindow, Setup) {
     steps.add_named(&reading, Some("reading"));
 
     let back = column(14);
-    back.set_size_request(520, -1);
     back.append(&label(
         "You are back. Write down your new words",
         &["title-2"],
@@ -2572,7 +3034,6 @@ fn build_setup() -> (gtk::ScrolledWindow, Setup) {
     steps.add_named(&back, Some("recovered"));
 
     let again = column(14);
-    again.set_size_request(520, -1);
     again.append(&label("Pair your other devices again", &["title-2"]));
     let again_how = label(
         "The recovery kept none of your old devices, always-on ones included, since \
@@ -2592,7 +3053,6 @@ fn build_setup() -> (gtk::ScrolledWindow, Setup) {
     steps.add_named(&again, Some("pair-again"));
 
     let words_page = column(14);
-    words_page.set_size_request(520, -1);
     words_page.append(&label("Write these 24 words down", &["title-2"]));
     words_page.append(&label(
         "They are the only way back in if you lose all your devices, and anyone who has \
@@ -2610,12 +3070,13 @@ fn build_setup() -> (gtk::ScrolledWindow, Setup) {
     steps.add_named(&words_page, Some("words"));
 
     let check = column(10);
-    check.set_size_request(460, -1);
     check.append(&label("Check your words", &["title-2"]));
     let first_asks = label("", &[]);
     let first = gtk::Entry::new();
+    first.set_placeholder_text(Some("Word"));
     let second_asks = label("", &[]);
     let second = gtk::Entry::new();
+    second.set_placeholder_text(Some("Word"));
     let finish = gtk::Button::with_label("Finish");
     finish.add_css_class("suggested-action");
     let said = label("", &["dim-label"]);
@@ -2628,13 +3089,13 @@ fn build_setup() -> (gtk::ScrolledWindow, Setup) {
     steps.add_named(&check, Some("check"));
 
     let naming = column(14);
-    naming.set_size_request(460, -1);
     naming.append(&label("Add this device", &["title-2"]));
     naming.append(&label(
         "What should your devices call this one?",
         &["heading"],
     ));
     let device = gtk::Entry::new();
+    device.set_placeholder_text(Some("This device's name"));
     device.update_property(&[Property::Label("This device's name")]);
     naming.append(&device);
     let show_code = gtk::Button::with_label("Show the code");
@@ -2643,7 +3104,6 @@ fn build_setup() -> (gtk::ScrolledWindow, Setup) {
     steps.add_named(&naming, Some("device"));
 
     let pairing = column(14);
-    pairing.set_size_request(460, -1);
     pairing.append(&label("Add this device", &["title-2"]));
     pairing.append(&label(
         "On a device you already use, go to Your devices and type this code.",
@@ -2658,7 +3118,14 @@ fn build_setup() -> (gtk::ScrolledWindow, Setup) {
 
     let s = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
-        .child(&steps)
+        .child(
+            &adw::Clamp::builder()
+                .maximum_size(520)
+                .margin_start(12)
+                .margin_end(12)
+                .child(&steps)
+                .build(),
+        )
         .build();
     let setup = Setup {
         steps,
@@ -2744,6 +3211,7 @@ pub fn activate(app: &gtk::Application, hidden: bool) {
     gtk::prelude::GtkWindowExt::set_focus(&ui.window, None::<&gtk::Widget>);
     listen(ui);
     note_places();
+    note_wide();
 }
 
 /// Makes the window, and what goes with it.
@@ -2751,27 +3219,59 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
     load_css();
     follow_dark_preference();
 
+    // Chats, in the sidebar (design language §3, §11): a header bar of its
+    // own with New chat and the main menu; the search; a quiet row the
+    // first time a network is seen; requests waiting for an answer; the
+    // chats; and Files and Your devices at its foot.
     let side = column(0);
-    side.add_css_class("side");
-    side.set_size_request(280, -1);
     let search = gtk::SearchEntry::new();
-    search.set_placeholder_text(Some("Search people"));
-    search.update_property(&[Property::Label("Search people")]);
+    search.set_placeholder_text(Some("Search chats"));
+    search.update_property(&[Property::Label("Search chats")]);
     search.set_hexpand(true);
-    let new_group = icon_button("system-users-symbolic", "New group");
     let top = row(6);
-    margins(&top, 12, 12);
+    top.set_margin_start(12);
+    top.set_margin_end(12);
+    top.set_margin_top(6);
+    top.set_margin_bottom(6);
     top.append(&search);
-    top.append(&new_group);
     side.append(&top);
-    // A group someone added this person to, or an introduction, waits here
-    // until answered.
+    // Is this your network? Once, the first time a network is seen,
+    // dismissible; always in Preferences › Network (draft 2, §3).
+    let network_bar = column(6);
+    network_bar.add_css_class("card");
+    network_bar.add_css_class("network-row");
+    network_bar.set_margin_start(12);
+    network_bar.set_margin_end(12);
+    network_bar.set_margin_bottom(6);
+    let network_top = row(6);
+    let network_q = one_line(model::NETWORK_QUESTION, &["heading"]);
+    network_q.set_hexpand(true);
+    network_top.append(&network_q);
+    let network_close = icon_button("window-close-symbolic", "Not now");
+    network_close.add_css_class("circular");
+    network_top.append(&network_close);
+    network_bar.append(&network_top);
+    network_bar.append(&label(model::NETWORK_WHY, &["dim-label", "caption"]));
+    let network_no = gtk::Button::with_label("No");
+    let network_yes = gtk::Button::with_label("Yes, it's mine");
+    network_yes.add_css_class("suggested-action");
+    let network_answers = row(6);
+    network_answers.set_halign(gtk::Align::End);
+    network_answers.append(&network_no);
+    network_answers.append(&network_yes);
+    network_bar.append(&network_answers);
+    network_bar.set_visible(false);
+    side.append(&network_bar);
+    // A group someone added this person to, or an introduction, waits
+    // here as a request until answered.
     let waiting = column(8);
-    margins(&waiting, 0, 12);
+    waiting.set_margin_start(12);
+    waiting.set_margin_end(12);
     side.append(&waiting);
     let people = gtk::ListBox::new();
     people.set_selection_mode(gtk::SelectionMode::Single);
     people.add_css_class("navigation-sidebar");
+    people.update_property(&[Property::Label("Chats")]);
     people.set_filter_func(glib::clone!(
         #[weak]
         search,
@@ -2785,134 +3285,209 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
             says.contains(&search.text().to_lowercase())
         }
     ));
+    // No chats yet: one button, Invite someone (design language §10).
+    let no_chats = adw::StatusPage::builder()
+        .icon_name("chat-bubbles-empty-symbolic")
+        .title("No chats yet")
+        .build();
+    no_chats.add_css_class("compact");
+    let invite_first = gtk::Button::with_label("Invite someone");
+    invite_first.add_css_class("pill");
+    invite_first.add_css_class("suggested-action");
+    invite_first.set_halign(gtk::Align::Center);
+    no_chats.set_child(Some(&invite_first));
+    no_chats.set_visible(false);
+    let listed = column(0);
+    listed.append(&no_chats);
+    listed.append(&people);
     let list = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .vexpand(true)
-        .child(&people)
+        .child(&listed)
         .build();
     side.append(&list);
-    side.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     let places = gtk::ListBox::new();
     places.set_selection_mode(gtk::SelectionMode::Single);
     places.add_css_class("navigation-sidebar");
     places.append(&place_row("Files", "folder-symbolic", "files"));
     places.append(&place_row("Your devices", "computer-symbolic", "devices"));
-    places.append(&place_row("New chat", "list-add-symbolic", "add"));
-    side.append(&places);
-    let sync = one_line("", &["dim-label", "small"]);
-    margins(&sync, 8, 18);
-    side.append(&sync);
-    let not_saved = label("", &["small"]);
+    let foot = column(0);
+    foot.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    foot.append(&places);
+    let sync = one_line("", &["dim-label", "caption"]);
+    margins(&sync, 4, 18);
+    sync.set_margin_bottom(8);
+    foot.append(&sync);
+    let not_saved = label("", &["caption", "warning"]);
     margins(&not_saved, 0, 18);
     not_saved.set_margin_bottom(8);
     not_saved.set_visible(false);
-    side.append(&not_saved);
+    foot.append(&not_saved);
+
+    // New chat: Invite someone · Use an invitation · New group.
+    let new_menu = gio::Menu::new();
+    new_menu.append(Some("Invite someone"), Some("app.invite"));
+    new_menu.append(Some("Use an invitation"), Some("app.use-invitation"));
+    new_menu.append(Some("New group"), Some("app.new-group"));
+    let new_chat = gtk::MenuButton::new();
+    new_chat.set_icon_name("list-add-symbolic");
+    new_chat.set_tooltip_text(Some("New chat"));
+    new_chat.update_property(&[Property::Label("New chat")]);
+    new_chat.set_menu_model(Some(&new_menu));
+    let side_head = adw::HeaderBar::new();
+    side_head.pack_start(&new_chat);
+    side_head.pack_end(&app_menu(app));
+    side_head.set_title_widget(Some(&adw::WindowTitle::new("Chats", "")));
+    let side_view = adw::ToolbarView::new();
+    side_view.add_top_bar(&side_head);
+    side_view.set_content(Some(&side));
+    side_view.add_bottom_bar(&foot);
+    let sidebar = adw::NavigationPage::builder()
+        .title("Chats")
+        .tag("chats")
+        .child(&side_view)
+        .build();
 
     let (chat_page, chat) = build_chat();
     let (files_page, files) = build_files();
     let (devices_page, devices) = build_devices();
-    let (settings_page, settings) = build_settings();
+    let (prefs, settings) = build_settings();
     let (add_page, add) = build_add();
     let (setup_page, setup) = build_setup();
+    // Long answers wrap on a narrow window.
+    wrap_buttons(setup_page.upcast_ref());
+    wrap_buttons(devices_page.upcast_ref());
     let (call_page, calling) = build_call();
 
-    let nobody = label("Pick a chat, or invite someone.", &["dim-label"]);
-    nobody.set_halign(gtk::Align::Center);
-    nobody.set_valign(gtk::Align::Center);
+    // Nothing chosen yet.
+    let nobody = adw::StatusPage::builder()
+        .icon_name("chat-bubbles-symbolic")
+        .title("Cardinal")
+        .description("Pick a chat, or invite someone.")
+        .build();
+    // The service isn't running: what it says can be marked and copied, to
+    // pass on to whoever helps.
     let away = label("", &[]);
     away.set_halign(gtk::Align::Center);
-    away.set_valign(gtk::Align::Center);
     away.set_justify(gtk::Justification::Center);
     away.set_max_width_chars(50);
-    // What it says can be marked and copied, to pass on to whoever helps.
     away.set_selectable(true);
+    let away_page = adw::StatusPage::builder()
+        .icon_name("network-offline-symbolic")
+        .title("Cardinal isn't running")
+        .child(&away)
+        .build();
 
     let stack = gtk::Stack::new();
     stack.set_hexpand(true);
+    // As wide as the page on show, not the widest page.
+    stack.set_hhomogeneous(false);
     stack.add_named(&nobody, Some("nobody"));
     stack.add_named(&chat_page, Some("chat"));
     stack.add_named(&files_page, Some("files"));
     stack.add_named(&devices_page, Some("devices"));
-    stack.add_named(&settings_page, Some("settings"));
     stack.add_named(&add_page, Some("add"));
-    stack.add_named(&away, Some("away"));
-    stack.add_named(&setup_page, Some("setup"));
     stack.add_named(&call_page, Some("call"));
 
-    let note_text = gtk::Label::new(None);
-    // What the service says can be long: all of it is shown.
-    note_text.set_wrap(true);
-    note_text.set_wrap_mode(gtk::pango::WrapMode::WordChar);
-    note_text.set_max_width_chars(64);
-    let note_undo = gtk::Button::with_label("Undo");
-    note_undo.add_css_class("flat");
-    let note_box = row(14);
-    note_box.add_css_class("toast");
-    note_box.append(&note_text);
-    note_box.append(&note_undo);
-    let note = gtk::Revealer::new();
-    note.set_child(Some(&note_box));
-    note.set_halign(gtk::Align::Center);
-    note.set_valign(gtk::Align::End);
-    note.set_margin_bottom(76);
-    note.set_can_target(true);
-
     let call_bar = row(12);
-    call_bar.add_css_class("banner");
+    call_bar.add_css_class("call-strip");
     let call_bar_says = one_line("", &["heading"]);
     call_bar_says.set_hexpand(true);
     let call_bar_back = gtk::Button::with_label("Back to call");
     call_bar_back.add_css_class("suggested-action");
+    call_bar_back.add_css_class("pill");
     call_bar.append(&call_bar_says);
     call_bar.append(&call_bar_back);
     call_bar.set_visible(false);
-    // Quiet: it waits above the page, and asks nothing of the person.
-    // Unanswered is a no, as No is.
-    let network_bar = row(12);
-    network_bar.add_css_class("quiet");
-    let network_says = column(2);
-    network_says.set_hexpand(true);
-    network_says.append(&one_line(model::NETWORK_QUESTION, &["heading"]));
-    network_says.append(&label(model::NETWORK_WHY, &["dim-label", "small"]));
-    let network_no = gtk::Button::with_label("No");
-    let network_yes = gtk::Button::with_label("Yes");
-    network_no.set_valign(gtk::Align::Center);
-    network_yes.set_valign(gtk::Align::Center);
-    network_bar.append(&network_says);
-    network_bar.append(&network_no);
-    network_bar.append(&network_yes);
-    network_bar.set_visible(false);
     let kept_bar = column(6);
     kept_bar.add_css_class("quiet");
     kept_bar.set_visible(false);
-    let paged = column(0);
-    paged.append(&kept_bar);
-    paged.append(&network_bar);
-    paged.append(&call_bar);
-    paged.append(&stack);
     stack.set_vexpand(true);
-    let content = gtk::Overlay::new();
-    content.set_child(Some(&paged));
-    content.add_overlay(&note);
 
-    let split = gtk::Paned::new(gtk::Orientation::Horizontal);
-    split.set_start_child(Some(&side));
-    split.set_end_child(Some(&content));
-    split.set_position(300);
-    split.set_resize_start_child(false);
-    split.set_shrink_start_child(false);
-    split.set_shrink_end_child(false);
+    // The content's header bar: the conversation's face, name and
+    // presence, or the page's title; Call, Video and Details in a chat.
+    let page_title = adw::WindowTitle::new("Cardinal", "");
+    let header_title = gtk::Stack::new();
+    header_title.add_named(&page_title, Some("page"));
+    header_title.add_named(&chat.head, Some("chat"));
+    header_title.set_hhomogeneous(false);
+    let content_head = adw::HeaderBar::new();
+    content_head.set_title_widget(Some(&header_title));
+    content_head.pack_end(&chat.about);
+    content_head.pack_end(&chat.video_call);
+    content_head.pack_end(&chat.call);
+    let content_view = adw::ToolbarView::new();
+    content_view.add_top_bar(&content_head);
+    content_view.add_top_bar(&call_bar);
+    content_view.add_top_bar(&kept_bar);
+    content_view.set_content(Some(&stack));
+    let content = adw::NavigationPage::builder()
+        .title("Cardinal")
+        .tag("content")
+        .child(&content_view)
+        .build();
 
-    let window = gtk::ApplicationWindow::builder()
+    let split = adw::NavigationSplitView::new();
+    split.set_sidebar(Some(&sidebar));
+    split.set_content(Some(&content));
+    split.set_min_sidebar_width(260.0);
+    split.set_max_sidebar_width(320.0);
+
+    // Setup and "isn't running" take the whole window.
+    let setup_view = adw::ToolbarView::new();
+    setup_view.add_top_bar(&adw::HeaderBar::new());
+    setup_view.set_content(Some(&setup_page));
+    let away_view = adw::ToolbarView::new();
+    away_view.add_top_bar(&adw::HeaderBar::new());
+    away_view.set_content(Some(&away_page));
+    let whole = gtk::Stack::new();
+    whole.set_hhomogeneous(false);
+    whole.add_named(&split, Some("main"));
+    whole.add_named(&setup_view, Some("setup"));
+    whole.add_named(&away_view, Some("away"));
+    whole.set_visible_child_name("main");
+
+    let toasts = adw::ToastOverlay::new();
+    toasts.set_child(Some(&whole));
+
+    let window = adw::ApplicationWindow::builder()
         .application(app)
         .title("Cardinal")
         .default_width(1120)
         .default_height(720)
-        .child(&split)
+        .width_request(360)
+        .height_request(294)
+        .content(&toasts)
         .build();
-    let header = gtk::HeaderBar::new();
-    header.pack_end(&app_menu(app));
-    window.set_titlebar(Some(&header));
+    // Down to a phone's width (design language §11): one pane below about
+    // 600 px; Details over the conversation below about 900.
+    // One breakpoint applies at a time, the last that matches: the
+    // narrower one says everything.
+    let over = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+        adw::BreakpointConditionLengthType::MaxWidth,
+        900.0,
+        adw::LengthUnit::Sp,
+    ));
+    over.add_setter(&chat.panel, "collapsed", Some(&true.to_value()));
+    window.add_breakpoint(over);
+    let one_pane = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+        adw::BreakpointConditionLengthType::MaxWidth,
+        600.0,
+        adw::LengthUnit::Sp,
+    ));
+    one_pane.add_setter(&split, "collapsed", Some(&true.to_value()));
+    one_pane.add_setter(&chat.panel, "collapsed", Some(&true.to_value()));
+    one_pane.add_setter(&files.by_time, "visible", Some(&false.to_value()));
+    window.add_breakpoint(one_pane.clone());
+    let one_pane = one_pane.clone();
+    // For tests: `CARDINAL_UI_SIZE=360x640` starts the window at that size.
+    if let Some((w, h)) = std::env::var("CARDINAL_UI_SIZE")
+        .ok()
+        .and_then(|v| v.split_once('x').map(|(w, h)| (w.parse().ok(), h.parse().ok())))
+        .and_then(|(w, h)| w.zip(h))
+    {
+        window.set_default_size(w, h);
+    }
     // Closed, it goes on watching, as a messaging app does; Quit ends it.
     window.connect_close_request(|w| {
         w.set_visible(false);
@@ -2925,6 +3500,17 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
         app: app.clone(),
         notices: RefCell::new(Notices::new(app)),
         window,
+        prefs,
+        one_pane,
+        toasts,
+        toast: RefCell::new(None),
+        split,
+        whole,
+        header_title,
+        page_title,
+        no_chats,
+        invite_first,
+        network_close,
         call_bar,
         call_bar_says,
         call_bar_back,
@@ -2933,9 +3519,7 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
         network_no,
         kept_bar,
         kept_shown: RefCell::new(Vec::new()),
-        side,
         search,
-        new_group,
         waiting,
         people,
         places,
@@ -2950,10 +3534,6 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
         add,
         setup,
         calling,
-        note,
-        note_text,
-        note_undo,
-        note_gen: Cell::new(0),
         state: RefCell::new(State {
             view: View::Nobody,
             conversations: Vec::new(),
@@ -2983,6 +3563,11 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
             hosting: None,
             host_cards: Vec::new(),
             host_cards_whose: None,
+            network: None,
+            text_size: read_text_size(),
+            narrow: false,
+            prefs_open: false,
+            drafts: Default::default(),
         }),
     });
     connect(&ui);
@@ -3059,11 +3644,15 @@ fn copy_here(ui: &Rc<Ui>) {
 /// Copy to your devices, and Quit.
 fn app_menu(app: &gtk::Application) -> gtk::MenuButton {
     let menu = gio::Menu::new();
-    menu.append(Some("Preferences"), Some("app.settings"));
-    menu.append(Some("Open at login"), Some("app.autostart"));
-    menu.append(Some("Share from Files"), Some("app.files-item"));
-    menu.append(Some("Copy to your devices"), Some("app.clip-copy"));
-    menu.append(Some("Quit"), Some("app.quit"));
+    let first = gio::Menu::new();
+    first.append(Some("Preferences"), Some("app.settings"));
+    first.append(Some("Copy to your devices"), Some("app.clip-copy"));
+    menu.append_section(None, &first);
+    let last = gio::Menu::new();
+    last.append(Some("Keyboard shortcuts"), Some("app.shortcuts"));
+    last.append(Some("About Cardinal"), Some("app.about"));
+    last.append(Some("Quit"), Some("app.quit"));
+    menu.append_section(None, &last);
     let button = gtk::MenuButton::new();
     button.set_icon_name("open-menu-symbolic");
     button.set_tooltip_text(Some("Menu"));
@@ -3107,6 +3696,78 @@ fn app_actions(ui: &Rc<Ui>) {
         show(&u, View::Settings);
     });
     app.add_action(&settings);
+    app.set_accels_for_action("app.settings", &["<Control>comma"]);
+    // The conversation's text size (design language §6).
+    for (name, step, keys) in [
+        ("text-bigger", 1, &["<Control>plus", "<Control>equal", "<Control>KP_Add"][..]),
+        ("text-smaller", -1, &["<Control>minus", "<Control>KP_Subtract"][..]),
+        ("text-reset", 0, &["<Control>0", "<Control>KP_0"][..]),
+    ] {
+        let a = gio::SimpleAction::new(name, None);
+        let u = ui.clone();
+        a.connect_activate(move |_, _| {
+            let now = u.state.borrow().text_size;
+            let to = if step == 0 { 100 } else { model::text_size_step(now, step) };
+            set_text_size(&u, to);
+        });
+        app.add_action(&a);
+        app.set_accels_for_action(&format!("app.{name}"), keys);
+    }
+    // New chat's menu.
+    let invite = gio::SimpleAction::new("invite", None);
+    let u = ui.clone();
+    invite.connect_activate(move |_, _| {
+        show(&u, View::Add);
+        u.add.make.grab_focus();
+    });
+    app.add_action(&invite);
+    app.set_accels_for_action("app.invite", &["<Control>n"]);
+    let use_invitation = gio::SimpleAction::new("use-invitation", None);
+    let u = ui.clone();
+    use_invitation.connect_activate(move |_, _| {
+        show(&u, View::Add);
+        u.add.accept.grab_focus();
+    });
+    app.add_action(&use_invitation);
+    let group = gio::SimpleAction::new("new-group", None);
+    let u = ui.clone();
+    group.connect_activate(move |_, _| new_group(&u));
+    app.add_action(&group);
+    // Find a chat.
+    let find = gio::SimpleAction::new("find", None);
+    let u = ui.clone();
+    find.connect_activate(move |_, _| {
+        u.split.set_show_content(false);
+        u.search.grab_focus();
+    });
+    app.add_action(&find);
+    app.set_accels_for_action("app.find", &["<Control>f", "<Control>k"]);
+    // The previous and next chat in the list.
+    for (name, step, keys) in [("previous-chat", -1, "<Alt>Up"), ("next-chat", 1, "<Alt>Down")] {
+        let a = gio::SimpleAction::new(name, None);
+        let u = ui.clone();
+        a.connect_activate(move |_, _| step_chat(&u, step));
+        app.add_action(&a);
+        app.set_accels_for_action(&format!("app.{name}"), &[keys]);
+    }
+    let shortcuts = gio::SimpleAction::new("shortcuts", None);
+    let u = ui.clone();
+    shortcuts.connect_activate(move |_, _| show_shortcuts(&u));
+    app.add_action(&shortcuts);
+    app.set_accels_for_action("app.shortcuts", &["<Control>question"]);
+    let about_cardinal = gio::SimpleAction::new("about", None);
+    let u = ui.clone();
+    about_cardinal.connect_activate(move |_, _| {
+        let d = adw::AboutDialog::builder()
+            .application_name("Cardinal")
+            .application_icon(crate::APP_ID)
+            .version(env!("CARGO_PKG_VERSION"))
+            .license_type(gtk::License::MitX11)
+            .comments("Your conversations, on your own devices.")
+            .build();
+        d.present(Some(&u.window));
+    });
+    app.add_action(&about_cardinal);
 
     let at_login = notices::opens_at_login(crate::APP_ID);
     let autostart = gio::SimpleAction::new_stateful("autostart", None, &at_login.to_variant());
@@ -3234,6 +3895,235 @@ fn app_actions(ui: &Rc<Ui>) {
 }
 
 /// Shows a conversation, by its id, once it is listed.
+fn narrowed(ui: &Rc<Ui>, narrow: bool) {
+    if ui.state.borrow().narrow == narrow {
+        return;
+    }
+    ui.state.borrow_mut().narrow = narrow;
+    if ui.state.borrow().view == View::Files {
+        ui.state.borrow_mut().listed.clear();
+        refresh(ui);
+    }
+}
+
+/// Lets the words of every button under `w` wrap.
+fn wrap_buttons(w: &gtk::Widget) {
+    if let Some(l) = w
+        .downcast_ref::<gtk::Button>()
+        .and_then(|b| b.child())
+        .and_downcast::<gtk::Label>()
+    {
+        l.set_wrap(true);
+        l.set_justify(gtk::Justification::Center);
+    }
+    let mut c = w.first_child();
+    while let Some(x) = c {
+        wrap_buttons(&x);
+        c = x.next_sibling();
+    }
+}
+
+/// Opens Preferences, asking the service for what it shows.
+fn open_prefs(ui: &Rc<Ui>) {
+    if ui.state.borrow().prefs_open {
+        return;
+    }
+    refresh_app_toggles(&ui.app);
+    ui.state.borrow_mut().prefs_open = true;
+    ui.prefs.present(Some(&ui.window));
+    refresh(ui);
+}
+
+/// Open at login and Share from Files as they are now, not when the
+/// window started: either can be changed outside it.
+fn refresh_app_toggles(app: &gtk::Application) {
+    let now = [
+        ("autostart", notices::opens_at_login(crate::APP_ID)),
+        ("files-item", notices::files_item_path().exists()),
+    ];
+    for (name, on) in now {
+        if let Some(a) = app
+            .lookup_action(name)
+            .and_then(|a| a.downcast::<gio::SimpleAction>().ok())
+        {
+            a.set_state(&on.to_variant());
+        }
+    }
+}
+
+/// Where this device keeps its conversation text size.
+fn text_size_at() -> std::path::PathBuf {
+    glib::user_data_dir().join("cardinal-gtk").join("text-size")
+}
+
+fn read_text_size() -> u32 {
+    std::fs::read_to_string(text_size_at())
+        .ok()
+        .and_then(|t| t.trim().parse::<u32>().ok())
+        .filter(|n| (50..=200).contains(n))
+        .unwrap_or(100)
+}
+
+thread_local! {
+    static TEXT_SIZE_CSS: gtk::CssProvider = gtk::CssProvider::new();
+}
+
+/// The conversation's text, at its size over the system's: messages,
+/// quotes, names, times, reactions, files, cards and the composer.
+fn apply_text_size(size: u32) {
+    TEXT_SIZE_CSS.with(|css| {
+        css.load_from_string(&format!(
+            ".conversation-text {{ font-size: {:.2}em; }}",
+            f64::from(size) / 100.0
+        ));
+        if let Some(display) = gdk::Display::default() {
+            gtk::style_context_add_provider_for_display(
+                &display,
+                css,
+                gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
+            );
+        }
+    });
+}
+
+/// Sets the conversation's text size, keeps it, and says so for a moment
+/// over the conversation, with Reset.
+fn set_text_size(ui: &Rc<Ui>, size: u32) {
+    let size = size.clamp(model::TEXT_SIZES[0], model::TEXT_SIZES[5]);
+    let was = std::mem::replace(&mut ui.state.borrow_mut().text_size, size);
+    apply_text_size(size);
+    let at = text_size_at();
+    if let Some(dir) = at.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(at, size.to_string());
+    if (was >= 150) != (size >= 150) {
+        // Bubbles may take more of the column: drawn again.
+        ui.chat.shown.borrow_mut().clear();
+        refresh(ui);
+    }
+    if let Some(s) = ui.settings.text_size.as_ref() {
+        if s.value() as u32 != size {
+            s.set_value(f64::from(size));
+        }
+    }
+    let says = format!("Text size {size}%");
+    ui.chat.size_says.set_text(&says);
+    ui.chat.size_reset.set_visible(size != 100);
+    ui.chat.size_pill.set_reveal_child(true);
+    announce(ui, &says);
+    let gen = ui.chat.size_gen.get() + 1;
+    ui.chat.size_gen.set(gen);
+    let u = ui.clone();
+    glib::timeout_add_seconds_local_once(3, move || {
+        if u.chat.size_gen.get() == gen {
+            u.chat.size_pill.set_reveal_child(false);
+        }
+    });
+}
+
+/// The content's header bar for the page on show: a chat's face, name and
+/// presence with Call, Video and Details; any other page's title.
+fn head_for_page(ui: &Rc<Ui>) {
+    let page = ui.stack.visible_child_name().unwrap_or_default();
+    let chat = page == "chat";
+    let title = match page.as_str() {
+        "chat" => ui.chat.title.text().to_string(),
+        "files" => "Files".to_owned(),
+        "devices" => "Your devices".to_owned(),
+        "add" => "New chat".to_owned(),
+        "settings" => "Preferences".to_owned(),
+        "call" => "Call".to_owned(),
+        _ => "Cardinal".to_owned(),
+    };
+    ui.header_title
+        .set_visible_child_name(if chat { "chat" } else { "page" });
+    ui.page_title.set_title(&title);
+    if let Some(p) = ui.split.content() {
+        p.set_title(&title);
+    }
+    ui.chat.about.set_visible(chat);
+    if !chat {
+        ui.chat.shared.set_visible(false);
+        ui.chat.call.set_visible(false);
+        ui.chat.video_call.set_visible(false);
+    }
+    if page != "nobody" {
+        ui.split.set_show_content(true);
+    }
+}
+
+/// Send is enabled while there is text, or a file, to send.
+fn can_send(ui: &Rc<Ui>) {
+    let some = !ui.chat.entry.text().trim().is_empty() || !ui.chat.attaching.borrow().is_empty();
+    ui.chat.send.set_sensitive(some);
+}
+
+/// Alt+Up and Alt+Down: the chat above or below the one open.
+fn step_chat(ui: &Rc<Ui>, step: i32) {
+    let at = ui.people.selected_row().map_or(-1, |r| r.index());
+    let next = if at < 0 { 0 } else { at + step };
+    if let Some(r) = ui.people.row_at_index(next) {
+        show(ui, View::Chat(r.widget_name().to_string()));
+        ui.people.select_row(Some(&r));
+    }
+}
+
+/// The keyboard shortcuts, in GTK's own window (Ctrl+?).
+fn show_shortcuts(ui: &Rc<Ui>) {
+    let group = |title: &str, keys: &[(&str, &str)]| {
+        let g = gtk::ShortcutsGroup::builder().title(title).build();
+        for (accel, what) in keys {
+            g.add_shortcut(&gtk::ShortcutsShortcut::builder().accelerator(*accel).title(*what).build());
+        }
+        g
+    };
+    let section = gtk::ShortcutsSection::builder().section_name("main").build();
+    section.add_group(&group(
+        "Chats",
+        &[
+            ("<Control>f <Control>k", "Find a chat"),
+            ("<Control>n", "Invite someone"),
+            ("<Alt>Up", "Previous chat"),
+            ("<Alt>Down", "Next chat"),
+            ("Escape", "Close Details"),
+        ],
+    ));
+    section.add_group(&group(
+        "Conversation",
+        &[
+            ("Return", "Send"),
+            ("<Shift>Return", "New line"),
+            ("<Shift>F10 Menu", "A message's actions"),
+            ("<Control>plus <Control>minus", "Text size"),
+            ("<Control>0", "Text size as the system says"),
+        ],
+    ));
+    section.add_group(&group(
+        "Calls",
+        &[
+            ("<Control><Shift>m", "Mute or unmute"),
+            ("<Control><Shift>o", "Camera on or off"),
+            ("<Control><Shift>h", "End call"),
+        ],
+    ));
+    section.add_group(&group(
+        "General",
+        &[
+            ("<Control>comma", "Preferences"),
+            ("<Control><Shift>c", "Copy to your devices"),
+            ("<Control>question", "Keyboard shortcuts"),
+            ("<Control>q", "Quit"),
+        ],
+    ));
+    let w = gtk::ShortcutsWindow::builder()
+        .transient_for(&ui.window)
+        .modal(true)
+        .build();
+    w.add_section(&section);
+    w.present();
+}
+
 fn open_conversation(ui: &Rc<Ui>, id: &str) {
     ui.state.borrow_mut().call_aside = true;
     if person(ui, id).is_some() {
@@ -3276,43 +4166,16 @@ fn opening_view(ui: &Rc<Ui>) {
     }
 }
 
-/// `prefer-dark` has no general answer in plain GTK, so ask the desktop's
-/// portal, which every desktop that has a dark mode answers.
+/// Light or dark as the desktop says: libadwaita's style manager follows
+/// the desktop's portal by itself. `CARDINAL_UI_DARK=1` forces dark, and
+/// `=0` light, for tests.
 fn follow_dark_preference() {
-    let apply = |dark: bool| {
-        if let Some(s) = gtk::Settings::default() {
-            s.set_gtk_application_prefer_dark_theme(dark);
-        }
-    };
-    if std::env::var("CARDINAL_UI_DARK").is_ok_and(|v| v == "1") {
-        apply(true);
-        return;
+    let manager = adw::StyleManager::default();
+    match std::env::var("CARDINAL_UI_DARK").as_deref() {
+        Ok("1") => manager.set_color_scheme(adw::ColorScheme::ForceDark),
+        Ok("0") => manager.set_color_scheme(adw::ColorScheme::ForceLight),
+        _ => manager.set_color_scheme(adw::ColorScheme::Default),
     }
-    glib::spawn_future_local(async move {
-        let Ok(bus) = gio::bus_get_future(gio::BusType::Session).await else {
-            return;
-        };
-        let scheme = bus
-            .call_future(
-                Some("org.freedesktop.portal.Desktop"),
-                "/org/freedesktop/portal/desktop",
-                "org.freedesktop.portal.Settings",
-                "ReadOne",
-                Some(&("org.freedesktop.appearance", "color-scheme").to_variant()),
-                None,
-                gio::DBusCallFlags::NONE,
-                2000,
-            )
-            .await;
-        if let Ok(reply) = scheme {
-            // A (v) holding a uint: 1 is dark.
-            let value = reply
-                .child_value(0)
-                .as_variant()
-                .and_then(|v| v.get::<u32>());
-            apply(value == Some(1));
-        }
-    });
 }
 
 /// How often Your devices is asked again while it is shown. The service
@@ -3371,7 +4234,7 @@ async fn gone(ui: &Rc<Ui>) {
         ui.away
             .set_text(&model::away_words(store.as_ref(), status.as_deref()));
     }
-    ui.stack.set_visible_child_name("away");
+    ui.whole.set_visible_child_name("away");
 }
 
 /// Where this window notes the always-on devices it has seen for one
@@ -3458,6 +4321,33 @@ fn person(ui: &Ui, id: &str) -> Option<Conversation> {
 
 /// Shows a page.
 fn show(ui: &Rc<Ui>, view: View) {
+    // Preferences is a dialog over the window, not a page in it.
+    if view == View::Settings {
+        open_prefs(ui);
+        return;
+    }
+    // What was written and not sent stays with its conversation.
+    let leaving = who(ui);
+    let coming = match &view {
+        View::Chat(id) => Some(id.clone()),
+        _ => None,
+    };
+    if leaving != coming {
+        let text = ui.chat.entry.text();
+        let mut s = ui.state.borrow_mut();
+        if let Some(id) = leaving {
+            if text.is_empty() {
+                s.drafts.remove(&id);
+            } else {
+                s.drafts.insert(id, text);
+            }
+        }
+        let draft = coming.and_then(|id| s.drafts.get(&id).cloned());
+        drop(s);
+        ui.chat.entry.set_text(draft.as_deref().unwrap_or(""));
+        ui.chat.entry.to_end();
+        ui.chat.details_nav.pop_to_tag("details");
+    }
     {
         let mut s = ui.state.borrow_mut();
         if let (View::Chat(_), View::Chat(_)) = (&s.view, &view) {
@@ -3518,18 +4408,25 @@ fn say(ui: &Rc<Ui>, text: &str, undo: Option<String>) {
             let _ = writeln!(f, "{text}");
         }
     }
-    ui.note_text.set_text(text);
-    ui.note_undo.set_visible(undo.is_some());
-    ui.state.borrow_mut().undo = undo;
-    ui.note.set_reveal_child(true);
-    let gen = ui.note_gen.get() + 1;
-    ui.note_gen.set(gen);
-    let ui = ui.clone();
-    glib::timeout_add_seconds_local_once(NOTE_FOR as u32, move || {
-        if ui.note_gen.get() == gen {
-            ui.note.set_reveal_child(false);
-        }
-    });
+    ui.state.borrow_mut().undo = undo.clone();
+    let toast = adw::Toast::builder().title(text).timeout(NOTE_FOR as u32).build();
+    if undo.is_some() {
+        toast.set_button_label(Some("Undo"));
+        let u = ui.clone();
+        toast.connect_button_clicked(move |_| undo_refusal(&u));
+    }
+    if let Some(old) = ui.toast.replace(Some(toast.clone())) {
+        old.dismiss();
+    }
+    ui.toasts.add_toast(toast);
+    announce(ui, text);
+}
+
+/// Says something to a screen reader, politely (design language §9).
+fn announce(ui: &Ui, text: &str) {
+    ui.window
+        .upcast_ref::<gtk::Window>()
+        .announce(text, gtk::AccessibleAnnouncementPriority::Medium);
 }
 
 /// For tests: `CARDINAL_UI_PLACES` names a file where, twice a second, the
@@ -3537,6 +4434,33 @@ fn say(ui: &Rc<Ui>, text: &str, undo: Option<String>) {
 /// its words, so that a test clicks on words, not on places that move; and
 /// each line that can be selected, marked `"label": true`, so that a test
 /// reads what it says.
+/// For finding what keeps a window wide: `CARDINAL_UI_WIDE=N` prints, a
+/// few seconds after it opens, each widget whose least width is over N.
+fn note_wide() {
+    let Some(most) = std::env::var("CARDINAL_UI_WIDE").ok().and_then(|v| v.parse::<i32>().ok()) else {
+        return;
+    };
+    glib::timeout_add_seconds_local_once(5, move || {
+        fn walk(w: &gtk::Widget, depth: usize, most: i32) {
+            if !w.is_visible() {
+                return;
+            }
+            let (min, _, _, _) = w.measure(gtk::Orientation::Horizontal, -1);
+            if min > most {
+                eprintln!("wide {}{} {} {:?}", " ".repeat(depth), w.type_().name(), min, w.css_classes());
+            }
+            let mut c = w.first_child();
+            while let Some(x) = c {
+                walk(&x, depth + 1, most);
+                c = x.next_sibling();
+            }
+        }
+        for w in gtk::Window::list_toplevels() {
+            walk(&w, 0, most);
+        }
+    });
+}
+
 fn note_places() {
     let Some(path) = std::env::var_os("CARDINAL_UI_PLACES") else {
         return;
@@ -3585,6 +4509,9 @@ fn note_places_in(
         b.label()
             .map(|l| l.to_string())
             .or_else(|| b.tooltip_text().map(|t| t.to_string()))
+    } else if w.type_().name() == "GtkModelButton" {
+        // A menu's item.
+        Some(w.property::<Option<String>>("text").unwrap_or_default()).filter(|t| !t.is_empty())
     } else if let Some(b) = w.downcast_ref::<gtk::MenuButton>() {
         b.label()
             .map(|l| l.to_string())
@@ -3660,7 +4587,7 @@ async fn load(ui: &Rc<Ui>) {
         } else {
             "Cardinal is not running on this computer."
         });
-        ui.stack.set_visible_child_name("away");
+        ui.whole.set_visible_child_name("away");
         return;
     }
     let Ok(status) = ask(named!({"cmd": "status"})).await else {
@@ -3670,7 +4597,7 @@ async fn load(ui: &Rc<Ui>) {
     // anything else, though the device is theirs again already.
     // A finish makes the device theirs before it answers, so the page with
     // the five words stays too.
-    let on_new_words = ui.stack.visible_child_name().as_deref() == Some("setup")
+    let on_new_words = ui.whole.visible_child_name().as_deref() == Some("setup")
         && matches!(
             ui.setup.steps.visible_child_name().as_deref(),
             Some("reading" | "recovered" | "pair-again")
@@ -3679,8 +4606,7 @@ async fn load(ui: &Rc<Ui>) {
         return;
     }
     if status["identity"].is_null() {
-        ui.stack.set_visible_child_name("setup");
-        ui.side.set_visible(false);
+        ui.whole.set_visible_child_name("setup");
         // A recovery under way on this device goes on where it was.
         if ui.setup.steps.visible_child_name().as_deref() == Some("start") {
             let now = ask(named!({"cmd": "recover"})).await.unwrap_or_default();
@@ -3691,7 +4617,6 @@ async fn load(ui: &Rc<Ui>) {
         }
         return;
     }
-    ui.side.set_visible(true);
     ui.sync.set_text(&model::sync_line(&status));
     let not_saved = model::not_saved_line(&status);
     ui.not_saved.set_text(not_saved.as_deref().unwrap_or(""));
@@ -3704,8 +4629,9 @@ async fn load(ui: &Rc<Ui>) {
     if let Ok(r) = ask(named!({"cmd": "recover"})).await {
         draw_kept(ui, &model::kept_changes(&r));
     }
-    let shown = ui.stack.visible_child_name();
+    let shown = ui.whole.visible_child_name();
     if matches!(shown.as_deref(), Some("away" | "setup")) {
+        ui.whole.set_visible_child_name("main");
         show_current(ui, &view);
     }
     // A copy on another of the person's devices (a service before 0.1.18 has none).
@@ -3792,7 +4718,10 @@ async fn load(ui: &Rc<Ui>) {
             draw_devices(ui, &status)
         }
         View::Add => {}
-        View::Settings => {
+        View::Settings => {}
+    }
+    if ui.state.borrow().prefs_open {
+        {
             let markers = ask(named!({"cmd": "read-markers"})).await.ok();
             // Asked of the radio, so that why it cannot be used is said
             // before it is turned on; a service without it, as status says.
@@ -3812,7 +4741,21 @@ async fn load(ui: &Rc<Ui>) {
 /// ask; not on the settings page, which asks it too.
 fn draw_network(ui: &Rc<Ui>, status: &Value, view: &View) {
     let n: model::Network = api::from_value(status["network"].clone()).unwrap_or_default();
-    ui.network_bar.set_visible(n.ask && *view != View::Settings);
+    // Dismissed, it never comes back for that network.
+    let key = n.router.clone().or_else(|| n.name.clone());
+    let dismissed = key.as_deref().is_some_and(|k| network_dismissed_at(k).exists());
+    ui.state.borrow_mut().network = key;
+    ui.network_bar
+        .set_visible(n.ask && !dismissed && *view != View::Settings);
+}
+
+/// Where this window notes that the person closed "Is this your
+/// network?" for a network.
+fn network_dismissed_at(network: &str) -> std::path::PathBuf {
+    let name: String = network.chars().filter(char::is_ascii_alphanumeric).collect();
+    glib::user_data_dir()
+        .join("cardinal-gtk")
+        .join(format!("network-not-now-{name}"))
 }
 
 /// The group changes kept after a recovery, above the page, each with what
@@ -4999,6 +5942,7 @@ fn draw_people(ui: &Rc<Ui>, list: Vec<Conversation>) {
     while let Some(r) = ui.people.row_at_index(list.len() as i32) {
         ui.people.remove(&r);
     }
+    ui.no_chats.set_visible(list.is_empty());
     ui.state.borrow_mut().conversations = list;
     // A person may have gone, or come back.
     if let Some(id) = active {
@@ -5111,11 +6055,24 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
     show_face(&chat.face, &c.initial(), c.picture.as_deref(), 32);
     if !c.is_group() {
         let theirs = c.their_name_line();
-        chat.their_name.set_text(theirs.as_deref().unwrap_or(""));
-        chat.their_name.set_visible(theirs.is_some());
+        let theirs = theirs.as_deref().map(|t| t.trim_start_matches("Their name: "));
+        chat.their_row.set_subtitle(theirs.unwrap_or(""));
+        chat.their_row.set_visible(theirs.is_some());
         chat.clear_name.set_visible(c.is_own());
-        show_face(&chat.picture, &c.initial(), c.picture.as_deref(), 64);
+        clear(&chat.picture);
+        chat.picture.append(&face_of(&c.id, &c.initial(), c.picture.as_deref(), 96, false));
         chat.clear_picture.set_visible(c.picture.is_some());
+        chat.hero_name.set_text(&c.name);
+        chat.hero_presence.set_text(&c.standing());
+        chat.hero_call_box.set_visible(c.open());
+        chat.hero_video_box.set_visible(c.open() && video_here());
+        chat.hero_files_box.set_visible(true);
+        chat.connection_row.set_subtitle(c.connection());
+        chat.conn_state.set_text(&format!("{}. {}.", c.connection(), c.route()));
+        chat.reach_through
+            .set_title(&format!("Let others reach you through {}", c.name));
+        chat.refuse.set_label(&format!("Refuse {}…", c.name));
+        chat.introduce.set_title(&format!("Introduce {} to…", c.name));
     }
     if c.is_group() {
         chat.standing.set_text(&c.standing());
@@ -5175,12 +6132,6 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
         "These choices stay on your own devices. {} is told nothing.",
         c.name
     ));
-    chat.refuse.set_label(&format!("Refuse {}", c.name));
-    chat.refuse_says.set_text(&format!(
-        "This ends everything with {} and hides them. They are not told. What you \
-         already shared stays shared.",
-        c.name
-    ));
     ui.state.borrow_mut().drawing = true;
     chat.direct.set_active(c.trusted);
     chat.hosts_only.set_active(!c.trusted);
@@ -5188,7 +6139,7 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
         draw_hosts(ui, c);
         draw_hosting_of(ui, c);
     }
-    chat.no_introductions.set_active(!c.introductions);
+    chat.reach_through.set_active(c.introductions);
     // A yes that waits is still the person's yes.
     chat.share_here
         .set_active(c.reach.shared || c.reach.waiting);
@@ -5203,11 +6154,44 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
 
     chat.empty.set_visible(said.is_empty());
     if *chat.shown.borrow() != said {
-        clear(&chat.messages);
+        // Changed in place, message by message, so that the keyboard and a
+        // screen reader stay where they were. The cards go back in after.
+        for w in chat.host_cards.borrow_mut().drain(..) {
+            if w.parent().as_ref() == Some(chat.messages.upcast_ref()) {
+                chat.messages.remove(&w);
+            }
+        }
         let now = glib::DateTime::now_local().expect("the time");
-        for m in &said {
-            chat.messages
-                .append(&message_widget(ui, m, &said, &c.name, &now));
+        let size = ui.state.borrow().text_size;
+        let mut child = chat.messages.first_child();
+        for (i, m) in said.iter().enumerate() {
+            let key = message_key(&said, i, &c.name, size);
+            let same = child.as_ref().is_some_and(|w| w.widget_name() == m.id);
+            if same && child.as_ref().is_some_and(|w| widget_key(w) == key) {
+                child = child.and_then(|w| w.next_sibling());
+                continue;
+            }
+            let w = message_widget(ui, m, &said, &c.name, &now);
+            set_widget_key(w.upcast_ref(), key);
+            let before = match &child {
+                Some(c) => c.prev_sibling(),
+                None => chat.messages.last_child(),
+            };
+            chat.messages.insert_child_after(&w, before.as_ref());
+            if same {
+                let old = child.take().unwrap();
+                child = old.next_sibling();
+                let focus = gtk::prelude::GtkWindowExt::focus(&ui.window)
+                    .is_some_and(|f| f == old || f.is_ancestor(&old));
+                chat.messages.remove(&old);
+                if focus {
+                    w.grab_focus();
+                }
+            }
+        }
+        while let Some(w) = child {
+            child = w.next_sibling();
+            chat.messages.remove(&w);
         }
         *chat.shown.borrow_mut() = said;
         *chat.host_cards_drawn.borrow_mut() = None;
@@ -5464,22 +6448,40 @@ fn draw_hosting_of(ui: &Rc<Ui>, c: &Conversation) {
     for h in theirs.iter().chain(mine.iter()) {
         chat.hosting_list.append(&hosting_card(ui, h, &list));
     }
-    if mine.is_none() && c.trusted {
-        let host = gtk::Button::with_label(&model::host_button(&c.name));
-        host.set_halign(gtk::Align::Start);
-        let why = list.cannot();
-        host.set_sensitive(why.is_none());
-        chat.hosting_list.append(&host);
-        if let Some(why) = why {
-            let l = label(&why, &["dim-label", "small"]);
-            l.set_selectable(true);
-            chat.hosting_list.append(&l);
-        } else {
-            chat.hosting_list
-                .append(&label(&model::host_tells(&c.name), &["dim-label", "small"]));
+    // Keeping in touch, one level up: a line per direction, each leading
+    // to Connection, where the details and End are; and the offer.
+    while let Some(r) = chat.hosting_rows.row_at_index(0) {
+        if r == *chat.introduce.upcast_ref::<gtk::ListBoxRow>() {
+            break;
         }
+        chat.hosting_rows.remove(&r);
+    }
+    let mut at = 0;
+    for h in theirs.iter().chain(mine.iter()) {
+        let r = adw::ActionRow::builder()
+            .title(h.line())
+            .activatable(true)
+            .build();
+        r.set_title_lines(3);
+        r.add_prefix(&gtk::Image::from_icon_name("network-server-symbolic"));
+        r.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+        let u = ui.clone();
+        r.connect_activated(move |_| u.chat.details_nav.push_by_tag("connection"));
+        chat.hosting_rows.insert(&r, at);
+        at += 1;
+    }
+    if mine.is_none() && c.trusted && c.open() {
+        let why = list.cannot();
+        let r = adw::ActionRow::builder()
+            .title(model::host_button(&c.name))
+            .subtitle(why.clone().unwrap_or_else(|| model::host_tells(&c.name)))
+            .activatable(why.is_none())
+            .build();
+        r.set_subtitle_lines(3);
+        r.set_sensitive(why.is_none());
         let (u, c) = (ui.clone(), c.clone());
-        host.connect_clicked(move |_| host_dialog(&u, &c.id, &c.name, None));
+        r.connect_activated(move |_| host_dialog(&u, &c.id, &c.name, None));
+        chat.hosting_rows.insert(&r, at);
     }
 }
 
@@ -5724,7 +6726,12 @@ fn host_card_widget(ui: &Rc<Ui>, card: &model::HostCard, live: bool) -> gtk::Wid
     b.append(&top);
     let failed = label("", &["error", "small"]);
     failed.set_visible(false);
-    let buttons = row(8);
+    // They wrap on a narrow window.
+    let buttons = gtk::FlowBox::new();
+    buttons.set_selection_mode(gtk::SelectionMode::None);
+    buttons.set_column_spacing(8);
+    buttons.set_row_spacing(8);
+    buttons.set_max_children_per_line(3);
     buttons.set_halign(gtk::Align::End);
     let yes = gtk::Button::with_label(model::HOST_ACCEPT);
     yes.add_css_class("suggested-action");
@@ -5774,9 +6781,15 @@ fn host_card_widget(ui: &Rc<Ui>, card: &model::HostCard, live: bool) -> gtk::Wid
     });
     let (u, card2) = (ui.clone(), card.clone());
     more.connect_clicked(move |_| host_more_info(&u, &card2));
-    buttons.append(&more);
-    buttons.append(&no);
-    buttons.append(&yes);
+    for w in [&more, &no, &yes] {
+        buttons.append(w);
+    }
+    // Only the buttons take the keyboard, not the boxes around them.
+    let mut c = buttons.first_child();
+    while let Some(w) = c {
+        w.set_focusable(false);
+        c = w.next_sibling();
+    }
     b.append(&buttons);
     b.append(&failed);
     b.upcast()
@@ -7094,7 +8107,10 @@ fn file_row(
     };
     let time = e.time.filter(|_| !e.folder).map(|t| model::when(t, now));
     let size = e.size.filter(|_| !e.folder).map(model::size);
-    line.append(&column_of(time.unwrap_or_default(), TIME_WIDTH, false));
+    // Narrow, the time gives way to the name.
+    if !ui.state.borrow().narrow {
+        line.append(&column_of(time.unwrap_or_default(), TIME_WIDTH, false));
+    }
     line.append(&column_of(size.unwrap_or_default(), SIZE_WIDTH, true));
     let movable = !e.category && e.who.is_none();
     if movable {
@@ -9521,7 +10537,7 @@ fn connect_recovering(ui: &Rc<Ui>) {
     let u = ui.clone();
     glib::timeout_add_local(std::time::Duration::from_millis(1500), move || {
         let s = &u.setup;
-        let on = u.stack.visible_child_name().as_deref() == Some("setup")
+        let on = u.whole.visible_child_name().as_deref() == Some("setup")
             && s.steps.visible_child_name().as_deref() == Some("reading");
         if on && !s.busy.get() && !s.asking.get() {
             s.asking.set(true);
@@ -9818,6 +10834,29 @@ fn rename(ui: &Rc<Ui>) {
     });
 }
 
+/// Refuse, confirmed (design language §3): what it does, said before.
+fn ask_refuse(ui: &Rc<Ui>) {
+    let Some(c) = who(ui).and_then(|id| person(ui, &id)) else {
+        return;
+    };
+    let d = adw::AlertDialog::new(
+        Some(&format!("Refuse {}?", c.name)),
+        Some(&format!(
+            "This ends everything with {} and hides them. They are not told. What you \
+             already shared stays shared.",
+            c.name
+        )),
+    );
+    d.add_response("cancel", "Cancel");
+    d.add_response("refuse", "Refuse");
+    d.set_response_appearance("refuse", adw::ResponseAppearance::Destructive);
+    d.set_default_response(Some("cancel"));
+    d.set_close_response("cancel");
+    let u = ui.clone();
+    d.connect_response(Some("refuse"), move |_, _| refuse(&u));
+    d.present(Some(&ui.window));
+}
+
 fn refuse(ui: &Rc<Ui>) {
     let Some(id) = who(ui) else { return };
     let name = person(ui, &id).map(|c| c.name).unwrap_or_default();
@@ -9831,7 +10870,6 @@ fn refuse(ui: &Rc<Ui>) {
                 if !reach.is_empty() {
                     ui.state.borrow_mut().refused = Some((name.clone(), reach));
                 }
-                ask_again_later(&ui);
                 show(&ui, View::Nobody);
                 say(
                     &ui,
@@ -9844,18 +10882,15 @@ fn refuse(ui: &Rc<Ui>) {
     });
 }
 
-fn ask_again_later(ui: &Rc<Ui>) {
-    ui.chat.refuse_asks.set_visible(false);
-    ui.chat.refuse.set_visible(true);
-}
-
 fn undo_refusal(ui: &Rc<Ui>) {
     let Some(id) = ui.state.borrow_mut().undo.take() else {
         return;
     };
     // Not refused after all: nothing is asked about them.
     ui.state.borrow_mut().refused = None;
-    ui.note.set_reveal_child(false);
+    if let Some(t) = ui.toast.take() {
+        t.dismiss();
+    }
     let ui = ui.clone();
     glib::spawn_future_local(async move {
         if let Err(e) =
@@ -9946,7 +10981,8 @@ fn use_invitation(ui: &Rc<Ui>) {
     if code.is_empty() {
         return;
     }
-    ui.add.said.set_text("Connecting");
+    ui.add.said.remove_css_class("error");
+    ui.add.said.set_text("Connecting…");
     let ui = ui.clone();
     glib::spawn_future_local(async move {
         match service::refused(named!({"cmd": "accept", "code": code})).await {
@@ -9971,7 +11007,12 @@ fn use_invitation(ui: &Rc<Ui>) {
                 ui.add.said.set_text(&e.why);
                 ask_whom(&ui, &code);
             }
-            Err(e) => ui.add.said.set_text(&e.why),
+            Err(e) => {
+                // An error stays beside its field, in words, and keeps what
+                // was typed (§9).
+                ui.add.said.add_css_class("error");
+                ui.add.said.set_text(&e.why);
+            }
         }
     });
 }
@@ -10216,8 +11257,104 @@ fn connect(ui: &Rc<Ui>) {
         };
         show(&u, view);
     });
+    // The conversation's text size: as kept, Reset, and Ctrl with the
+    // wheel over the conversation.
+    apply_text_size(ui.state.borrow().text_size);
     let u = ui.clone();
-    ui.new_group.connect_clicked(move |_| new_group(&u));
+    ui.chat.size_reset.connect_clicked(move |_| set_text_size(&u, 100));
+    let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+    wheel.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let u = ui.clone();
+    wheel.connect_scroll(move |c, _, dy| {
+        if !c.current_event_state().contains(gdk::ModifierType::CONTROL_MASK) || dy == 0.0 {
+            return glib::Propagation::Proceed;
+        }
+        let now = u.state.borrow().text_size;
+        set_text_size(&u, model::text_size_step(now, if dy < 0.0 { 1 } else { -1 }));
+        glib::Propagation::Stop
+    });
+    ui.chat.scroller.add_controller(wheel);
+    // Light or dark, for the few colours of this window's own.
+    let w = ui.window.clone();
+    let dark = move |m: &adw::StyleManager| {
+        if m.is_dark() {
+            w.add_css_class("dark");
+        } else {
+            w.remove_css_class("dark");
+        }
+    };
+    let manager = adw::StyleManager::default();
+    dark(&manager);
+    manager.connect_dark_notify(dark);
+    // Narrow or not, for what breakpoints cannot set: Files' rows.
+    let u = ui.clone();
+    ui.one_pane.connect_apply(move |_| narrowed(&u, true));
+    let u = ui.clone();
+    ui.one_pane.connect_unapply(move |_| narrowed(&u, false));
+    // Preferences closed: no longer asked for.
+    let u = ui.clone();
+    ui.prefs.connect_closed(move |_| u.state.borrow_mut().prefs_open = false);
+    // Its text size slider, live.
+    if let Some(scale) = ui.settings.text_size.clone() {
+        let u = ui.clone();
+        scale.connect_value_changed(move |s| {
+            // To the nearest stop.
+            let v = s.value() as u32;
+            let near = *model::TEXT_SIZES
+                .iter()
+                .min_by_key(|t| t.abs_diff(v))
+                .unwrap_or(&100);
+            if u.state.borrow().text_size != near {
+                set_text_size(&u, near);
+            }
+        });
+    }
+    // The content's header follows the page on show.
+    let u = ui.clone();
+    ui.stack
+        .connect_visible_child_name_notify(move |_| head_for_page(&u));
+    head_for_page(ui);
+    // Details closed by a click beside it, when over the conversation.
+    let u = ui.clone();
+    ui.chat.panel.connect_show_sidebar_notify(move |p| {
+        if u.chat.about.is_active() != p.shows_sidebar() {
+            u.chat.about.set_active(p.shows_sidebar());
+        }
+    });
+    // Esc closes Details.
+    let esc = gtk::ShortcutController::new();
+    esc.set_scope(gtk::ShortcutScope::Managed);
+    let u = ui.clone();
+    esc.add_shortcut(gtk::Shortcut::new(
+        gtk::ShortcutTrigger::parse_string("Escape"),
+        Some(gtk::CallbackAction::new(move |_, _| {
+            if u.chat.about.is_active() {
+                u.chat.about.set_active(false);
+                glib::Propagation::Stop
+            } else {
+                glib::Propagation::Proceed
+            }
+        })),
+    ));
+    ui.chat.panel.add_controller(esc);
+    // Send is there only with something to send.
+    let u = ui.clone();
+    ui.chat.entry.on_changed(move |_| can_send(&u));
+    can_send(ui);
+    let u = ui.clone();
+    ui.invite_first.connect_clicked(move |_| show(&u, View::Add));
+    let u = ui.clone();
+    ui.network_close.connect_clicked(move |_| {
+        u.network_bar.set_visible(false);
+        let key = u.state.borrow().network.clone();
+        if let Some(key) = key {
+            let at = network_dismissed_at(&key);
+            if let Some(dir) = at.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let _ = std::fs::write(at, b"");
+        }
+    });
     let u = ui.clone();
     ui.search
         .connect_search_changed(move |_| u.people.invalidate_filter());
@@ -10347,9 +11484,10 @@ fn connect(ui: &Rc<Ui>) {
         .connect_clicked(move |_| send_no_files(&u));
     let u = ui.clone();
     chat.about.connect_toggled(move |b| {
-        u.chat.panel.set_reveal_child(b.is_active());
-        u.chat.refuse_asks.set_visible(false);
-        u.chat.refuse.set_visible(true);
+        u.chat.panel.set_show_sidebar(b.is_active());
+        if !b.is_active() {
+            u.chat.details_nav.pop_to_tag("details");
+        }
     });
     let u = ui.clone();
     chat.add_people.connect_clicked(move |_| add_people(&u));
@@ -10418,11 +11556,21 @@ fn connect(ui: &Rc<Ui>) {
     let u = ui.clone();
     chat.leave.connect_clicked(move |_| leave_group(&u));
     let u = ui.clone();
-    chat.introduce.connect_clicked(move |_| introduce(&u));
+    chat.introduce.connect_activated(move |_| introduce(&u));
     let u = ui.clone();
-    chat.name.connect_activate(move |_| rename(&u));
+    chat.connection_row
+        .connect_activated(move |_| u.chat.details_nav.push_by_tag("connection"));
     let u = ui.clone();
-    chat.rename.connect_clicked(move |_| rename(&u));
+    chat.hero_call.connect_clicked(move |_| u.chat.call.emit_clicked());
+    let u = ui.clone();
+    chat.hero_video
+        .connect_clicked(move |_| u.chat.video_call.emit_clicked());
+    let u = ui.clone();
+    chat.hero_files.connect_clicked(move |_| u.chat.shared.emit_clicked());
+    let u = ui.clone();
+    chat.name.connect_entry_activated(move |_| rename(&u));
+    let u = ui.clone();
+    chat.name.connect_apply(move |_| rename(&u));
     let u = ui.clone();
     chat.clear_name.connect_clicked(move |_| clear_name(&u));
     let u = ui.clone();
@@ -10458,25 +11606,18 @@ fn connect(ui: &Rc<Ui>) {
         }
     });
     let u = ui.clone();
-    chat.no_introductions.connect_toggled(move |b| {
+    chat.reach_through.connect_active_notify(move |b| {
         regard(
             &u,
             if b.is_active() {
-                "no-introductions"
-            } else {
                 "introductions"
+            } else {
+                "no-introductions"
             },
         );
     });
     let u = ui.clone();
-    chat.refuse.connect_clicked(move |b| {
-        b.set_visible(false);
-        u.chat.refuse_asks.set_visible(true);
-    });
-    let u = ui.clone();
-    chat.refuse_no.connect_clicked(move |_| ask_again_later(&u));
-    let u = ui.clone();
-    chat.refuse_yes.connect_clicked(move |_| refuse(&u));
+    chat.refuse.connect_clicked(move |_| ask_refuse(&u));
 
     // Follow the newest message, unless the person has scrolled back. What
     // is at the bottom of the view stays there when the view gets shorter
@@ -10538,8 +11679,6 @@ fn connect(ui: &Rc<Ui>) {
         tell(a);
     });
 
-    let u = ui.clone();
-    ui.note_undo.connect_clicked(move |_| undo_refusal(&u));
 
     let u = ui.clone();
     ui.files.list.connect_row_activated(move |_, r| {

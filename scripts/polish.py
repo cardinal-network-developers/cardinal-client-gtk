@@ -145,7 +145,7 @@ def names(p, path=""):
 
 def window(root, sock, extra, wrap=()):
     env = {**os.environ, "DISPLAY": DISPLAY, "GDK_BACKEND": "x11", "GSK_RENDERER": "cairo",
-           "CARDINAL_SOCKET": str(sock), "NO_AT_BRIDGE": "1", "GTK_THEME": "Yaru",
+           "CARDINAL_SOCKET": str(sock), "NO_AT_BRIDGE": "1",
            "CARDINAL_UI_ALWAYS_ACTIVE": "1", "XDG_DATA_HOME": str(root / "data"),
            "XDG_CACHE_HOME": str(root / "cache"), "XDG_CONFIG_HOME": str(root / "config"),
            "CARDINAL_UI_OPENED": str(root / "opened.txt"), **extra}

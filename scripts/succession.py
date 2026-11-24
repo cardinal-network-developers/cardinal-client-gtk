@@ -120,7 +120,7 @@ class Window:
     def __init__(self, root, p, said_log):
         env = {**os.environ, "DISPLAY": drive.DISPLAY, "GDK_BACKEND": "x11", "GSK_RENDERER": "cairo",
                "CARDINAL_SOCKET": str(p.sock), "NO_AT_BRIDGE": "1",
-               "XDG_DATA_HOME": str(Path(root) / f"data-{p.name}"), "GTK_THEME": "Yaru",
+               "XDG_DATA_HOME": str(Path(root) / f"data-{p.name}"),
                "CARDINAL_UI_ALWAYS_ACTIVE": "1", "XDG_CACHE_HOME": str(Path(root) / "cache"),
                "CARDINAL_UI_SAID": str(said_log)}
         env.pop("WAYLAND_DISPLAY", None)

@@ -1500,15 +1500,6 @@ pub struct Attached {
     pub kind: String,
 }
 
-impl Attached {
-    /// Its name, and how big it is when that is known.
-    pub fn line(&self) -> String {
-        match self.size {
-            Some(n) => format!("{} · {}", self.name, size(n)),
-            None => self.name.clone(),
-        }
-    }
-}
 
 /// One reaction to a message, with how many gave it.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
@@ -1674,13 +1665,88 @@ pub fn state_word(state: &str, name: &str) -> String {
     }
 }
 
-/// The line under a message.
-pub fn message_line(m: &Message, name: &str, now: &glib::DateTime) -> String {
-    let when = m.time.map(|t| when(t, now));
-    let edited = m.edited.then(|| "Edited".to_owned());
-    let state = m.state.as_deref().map(|s| state_word(s, name));
-    let parts: Vec<String> = [when, edited, state].into_iter().flatten().collect();
-    parts.join(" · ")
+/// The clock time of a moment: "10:42 AM".
+pub fn clock(ms: u64) -> String {
+    glib::DateTime::from_unix_local((ms / 1000) as i64)
+        .ok()
+        .and_then(|t| t.format("%-l:%M %p").ok())
+        .map(|s| s.trim().to_owned())
+        .unwrap_or_default()
+}
+
+/// Whether two moments fall on the same day, here.
+pub fn same_day(a: u64, b: u64) -> bool {
+    let day = |ms: u64| {
+        glib::DateTime::from_unix_local((ms / 1000) as i64)
+            .ok()
+            .map(|t| (t.year(), t.day_of_year()))
+    };
+    day(a) == day(b)
+}
+
+/// A day separator in a conversation: "Today", "Yesterday", "Tuesday",
+/// "12 November", "12 November 2025".
+pub fn day_line(ms: u64, now: &glib::DateTime) -> String {
+    let Ok(t) = glib::DateTime::from_unix_local((ms / 1000) as i64) else {
+        return String::new();
+    };
+    let f = |pattern: &str| t.format(pattern).map(|s| s.trim().to_owned()).unwrap_or_default();
+    if t.year() != now.year() {
+        return f("%-e %B %Y");
+    }
+    match now.day_of_year() - t.day_of_year() {
+        i32::MIN..=0 => "Today".to_owned(),
+        1 => "Yesterday".to_owned(),
+        2..=6 => f("%A"),
+        _ => f("%-e %B"),
+    }
+}
+
+/// The status of one's own message, inside its bubble: a mark, and its
+/// words for a screen reader. Waiting stays in words: "Waiting for Sam".
+pub fn status_mark(m: &Message, name: &str) -> (Option<String>, String) {
+    match (m.mine, m.state.as_deref()) {
+        (true, Some("waiting")) => {
+            let w = state_word("waiting", name);
+            (Some(w.clone()), w)
+        }
+        (true, Some("read")) => (Some("✓✓".to_owned()), "Read".to_owned()),
+        (true, Some(_)) => (Some("✓".to_owned()), "Sent".to_owned()),
+        _ => (None, String::new()),
+    }
+}
+
+/// The icon of a file in a conversation, by its kind.
+pub fn file_icon(kind: &str) -> &'static str {
+    match kind.split('/').next().unwrap_or_default() {
+        "image" => "image-x-generic-symbolic",
+        "video" => "video-x-generic-symbolic",
+        "audio" => "audio-x-generic-symbolic",
+        _ if kind == "application/pdf" => "x-office-document-symbolic",
+        _ => "text-x-generic-symbolic",
+    }
+}
+
+/// A reaction's name for a screen reader: "👍, 2, yours among them".
+pub fn reaction_words(r: &Reactions) -> String {
+    match (r.count, r.mine) {
+        (n, true) if n > 1 => format!("{}, {n}, yours among them", r.text),
+        (_, true) => format!("{}, yours", r.text),
+        (n, false) => format!("{}, {n}", r.text),
+    }
+}
+
+/// The conversation text size's stops, in percent of the system's
+/// (design language §6).
+pub const TEXT_SIZES: [u32; 6] = [85, 100, 115, 130, 160, 200];
+
+/// The next stop up (`step` 1) or down (-1) from `now`.
+pub fn text_size_step(now: u32, step: i32) -> u32 {
+    match step.signum() {
+        1 => TEXT_SIZES.iter().copied().find(|s| *s > now).unwrap_or(TEXT_SIZES[5]),
+        -1 => TEXT_SIZES.iter().rev().copied().find(|s| *s < now).unwrap_or(TEXT_SIZES[0]),
+        _ => 100,
+    }
 }
 
 /// When something happened, as a person says it.
@@ -2814,27 +2880,17 @@ mod tests {
     #[test]
     fn a_message_says_what_is_known_of_it() {
         let now = at(2026, 11, 5, 12, 0);
-        let m = Message {
-            mine: true,
-            time: Some(ms(&at(2026, 11, 5, 9, 3))),
-            state: Some("waiting".into()),
-            ..Message::default()
-        };
-        assert_eq!(message_line(&m, "Ben", &now), "9:03 AM · Waiting for Ben");
-        let theirs = Message {
-            time: Some(ms(&at(2026, 11, 5, 9, 3))),
-            ..Message::default()
-        };
-        assert_eq!(message_line(&theirs, "Ben", &now), "9:03 AM");
-        let changed = Message {
-            edited: true,
-            state: Some("read".into()),
-            ..m
-        };
-        assert_eq!(
-            message_line(&changed, "Ben", &now),
-            "9:03 AM · Edited · Read"
-        );
+        let t = ms(&at(2026, 11, 5, 9, 3));
+        assert_eq!(clock(t), "9:03 AM");
+        assert_eq!(day_line(t, &now), "Today");
+        assert_eq!(day_line(ms(&at(2026, 11, 4, 9, 3)), &now), "Yesterday");
+        assert_eq!(day_line(ms(&at(2026, 10, 1, 9, 3)), &now), "1 October");
+        assert_eq!(day_line(ms(&at(2025, 10, 1, 9, 3)), &now), "1 October 2025");
+        assert!(same_day(t, ms(&at(2026, 11, 5, 23, 0))));
+        assert!(!same_day(t, ms(&at(2026, 11, 6, 0, 1))));
+        assert_eq!(short_when(t, &now), "9:03 AM");
+        assert_eq!(short_when(ms(&at(2026, 11, 4, 9, 3)), &now), "Yesterday");
+        assert_eq!(short_when(ms(&at(2026, 10, 1, 9, 3)), &now), "1 Oct");
     }
 
     #[test]
@@ -2969,6 +3025,26 @@ mod tests {
             replying_to(None, "Ben"),
             "Replying to a message that was deleted"
         );
+    }
+
+    #[test]
+    fn text_size_steps_by_its_stops() {
+        assert_eq!(text_size_step(100, 1), 115);
+        assert_eq!(text_size_step(100, -1), 85);
+        assert_eq!(text_size_step(85, -1), 85);
+        assert_eq!(text_size_step(200, 1), 200);
+        assert_eq!(text_size_step(120, 1), 130);
+        assert_eq!(text_size_step(120, -1), 115);
+    }
+
+    #[test]
+    fn status_is_a_mark_with_words() {
+        let mut m = Message { mine: true, state: Some("read".into()), ..Default::default() };
+        assert_eq!(status_mark(&m, "Sam"), (Some("✓✓".into()), "Read".into()));
+        m.state = Some("waiting".into());
+        assert_eq!(status_mark(&m, "Sam").1, "Waiting for Sam");
+        m.mine = false;
+        assert_eq!(status_mark(&m, "Sam"), (None, String::new()));
     }
 
     #[test]
