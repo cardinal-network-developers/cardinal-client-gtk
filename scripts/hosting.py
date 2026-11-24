@@ -6,20 +6,22 @@ can be reached from outside (`cardinal host`), and gives a mailbox,
 introductions and relay; Den, plugged in but given no address (as behind a
 router with no port forwarded), can be reached only through its own
 sessions, and gives introductions and relay. Grandma's one device, on
-battery, can host nobody. On Grandma's page for Daniel, Host Daniel… is
-greyed, with why in the service's words. On Daniel's page for Grandma, Host
-Grandma… opens the offer: both his devices, ticked, each with how it is
-reached, what it gives and what it sees, the quota, and that her trusted
-contacts will learn where they are; he gives 100 envelopes and offers, and
-is told what she is told the devices see. Her window shows the offer with
-what his devices see, and she accepts there. In Settings his Hosting list
-says whom he hosts, on what, the quota, and each device serving her with
-what it gives; he changes the quota there (Change…, 300). Grandma ends it
-from her page; he offers again and she accepts through the service, and he
-ends it from his list; he offers once more on Den alone, and her window says
-Den keeps no mail for her, and she declines there. Each step is judged by
-what the services hold, with screenshots. The page's reach line (D86) is
-checked to say something plain. Same isolation as scene.py.
+battery, can host nobody. In Grandma's Details for Daniel, "Offer to keep
+Daniel's messages…" is greyed, with why in the service's words, and
+Connection says whether he can be reached now. In Daniel's Details for
+Grandma, "Offer to keep Grandma's messages…" opens the offer: both his
+devices, ticked, each with how it is reached, what it gives and what it
+sees, the waiting messages, and that her contacts will learn where they
+are; he gives 100 and offers, and is told what she is told the devices
+see. Her window shows the offer with what his devices see, and she accepts
+there. In Preferences › Helping others his list says whose messages he
+keeps, on what, the quota, and each device serving her with what it gives;
+he changes the quota there (Change…, 300). Grandma ends it from her
+Connection page (End hosting, confirmed); he offers again and she accepts
+through the service, and he ends it from his list; he offers once more on
+Den alone, and her window says Den keeps no mail for her, and she declines
+there. Each step is judged by what the services hold, with screenshots.
+Same isolation as scene.py.
 
     scripts/hosting.py [shots-directory]
 
