@@ -2641,7 +2641,12 @@ const THUMB_AT_MOST: u64 = 50_000_000;
 /// Your devices, from the sidebar's foot (design language draft 2): the
 /// devices and Add a device. The person's name and their guardians are
 /// built here, for Preferences' Profile and Recovery (§3), and returned.
-fn build_devices() -> (gtk::ScrolledWindow, Devices, adw::PreferencesGroup, gtk::Box) {
+fn build_devices() -> (
+    gtk::ScrolledWindow,
+    Devices,
+    adw::PreferencesGroup,
+    gtk::Box,
+) {
     let (s, inner) = page();
     let words = column(0);
     words.append(&label("Your devices", &["title-2"]));
@@ -4325,11 +4330,12 @@ fn head_for_page(ui: &Rc<Ui>) {
         p.set_title(&title);
     }
     ui.chat.about.set_visible(chat);
-    ui.head_more
-        .set_visible(chat && ui.state.borrow().narrow);
+    ui.head_more.set_visible(chat && ui.state.borrow().narrow);
     if chat {
         // Back from a call or Files: the conversation's own buttons.
-        let open = who(ui).and_then(|id| person(ui, &id)).is_some_and(|c| c.open());
+        let open = who(ui)
+            .and_then(|id| person(ui, &id))
+            .is_some_and(|c| c.open());
         ui.chat.call.set_visible(open);
         ui.chat.video_call.set_visible(open && video_here());
     } else {
@@ -5950,11 +5956,7 @@ fn show_video(ui: &Rc<Ui>) {
         // after a while with nothing moving, unless the pointer is on it.
         place_controls(c, pictured, vh > vw);
         let on_row = c.row_hover.contains_pointer();
-        if pictured
-            && !c.faded.get()
-            && !on_row
-            && c.stirred.get().elapsed() >= CONTROLS_STAY
-        {
+        if pictured && !c.faded.get() && !on_row && c.stirred.get().elapsed() >= CONTROLS_STAY {
             fade_controls(&c.buttons, &c.faded, true);
         }
         // What the row covers of the bottom of the picture, while it shows.
@@ -6540,7 +6542,8 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
     // In the header only while the conversation is the page on show.
     let on_chat = ui.stack.visible_child_name().as_deref() == Some("chat");
     chat.call.set_visible(c.open() && on_chat);
-    chat.video_call.set_visible(c.open() && video_here() && on_chat);
+    chat.video_call
+        .set_visible(c.open() && video_here() && on_chat);
     chat.leave.set_visible(c.open());
     let about_what = if c.is_group() {
         "Group details"
@@ -11771,7 +11774,11 @@ fn connect(ui: &Rc<Ui>) {
         let want = f64::from(f.get()) * scale;
         let near = *model::TEXT_SIZES
             .iter()
-            .min_by(|a, b| (f64::from(**a) - want).abs().total_cmp(&(f64::from(**b) - want).abs()))
+            .min_by(|a, b| {
+                (f64::from(**a) - want)
+                    .abs()
+                    .total_cmp(&(f64::from(**b) - want).abs())
+            })
             .unwrap_or(&100);
         if near != u.state.borrow().text_size {
             set_text_size(&u, near);

@@ -2965,7 +2965,10 @@ mod tests {
             Some("Kept on one of Daniel's devices.")
         );
         h.serving[0].name = "Saint Joseph".into();
-        assert_eq!(host_devices_line(&h).as_deref(), Some("Kept on Saint Joseph."));
+        assert_eq!(
+            host_devices_line(&h).as_deref(),
+            Some("Kept on Saint Joseph.")
+        );
         assert_eq!(host_sees_title(&h), "What Daniel can see");
         for said in [host_gives(&h), host_sees(&h)] {
             for word in ["mailbox", "relay", "envelope", "host", "introductions"] {
