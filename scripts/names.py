@@ -2,7 +2,7 @@
 """Who a person says they are, and what they call others (D71), by real
 clicks: setting up with a person's name, which is not the device's; that
 name shown under Your devices and changed there; a contact called by
-another name, then by their own again with Clear name; and a picture that
+another name, then by their own again with Use their own name; and a picture that
 came in the conversation used as theirs, shown in the list of people.
 Judged by what the services hold, with screenshots to read. Same isolation
 as scene.py.
@@ -21,33 +21,42 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 out_arg = sys.argv[1] if len(sys.argv) > 1 else None
 sys.argv = sys.argv[:1]
+import guardians
 import scene
 from scene import CLIENT, Person, until
+from words import Win
 
 TOOLS = scene.HERE.parent / ".tools/root"
 OUT = Path(out_arg or scene.HERE / "shots")
 DISPLAY = ":93"
 results = []
 
-# Where things are in a 1120x720 window with Yaru, no window manager.
-NAME_FIELD = (560, 366)
-FIRST_DEVICE = (560, 414)
-WRITTEN_DOWN = (560, 516)
-FIRST_WORD = (560, 343)
-SECOND_WORD = (560, 416)
-DEVICES = (97, 613)
-CHANGE_ME = (1050, 392)     # Change, by Your name, below the one device
-CONVERSATION = (150, 140)
-ABOUT = (1085, 79)
-CLEAR_NAME = (848, 625)     # in the panel, below Introduce to…
-PICTURE = (414, 276)        # the picture Bo sends, the only message
-USE_AS_PICTURE = (360, 524)  # in the picture's menu
-FILES = (69, 572)
-FILE_ROW = (650, 318)       # the second row of the top of Files, after People
-FILE_USE_FOR = (733, 459)   # Use as picture for…, in its menu
-FIRST_PICK = (31, 136)      # in the window that picks people, at the screen's corner
-PICK_DONE = (310, 427)
-FACE = (46, 140)            # the first person's picture in the list
+# The window says where its buttons and lines are, by their words
+# (scripts/words.py).
+W = None
+
+
+def tap(words, window="Cardinal", nth=0):
+    guardians.tap(W, words, window, nth=nth)
+
+
+def place(words, label=True, where=None):
+    """Where `words` show, once two reports agree: a line by default."""
+    end = time.time() + 20
+    last = None
+    while time.time() < end:
+        hits = [p for p in guardians.found(W, words, "Cardinal", sensitive=None, label=label)
+                if where is None or where(p)]
+        if hits:
+            at = (int(hits[0]["x"]), int(hits[0]["y"]))
+            if at == last:
+                return at
+            last = at
+            time.sleep(0.5)
+            continue
+        time.sleep(0.2)
+    shot(f"stopped-{words[:12]}.png")
+    raise SystemExit(f"nothing shows {words!r}")
 
 
 def check(what, ok):
@@ -96,7 +105,8 @@ def window(root, sock, extra):
            "CARDINAL_SOCKET": str(sock), "NO_AT_BRIDGE": "1",
            "CARDINAL_UI_ALWAYS_ACTIVE": "1", "XDG_DATA_HOME": str(root / "data"),
            "XDG_CACHE_HOME": str(root / "cache"), "XDG_CONFIG_HOME": str(root / "config"),
-           "CARDINAL_UI_OPENED": str(root / "opened.txt"), **extra}
+           "CARDINAL_UI_OPENED": str(root / "opened.txt"),
+           "CARDINAL_UI_PLACES": str(root / "places.json"), **extra}
     env.pop("WAYLAND_DISPLAY", None)
     p = subprocess.Popen([CLIENT], env=env, stdout=subprocess.DEVNULL,
                          stderr=open(root / "window.log", "ab"))
@@ -130,20 +140,23 @@ def main():
         xvfb = subprocess.Popen(["Xvfb", DISPLAY, "-screen", "0", "1120x720x24", "-nolisten", "tcp"],
                                 stderr=subprocess.DEVNULL)
         time.sleep(0.6)
+        global W
+        W = Win(DISPLAY, root / "places.json", xdo, OUT)
+        guardians.call.OUT = OUT
         client = window(root, ana.sock, {})
 
         # Set up in the window, with the person's name.
         shot("names-gtk-1-setup.png")
-        click(NAME_FIELD)
+        tap("Your name")
         type_text("Ana Lima")
-        click(FIRST_DEVICE)
+        tap("This is my first device")
         time.sleep(0.8)
-        click(WRITTEN_DOWN)
+        tap("I have written them down")
         time.sleep(0.6)
         again = ana.ask({"cmd": "setup-begin"})
-        click(FIRST_WORD)
+        tap("Word", nth=0)
         type_text(again["words"][again["ask"][0]])
-        click(SECOND_WORD)
+        tap("Word", nth=1)
         type_text(again["words"][again["ask"][1]])
         key("Return")
         until(lambda: ana.ask({"cmd": "status"})["identity"] is not None, "setup finishes", 15)
@@ -154,10 +167,10 @@ def main():
         until(lambda: ana.ask({"cmd": "status"}).get("mounted"), "Ana mounts")
 
         # Your devices: the machine's name, and the person's below.
-        click(DEVICES)
+        tap("Your devices")
         time.sleep(1.2)
         shot("names-gtk-2-devices.png")
-        click(CHANGE_ME)
+        tap("Change")
         time.sleep(0.8)
         key("ctrl+a")
         type_text("Ana")
@@ -182,46 +195,49 @@ def main():
                        check=True, timeout=20)
         bo.ask({"cmd": "say", "who": "Ana", "text": "me", "attach": [str(root / "bo.jpg")]})
         until(lambda: ana.ask({"cmd": "conversations"})["conversations"][0]["unread"], "the picture arrives", 15)
-        click(CONVERSATION)
+        tap("Bobby")
         time.sleep(2.5)
-        click(ABOUT)
+        tap("Details")
         time.sleep(1)
         shot("names-gtk-4-about.png")
-        click(CLEAR_NAME)
+        tap("Use their own name")
         until(lambda: contact(ana).get("own") is False, "the name cleared", 10)
         c = contact(ana)
-        check("Clear name shows the name Bo gave himself, as his", c.get("name") == "Bo Builder")
+        check("Use their own name shows the name Bo gave himself, as his", c.get("name") == "Bo Builder")
         time.sleep(1)
         shot("names-gtk-5-cleared.png")
 
         # The picture he sent, as his.
-        click(PICTURE, 3)
+        tap("Details")
+        time.sleep(0.6)
+        click(place("bo.jpg", label=False), 3)
         time.sleep(0.8)
         shot("names-gtk-6-picture-menu.png")
-        click(USE_AS_PICTURE)
+        tap("Use as picture for Bo Builder")
         until(lambda: contact(ana).get("picture"), "the picture set", 10)
         pic = contact(ana)["picture"]
         check("Use as picture for Bo Builder sets it, as a file here", Path(pic).is_file())
         time.sleep(1.5)
         shot("names-gtk-7-list.png")
-        check("and the list of people shows it in place of his initial",
-              colourful(OUT / "names-gtk-7-list.png", (FACE[0] - 12, FACE[1] - 12, 24, 24)))
+        row_y = place("Bo Builder", label=False, where=lambda p: p["x"] < 330)[1]
+        check("and the list of chats shows it in place of his initial",
+              colourful(OUT / "names-gtk-7-list.png", (44 - 12, row_y - 12, 24, 24)))
 
         # One of Ana's own pictures, from Files, for whom she chooses.
         subprocess.run(["convert", "-size", "200x200", "gradient:#1a9a3a-#e8c020", str(root / "green.jpg")],
                        check=True, timeout=20)
         ana.ask({"cmd": "put", "from": str(root / "green.jpg"), "to": ""})
         was = contact(ana)["picture"]
-        click(FILES)
+        tap("Files")
         time.sleep(1.5)
-        click(FILE_ROW, 3)
+        click(place("green.jpg"), 3)
         time.sleep(0.8)
         shot("names-gtk-8-file-menu.png")
-        click(FILE_USE_FOR)
+        tap("Use as picture for…")
         time.sleep(1)
         shot("names-gtk-9-for-whom.png")
-        click(FIRST_PICK)
-        click(PICK_DONE)
+        tap("Bo Builder", "Use as picture for…")
+        tap("Use", "Use as picture for…")
         until(lambda: contact(ana).get("picture") not in (None, was), "the picture from Files set", 10)
         check("Use as picture for… in Files sets the picture of whom is chosen",
               Path(contact(ana)["picture"]).is_file())

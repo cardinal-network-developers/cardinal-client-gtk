@@ -271,7 +271,10 @@ def main():
         tap("Directly")
         until(lambda: contact(ana, "Ben").get("trusted") is True, "regard changes back", 5)
         check("choosing directly is kept by the service", True)
-        tap("Back")
+        # Closed and opened again, Details is back at its top.
+        tap("Details")
+        time.sleep(0.6)
+        tap("Details")
         time.sleep(0.6)
 
         tap("Name you see")

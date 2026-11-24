@@ -211,7 +211,7 @@ def main():
         time.sleep(0.8)
         tap(d, "Preferences", "Cardinal")
         time.sleep(0.8)
-        tap_line(d, "Helping others")
+        tap(d, "Helping others", "Cardinal")
         def hosts_line_shown():
             return next((l for l in lines(d, "Cardinal") if l.startswith(f"You keep {her}'s messages on ")
                          and all(n in l for n in can)), None)

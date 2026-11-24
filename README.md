@@ -60,13 +60,29 @@ under `cardinal-gtk` in the user's data directory, and asks once about one
 that is new which groups to share it with. Opened for the first time, it
 notes what is there and asks about none of it. A group it already names itself in comes ticked; unticked, Share stops it there.
 
+## The window's shape
+
+Chats and the page beside it are an AdwNavigationSplitView, each with its
+header bar; below 600 sp it folds to one pane, and it works down to 360 px
+wide. A conversation's header has its face, name and presence (Online, Not
+connected), and Call, Video and Details. Details sits beside the
+conversation, or over it below 900 sp: the person's picture and name with
+Call, Video and Files; Name and picture; Keeping in touch; Connection, one
+level down, for how they are reached; and Refuse, last. Preferences
+(Ctrl+,) is a dialog of its own. The words are those of
+`ui-review/design-language.md`, in `src/glossary.rs`, whose test fails on
+the words never shown on everyday screens (hosts, envelopes, routers, …).
+The conversation's text size (Ctrl+plus, minus and 0, Ctrl with the wheel,
+or Preferences) is this device's, kept under `cardinal-gtk` in the data
+directory; Ctrl+? lists the shortcuts.
+
 ## Networks and settings
 
-Where the service says to ask (`network`, `ask`), a quiet line above the
-page asks "Is this your network?", with No and Yes; it waits, and left
-unanswered it is a no, as the service takes it (D76). The answer is the
-service's to keep, for all the person's devices. Settings, in the menu,
-says which network this is and whether it is the person's, with the same
+Where the service says to ask (`network`, `ask`), a dismissible row at the
+top of Chats asks "Is this your network?", with No and "Yes, it's mine";
+closed, it does not come back for that network. Left unanswered it is a
+no, as the service takes it (D76). The answer is the service's to keep, for
+all the person's devices. Preferences › Network says which network this is and whether it is the person's, with the same
 question as a switch; asking routers on the person's networks, for all
 their devices (`router`, `on`) and for this one (`this_device`); and "Let
 others see when I've read their messages" (`read-markers`), on unless
@@ -135,15 +151,21 @@ The service gives the quota, not what was relayed, so the list says only
 the quota.
 
 Each hosting is also a card in the conversation with the other person,
-where it came: "Daniel offers to keep your mail on their always-on
-devices." with Accept, Decline and More info (the devices, what each gives,
-and what they see), then "Daniel keeps your mail", "You declined Daniel's
-offer" or "Hosting ended"; on the host's side "You offered to keep
-Grandma's mail", then "Grandma accepted" or "Grandma declined". Where none
+where it came, and nowhere else: not above the chats, where the row's
+preview says "Offers to keep your messages" and counts as unread. Only the
+newest card of a relationship is live: "Daniel offers to keep your
+messages while you're offline." with Accept, Decline and More info (the
+devices, what each gives, and what they see); a pressed button shows a
+spinner, and a failure is said beside the card. Every other card is one
+centred line with its time: "✓ Daniel keeps your messages · 10:42", "You
+declined Daniel's offer · Tue", "Daniel no longer keeps your messages · 12
+Nov"; on the host's side "You offered to keep Grandma's messages ·
+Waiting", then "Grandma accepted" or "Grandma declined". Where none
 of the host's devices gives a mailbox, the card says it passes messages on
 instead. An offer new here is told of as a message is. The service lists
 only what stands, with no time and nothing of how one ended, so the window
-keeps the cards it has seen, when it first saw each, under `cardinal-gtk` in the
+keeps the cards it has seen, when it first saw each (a time the service
+gives, `Hosting::at`, from 0.1.24, takes its place), under `cardinal-gtk` in the
 user's data directory: another
 device of the person shows the same state, from the
 relationship space, placed at the time it first saw it.

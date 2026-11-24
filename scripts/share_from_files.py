@@ -29,7 +29,6 @@ OUT = Path(out_arg or scene.HERE / "shots")
 # Dialogs open at the screen's corner, with no window manager here.
 SHARE_SEARCH = (190, 70)
 SHARE_MESSAGE = (190, 383)
-MENU = (970, 27)
 APP = ("network.cardinal.Client", "/network/cardinal/Client")
 results = []
 
@@ -154,12 +153,12 @@ def main():
         until(lambda: "album" in names(bo, "People/Ana"), "the album in the folder", 20)
         check("a message with only a folder is still said, and the folder is there", True)
 
-        # Taken away outside the window: its menu says so when opened.
+        # Taken away outside the window: Preferences says so when opened.
         script.unlink()
-        click(MENU)
-        time.sleep(0.8)
+        key("ctrl+comma")
+        time.sleep(1.2)
         key("Escape")
-        check("the menu says what is there when it opens, not what was", not item_state())
+        check("Preferences says what is there when it opens, not what was", not item_state())
         set_item(True)
         until(script.exists, "the item back", 10)
 

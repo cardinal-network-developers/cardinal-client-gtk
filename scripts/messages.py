@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """What can be done with a message in the window, done by real clicks and keys,
 and judged by what the other person's service holds: react, reply, edit, and
-take back. Same isolation as scene.py.
+take back (confirmed); its actions from the keyboard (the Menu key and
+Shift+F10); the conversation's text size from the keyboard (Ctrl+plus,
+Ctrl+0), kept per device; files each way. Same isolation as scene.py.
 """
 import os
 import shutil
@@ -14,25 +16,43 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 out_arg = sys.argv[1] if len(sys.argv) > 1 else None
 sys.argv = sys.argv[:1]
+import guardians
 import scene
 from scene import CLIENT, Person, until
+from words import Win
 
 TOOLS = scene.HERE.parent / ".tools/root"
 OUT = Path(out_arg or scene.HERE / "shots")
 DISPLAY = ":94"
-# Where things are in a 1120x720 window with the default theme.
-THEIRS = (356, 604)        # Ben's "lunch?", the only message at first
-REACTED = (356, 567)       # the same, with a reaction under it
-MENU_THUMB = (-133, -138)  # 👍 in the menu, relative to the message
-MENU_REPLY = (-124, -99)
-MINE = (1073, 604)         # Ana's "yes", once it is there
-MENU_EDIT = (817, 505)     # her own message's menu, held in by the window's edge
-MENU_DELETE = (875, 543)
-MINE_EDITED = (1080, 604)  # "yes, at noon"
-OWN_REACTION = (349, 605)  # her 👍 under "lunch?", once her message is gone
-SAVE = (500, 604)          # Save, by the file Ben sends
-ATTACH = (338, 688)        # the + beside the field
-ATTACH_FILE = (316, 633)   # and File, the last of what it offers
+# The window says where its buttons and lines are, by their words
+# (scripts/words.py).
+W = None
+
+
+def tap(words, window="Cardinal", nth=0):
+    guardians.tap(W, words, window, nth=nth)
+
+
+def place(words, label=True):
+    """Where the line `words` is in the conversation (not the list of
+    chats, whose preview may say the same), once two reports agree."""
+    end = time.time() + 20
+    last = None
+    while time.time() < end:
+        hits = [p for p in guardians.found(W, words, "Cardinal", sensitive=None, label=label)
+                if p["x"] > 330]
+        if hits:
+            at = (int(hits[0]["x"]), int(hits[0]["y"]))
+            if at == last:
+                return at
+            last = at
+            time.sleep(0.5)
+            continue
+        time.sleep(0.2)
+    shot(f"stopped-{words[:12]}.png")
+    raise TimeoutError(f"nothing shows {words!r}")
+
+
 results = []
 
 
@@ -86,7 +106,11 @@ def main():
                "CARDINAL_SOCKET": str(ana.sock), "NO_AT_BRIDGE": "1", "XDG_DATA_HOME": str(Path(root) / "data"),
                "CARDINAL_UI_ALWAYS_ACTIVE": "1", "CARDINAL_UI_OPEN": "person:Ben",
                "CARDINAL_UI_PICK": str(Path(root) / "plans.pdf"),
-               "CARDINAL_UI_SAVE_DIR": str(Path(root) / "saved")}
+               "CARDINAL_UI_SAVE_DIR": str(Path(root) / "saved"),
+               "CARDINAL_UI_PLACES": str(Path(root) / "places.json")}
+        global W
+        W = Win(DISPLAY, Path(root) / "places.json", xdo, OUT)
+        guardians.call.OUT = OUT
         env.pop("WAYLAND_DISPLAY", None)
         client = subprocess.Popen([CLIENT], env=env, stdout=subprocess.DEVNULL,
                                   stderr=subprocess.PIPE, text=True)
@@ -96,25 +120,53 @@ def main():
             xdo("windowfocus", win[0])
         shot("messages-1.png")
 
-        click(THEIRS, 3)
+        # From the keyboard: the message takes the keyboard, and the Menu
+        # key, or Shift+F10, opens what can be done with it.
+        click(place("lunch?"))
+        xdo("key", "shift+F10")
+        check("Shift+F10 on a message opens its actions",
+              guardians.until_true(lambda: guardians.found(W, "Reply", "Cardinal"), 5))
+        shot("messages-1b-keyboard-menu.png")
+        xdo("key", "Escape")
+        guardians.until_true(lambda: not guardians.found(W, "Reply", "Cardinal"), 5)
+        click(place("lunch?"))
+        xdo("key", "Menu")
+        check("and so does the Menu key",
+              guardians.until_true(lambda: guardians.found(W, "Reply", "Cardinal"), 5))
+        xdo("key", "Escape")
+        guardians.until_true(lambda: not guardians.found(W, "Reply", "Cardinal"), 5)
+
+        # The conversation's text size, from the keyboard, kept per device.
+        kept = Path(root) / "data/cardinal-gtk/text-size"
+        xdo("key", "ctrl+plus")
+        check("Ctrl+plus makes the conversation's text larger, and says so",
+              guardians.until_true(lambda: "Text size 115%" in guardians.lines(W, "Cardinal"), 5))
+        check("kept on this device", guardians.until_true(
+            lambda: kept.exists() and kept.read_text().strip() == "115", 5))
+        shot("messages-1c-text-115.png")
+        xdo("key", "ctrl+0")
+        check("Ctrl+0 gives the system's size back",
+              guardians.until_true(lambda: kept.read_text().strip() == "100", 5))
+
+        click(place("lunch?"), 3)
         shot("messages-2-menu.png")
-        click(from_(THEIRS, MENU_THUMB))
+        tap("👍")
         until(lambda: any(r["text"] == "👍" for r in said()[0]["reactions"]), "the reaction", 10)
         check("a reaction from the menu reaches the other person", True)
         time.sleep(0.8)
         shot("messages-2b-reacted.png")
 
-        click(REACTED, 3)
-        click(from_(REACTED, MENU_REPLY))
+        click(place("lunch?"), 3)
+        tap("Reply")
         xdo("type", "--delay", "6", "yes")
         xdo("key", "Return")
         until(lambda: len(said()) == 2, "the reply", 10)
         check("a reply names what it answers", said()[1]["reply_to"] == lunch)
         time.sleep(0.8)
         shot("messages-3-reply.png")
-        click(MINE, 3)
+        click(place("yes"), 3)
         shot("messages-4-own-menu.png")
-        click(MENU_EDIT)
+        tap("Edit")
         xdo("key", "ctrl+a")
         xdo("type", "--delay", "6", "yes, at noon")
         xdo("key", "Return")
@@ -123,12 +175,16 @@ def main():
         time.sleep(0.8)
         shot("messages-5-edited.png")
 
-        click(MINE_EDITED, 3)
-        click(MENU_DELETE)
+        click(place("yes, at noon"), 3)
+        tap("Delete for everyone")
+        check("Delete for everyone asks first", guardians.until_true(
+            lambda: "Delete for everyone?" in guardians.lines(W, "Cardinal"), 5) and len(said()) == 2)
+        shot("messages-5b-delete-asks.png")
+        tap("Delete")
         until(lambda: len(said()) == 1, "the delete", 10)
         check("taking a message back takes it from the other person too", True)
         time.sleep(0.8)
-        click(OWN_REACTION)
+        tap("👍")
         until(lambda: not said()[0]["reactions"], "the reaction taken back", 10)
         check("clicking one's own reaction takes it back", True)
         time.sleep(0.8)
@@ -142,16 +198,18 @@ def main():
         until(lambda: len(ana.ask({"cmd": "messages", "who": "Ben"})["messages"]) == 2, "the file", 10)
         time.sleep(1)
         shot("messages-7-file.png")
-        click(SAVE)
+        tap("Save")
         saved = Path(root) / "saved" / "notes.txt"
         until(lambda: saved.exists(), "the file saved", 15)
         check("saving a file from the window gives it whole", saved.read_bytes() == notes.read_bytes())
 
         plans = Path(root) / "plans.pdf"
         plans.write_bytes(bytes(range(256)) * 2000)
-        click(ATTACH)
-        time.sleep(1)
-        click(ATTACH_FILE)
+        for _ in range(3):
+            tap("Add a photo or file")
+            if guardians.until_true(lambda: guardians.found(W, "File", "Cardinal"), 3):
+                break
+        tap("File")
         xdo("type", "--delay", "6", "the plans")
         xdo("key", "Return")
         sent = lambda: [m for m in said() if m["text"] == "the plans" and m["attachments"]]
@@ -161,7 +219,7 @@ def main():
         check("a file attached in the window reaches the other person", got.read_bytes() == plans.read_bytes())
         time.sleep(0.8)
         shot("messages-8-sent-file.png")
-    except TimeoutError as e:
+    except (TimeoutError, SystemExit) as e:
         check(f"timed out: {e}", False)
     finally:
         if client:

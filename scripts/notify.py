@@ -24,6 +24,8 @@ out_arg = sys.argv[1] if len(sys.argv) > 1 else None
 sys.argv = sys.argv[:1]
 import scene
 from scene import CLIENT, Person, until
+import guardians
+from words import Win
 
 TOOLS = scene.HERE.parent / ".tools/root"
 OUT = Path(out_arg or scene.HERE / "shots")
@@ -31,9 +33,7 @@ DISPLAY = ":92"
 results = []
 
 # Where things are in a 1120x720 window with Yaru, no window manager.
-CLOSE = (1096, 23)      # the title bar's close button
-MENU = (970, 27)        # the menu, before minimize and maximize
-AT_LOGIN = (1000, 108)  # Open at login, in it, below Settings
+CLOSE = (1092, 29)      # the header bar's close button, top right
 
 # A notification server that shows nothing. It notes what it is sent, one
 # JSON line each, and on Test.Invoke says an action was clicked.
@@ -129,6 +129,19 @@ def shot(name):
     subprocess.run(["import", "-display", DISPLAY, "-window", "root", str(OUT / name)], timeout=20)
 
 
+def key(name):
+    xdo("key", name)
+    time.sleep(0.25)
+
+
+# The window says where its buttons are, by their words (scripts/words.py).
+W = None
+
+
+def tap(words):
+    guardians.tap(W, words, "Cardinal")
+
+
 def shown():
     """Whether the window is on the screen."""
     return bool(xdo("search", "--onlyvisible", "--name", "^Cardinal$"))
@@ -210,8 +223,12 @@ def main():
                "CARDINAL_UI_ALWAYS_ACTIVE": "1", "GTK_A11Y": "none",
                "CARDINAL_UI_SOUND": str(player),
                # A call answered here sends a tone, and opens no sound device.
-               "CARDINAL_UI_AUDIO": f"tone:440:{root}/heard.json"}
+               "CARDINAL_UI_AUDIO": f"tone:440:{root}/heard.json",
+               "CARDINAL_UI_PLACES": str(Path(root) / "places.json")}
         env.pop("WAYLAND_DISPLAY", None)
+        global W
+        W = Win(DISPLAY, Path(root) / "places.json", xdo, OUT)
+        guardians.call.OUT = OUT
 
         def start(*args):
             p = subprocess.Popen([CLIENT, *args], env=env, stdout=subprocess.DEVNULL,
@@ -301,21 +318,23 @@ def main():
         until(shown, "the window shows again", 10)
         check("and the window already running shows itself", client.poll() is None)
 
-        # Open at login, from the menu.
+        # Open at login, in Preferences › General.
         autostart = ana.home / "config/autostart/network.cardinal.Client.desktop"
-        click(MENU)
+        tap("Menu")
         time.sleep(0.6)
+        tap("Preferences")
+        time.sleep(1)
         shot("notify-3-menu.png")
-        click(AT_LOGIN)
+        tap("Open at login")
         until(autostart.exists, "an entry to open at login", 5)
         entry = autostart.read_text()
         check("Open at login writes an autostart entry that starts with no window",
               "--background" in entry.split("Exec=", 1)[1].splitlines()[0])
-        click(MENU)
-        time.sleep(0.6)
-        click(AT_LOGIN)
+        tap("Open at login")
         until(lambda: not autostart.exists(), "no entry to open at login", 5)
         check("and switched off, removes it", True)
+        key("Escape")
+        time.sleep(0.6)
 
         # A ring.
         click(CLOSE)

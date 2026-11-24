@@ -238,7 +238,9 @@ struct Chat {
     my_role: RefCell<(String, String)>,
     empty: gtk::Label,
     scroller: gtk::ScrolledWindow,
-    messages: gtk::Box,
+    /// The conversation: a list whose rows are its messages and cards,
+    /// each one item to the keyboard and a screen reader.
+    messages: gtk::ListBox,
     /// The hosting cards among the messages, and what they were drawn from.
     host_cards: RefCell<Vec<gtk::Widget>>,
     host_cards_drawn: RefCell<Option<(String, Vec<model::HostCard>, Vec<String>)>>,
@@ -853,7 +855,7 @@ fn message_widget(
     all: &[Message],
     name: &str,
     now: &glib::DateTime,
-) -> gtk::Box {
+) -> gtk::ListBoxRow {
     let i = all.iter().position(|o| o.id == m.id).unwrap_or(0);
     let at = place_of(all, i, now);
     let outer = column(2);
@@ -980,8 +982,10 @@ fn message_widget(
         outer.set_margin_bottom(6);
     }
     // One item to the keyboard and a screen reader: "Sam, 10:42: Hello. Read."
-    outer.set_focusable(true);
-    outer.set_accessible_role(gtk::AccessibleRole::ListItem);
+    let r = gtk::ListBoxRow::new();
+    r.set_child(Some(&outer));
+    r.set_activatable(false);
+    r.set_widget_name(&m.id);
     let who = if m.mine {
         "You".to_owned()
     } else {
@@ -994,7 +998,7 @@ fn message_widget(
     if !status.is_empty() {
         says.push_str(&format!(" {status}."));
     }
-    outer.update_property(&[Property::Label(&says)]);
+    r.update_property(&[Property::Label(&says)]);
     // The message's actions: right click, a long press, the Menu key or
     // Shift+F10.
     let click = gtk::GestureClick::new();
@@ -1021,8 +1025,30 @@ fn message_widget(
         }
         glib::Propagation::Proceed
     });
-    outer.add_controller(keys);
-    outer
+    r.add_controller(keys);
+    // A click gives the message the keyboard, as a list's row takes it.
+    let focus = gtk::GestureClick::new();
+    let w = r.clone();
+    focus.connect_pressed(move |_, _, _, _| {
+        w.grab_focus();
+    });
+    r.add_controller(focus);
+    r
+}
+
+/// A card among the messages, in a row of its own that does not take the
+/// keyboard itself: its buttons do.
+fn card_row(w: &gtk::Widget) -> gtk::ListBoxRow {
+    let r = gtk::ListBoxRow::new();
+    r.set_child(Some(w));
+    r.set_activatable(false);
+    r.set_focusable(false);
+    r
+}
+
+/// Where a row is in the conversation, to put another before it.
+fn row_index(w: &gtk::Widget) -> i32 {
+    w.downcast_ref::<gtk::ListBoxRow>().map_or(-1, |r| r.index())
 }
 
 /// Holds `child` at most `fraction` of the width it is given, at its start
@@ -1623,7 +1649,10 @@ fn build_chat() -> (adw::OverlaySplitView, Chat) {
     about.update_property(&[Property::Label("Details")]);
     about.add_css_class("flat");
 
-    let messages = column(2);
+    let messages = gtk::ListBox::new();
+    messages.set_selection_mode(gtk::SelectionMode::None);
+    messages.add_css_class("messages-list");
+    messages.update_property(&[Property::Label("Messages")]);
     margins(&messages, 18, 12);
     messages.set_valign(gtk::Align::End);
     let empty = label("No messages yet", &["dim-label"]);
@@ -3250,6 +3279,11 @@ fn build_setup() -> (gtk::ScrolledWindow, Setup) {
 }
 
 fn load_css() {
+    // A line that can be selected is never selected whole by taking the
+    // keyboard (design language §9).
+    if let Some(s) = gtk::Settings::default() {
+        s.set_gtk_label_select_on_focus(false);
+    }
     let css = gtk::CssProvider::new();
     // Each person's colour, from the one palette all clients share.
     let mut text = include_str!("style.css").to_owned();
@@ -4575,7 +4609,7 @@ fn note_places() {
             }
             let (dx, dy) = win.surface_transform();
             let title = win.title().map(|t| t.to_string()).unwrap_or_default();
-            note_places_in(win.upcast_ref(), &win, (dx, dy), &title, &mut out);
+            note_places_in(win.upcast_ref(), win.upcast_ref(), (dx, dy), &title, &mut out);
         }
         let _ = std::fs::write(&path, serde_json::Value::Array(out).to_string());
         glib::ControlFlow::Continue
@@ -4584,12 +4618,34 @@ fn note_places() {
 
 fn note_places_in(
     w: &gtk::Widget,
-    win: &gtk::Window,
+    win: &gtk::Widget,
     at: (f64, f64),
     title: &str,
     out: &mut Vec<serde_json::Value>,
 ) {
     if !w.is_mapped() {
+        return;
+    }
+    // A popover is a surface of its own, placed on its window's: what is in
+    // it is placed from there.
+    if let Some(p) = w.downcast_ref::<gtk::Popover>().filter(|p| p.upcast_ref::<gtk::Widget>() != win) {
+        let popup = p.surface().and_downcast::<gdk::Popup>();
+        if let Some(popup) = popup {
+            let (sx, sy) = p.surface_transform();
+            let here = (
+                at.0 - win.native().map_or(0.0, |n| n.surface_transform().0)
+                    + f64::from(popup.position_x())
+                    + sx,
+                at.1 - win.native().map_or(0.0, |n| n.surface_transform().1)
+                    + f64::from(popup.position_y())
+                    + sy,
+            );
+            let mut child = p.first_child();
+            while let Some(c) = child {
+                note_places_in(&c, p.upcast_ref(), here, title, out);
+                child = c.next_sibling();
+            }
+        }
         return;
     }
     // Every line of words shown, selectable or not: a test reads them.
@@ -4600,6 +4656,9 @@ fn note_places_in(
         Some(w)
     } else if let Some(l) = selectable {
         Some(l.text().to_string())
+    } else if w.type_().name() == "AdwViewSwitcherButton" {
+        // A tab of Preferences.
+        w.property::<Option<String>>("label")
     } else if let Some(r) = w.downcast_ref::<adw::PreferencesRow>() {
         // A row is clicked, or typed in, by its title.
         Some(r.title().to_string()).filter(|t| !t.is_empty())
@@ -4609,6 +4668,8 @@ fn note_places_in(
             .map(|l| l.to_string())
             .filter(|l| !l.is_empty())
             .or_else(|| b.tooltip_text().map(|t| t.to_string()))
+    } else if let Some(e) = w.downcast_ref::<gtk::Expander>() {
+        e.label().map(|l| l.to_string())
     } else if w.type_().name() == "GtkModelButton" {
         // A menu's item.
         Some(w.property::<Option<String>>("text").unwrap_or_default()).filter(|t| !t.is_empty())
@@ -4639,6 +4700,10 @@ fn note_places_in(
         let in_view = || {
             let mut a = w.parent();
             while let Some(s) = a {
+                // Only within its own surface: a popover's own, or the window's.
+                if &s == win {
+                    break;
+                }
                 if s.is::<gtk::ScrolledWindow>() {
                     let seen = w.compute_point(&s, &middle).is_some_and(|q| {
                         q.x() >= 0.0
@@ -6305,11 +6370,8 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
             }
             let w = message_widget(ui, m, &said, &c.name, &now);
             set_widget_key(w.upcast_ref(), key);
-            let before = match &child {
-                Some(c) => c.prev_sibling(),
-                None => chat.messages.last_child(),
-            };
-            chat.messages.insert_child_after(&w, before.as_ref());
+            let at = child.as_ref().map_or(-1, row_index);
+            chat.messages.insert(&w, at);
             if same {
                 let old = child.take().unwrap();
                 child = old.next_sibling();
@@ -6800,8 +6862,10 @@ fn draw_host_cards(ui: &Rc<Ui>, c: &Conversation) {
             Some((p, w)) if *p == place => Some(w.clone()),
             _ => place.checked_sub(1).map(|i| shown[i].clone()),
         };
-        let w = host_card_widget(ui, card, model::card_live(&of, i));
-        chat.messages.insert_child_after(&w, after.as_ref());
+        let w = card_row(&host_card_widget(ui, card, model::card_live(&of, i)));
+        let at = after.as_ref().map_or(0, |a| row_index(a) + 1);
+        chat.messages.insert(&w, at);
+        let w = w.upcast::<gtk::Widget>();
         last = Some((place, w.clone()));
         chat.host_cards.borrow_mut().push(w);
     }
@@ -7733,6 +7797,7 @@ fn pick_people(
             picks.push((b, c.clone()));
         }
         r.set_tooltip_text(Some(&c.name));
+        note_words(&r, &c.name);
         list.append(&r);
     }
     let scroll = gtk::ScrolledWindow::builder()

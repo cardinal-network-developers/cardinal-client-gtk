@@ -196,7 +196,7 @@ def main():
         s = Screen(":174", sam, 660, heard_s, "person:Ana")
         screens = [a, s]
 
-        a.click(CALL_BUTTON)
+        a.press("call")
         until(lambda: sam.ask({"cmd": "call"})["call"], "the call rings", 10)
         time.sleep(0.8)
         a.shot("call-1-calling.png")
@@ -232,7 +232,7 @@ def main():
         sam_at_cy = cy.ask({"cmd": "contacts"})["contacts"][0]["name"]
         cy.ask({"cmd": "call-start", "who": sam_at_cy})
         until(lambda: (sam.ask({"cmd": "call"})["call"] or {}).get("state") == "ringing", "Cy rings Sam", 10)
-        a.click(CALL_BUTTON)
+        a.press("call")
         until(lambda: (ana.ask({"cmd": "call"})["ended"] or {}).get("how") == "busy", "busy", 15)
         until(lambda: said.exists() and f"{name} is on another call." in said.read_text(), "said so", 10)
         a.shot("call-busy.png")
@@ -248,7 +248,7 @@ def main():
         a = Screen(":173", ana, None, None, f"person:{name}", alsa=fake_microphone(root, 880))
         s = Screen(":174", sam, 660, heard_s, "person:Ana")
         screens = [a, s]
-        a.click(CALL_BUTTON)
+        a.press("call")
         until(lambda: sam.ask({"cmd": "call"})["call"], "the second call rings", 10)
         time.sleep(0.8)
         s.press("answer")

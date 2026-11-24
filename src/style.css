@@ -176,3 +176,8 @@ row:drop(active), button:drop(active) {
 }
 .call-answer:hover { background-color: #208a52; }
 .call-controls.compact .call-button { min-height: 0; padding: 2px 8px; }
+/* The conversation is a list, drawn as none: its rows are messages. */
+.messages-list { background: none; }
+.messages-list > row { padding: 0; background: none; }
+.messages-list > row:focus-visible { outline: none; }
+.messages-list > row:focus-visible .bubble-box { box-shadow: 0 0 0 2px @accent_color; }
