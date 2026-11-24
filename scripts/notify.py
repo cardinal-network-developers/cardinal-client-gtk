@@ -320,10 +320,8 @@ def main():
 
         # Open at login, in Preferences › General.
         autostart = ana.home / "config/autostart/network.cardinal.Client.desktop"
-        tap("Menu")
-        time.sleep(0.6)
-        tap("Preferences")
-        time.sleep(1)
+        key("ctrl+comma")
+        time.sleep(1.2)
         shot("notify-3-menu.png")
         tap("Open at login")
         until(autostart.exists, "an entry to open at login", 5)
