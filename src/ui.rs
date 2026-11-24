@@ -2012,8 +2012,11 @@ fn build_chat() -> (adw::OverlaySplitView, Chat) {
     sharing.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     sharing.set_visible(false);
     group.append(&sharing);
-    let leave = gtk::Button::with_label("Leave group");
-    leave.add_css_class("destructive-action");
+    // Last, in red text; the fill is the confirmation's own (§3, §7).
+    let leave = gtk::Button::with_label("Leave group…");
+    leave.add_css_class("flat");
+    leave.add_css_class("destructive-text");
+    leave.set_halign(gtk::Align::Start);
     group.append(&leave);
     group.set_visible(false);
     side.append(&group);
@@ -7215,8 +7218,10 @@ fn words_of(w: &gtk::Widget) -> Option<String> {
     }
 }
 
-/// More info on a hosting card: what the page about the person says of it
-/// (the devices, what each gives, and what they see).
+/// More info on a hosting card (design language §2): a dialog with its own
+/// header bar, in plain words: what it gives, the quota and the devices by
+/// name, then "What <name> can see" and, folded away, Technical details
+/// with the service's own words. Close is all it does: the card answers.
 fn host_more_info(ui: &Rc<Ui>, card: &model::HostCard) {
     let list = ui.state.borrow().hosting.clone().unwrap_or_default();
     let Some(h) = list
@@ -7228,41 +7233,58 @@ fn host_more_info(ui: &Rc<Ui>, card: &model::HostCard) {
         return;
     };
     let title = format!("Keeping messages with {}", h.name);
-    let win = gtk::Window::builder()
-        .title(&title)
-        .transient_for(&ui.window)
-        .modal(true)
-        .default_width(440)
-        .build();
-    closes_on_escape(&win);
-    let col = column(10);
-    margins(&col, 16, 16);
-    col.append(&label(&title, &["heading"]));
-    let detail = hosting_detail(&h);
-    // Its lines can be selected, but not given the keyboard, which would
-    // select the first of them whole.
-    let mut line = detail.first_child();
-    while let Some(l) = line {
+    let col = column(12);
+    margins(&col, 18, 18);
+    let words = |text: &str, classes: &[&str]| {
+        let l = label(text, classes);
+        l.set_selectable(true);
+        // Its lines can be selected, but not given the keyboard, which
+        // would select the first of them whole.
         l.set_focusable(false);
-        line = l.next_sibling();
+        l
+    };
+    col.append(&words(&h.line(), &[]));
+    col.append(&words(&model::host_gives(&h), &[]));
+    if let Some(q) = h.quota_line() {
+        col.append(&words(&q, &["dim-label"]));
     }
-    col.append(&detail);
+    if let Some(w) = h.waiting_line() {
+        col.append(&words(&w, &["dim-label"]));
+    }
+    if let Some(on) = model::host_devices_line(&h) {
+        col.append(&words(&on, &["dim-label"]));
+    }
+    let sees = gtk::Expander::new(Some(&model::host_sees_title(&h)));
+    sees.set_child(Some(&words(&model::host_sees(&h), &[])));
+    col.append(&sees);
+    // The service's own words, and each device as it says it.
+    let tech = column(6);
+    for dv in &h.serving {
+        tech.append(&words(&dv.line(), &["dim-label", "small"]));
+    }
     if !h.sees.is_empty() {
-        let sees = label(&h.sees, &["small"]);
-        sees.set_selectable(true);
-        sees.set_focusable(false);
-        col.append(&sees);
+        tech.append(&words(&h.sees, &["dim-label", "small"]));
     }
-    let close = gtk::Button::with_label("Close");
-    close.set_halign(gtk::Align::End);
-    let w = win.clone();
-    close.connect_clicked(move |_| w.close());
-    col.append(&close);
-    win.set_child(Some(&col));
-    // The keyboard on Close, not on the first line, which it would select.
-    win.set_default_widget(Some(&close));
-    win.present();
-    close.grab_focus();
+    if tech.first_child().is_some() {
+        let technical = gtk::Expander::new(Some("Technical details"));
+        technical.set_child(Some(&tech));
+        col.append(&technical);
+    }
+    let view = adw::ToolbarView::new();
+    view.add_top_bar(&adw::HeaderBar::new());
+    view.set_content(Some(
+        &gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_height(true)
+            .child(&col)
+            .build(),
+    ));
+    let d = adw::Dialog::builder()
+        .title(&title)
+        .content_width(440)
+        .child(&view)
+        .build();
+    d.present(Some(&ui.window));
 }
 
 /// Settings: whom this person hosts and who hosts them, each with what it
@@ -8183,6 +8205,24 @@ fn share_here(ui: &Rc<Ui>, share: bool) {
         }
         refresh(&u);
     });
+}
+
+/// Leave group, confirmed (design language §3), saying what the others see.
+fn ask_leave_group(ui: &Rc<Ui>) {
+    let Some(c) = who(ui).and_then(|id| person(ui, &id)) else {
+        return;
+    };
+    let u = ui.clone();
+    asking(
+        ui,
+        &format!("Leave {}?", c.name),
+        "Its messages stop coming to you, and the others see that you left. Someone in it \
+         can add you again.",
+        None,
+        "Leave group",
+        true,
+        move || leave_group(&u),
+    );
 }
 
 fn leave_group(ui: &Rc<Ui>) {
@@ -11996,7 +12036,7 @@ fn connect(ui: &Rc<Ui>) {
         });
     });
     let u = ui.clone();
-    chat.leave.connect_clicked(move |_| leave_group(&u));
+    chat.leave.connect_clicked(move |_| ask_leave_group(&u));
     let u = ui.clone();
     chat.introduce.connect_activated(move |_| introduce(&u));
     let u = ui.clone();

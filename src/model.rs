@@ -2789,6 +2789,81 @@ pub fn host_offer_told(name: &str, mail: bool) -> String {
 
 pub const HOST_MORE: &str = "More info";
 
+/// More info, in a plain sentence: what keeping someone's messages gives.
+pub fn host_gives(h: &Hosting) -> String {
+    if h.mine {
+        format!(
+            "Messages sent to {0} while {0}'s devices are off wait on yours until they're back.",
+            h.name
+        )
+    } else {
+        format!(
+            "Messages sent to you while your devices are off wait on {}'s devices until you're back.",
+            h.name
+        )
+    }
+}
+
+/// A device's name, unless it is only the start of its id: a name the
+/// person never gave it is not shown outside Technical details.
+fn device_name(name: &str) -> Option<&str> {
+    let id_like = name.len() >= 8 && name.chars().all(|c| c.is_ascii_hexdigit());
+    (!name.trim().is_empty() && !id_like).then_some(name)
+}
+
+/// More info: which of the other person's devices keep this person's
+/// messages, by name ("Kept on Saint Joseph."). The host's own are in its
+/// first line already.
+pub fn host_devices_line(h: &Hosting) -> Option<String> {
+    if h.mine || h.serving.is_empty() {
+        return None;
+    }
+    let named: Vec<String> = h
+        .serving
+        .iter()
+        .filter_map(|d| device_name(&d.name))
+        .map(str::to_owned)
+        .collect();
+    Some(if named.is_empty() {
+        if h.serving.len() == 1 {
+            format!("Kept on one of {}'s devices.", h.name)
+        } else {
+            format!("Kept on {} of {}'s devices.", h.serving.len(), h.name)
+        }
+    } else {
+        format!("Kept on {}.", list_and(&named))
+    })
+}
+
+/// More info's "What Sam can see", folded until opened.
+pub fn host_sees_title(h: &Hosting) -> String {
+    if h.mine {
+        "What you can see".to_owned()
+    } else {
+        format!("What {} can see", h.name)
+    }
+}
+
+/// What the devices that keep the messages see, in plain words; the
+/// service's own are under Technical details.
+pub fn host_sees(h: &Hosting) -> String {
+    if h.mine {
+        format!(
+            "Your devices can see who sends {0} messages, when, and how big they are, and \
+             while {0}'s devices are online, where they connect from. They never see what \
+             anything says.",
+            h.name
+        )
+    } else {
+        format!(
+            "{}'s devices can see who sends you messages, when, and how big they are, and \
+             while your devices are online, where they connect from. They never see what \
+             anything says.",
+            h.name
+        )
+    }
+}
+
 // ---- Whether a contact can be reached now (D86) ----
 
 /// In About a person: whether their devices can be reached now, as
@@ -2854,6 +2929,32 @@ fn ago(secs: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn more_info_names_devices_never_their_ids() {
+        let mut h = Hosting {
+            name: "Daniel".into(),
+            serving: vec![Hostable {
+                name: "3e7bc4e7".into(),
+                ..Hostable::default()
+            }],
+            ..Hosting::default()
+        };
+        assert_eq!(
+            host_devices_line(&h).as_deref(),
+            Some("Kept on one of Daniel's devices.")
+        );
+        h.serving[0].name = "Saint Joseph".into();
+        assert_eq!(host_devices_line(&h).as_deref(), Some("Kept on Saint Joseph."));
+        assert_eq!(host_sees_title(&h), "What Daniel can see");
+        for said in [host_gives(&h), host_sees(&h)] {
+            for word in ["mailbox", "relay", "envelope", "host", "introductions"] {
+                assert!(!said.to_lowercase().contains(word), "{said}");
+            }
+        }
+        h.mine = true;
+        assert_eq!(host_devices_line(&h), None);
+    }
+
     #[test]
     fn unreadable_is_said_as_the_service_says_it() {
         let says = "alpha speaks a Cardinal this one (0.1.19) cannot read: it runs another \

@@ -8,7 +8,8 @@ Grandma's first device the offer is a card between the two messages,
 "Daniel offers to keep your messages while you're offline.", with Accept,
 Decline and More info, and a notification says so. It is nowhere else: not
 above the chats, where Daniel's row says "Offers to keep your messages".
-More info shows the devices, what they give and what they see. Daniel's
+More info says in plain words what it gives and what his devices see,
+with the service's own words under Technical details. Daniel's
 window reads "You offered to keep Grandma's messages · Waiting". She
 accepts on the card: it becomes one line, "✓ Daniel keeps your messages ·
 <time>", which opens More info, on her first device and on Tablet, which saw
@@ -177,19 +178,28 @@ def main():
         d.shot("card-2-daniel-offered.png")
         t.shot("card-3-tablet-offered.png")
 
-        # More info: today's detail.
+        # More info: a dialog with a header bar, in plain words; the
+        # service's own under Technical details.
         tap_under(g, offer_line, "More info")
         title = f"Keeping messages with {him}"
-        check("More info opens the detail", until_true(lambda: found(g, "Close", title), 10))
-        shown = lines(g, title)
+        opened = lambda: title in lines(g, "Cardinal")
+        check("More info opens the detail", until_true(opened, 10))
+        shown = lines(g, "Cardinal")
+        gives = f"Messages sent to you while your devices are off wait on {him}'s devices until you're back."
+        check("it says what it gives, in a plain sentence", gives in shown)
+        check("and names no device by its id",
+              not any(len(l) >= 8 and all(c in "0123456789abcdef" for c in l.split(":")[0]) for l in shown))
         sees = hostings(grandma, False)[0]["sees"]
-        check("with what his devices see, in the service's words", sees in shown)
-        check("and the device serving her, with what it gives",
-              any(": reachable from outside; gives a mailbox" in l for l in shown))
+        check("the service's words are folded away", sees not in shown)
         time.sleep(0.6)
         g.shot("card-4-grandma-more-info.png")
-        tap(g, "Close", title)
-        until_true(lambda: not found(g, "Close", title), 10)
+        tap(g, "Technical details", "Cardinal")
+        check("Technical details: what his devices see, in the service's words",
+              until_true(lambda: sees in lines(g, "Cardinal"), 10))
+        check("and the device serving her, with what it gives",
+              any(": reachable from outside; gives a mailbox" in l for l in lines(g, "Cardinal")))
+        g.xdo("key", "Escape")
+        until_true(lambda: not opened(), 10)
 
         # Accept on the card.
         tap_under(g, offer_line, "Accept")
@@ -202,9 +212,9 @@ def main():
               not under(g, kept, "Accept") and not under(g, kept, "Decline"))
         line = next(p["words"] for p in on_screen(g) if p["words"].startswith(kept))
         tap(g, line, "Cardinal")
-        check("the line opens More info", until_true(lambda: found(g, "Close", title), 10))
-        tap(g, "Close", title)
-        until_true(lambda: not found(g, "Close", title), 10)
+        check("the line opens More info", until_true(opened, 10))
+        g.xdo("key", "Escape")
+        until_true(lambda: not opened(), 10)
         check("Tablet, her second device, shows it accepted",
               until_true(lambda: shows(t, f"✓ {him_t} keeps your messages · "), 60))
         check("with no buttons to answer",
