@@ -12058,7 +12058,8 @@ fn connect(ui: &Rc<Ui>) {
     }
     more.connect_show(move |_| {
         for (item, w) in &entries {
-            item.set_visible(w.is_visible() && w.is_sensitive());
+            // Its own flags: its box is the one hidden at this width.
+            item.set_visible(w.property::<bool>("visible") && w.property::<bool>("sensitive"));
             // Its words as the button's own now: "Call everyone" in a group.
             if let Some(t) = w.tooltip_text() {
                 if let Some(l) = item
