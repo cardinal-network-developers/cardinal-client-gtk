@@ -82,7 +82,7 @@ def main():
         new = Person(root, "New")
         everyone.append(new)
         n = window(":94", new, root, "")
-        b = window(":93", bo, root, "devices")
+        b = window(":93", bo, root, "recovery")
         screens = [n, b]
         n.shot("recovering-1-welcome.png")
 

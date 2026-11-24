@@ -63,7 +63,7 @@ def main():
             g.ask({"cmd": "guarding-accept", "who": "Ana"})
         name_guardians(ana, [bo, cy], words_of(said["Ana"]))
 
-        b = window(":93", bo, root, "devices")
+        b = window(":93", bo, root, "recovery")
         screens = [b]
         tap(b, "Recovery invitation…")
         time.sleep(1.5)
@@ -93,7 +93,7 @@ def main():
               until_true(lambda: guarded(bo, ana)["waiting"] == 1, 60)
               and shown(bo, ana)["fingerprint"] == fp1)
         # Ana's own device warns of both; the first is not her: she says so.
-        a = window(":95", ana, root, "devices")
+        a = window(":95", ana, root, "recovery")
         screens.append(a)
         mine = lambda: ana.ask({"cmd": "guardians"})["recoveries"]
         until(lambda: {r["fingerprint"] for r in mine()} >= {fp1, fp2}, "Ana's device sees both", 60)

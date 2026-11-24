@@ -374,8 +374,9 @@ struct Files {
 }
 
 struct Devices {
-    /// The name this person gives themselves, and what changes it.
-    you: gtk::Label,
+    /// The name this person gives themselves, and what changes it: in
+    /// Preferences › General › Profile, not on this page.
+    you: adw::ActionRow,
     change_you: gtk::Button,
     copies: gtk::Label,
     list: gtk::Box,
@@ -407,6 +408,10 @@ struct Devices {
 
 /// Network settings and the read-marker setting.
 struct SettingsPage {
+    /// General › Devices: opens Your devices.
+    devices_row: adw::ActionRow,
+    /// The page of guardians, for a test or a link to open on.
+    recovery_page: adw::PreferencesPage,
     network: gtk::Label,
     router: gtk::Label,
     mine_row: adw::ActionRow,
@@ -2631,7 +2636,10 @@ const ROW_PICTURE: i32 = 40;
 /// Files larger than this are not copied out to make a small picture of.
 const THUMB_AT_MOST: u64 = 50_000_000;
 
-fn build_devices() -> (gtk::ScrolledWindow, Devices) {
+/// Your devices, from the sidebar's foot (design language draft 2): the
+/// devices and Add a device. The person's name and their guardians are
+/// built here, for Preferences' Profile and Recovery (§3), and returned.
+fn build_devices() -> (gtk::ScrolledWindow, Devices, adw::PreferencesGroup, gtk::Box) {
     let (s, inner) = page();
     let words = column(0);
     words.append(&label("Your devices", &["title-2"]));
@@ -2661,24 +2669,26 @@ fn build_devices() -> (gtk::ScrolledWindow, Devices) {
     let said = label("", &["dim-label"]);
     adding.append(&said);
     inner.append(&adding);
-    // Below the devices, so that they stay where they were.
-    let about_you = column(4);
-    about_you.append(&label("Your name", &["heading"]));
-    let naming = row(12);
-    let you = one_line("", &["heading"]);
-    you.set_hexpand(true);
+    // Preferences › General › Profile.
+    let profile = adw::PreferencesGroup::builder()
+        .title("Profile")
+        .description(
+            "The name the people you invite see, on all your devices. Each of them can \
+             call you something else.",
+        )
+        .build();
+    let you = adw::ActionRow::builder()
+        .title("Your name")
+        .subtitle_selectable(true)
+        .build();
     let change_you = gtk::Button::with_label("Change");
     change_you.add_css_class("flat");
+    change_you.set_valign(gtk::Align::Center);
     change_you.update_property(&[Property::Label("Change your name")]);
-    naming.append(&you);
-    naming.append(&change_you);
-    about_you.append(&naming);
-    about_you.append(&label(
-        "The name the people you invite see, on all your devices. Each of them can \
-         call you something else.",
-        &["dim-label", "small"],
-    ));
-    inner.append(&about_you);
+    you.add_suffix(&change_you);
+    profile.add(&you);
+    // Preferences › Recovery: guardians, and the people this person guards.
+    let recovery = column(18);
     let guard = column(4);
     guard.append(&label("Guardians", &["heading"]));
     let guardians = label("", &["dim-label"]);
@@ -2699,9 +2709,9 @@ fn build_devices() -> (gtk::ScrolledWindow, Devices) {
     guard.append(&buttons);
     let recovering = column(6);
     guard.append(&recovering);
-    inner.append(&guard);
+    recovery.append(&guard);
     let guarding = column(6);
-    inner.append(&guarding);
+    recovery.append(&guarding);
     (
         s,
         Devices {
@@ -2722,6 +2732,8 @@ fn build_devices() -> (gtk::ScrolledWindow, Devices) {
             guarding,
             drawn: RefCell::default(),
         },
+        profile,
+        recovery,
     )
 }
 
@@ -2741,18 +2753,34 @@ fn switch_row(words: &str, why: &str) -> (adw::ActionRow, gtk::Switch) {
 }
 
 /// Preferences (design language §3, GNOME's word, Ctrl+,): one dialog that
-/// never replaces the conversation. General first; Helping others;
-/// Network, marked Advanced; Storage.
-fn build_settings() -> (adw::PreferencesDialog, SettingsPage) {
+/// never replaces the conversation, its groups in §3's order. General:
+/// Profile, Devices, Conversations, On this computer and About; then
+/// Recovery; Storage; Helping others; and Network, marked Advanced.
+fn build_settings(
+    profile: &adw::PreferencesGroup,
+    recovery: &gtk::Box,
+) -> (adw::PreferencesDialog, SettingsPage) {
     let dialog = adw::PreferencesDialog::new();
     dialog.set_title("Preferences");
     dialog.set_search_enabled(false);
+    // Room for five tabs' words, "Helping others" whole.
+    dialog.set_content_width(760);
 
-    // General: conversations, and the app on this computer.
     let general = adw::PreferencesPage::builder()
         .title("General")
         .icon_name("preferences-system-symbolic")
         .build();
+    general.add(profile);
+    // Your devices are a page of the window, from the sidebar's foot.
+    let devices_group = adw::PreferencesGroup::builder().title("Devices").build();
+    let devices_row = adw::ActionRow::builder()
+        .title("Your devices")
+        .subtitle("Their names, and Add a device")
+        .activatable(true)
+        .build();
+    devices_row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+    devices_group.add(&devices_row);
+    general.add(&devices_group);
     let conversations = adw::PreferencesGroup::builder()
         .title("Conversations")
         .build();
@@ -2820,7 +2848,23 @@ fn build_settings() -> (adw::PreferencesDialog, SettingsPage) {
         on_computer.add(&r);
     }
     general.add(&on_computer);
-    dialog.add(&general);
+    let about_group = adw::PreferencesGroup::new();
+    let about_row = adw::ActionRow::builder()
+        .title("About Cardinal")
+        .activatable(true)
+        .action_name("app.about")
+        .build();
+    about_row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+    about_group.add(&about_row);
+    general.add(&about_group);
+
+    let recovery_page = adw::PreferencesPage::builder()
+        .title("Recovery")
+        .icon_name("security-high-symbolic")
+        .build();
+    let recovery_group = adw::PreferencesGroup::new();
+    recovery_group.add(recovery);
+    recovery_page.add(&recovery_group);
 
     // Helping others: whom this person keeps messages for, and who keeps
     // theirs.
@@ -2836,7 +2880,6 @@ fn build_settings() -> (adw::PreferencesDialog, SettingsPage) {
     hosting.add(&hosting_list);
     hosting.set_visible(false);
     helping.add(&hosting);
-    dialog.add(&helping);
 
     // Network, for the technical 10%.
     let net_page = adw::PreferencesPage::builder()
@@ -2878,7 +2921,6 @@ fn build_settings() -> (adw::PreferencesDialog, SettingsPage) {
     bluetooth.add(&bluetooth_said);
     bluetooth.set_visible(false);
     net_page.add(&bluetooth);
-    dialog.add(&net_page);
 
     // Storage: plain totals; each space under Technical details.
     let storage_page = adw::PreferencesPage::builder()
@@ -2922,10 +2964,14 @@ fn build_settings() -> (adw::PreferencesDialog, SettingsPage) {
     storage.add(&storage_box);
     storage.set_visible(false);
     storage_page.add(&storage);
-    dialog.add(&storage_page);
+    for page in [&general, &recovery_page, &storage_page, &helping, &net_page] {
+        dialog.add(page);
+    }
     (
         dialog,
         SettingsPage {
+            devices_row,
+            recovery_page,
             network,
             router,
             mine_row,
@@ -3522,8 +3568,8 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
 
     let (chat_page, chat) = build_chat();
     let (files_page, files) = build_files();
-    let (devices_page, devices) = build_devices();
-    let (prefs, settings) = build_settings();
+    let (devices_page, devices, profile, recovery) = build_devices();
+    let (prefs, settings) = build_settings(&profile, &recovery);
     let (add_page, add) = build_add();
     let (setup_page, setup) = build_setup();
     // Long answers wrap on a narrow window.
@@ -4397,6 +4443,10 @@ fn opening_view(ui: &Rc<Ui>) {
         "files" => show(ui, View::Files),
         "devices" => show(ui, View::Devices),
         "settings" => show(ui, View::Settings),
+        "recovery" => {
+            show(ui, View::Settings);
+            ui.prefs.set_visible_page(&ui.settings.recovery_page);
+        }
         "add" => show(ui, View::Add),
         _ => {
             let about = open.strip_prefix("about:").map(|n| (n, true));
@@ -5053,18 +5103,17 @@ async fn load(ui: &Rc<Ui>) {
         View::Nobody => {}
         View::Chat(id) => load_chat(ui, &id).await,
         View::Files => load_files(ui, &status).await,
-        View::Devices => {
-            let me = ask(named!({"cmd": "me"})).await.unwrap_or_default();
-            let name = me["name"].as_str().unwrap_or_default();
-            ui.devices.you.set_text(&format!("Your name: {name}"));
-            ui.devices.you.set_widget_name(name);
-            draw_devices(ui, &status)
-        }
+        View::Devices => draw_devices(ui, &status),
         View::Add => {}
         View::Settings => {}
     }
     if ui.state.borrow().prefs_open {
         {
+            let me = ask(named!({"cmd": "me"})).await.unwrap_or_default();
+            let name = me["name"].as_str().unwrap_or_default();
+            ui.devices.you.set_subtitle(name);
+            ui.devices.you.set_widget_name(name);
+            draw_guardians(ui);
             let markers = ask(named!({"cmd": "read-markers"})).await.ok();
             // Asked of the radio, so that why it cannot be used is said
             // before it is turned on; a service without it, as status says.
@@ -10978,7 +11027,6 @@ fn connect_recovering(ui: &Rc<Ui>) {
 }
 
 fn draw_devices(ui: &Rc<Ui>, status: &Value) {
-    draw_guardians(ui);
     let mut copies = vec![model::copies_line(status)];
     copies.extend(model::holder_lines(status));
     ui.devices.copies.set_text(&copies.join("\n"));
@@ -11979,6 +12027,11 @@ fn connect(ui: &Rc<Ui>) {
             }
         }
         b.set_menu_model(Some(&menu));
+    });
+    let u = ui.clone();
+    ui.settings.devices_row.connect_activated(move |_| {
+        u.prefs.close();
+        show(&u, View::Devices);
     });
     let u = ui.clone();
     chat.about.connect_toggled(move |b| {

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Who a person says they are, and what they call others (D71), by real
 clicks: setting up with a person's name, which is not the device's; that
-name shown under Your devices and changed there; a contact called by
+name shown in Preferences' Profile and changed there; a contact called by
 another name, then by their own again with Use their own name; and a picture that
 came in the conversation used as theirs, shown in the list of people.
 Judged by what the services hold, with screenshots to read. Same isolation
@@ -166,10 +166,13 @@ def main():
         check(f"and the device is named after the machine ({machine})", devices == [machine])
         until(lambda: ana.ask({"cmd": "status"}).get("mounted"), "Ana mounts")
 
-        # Your devices: the machine's name, and the person's below.
+        # Your devices: the machine's name; the person's is in Preferences'
+        # Profile (design language §3).
         tap("Your devices")
         time.sleep(1.2)
         shot("names-gtk-2-devices.png")
+        key("ctrl+comma")
+        until(lambda: "Ana Lima" in guardians.lines(W, "Cardinal"), "Profile shows the person's name", 10)
         tap("Change")
         time.sleep(0.8)
         key("ctrl+a")
@@ -180,6 +183,8 @@ def main():
         check("and not the device's", [d["name"] for d in ana.ask({"cmd": "devices"})["devices"]] == [machine])
         time.sleep(1)
         shot("names-gtk-3-changed.png")
+        key("Escape")
+        time.sleep(0.6)
 
         # Bo invites; Ana calls him Bobby.
         code = bo.ask({"cmd": "invite", "address": f"127.0.0.1:{bo.port}"})["code"]

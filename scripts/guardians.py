@@ -223,8 +223,8 @@ def main():
         everyone = [ana, bo, cy, di]
         for g in (bo, cy, di):
             meet(ana, g)
-        a = window(":91", ana, root, "devices")
-        b = window(":92", bo, root, "devices")
+        a = window(":91", ana, root, "recovery")
+        b = window(":92", bo, root, "recovery")
         screens = [a, b]
         time.sleep(1.5)
         a.shot("guardians-1-ana-none.png")
@@ -303,7 +303,7 @@ def main():
         # Shown from the service, so a window opened again shows it too.
         a.close()
         screens.remove(a)
-        a = window(":91", ana, root, "devices")
+        a = window(":91", ana, root, "recovery")
         screens.append(a)
         check("her window, opened again, shows the change and It is not me",
               until_true(lambda: found(a, "It is not me"), 15))
@@ -339,7 +339,7 @@ def main():
         check("Cy's service says Ana no longer needs him as a guardian",
               until_true(lambda: [n["name"] for n in cy.ask({"cmd": "guarding"})["no_longer_needed"]]
                          == ["Ana"], 60))
-        c = window(":93", cy, root, "devices")
+        c = window(":93", cy, root, "recovery")
         screens.append(c)
         time.sleep(4)
         to_bottom(c)
