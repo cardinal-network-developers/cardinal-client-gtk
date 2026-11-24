@@ -1530,6 +1530,9 @@ pub struct FileEntry {
     /// Whose folder this is, for one shared with someone.
     #[serde(default)]
     pub who: Option<String>,
+    /// The group's id, for a group's folder.
+    #[serde(default)]
+    pub group: Option<String>,
     /// Who added it, where it was someone other than this person.
     #[serde(default)]
     pub added_by: Option<String>,
@@ -1598,14 +1601,26 @@ pub struct Place {
     pub kind: String,
     #[serde(default)]
     pub who: Option<String>,
+    /// The group's id, for a group's folder or something in one.
+    #[serde(default)]
+    pub group: Option<String>,
     #[serde(default)]
     pub name: Option<String>,
 }
 
 impl Place {
-    /// A folder shared with someone, or something in one.
+    /// A folder shared with someone or a group, or something in one.
     pub fn shared(&self) -> bool {
         self.kind == "shared"
+    }
+
+    /// The conversation of those it is shared with: the person's, or the
+    /// group's.
+    pub fn chat(&self) -> Option<String> {
+        match (&self.group, &self.who) {
+            (Some(g), _) => Some(format!("{GROUP_ID}{g}")),
+            (None, who) => who.clone(),
+        }
     }
 
     /// A folder of people, which holds nothing else.
@@ -1621,9 +1636,19 @@ impl Place {
                 "Files".to_owned(),
                 "Your Cardinal folder, the same on every device you own".to_owned(),
             ),
+            ("category", Some(l)) if path == GROUPS => {
+                (l.to_owned(), "A folder for each group you're in".to_owned())
+            }
             ("category", Some(l)) => (
                 l.to_owned(),
                 "A folder for each person you know, shared with them".to_owned(),
+            ),
+            ("shared", Some(l)) if self.group.is_some() => (
+                l.to_owned(),
+                format!(
+                    "Shared with everyone in {}",
+                    self.name.as_deref().unwrap_or(l)
+                ),
             ),
             ("shared", Some(l)) => (
                 l.to_owned(),
@@ -1636,6 +1661,9 @@ impl Place {
         }
     }
 }
+
+/// The one folder's category of groups' folders (D88).
+pub const GROUPS: &str = "Groups";
 
 /// A path in a folder.
 pub fn joined(folder: &str, name: &str) -> String {
@@ -3046,6 +3074,38 @@ mod tests {
         assert!(!can_move("Trip", "Trip"));
         assert!(!can_move("Trip", "Trip/inner"));
         assert!(can_move("Trip", "Trips"));
+    }
+
+    #[test]
+    fn a_groups_folder_is_shared_with_everyone_in_it_and_opens_its_conversation() {
+        use super::Place;
+        let place = |v: crate::api::Value| -> Place { crate::api::from_value(v).unwrap() };
+        let groups = place(crate::named!({"kind": "category", "name": "Groups"}));
+        assert_eq!(
+            groups.heading("Groups"),
+            ("Groups".into(), "A folder for each group you're in".into())
+        );
+        let people = place(crate::named!({"kind": "category", "name": "People"}));
+        assert_eq!(
+            people.heading("People").1,
+            "A folder for each person you know, shared with them"
+        );
+        let family = place(crate::named!({"kind": "shared", "group": "ab12", "name": "Family"}));
+        assert_eq!(
+            family.heading("Groups/Family"),
+            ("Family".into(), "Shared with everyone in Family".into())
+        );
+        assert_eq!(
+            family.heading("Groups/Family/Trip").1,
+            "Shared with everyone in Family"
+        );
+        assert_eq!(family.chat().as_deref(), Some("g:ab12"));
+        let ana = place(crate::named!({"kind": "shared", "who": "01ff", "name": "Ana"}));
+        assert_eq!(
+            ana.heading("People/Ana").1,
+            "Shared with Ana: you both see what is here"
+        );
+        assert_eq!(ana.chat().as_deref(), Some("01ff"));
     }
 
     use super::*;

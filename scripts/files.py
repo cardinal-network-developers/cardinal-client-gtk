@@ -205,6 +205,24 @@ def main():
         time.sleep(1)
         shot(OUT / "files-5-picture.png")
         check("a picture in a conversation is shown", kept()[0].read_bytes() == photo)
+
+        # A group's folder is in Groups (D88), and opens its conversation.
+        ana.ask({"cmd": "group-create", "name": "Family", "people": ["Bo"]})
+        until(lambda: "Groups" in names(ana), "Groups in the one folder", 20)
+        tap("Files")  # at the top, where New folder left it
+        click(place("Groups"))
+        said = lambda words: any(p["x"] > 330 for p in
+                                 guardians.found(drive.W, words, "Cardinal", sensitive=None, label=True))
+        until(lambda: said("A folder for each group you're in"), "the heading of Groups", 10)
+        check("Groups says it holds a folder for each group", True)
+        click(place("Family"))
+        until(lambda: said("Shared with everyone in Family"), "the heading of Family's folder", 10)
+        shot(OUT / "files-6-group.png")
+        check("a group's folder is shared with everyone in it", True)
+        tap("Open conversation")
+        until(lambda: not said("Shared with everyone in Family") and said("Family"),
+              "Family's conversation", 10)
+        check("Open conversation opens the group's", True)
     finally:
         if client:
             client.terminate()

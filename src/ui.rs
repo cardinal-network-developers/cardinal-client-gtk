@@ -5603,11 +5603,17 @@ fn draw_call(ui: &Rc<Ui>, call: &Value, view: &View) {
     );
     c.answer.set_visible(state == "ringing");
     c.mute.set_visible(state == "live");
-    // A group's files are not in the one folder yet.
-    *c.with.borrow_mut() = call["who"].as_str().filter(|_| !group).map(str::to_owned);
+    // Whose folder its files are: the person's, or the group's.
+    *c.with.borrow_mut() = if group {
+        call["group"]
+            .as_str()
+            .map(|g| format!("{}{g}", model::GROUP_ID))
+    } else {
+        call["who"].as_str().map(str::to_owned)
+    };
     // Its room is kept while it cannot be used, so that the buttons above
     // do not move when the call goes live.
-    let shared = state == "live" && !group;
+    let shared = state == "live" && c.with.borrow().is_some();
     c.shared.set_opacity(if shared { 1.0 } else { 0.0 });
     c.shared.set_sensitive(shared);
     c.shared.set_can_target(shared);
@@ -6701,8 +6707,7 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
     };
     chat.about.set_tooltip_text(Some("Details"));
     chat.about.update_property(&[Property::Label(about_what)]);
-    // A group's files are not in the one folder yet.
-    chat.shared.set_visible(!c.is_group());
+    chat.shared.set_visible(true);
     let shared_says = format!("Files shared with {}", c.name);
     chat.shared.set_tooltip_text(Some(&shared_says));
     chat.shared
@@ -8483,7 +8488,7 @@ async fn load_files(ui: &Rc<Ui>, status: &Value) {
     ui.files.note.set_text(&note);
     ui.files
         .talk
-        .set_visible(place.shared() && place.who.is_some());
+        .set_visible(place.shared() && place.chat().is_some());
     // A folder of people holds nothing else.
     ui.files.add.set_visible(!place.category());
     ui.files.new_folder.set_visible(!place.category());
@@ -8607,8 +8612,8 @@ fn open_shared(ui: &Rc<Ui>, who: &str) {
     });
 }
 
-/// The path of the folder shared with `who`, as the service lists each
-/// category's folders.
+/// The path of the folder shared with `who`, a person or a group by its
+/// conversation's id, as the service lists each category's folders.
 async fn shared_folder(who: &str) -> Option<String> {
     let mut found = None;
     let top = ask(named!({"cmd": "files", "path": ""})).await.ok()?;
@@ -8618,7 +8623,11 @@ async fn shared_folder(who: &str) -> Option<String> {
             continue;
         };
         let inside: Vec<FileEntry> = api::from_value(inside["files"].clone()).unwrap_or_default();
-        if let Some(e) = inside.iter().find(|e| e.who.as_deref() == Some(who)) {
+        let of = |e: &&FileEntry| match &e.group {
+            Some(g) => who.strip_prefix(model::GROUP_ID) == Some(g.as_str()),
+            None => e.who.as_deref() == Some(who),
+        };
+        if let Some(e) = inside.iter().find(of) {
             found = Some(model::joined(&c.name, &e.name));
         }
     }
@@ -8700,7 +8709,7 @@ fn file_row(
     slot.set_size_request(ROW_PICTURE, ROW_PICTURE);
     slot.set_valign(gtk::Align::Center);
     slot.set_hexpand(false);
-    let icon = if e.category {
+    let icon = if e.category || e.group.is_some() {
         "system-users-symbolic"
     } else if e.who.is_some() {
         "avatar-default-symbolic"
@@ -8743,7 +8752,7 @@ fn file_row(
         line.append(&column_of(time.unwrap_or_default(), TIME_WIDTH, false));
     }
     line.append(&column_of(size.unwrap_or_default(), SIZE_WIDTH, true));
-    let movable = !e.category && e.who.is_none();
+    let movable = !e.category && e.who.is_none() && e.group.is_none();
     if movable {
         line.append(&file_menu(ui, path, e, place, mounted));
     } else {
@@ -8975,7 +8984,7 @@ fn move_dialog(ui: &Rc<Ui>, from: &str) {
                 margins(&line, 8, 10);
                 line.append(&gtk::Image::from_icon_name(if e.who.is_some() {
                     "avatar-default-symbolic"
-                } else if e.category {
+                } else if e.category || e.group.is_some() {
                     "system-users-symbolic"
                 } else {
                     "folder-symbolic"
@@ -9135,7 +9144,14 @@ fn file_popover(
     let (p, n, with) = (
         path,
         e.name.clone(),
-        place.name.clone().filter(|_| place.shared()),
+        place
+            .name
+            .clone()
+            .filter(|_| place.shared())
+            .map(|n| match place.group {
+                Some(_) => format!("everyone in {n}"),
+                None => n,
+            }),
     );
     add(
         "Delete",
@@ -12140,7 +12156,7 @@ fn connect(ui: &Rc<Ui>) {
     });
     let u = ui.clone();
     ui.files.talk.connect_clicked(move |_| {
-        let with = u.state.borrow().place.who.clone();
+        let with = u.state.borrow().place.chat();
         if let Some(id) = with {
             show(&u, View::Chat(id));
         }
