@@ -412,8 +412,6 @@ struct Devices {
 
 /// Network settings and the read-marker setting.
 struct SettingsPage {
-    /// General › Devices: opens Your devices.
-    devices_row: adw::ActionRow,
     /// The page of guardians, for a test or a link to open on.
     recovery_page: adw::PreferencesPage,
     network: gtk::Label,
@@ -2796,7 +2794,7 @@ fn switch_row(words: &str, why: &str) -> (adw::ActionRow, gtk::Switch) {
 
 /// Preferences (design language §3, GNOME's word, Ctrl+,): one dialog that
 /// never replaces the conversation, its groups in §3's order. General:
-/// Profile, Devices, Conversations, On this computer and About; then
+/// Profile, Conversations, On this computer and About; then
 /// Recovery; Storage; Helping others; and Network, marked Advanced.
 fn build_settings(
     profile: &adw::PreferencesGroup,
@@ -2812,17 +2810,9 @@ fn build_settings(
         .title("General")
         .icon_name("preferences-system-symbolic")
         .build();
+    // Your devices are a page of the window, from the sidebar's foot, and
+    // not here as well.
     general.add(profile);
-    // Your devices are a page of the window, from the sidebar's foot.
-    let devices_group = adw::PreferencesGroup::builder().title("Devices").build();
-    let devices_row = adw::ActionRow::builder()
-        .title("Your devices")
-        .subtitle("Their names, and Add a device")
-        .activatable(true)
-        .build();
-    devices_row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
-    devices_group.add(&devices_row);
-    general.add(&devices_group);
     let conversations = adw::PreferencesGroup::builder()
         .title("Conversations")
         .build();
@@ -3012,7 +3002,6 @@ fn build_settings(
     (
         dialog,
         SettingsPage {
-            devices_row,
             recovery_page,
             network,
             router,
@@ -12142,11 +12131,6 @@ fn connect(ui: &Rc<Ui>) {
         }
     });
     ui.head_more.set_popover(Some(&more));
-    let u = ui.clone();
-    ui.settings.devices_row.connect_activated(move |_| {
-        u.prefs.close();
-        show(&u, View::Devices);
-    });
     let u = ui.clone();
     chat.about.connect_toggled(move |b| {
         u.chat.panel.set_show_sidebar(b.is_active());

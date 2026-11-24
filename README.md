@@ -71,7 +71,7 @@ conversation, or over it below 900 sp: the person's picture and name with
 Call, Video and Files; Name and picture; Keeping in touch; Connection, one
 level down, for how they are reached; and Refuse, last (a group's
 Leave group…, in red text, asks first). Preferences (Ctrl+,) is a dialog
-of its own: General (Profile, with your name; Devices; Conversations; On
+of its own: General (Profile, with your name; Conversations; On
 this computer; About Cardinal), Recovery, Storage, Helping others and
 Network. In a call, Mute, Camera and End call are round buttons with
 their words under them; they go over the picture, and fade, only while a
