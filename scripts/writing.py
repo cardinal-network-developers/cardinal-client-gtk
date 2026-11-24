@@ -107,7 +107,9 @@ def main():
                 listed = json.loads((Path(root) / "places.json").read_text())
             except (OSError, ValueError):
                 return None
-            return next((p for p in listed if p.get("words") == "the very last line"), None)
+            # In the conversation, not its preview in Chats.
+            return next((p for p in listed if p.get("words") == "the very last line" and p["x"] > 330),
+                        None)
         until(last_line, "the window says where its lines are", 10)
         last = last_line()
         check(f"and its last line is in view, just above the box, under the picture ({last})",

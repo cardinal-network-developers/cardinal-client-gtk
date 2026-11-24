@@ -206,7 +206,8 @@ def main():
         gives = f"Messages sent to you while your devices are off wait on {him}'s devices until you're back."
         check("it says what it gives, in a plain sentence", gives in shown)
         check("and names no device by its id",
-              not any(len(l) >= 8 and all(c in "0123456789abcdef" for c in l.split(":")[0]) for l in shown))
+              not any(len(l.split(":")[0]) >= 8 and all(c in "0123456789abcdef" for c in l.split(":")[0])
+                      for l in shown))
         sees = hostings(grandma, False)[0]["sees"]
         check("the service's words are folded away", sees not in shown)
         time.sleep(0.6)
