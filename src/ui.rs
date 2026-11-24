@@ -6446,7 +6446,11 @@ fn draw_people(ui: &Rc<Ui>, list: Vec<Conversation>) {
             .cloned();
         if let Some(c) = found {
             show(ui, View::Chat(c.id.clone()));
-            ui.chat.about.set_active(about);
+            // Once the conversation has been laid out: Details sliding in
+            // beside a page not yet given its width would be given less
+            // than none.
+            let u = ui.clone();
+            glib::idle_add_local_once(move || u.chat.about.set_active(about));
         }
     }
 }

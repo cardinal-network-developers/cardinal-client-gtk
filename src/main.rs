@@ -34,6 +34,13 @@ use gtk::{gio, glib};
 pub const APP_ID: &str = "network.cardinal.Client";
 
 fn main() -> glib::ExitCode {
+    // Listing cameras starts libcamera, which says what it is and what it
+    // lacks (`No IPA found`) on every start: only its errors, unless the
+    // person asked for more.
+    if std::env::var_os("LIBCAMERA_LOG_LEVELS").is_none() {
+        // First thing, before any other thread is started.
+        std::env::set_var("LIBCAMERA_LOG_LEVELS", "*:ERROR");
+    }
     // Files given (from Files' right-click menu) are to be shared; the
     // window already running is the one asked.
     let mut flags = gio::ApplicationFlags::HANDLES_OPEN;
