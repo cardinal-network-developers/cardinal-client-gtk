@@ -4624,7 +4624,12 @@ fn say(ui: &Rc<Ui>, text: &str, undo: Option<String>) {
     if let Some(old) = ui.toast.replace(Some(toast.clone())) {
         old.dismiss();
     }
-    ui.toasts.add_toast(toast);
+    ui.toasts.add_toast(toast.clone());
+    // libadwaita holds a note while its window is in the background; a
+    // test's window, never in front, lets it go on time.
+    if std::env::var_os("CARDINAL_UI_ALWAYS_ACTIVE").is_some() {
+        glib::timeout_add_seconds_local_once(NOTE_FOR as u32, move || toast.dismiss());
+    }
     announce(ui, text);
 }
 
