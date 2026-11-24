@@ -8,7 +8,7 @@ use std::rc::Rc;
 use crate::api::{self, Value};
 use crate::named;
 use gtk::accessible::Property;
-use gtk::prelude::*;
+use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 
 use crate::call::CallAudio;
@@ -601,6 +601,13 @@ fn page() -> (gtk::ScrolledWindow, gtk::Box) {
 fn avatar(text: &str, size: i32) -> gtk::Label {
     let a = gtk::Label::new(Some(text));
     a.set_size_request(size, size);
+    // The initial is about 0.42 of the circle, in pixels: it grows with
+    // the circle, not with the text size (design language §7).
+    let attrs = gtk::pango::AttrList::new();
+    attrs.insert(gtk::pango::AttrSize::new_size_absolute(
+        (f64::from(size) * 0.42 * f64::from(gtk::pango::SCALE)) as i32,
+    ));
+    a.set_attributes(Some(&attrs));
     a.set_halign(gtk::Align::Center);
     a.set_valign(gtk::Align::Center);
     a.add_css_class("avatar");
@@ -646,29 +653,82 @@ fn clear(b: &gtk::Box) {
     }
 }
 
-fn person_row(c: &Conversation) -> gtk::ListBoxRow {
-    let line = row(10);
-    margins(&line, 6, 8);
-    line.append(&face(&c.initial(), c.picture.as_deref(), 40));
-    let words = column(0);
+/// A chat's row in Chats (design language §3, draft 2): the face, the name,
+/// the time of the last message, the preview, and the unread badge, named
+/// "4 unread"; the name and preview bold while unread.
+fn fill_person_row(r: &gtk::ListBoxRow, c: &Conversation, offer: bool) {
+    let (preview, unread) = model::row_preview(c, offer);
+    let line = row(12);
+    margins(&line, 6, 6);
+    line.append(&face_of(&c.id, &c.initial(), c.picture.as_deref(), 40, c.is_group()));
+    let words = column(2);
     words.set_hexpand(true);
     words.set_valign(gtk::Align::Center);
-    words.append(&one_line(&c.name, &["heading"]));
-    words.append(&one_line(&c.preview(), &["dim-label", "small"]));
-    line.append(&words);
+    let top = row(6);
+    let name = one_line(&c.name, &["heading"]);
+    name.set_hexpand(true);
+    top.append(&name);
+    let now = glib::DateTime::now_local().unwrap_or_else(|_| glib::DateTime::now_utc().unwrap());
+    if let Some(t) = c.last.as_ref().and_then(|l| l.time) {
+        top.append(&one_line(&model::short_when(t, &now), &["dim-label", "caption"]));
+    }
+    words.append(&top);
+    let bottom = row(6);
+    let shown = one_line(&preview, if unread > 0 { &["unread"] } else { &["dim-label"] });
+    shown.set_hexpand(true);
+    bottom.append(&shown);
     let mut says = c.name.clone();
-    if c.unread > 0 {
-        let badge = gtk::Label::new(Some(&c.unread.to_string()));
+    if unread > 0 {
+        let badge = gtk::Label::new(Some(&unread.to_string()));
         badge.add_css_class("badge");
         badge.set_valign(gtk::Align::Center);
-        line.append(&badge);
-        says = format!("{says}, {} new", c.unread);
+        badge.update_property(&[Property::Label(&model::unread_words(unread))]);
+        bottom.append(&badge);
+        says = format!("{says}, {}", model::unread_words(unread));
     }
-    let r = gtk::ListBoxRow::new();
+    words.append(&bottom);
+    line.append(&words);
     r.set_widget_name(&c.id);
     r.set_child(Some(&line));
-    r.update_property(&[Property::Label(&says)]);
-    r
+    r.update_property(&[
+        Property::Label(&says),
+        Property::Description(&preview),
+    ]);
+}
+
+fn row_key(r: &gtk::ListBoxRow) -> String {
+    // SAFETY: set by `set_row_key` as a String.
+    unsafe { r.data::<String>("cardinal-row").map(|p| p.as_ref().clone()) }.unwrap_or_default()
+}
+
+fn set_row_key(r: &gtk::ListBoxRow, key: String) {
+    // SAFETY: read back as a String by `row_key`.
+    unsafe { r.set_data("cardinal-row", key) };
+}
+
+/// Someone's face: the picture this person chose for them, or their
+/// initial on their colour, the same in every client (design language §7),
+/// with a small group glyph on a group's.
+fn face_of(id: &str, initial: &str, picture: Option<&str>, size: i32, group: bool) -> gtk::Widget {
+    let f = face(initial, picture, size);
+    if let Some(l) = f.downcast_ref::<gtk::Label>() {
+        l.add_css_class(&format!("avatar-c{}", model::avatar_colour(id)));
+    }
+    if !group {
+        return f;
+    }
+    let o = gtk::Overlay::new();
+    o.set_child(Some(&f));
+    let glyph = gtk::Image::from_icon_name("system-users-symbolic");
+    glyph.set_pixel_size((size / 3).max(10));
+    glyph.add_css_class("group-glyph");
+    glyph.set_halign(gtk::Align::End);
+    glyph.set_valign(gtk::Align::End);
+    glyph.set_accessible_role(gtk::AccessibleRole::Presentation);
+    o.add_overlay(&glyph);
+    o.set_halign(gtk::Align::Center);
+    o.set_valign(gtk::Align::Center);
+    o.upcast()
 }
 
 fn place_row(name: &str, icon: &str, id: &str) -> gtk::ListBoxRow {
@@ -995,7 +1055,7 @@ fn act_on(ui: &Rc<Ui>, at: &gtk::Widget, m: &Message, picture: Option<(usize, St
             p.popdown();
             start_doing(&u, None, Some(msg.id.clone()), &msg.text);
         });
-        let gone = item("Delete for both of you");
+        let gone = item("Delete for everyone");
         gone.add_css_class("destructive-action");
         let (u, p, id) = (ui.clone(), pop.clone(), m.id.clone());
         gone.connect_clicked(move |_| {
@@ -1305,8 +1365,8 @@ fn build_chat() -> (gtk::Box, Chat) {
     head.append(&call);
     let about = gtk::ToggleButton::new();
     about.set_icon_name("dialog-information-symbolic");
-    about.set_tooltip_text(Some("About this person"));
-    about.update_property(&[Property::Label("About this person")]);
+    about.set_tooltip_text(Some("Details"));
+    about.update_property(&[Property::Label("Details")]);
     about.add_css_class("flat");
     head.append(&about);
 
@@ -1478,7 +1538,7 @@ fn build_chat() -> (gtk::Box, Chat) {
     their_name.set_halign(gtk::Align::Start);
     their_name.set_visible(false);
     person.append(&their_name);
-    let clear_name = gtk::Button::with_label("Clear name");
+    let clear_name = gtk::Button::with_label("Use their own name");
     clear_name.set_halign(gtk::Align::Start);
     clear_name.set_tooltip_text(Some("Call them by the name they gave themselves"));
     person.append(&clear_name);
@@ -1517,14 +1577,14 @@ fn build_chat() -> (gtk::Box, Chat) {
     // Hosting them, last of all for the same reason.
     let hosting = column(8);
     hosting.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    hosting.append(&label("Hosting", &["heading"]));
+    hosting.append(&label("Keeping in touch", &["heading"]));
     let hosting_list = column(8);
     hosting.append(&hosting_list);
     hosting.set_visible(false);
     person.append(&hosting);
     side.append(&person);
     let group = column(14);
-    group.append(&label("Members", &["heading"]));
+    group.append(&label("In this group", &["heading"]));
     let members = column(6);
     group.append(&members);
     let add_people = gtk::Button::with_label("Add people");
@@ -2155,7 +2215,7 @@ fn switch_row(words: &str, why: &str) -> (gtk::Box, gtk::Switch) {
 
 fn build_settings() -> (gtk::ScrolledWindow, SettingsPage) {
     let (s, inner) = page();
-    inner.append(&label("Settings", &["title-2"]));
+    inner.append(&label("Preferences", &["title-2"]));
     let net = column(10);
     net.append(&label("This network", &["heading"]));
     let network = label("", &[]);
@@ -2167,7 +2227,7 @@ fn build_settings() -> (gtk::ScrolledWindow, SettingsPage) {
     net.append(&mine_row);
     inner.append(&net);
     let asking = column(10);
-    asking.append(&label("Routers", &["heading"]));
+    asking.append(&label("Routers", &["heading"])); // technical: Network
     let (all_row, everywhere) = switch_row(model::ASK_ROUTERS, model::ASK_ROUTERS_WHY);
     asking.append(&all_row);
     let (here_row, this_device) = switch_row(model::THIS_DEVICE_ASKS, model::THIS_DEVICE_ASKS_WHY);
@@ -2227,7 +2287,7 @@ fn build_settings() -> (gtk::ScrolledWindow, SettingsPage) {
     storage.set_visible(false);
     // Last, so that what was there stays where it was.
     let hosting = column(10);
-    hosting.append(&label("Hosting", &["heading"]));
+    hosting.append(&label("Helping others", &["heading"]));
     hosting.append(&label(model::HOSTING_WHY, &["dim-label", "small"]));
     let hosting_list = column(10);
     hosting.append(&hosting_list);
@@ -2267,7 +2327,7 @@ fn build_settings() -> (gtk::ScrolledWindow, SettingsPage) {
 fn build_add() -> (gtk::ScrolledWindow, Add) {
     let (s, inner) = page();
     let words = column(0);
-    words.append(&label("Add someone", &["title-2"]));
+    words.append(&label("New chat", &["title-2"]));
     words.append(&label(
         "There are no usernames here. You meet by passing an invitation.",
         &["dim-label"],
@@ -2287,7 +2347,7 @@ fn build_add() -> (gtk::ScrolledWindow, Add) {
         "Left empty, your always-on device answers, or this one on this network if you have none.",
         &["dim-label", "small"],
     ));
-    let make = gtk::Button::with_label("Make an invitation");
+    let make = gtk::Button::with_label("Invite someone");
     make.add_css_class("suggested-action");
     make.set_halign(gtk::Align::Start);
     invite.append(&make);
@@ -2409,7 +2469,7 @@ fn build_setup() -> (gtk::ScrolledWindow, Setup) {
     asking.append(&recover_start);
     let here_first = gtk::Button::with_label("A guardian is here with me…");
     here_first.set_tooltip_text(Some(
-        "Make an invitation on this device, for a guardian beside you to take up",
+        "Invite a guardian who is beside you, on this device",
     ));
     asking.append(&here_first);
     let recover_said = label("", &["dim-label"]);
@@ -2485,7 +2545,7 @@ fn build_setup() -> (gtk::ScrolledWindow, Setup) {
     another_line.append(&another_code);
     another_line.append(&another);
     reading.append(&another_line);
-    let invite_here = gtk::Button::with_label("Make an invitation for a guardian here…");
+    let invite_here = gtk::Button::with_label("Invite a guardian here…");
     invite_here.set_halign(gtk::Align::Start);
     reading.append(&invite_here);
     steps.add_named(&reading, Some("reading"));
@@ -2646,7 +2706,14 @@ fn build_setup() -> (gtk::ScrolledWindow, Setup) {
 
 fn load_css() {
     let css = gtk::CssProvider::new();
-    css.load_from_string(include_str!("style.css"));
+    // Each person's colour, from the one palette all clients share.
+    let mut text = include_str!("style.css").to_owned();
+    for (i, c) in model::AVATAR_COLOURS.iter().enumerate() {
+        text.push_str(&format!(
+            ".avatar.avatar-c{i} {{ background-color: {c}; color: #1e1e1e; }}\n"
+        ));
+    }
+    css.load_from_string(&text);
     if let Some(display) = gdk::Display::default() {
         gtk::style_context_add_provider_for_display(
             &display,
@@ -2730,7 +2797,7 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
     places.add_css_class("navigation-sidebar");
     places.append(&place_row("Files", "folder-symbolic", "files"));
     places.append(&place_row("Your devices", "computer-symbolic", "devices"));
-    places.append(&place_row("Add someone", "list-add-symbolic", "add"));
+    places.append(&place_row("New chat", "list-add-symbolic", "add"));
     side.append(&places);
     let sync = one_line("", &["dim-label", "small"]);
     margins(&sync, 8, 18);
@@ -2749,7 +2816,7 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
     let (setup_page, setup) = build_setup();
     let (call_page, calling) = build_call();
 
-    let nobody = label("Pick someone to talk to, or add someone.", &["dim-label"]);
+    let nobody = label("Pick a chat, or invite someone.", &["dim-label"]);
     nobody.set_halign(gtk::Align::Center);
     nobody.set_valign(gtk::Align::Center);
     let away = label("", &[]);
@@ -2992,7 +3059,7 @@ fn copy_here(ui: &Rc<Ui>) {
 /// Copy to your devices, and Quit.
 fn app_menu(app: &gtk::Application) -> gtk::MenuButton {
     let menu = gio::Menu::new();
-    menu.append(Some("Settings"), Some("app.settings"));
+    menu.append(Some("Preferences"), Some("app.settings"));
     menu.append(Some("Open at login"), Some("app.autostart"));
     menu.append(Some("Share from Files"), Some("app.files-item"));
     menu.append(Some("Copy to your devices"), Some("app.clip-copy"));
@@ -3502,13 +3569,26 @@ fn note_places_in(
     if !w.is_mapped() {
         return;
     }
+    // Every line of words shown, selectable or not: a test reads them.
     let selectable = w
         .downcast_ref::<gtk::Label>()
-        .filter(|l| l.is_selectable() && !l.text().is_empty());
-    let words = if let Some(l) = selectable {
+        .filter(|l| !l.text().is_empty() && l.parent().is_none_or(|p| !p.is::<gtk::Button>()));
+    let words = if let Some(w) = words_of(w) {
+        Some(w)
+    } else if let Some(l) = selectable {
         Some(l.text().to_string())
+    } else if let Some(r) = w.downcast_ref::<adw::PreferencesRow>() {
+        // A row is clicked, or typed in, by its title.
+        Some(r.title().to_string()).filter(|t| !t.is_empty())
     } else if let Some(b) = w.downcast_ref::<gtk::Button>() {
-        b.label().map(|l| l.to_string())
+        // An icon button by what it is called.
+        b.label()
+            .map(|l| l.to_string())
+            .or_else(|| b.tooltip_text().map(|t| t.to_string()))
+    } else if let Some(b) = w.downcast_ref::<gtk::MenuButton>() {
+        b.label()
+            .map(|l| l.to_string())
+            .or_else(|| b.tooltip_text().map(|t| t.to_string()))
     } else if let Some(c) = w.downcast_ref::<gtk::CheckButton>() {
         c.label().map(|l| l.to_string())
     } else if w.is::<gtk::Entry>() || w.is::<gtk::PasswordEntry>() {
@@ -3811,7 +3891,7 @@ fn draw_settings(ui: &Rc<Ui>, status: &Value, markers: Option<&Value>, bluetooth
     let n: model::Network = api::from_value(status["network"].clone()).unwrap_or_default();
     let r: model::Routers = api::from_value(status["router"].clone()).unwrap_or_default();
     p.network.set_text(&n.line());
-    let router = n.router.as_deref().map(|r| format!("Its router: {r}"));
+    let router = n.router.as_deref().map(|r| format!("Its router: {r}")); // technical: Network
     p.router.set_text(router.as_deref().unwrap_or(""));
     p.router.set_visible(router.is_some());
     p.mine_row.set_visible(n.known);
@@ -4877,10 +4957,6 @@ fn show_current(ui: &Ui, view: &View) {
 }
 
 fn draw_people(ui: &Rc<Ui>, list: Vec<Conversation>) {
-    if ui.state.borrow().conversations == list && ui.people.row_at_index(0).is_some() {
-        return;
-    }
-    ui.people.remove_all();
     // A group open here that moved on is open under its new id.
     let mut active = who(ui);
     // It is the same group: About it stays as it was.
@@ -4890,12 +4966,38 @@ fn draw_people(ui: &Rc<Ui>, list: Vec<Conversation>) {
         ui.chat.about.set_active(about);
         active = Some(now);
     }
-    for c in &list {
-        let r = person_row(c);
-        ui.people.append(&r);
-        if active.as_deref() == Some(c.id.as_str()) {
+    // Rows are changed in place, not torn down: the keyboard and a screen
+    // reader stay where they were.
+    let offers: Vec<bool> = {
+        let st = ui.state.borrow();
+        list.iter()
+            .map(|c| !c.is_group() && model::live_offer(&st.host_cards, &c.id))
+            .collect()
+    };
+    for (i, (c, offer)) in list.iter().zip(&offers).enumerate() {
+        let key = format!("{c:?}{offer}");
+        let at = ui.people.row_at_index(i as i32);
+        let same = at.as_ref().is_some_and(|r| r.widget_name() == c.id);
+        let r = match at {
+            Some(r) if same && row_key(&r) == key => r,
+            Some(r) if same => {
+                fill_person_row(&r, c, *offer);
+                r
+            }
+            _ => {
+                let r = gtk::ListBoxRow::new();
+                fill_person_row(&r, c, *offer);
+                ui.people.insert(&r, i as i32);
+                r
+            }
+        };
+        set_row_key(&r, key);
+        if active.as_deref() == Some(c.id.as_str()) && !r.is_selected() {
             ui.people.select_row(Some(&r));
         }
+    }
+    while let Some(r) = ui.people.row_at_index(list.len() as i32) {
+        ui.people.remove(&r);
     }
     ui.state.borrow_mut().conversations = list;
     // A person may have gone, or come back.
@@ -5018,8 +5120,7 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
     if c.is_group() {
         chat.standing.set_text(&c.standing());
     } else {
-        chat.standing
-            .set_text(&format!("{} · {}", c.standing(), c.connection()));
+        chat.standing.set_text(&c.standing());
     }
     chat.person.set_visible(!c.is_group());
     chat.group.set_visible(c.is_group());
@@ -5037,9 +5138,9 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
     chat.video_call.set_visible(c.open() && video_here());
     chat.leave.set_visible(c.open());
     let about_what = if c.is_group() {
-        "About this group"
+        "Group details"
     } else {
-        "About this person"
+        "Details"
     };
     chat.about.set_tooltip_text(Some(about_what));
     chat.about.update_property(&[Property::Label(about_what)]);
@@ -5422,26 +5523,26 @@ fn hosting_card(ui: &Rc<Ui>, h: &model::Hosting, list: &model::HostingList) -> g
         let yes = gtk::Button::with_label(model::HOST_ACCEPT);
         yes.add_css_class("suggested-action");
         yes.update_property(&[Property::Label(&format!(
-            "Accept {}'s offer to host you",
+            "Accept {}'s offer",
             h.name
         ))]);
         let (u, who, name) = (ui.clone(), h.who.clone(), h.name.clone());
         yes.connect_clicked(move |b| {
             b.set_sensitive(false);
-            host_accept(&u, &who, &name);
+            host_accept(&u, &who, &name, None);
         });
         buttons.append(&yes);
         let no = gtk::Button::with_label(model::HOST_DECLINE);
         let (u, who, name) = (ui.clone(), h.who.clone(), h.name.clone());
         no.connect_clicked(move |b| {
             b.set_sensitive(false);
-            host_end(&u, &who, model::host_declined(&name));
+            host_end(&u, &who, model::host_declined(&name), None);
         });
         buttons.append(&no);
     } else {
         if h.mine {
             let change = gtk::Button::with_label(model::HOST_CHANGE);
-            change.update_property(&[Property::Label(&format!("Change hosting {}", h.name))]);
+            change.update_property(&[Property::Label(&format!("Change what you keep for {}", h.name))]);
             let (u, h2) = (ui.clone(), h.clone());
             change.connect_clicked(move |_| host_dialog(&u, &h2.who, &h2.name, Some(h2.clone())));
             // Only while one of this person's devices can still host.
@@ -5450,7 +5551,7 @@ fn hosting_card(ui: &Rc<Ui>, h: &model::Hosting, list: &model::HostingList) -> g
         }
         let end = gtk::Button::with_label(model::HOST_END);
         end.add_css_class("destructive-action");
-        end.update_property(&[Property::Label(&format!("End hosting with {}", h.name))]);
+        end.update_property(&[Property::Label(&format!("End hosting with {}", h.name))]); // technical: Connection
         let (u, h2) = (ui.clone(), h.clone());
         end.connect_clicked(move |_| {
             let (u2, who, name) = (u.clone(), h2.who.clone(), h2.name.clone());
@@ -5461,7 +5562,7 @@ fn hosting_card(ui: &Rc<Ui>, h: &model::Hosting, list: &model::HostingList) -> g
                 None,
                 model::HOST_END,
                 true,
-                move || host_end(&u2, &who, model::host_ended(&name)),
+                move || host_end(&u2, &who, model::host_ended(&name, h2.mine), None),
             );
         });
         buttons.append(&end);
@@ -5558,13 +5659,14 @@ fn draw_host_cards(ui: &Rc<Ui>, c: &Conversation) {
         shown.push(w);
     }
     let mut last: Option<(usize, gtk::Widget)> = None;
-    for card in &cards {
+    let of: Vec<&model::HostCard> = cards.iter().collect();
+    for (i, card) in cards.iter().enumerate() {
         let place = model::card_place(&said, card.at).min(shown.len());
         let after = match &last {
             Some((p, w)) if *p == place => Some(w.clone()),
             _ => place.checked_sub(1).map(|i| shown[i].clone()),
         };
-        let w = host_card_widget(ui, card).upcast::<gtk::Widget>();
+        let w = host_card_widget(ui, card, model::card_live(&of, i));
         chat.messages.insert_child_after(&w, after.as_ref());
         last = Some((place, w.clone()));
         chat.host_cards.borrow_mut().push(w);
@@ -5574,50 +5676,151 @@ fn draw_host_cards(ui: &Rc<Ui>, c: &Conversation) {
     }
 }
 
-/// One hosting card: what it is, and for an offer to this person Accept and
-/// Decline; More info while it stands.
-fn host_card_widget(ui: &Rc<Ui>, card: &model::HostCard) -> gtk::Box {
-    let b = column(6);
+/// One hosting card (design language §2). Only the newest of its
+/// relationship, while it waits for an answer, is live: for the person
+/// offered, an icon, the offer, and Accept, Decline and More info. Every
+/// other is a one-line system entry, centred, with its time ("You offered
+/// to keep Maria's messages · Waiting" on the host's side), which opens
+/// More info while what it tells of stands.
+fn host_card_widget(ui: &Rc<Ui>, card: &model::HostCard, live: bool) -> gtk::Widget {
+    let now = glib::DateTime::now_local().unwrap_or_else(|_| glib::DateTime::now_utc().unwrap());
+    if !(live && card.asks()) {
+        let says = card.line_at(&now);
+        let line = label(&says, &["system-line"]);
+        line.set_justify(gtk::Justification::Center);
+        line.set_xalign(0.5);
+        if card.stands() {
+            let b = gtk::Button::new();
+            b.set_child(Some(&line));
+            b.add_css_class("flat");
+            b.add_css_class("system-line-button");
+            b.set_halign(gtk::Align::Center);
+            b.set_tooltip_text(Some("Details"));
+            b.update_property(&[Property::Label(&says)]);
+            let (u, card2) = (ui.clone(), card.clone());
+            b.connect_clicked(move |_| host_more_info(&u, &card2));
+            note_words(&b, &says);
+            return b.upcast();
+        }
+        line.set_halign(gtk::Align::Center);
+        margins(&line, 4, 12);
+        return line.upcast();
+    }
+    let b = column(10);
     b.add_css_class("card");
+    b.add_css_class("host-card");
     b.set_halign(gtk::Align::Center);
-    margins(&b, 8, 12);
-    let line = label(&card.line(), &[]);
-    line.set_selectable(true);
-    line.set_max_width_chars(58);
-    b.append(&line);
+    margins(&b, 6, 12);
+    let top = row(12);
+    let icon = gtk::Image::from_icon_name("network-server-symbolic");
+    icon.set_pixel_size(24);
+    icon.set_valign(gtk::Align::Start);
+    icon.set_accessible_role(gtk::AccessibleRole::Presentation);
+    top.append(&icon);
+    let line = label(&card.line(), &["host-card-text"]);
+    line.set_max_width_chars(46);
+    line.set_hexpand(true);
+    top.append(&line);
+    b.append(&top);
+    let failed = label("", &["error", "small"]);
+    failed.set_visible(false);
     let buttons = row(8);
-    buttons.set_halign(gtk::Align::Center);
-    if card.asks() {
-        let yes = gtk::Button::with_label(model::HOST_ACCEPT);
-        yes.add_css_class("suggested-action");
-        yes.update_property(&[Property::Label(&format!(
-            "Accept {}'s offer to host you",
-            card.name
-        ))]);
-        let (u, who, name) = (ui.clone(), card.who.clone(), card.name.clone());
-        yes.connect_clicked(move |b| {
-            b.set_sensitive(false);
-            host_accept(&u, &who, &name);
-        });
-        buttons.append(&yes);
-        let no = gtk::Button::with_label(model::HOST_DECLINE);
-        let (u, who, name) = (ui.clone(), card.who.clone(), card.name.clone());
-        no.connect_clicked(move |b| {
-            b.set_sensitive(false);
-            host_end(&u, &who, model::host_declined(&name));
-        });
-        buttons.append(&no);
+    buttons.set_halign(gtk::Align::End);
+    let yes = gtk::Button::with_label(model::HOST_ACCEPT);
+    yes.add_css_class("suggested-action");
+    yes.add_css_class("pill");
+    yes.update_property(&[Property::Label(&format!("Accept {}'s offer", card.name))]);
+    let no = gtk::Button::with_label(model::HOST_DECLINE);
+    no.add_css_class("pill");
+    no.update_property(&[Property::Label(&format!("Decline {}'s offer", card.name))]);
+    let more = gtk::Button::with_label(model::HOST_MORE);
+    more.add_css_class("flat");
+    more.update_property(&[Property::Label(&format!(
+        "More info about {}'s offer",
+        card.name
+    ))]);
+    let all = [yes.clone(), no.clone(), more.clone()];
+    let fail = {
+        let (all, failed) = (all.clone(), failed.clone());
+        move |why: String| {
+            for b in &all {
+                not_busy(b);
+            }
+            failed.set_text(&why);
+            failed.set_visible(true);
+        }
+    };
+    let (u, who, name, a, f) = (
+        ui.clone(),
+        card.who.clone(),
+        card.name.clone(),
+        all.clone(),
+        fail.clone(),
+    );
+    yes.connect_clicked(move |b| {
+        busy(b, &a);
+        host_accept(&u, &who, &name, Some(Box::new(f.clone())));
+    });
+    let (u, who, name, a, f) = (
+        ui.clone(),
+        card.who.clone(),
+        card.name.clone(),
+        all.clone(),
+        fail,
+    );
+    no.connect_clicked(move |b| {
+        busy(b, &a);
+        host_end(&u, &who, model::host_declined(&name), Some(Box::new(f.clone())));
+    });
+    let (u, card2) = (ui.clone(), card.clone());
+    more.connect_clicked(move |_| host_more_info(&u, &card2));
+    buttons.append(&more);
+    buttons.append(&no);
+    buttons.append(&yes);
+    b.append(&buttons);
+    b.append(&failed);
+    b.upcast()
+}
+
+/// The in-flight rule (design language §2, draft 2): the pressed button
+/// shows a spinner, and it and the others with it are disabled until the
+/// service answers.
+fn busy(pressed: &gtk::Button, with: &[gtk::Button]) {
+    for b in with {
+        b.set_sensitive(false);
     }
-    if card.stands() {
-        let more = gtk::Button::with_label(model::HOST_MORE);
-        let (u, card2) = (ui.clone(), card.clone());
-        more.connect_clicked(move |_| host_more_info(&u, &card2));
-        buttons.append(&more);
+    pressed.set_sensitive(false);
+    let words = pressed.label().map(|l| l.to_string()).unwrap_or_default();
+    // SAFETY: the same type is stolen back under the same key.
+    unsafe { pressed.set_data("cardinal-label", words.clone()) };
+    let inside = row(6);
+    let spinner = gtk::Spinner::new();
+    spinner.start();
+    inside.append(&spinner);
+    inside.append(&gtk::Label::new(Some(&words)));
+    pressed.set_child(Some(&inside));
+}
+
+/// Gives a button back its words and its use, after [`busy`].
+fn not_busy(b: &gtk::Button) {
+    // SAFETY: set by `busy` as a String.
+    let words: Option<String> = unsafe { b.steal_data("cardinal-label") };
+    if let Some(w) = words {
+        b.set_label(&w);
     }
-    if buttons.first_child().is_some() {
-        b.append(&buttons);
-    }
-    b
+    b.set_sensitive(true);
+}
+
+/// Words a test clicks a widget by, where it shows none of its own as a
+/// button's label (`CARDINAL_UI_PLACES`).
+fn note_words(w: &impl IsA<gtk::Widget>, words: &str) {
+    // SAFETY: read back as a String by `words_of`.
+    unsafe { w.as_ref().set_data("cardinal-words", words.to_owned()) };
+}
+
+fn words_of(w: &gtk::Widget) -> Option<String> {
+    // SAFETY: set by `note_words` as a String.
+    unsafe { w.data::<String>("cardinal-words").map(|p| p.as_ref().clone()) }
 }
 
 /// More info on a hosting card: what the page about the person says of it
@@ -5632,7 +5835,7 @@ fn host_more_info(ui: &Rc<Ui>, card: &model::HostCard) {
     else {
         return;
     };
-    let title = format!("Hosting with {}", h.name);
+    let title = format!("Keeping messages with {}", h.name);
     let win = gtk::Window::builder()
         .title(&title)
         .transient_for(&ui.window)
@@ -5668,40 +5871,6 @@ fn host_more_info(ui: &Rc<Ui>, card: &model::HostCard) {
     win.set_default_widget(Some(&close));
     win.present();
     close.grab_focus();
-}
-
-/// Above the list of people, until answered: each contact's offer to host
-/// this person, with what the host's devices see.
-fn draw_host_offers(ui: &Rc<Ui>) {
-    let list = ui.state.borrow().hosting.clone();
-    let Some(list) = list else { return };
-    for h in list.offers() {
-        let card = column(6);
-        card.add_css_class("card");
-        margins(&card, 8, 10);
-        card.append(&label(&model::host_offer_line(&h.name), &[]));
-        let sees = label(&h.sees, &["small"]);
-        sees.set_selectable(true);
-        card.append(&sees);
-        let buttons = row(8);
-        let yes = gtk::Button::with_label(model::HOST_ACCEPT);
-        yes.add_css_class("suggested-action");
-        let (u, who, name) = (ui.clone(), h.who.clone(), h.name.clone());
-        yes.connect_clicked(move |b| {
-            b.set_sensitive(false);
-            host_accept(&u, &who, &name);
-        });
-        buttons.append(&yes);
-        let no = gtk::Button::with_label(model::HOST_DECLINE);
-        let (u, who, name) = (ui.clone(), h.who.clone(), h.name.clone());
-        no.connect_clicked(move |b| {
-            b.set_sensitive(false);
-            host_end(&u, &who, model::host_declined(&name));
-        });
-        buttons.append(&no);
-        card.append(&buttons);
-        ui.waiting.append(&card);
-    }
 }
 
 /// Settings: whom this person hosts and who hosts them, each with what it
@@ -5887,20 +6056,27 @@ fn host_dialog(ui: &Rc<Ui>, who: &str, name: &str, standing: Option<model::Hosti
 }
 
 /// This person says yes to a contact's offer to host them.
-fn host_accept(ui: &Rc<Ui>, who: &str, name: &str) {
+/// What a card does when the service says no: says why beside it, and
+/// gives its buttons back.
+type Failed = Option<Box<dyn Fn(String)>>;
+
+fn host_accept(ui: &Rc<Ui>, who: &str, name: &str, failed: Failed) {
     let req = named!({"cmd": "host-accept", "who": api::id(who)});
     let (u, name) = (ui.clone(), name.to_owned());
     glib::spawn_future_local(async move {
         match ask(req).await {
             Ok(_) => say(&u, &model::host_accepted(&name), None),
-            Err(e) => say(&u, &e, None),
+            Err(e) => match failed {
+                Some(f) => f(e),
+                None => say(&u, &e, None),
+            },
         }
         refresh(&u);
     });
 }
 
 /// Ends a hosting either way, or declines an offer; nothing undoes it.
-fn host_end(ui: &Rc<Ui>, who: &str, done: String) {
+fn host_end(ui: &Rc<Ui>, who: &str, done: String, failed: Failed) {
     let req = named!({"cmd": "host-end", "who": api::id(who)});
     // So that its card says who ended it.
     {
@@ -5916,7 +6092,10 @@ fn host_end(ui: &Rc<Ui>, who: &str, done: String) {
     glib::spawn_future_local(async move {
         match ask(req).await {
             Ok(_) => say(&u, &done, None),
-            Err(e) => say(&u, &e, None),
+            Err(e) => match failed {
+                Some(f) => f(e),
+                None => say(&u, &e, None),
+            },
         }
         refresh(&u);
     });
@@ -6036,7 +6215,6 @@ fn draw_waiting(
             ],
         );
     }
-    draw_host_offers(ui);
     for i in &intros {
         let mut says = i.line();
         if let Some(note) = i.note.as_deref().filter(|n| !n.is_empty()) {
@@ -8675,7 +8853,7 @@ fn ask_guardians(ui: &Rc<Ui>) {
         let people = trusted_contacts().await;
         if people.is_empty() {
             l.append(&label(
-                "Guardians are people you trust. Add someone first.",
+                "Guardians are people you trust. Invite someone first.",
                 &["dim-label"],
             ));
         }
@@ -8835,7 +9013,7 @@ fn choose_guardians(ui: &Rc<Ui>) {
         }
         if people.is_empty() {
             l.append(&label(
-                "Guardians are people you trust. Add someone first.",
+                "Guardians are people you trust. Invite someone first.",
                 &["dim-label"],
             ));
         }
@@ -9166,7 +9344,7 @@ fn ask_without_account(ui: &Rc<Ui>) {
     col.append(&label(
         "It comes back once a guardian who holds it and this device are in touch, so \
          waiting a little may be enough. Going on without it starts you with an empty \
-         account, for good: no contacts, conversations or settings come back.",
+         account, for good: no contacts, conversations or preferences come back.",
         &[],
     ));
     col.append(&label("Go on without your account?", &["heading"]));
@@ -9221,7 +9399,7 @@ fn invite_guardian_here(ui: &Rc<Ui>, first: bool) {
                     &u,
                     "For a guardian here",
                     "For a guardian here with you",
-                    "They take it up in Cardinal, under Add someone, or by scanning it, and \
+                    "They take it up in Cardinal, under New chat, Use an invitation, or by scanning it, and \
                      choose whom it is for. Only someone who guards you can use it; anyone \
                      else's device tells them so, and sends nothing back.",
                     v["code"].as_str().unwrap_or(""),

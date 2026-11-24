@@ -288,7 +288,7 @@ pub fn tell_where(name: &str) -> String {
 
 /// Under it.
 pub const TELL_WHERE_WHY: &str =
-    "Then their devices can find yours through them when you are not connected directly.";
+    "Then their devices can find yours through them when yours can't be reached directly.";
 
 /// Under it, where the person said no.
 pub const SAID_NO: &str = "You said no. Your always-on devices stay out until you tick this again.";
@@ -304,7 +304,7 @@ pub fn named_line(named: &str, who: &str, device: Option<&str>) -> Option<String
             "Your always-on device cannot be reached right now. {who} is told where it is as \
              soon as it can be."
         ),
-        "no host" => "You have no always-on device to tell them of.".to_owned(),
+        "no host" => "You have no always-on device to tell them of.".to_owned(), // technical: a request word
         "none" => format!(
             "{who} is no longer told where your always-on devices are. They stay out until you \
              say yes again."
@@ -340,13 +340,14 @@ pub struct Network {
 
 /// The quiet question, and what it is for.
 pub const NETWORK_QUESTION: &str = "Is this your network?";
-pub const NETWORK_WHY: &str = "If it is, your devices may ask its router to let the people you \
+pub const NETWORK_WHY: &str = "If it is, your devices may ask it to let the people you \
      trust reach them here. Say no at someone else's.";
 
 impl Network {
     /// What settings say of the network this device is on.
     pub fn line(&self) -> String {
         if !self.known {
+            // technical: Preferences › Network
             return "This computer cannot tell which network it is on, so it never asks a \
                     router."
                 .to_owned();
@@ -376,13 +377,17 @@ pub struct Routers {
 
 /// The words of network settings.
 pub const MY_NETWORK: &str = "This is my network";
+// technical: Preferences › Network
 pub const MY_NETWORK_WHY: &str = "Your answer holds on all your devices. A network is known by \
      its router, so a network that is not yours stays not yours wherever you take this device.";
+// technical: Preferences › Network
 pub const ASK_ROUTERS: &str = "Ask routers on my networks";
+// technical: Preferences › Network
 pub const ASK_ROUTERS_WHY: &str = "On your own networks only, and on all your devices: your \
      devices ask the router to let the people you trust reach them, and tell those people the \
      address it gives.";
 pub const THIS_DEVICE_ASKS: &str = "This device asks too";
+// technical: Preferences › Network
 pub const THIS_DEVICE_ASKS_WHY: &str = "Off, this device never asks a router, wherever it is.";
 /// The words of the read-marker setting
 /// (`profiles.md`, "Read markers are the person's to give").
@@ -1242,6 +1247,37 @@ pub fn refusal(said: &api::Value) -> Option<&'static str> {
 /// person's.
 pub const GROUP_ID: &str = "g:";
 
+/// The colour of someone's initial, the same in every client (design
+/// language §7): the first 4 bytes of their id, big-endian, mod 8, into
+/// AdwAvatar's eight colours. A group's id is read without its mark.
+pub fn avatar_colour(id: &str) -> usize {
+    let hex = id.strip_prefix(GROUP_ID).unwrap_or(id);
+    let first: String = hex.chars().take(8).collect();
+    u32::from_str_radix(&first, 16).map_or(0, |n| (n % 8) as usize)
+}
+
+/// The eight colours, in order: blue, cyan, green, yellow, orange, red,
+/// purple, brown; with dark text (#1e1e1e) on each.
+pub const AVATAR_COLOURS: [&str; 8] = [
+    "#83b6ec", "#7ad9f1", "#8de6b1", "#f8e359", "#ffcb62", "#f78773", "#e973ab", "#cb9361",
+];
+
+/// What a chat's row in Chats shows, besides the name: the time of the
+/// last message, the preview, and how many are unread. A live offer is the
+/// row's preview and counts as unread (design language §2).
+pub fn row_preview(c: &Conversation, offer: bool) -> (String, u64) {
+    if offer {
+        ("Offers to keep your messages".to_owned(), c.unread + 1)
+    } else {
+        (c.preview(), c.unread)
+    }
+}
+
+/// The unread badge's name: "4 unread".
+pub fn unread_words(n: u64) -> String {
+    format!("{n} unread")
+}
+
 impl Conversation {
     /// A group, as the list of people shows it.
     pub fn of_group(mut g: Conversation) -> Conversation {
@@ -1277,24 +1313,36 @@ impl Conversation {
         first.to_uppercase().collect()
     }
 
-    /// The line under a name.
+    /// The line under a name: presence for a person ("Online", "Not
+    /// connected"), how many for a group. How they are reached is said one
+    /// level down, in Details › Connection ([`Conversation::connection`]).
     pub fn standing(&self) -> String {
         if self.ended.is_some() {
             "Ended".to_owned()
         } else if self.is_group() {
             people(self.members)
-        } else if self.trusted {
-            "Trusted".to_owned()
+        } else if self.connected {
+            "Online".to_owned()
         } else {
-            "Through always-on devices only".to_owned()
+            "Not connected".to_owned()
         }
     }
 
-    /// How this device is in touch with them right now.
+    /// How their devices are reached, for Details › Connection.
+    pub fn route(&self) -> &'static str {
+        if self.trusted {
+            "Directly"
+        } else {
+            "Through always-on devices only"
+        }
+    }
+
+    /// How this device is in touch with them right now, for Details ›
+    /// Connection.
     pub fn connection(&self) -> &'static str {
         match (self.connected, self.relayed) {
-            (true, false) if self.nearby => "Connected nearby, on this network",
-            (true, false) => "Connected directly",
+            (true, false) if self.nearby => "Connected nearby, on this network", // technical: Connection
+            (true, false) => "Connected directly", // technical: Connection
             (true, true) => "Connected through an always-on device",
             (false, _) => "Not connected right now",
         }
@@ -2028,6 +2076,10 @@ pub struct Hosting {
     pub who: String,
     /// Each device that hosts them, with what it gives.
     pub serving: Vec<Hostable>,
+    /// When it was offered, in milliseconds, where the service says (node
+    /// 0.1.24 adds the times to `hosting`): a card is placed by it, the
+    /// same on every device. Until then, by when this device first saw it.
+    pub at: Option<u64>,
 }
 
 /// A device that can host someone, or hosts them, as `hosting` and
@@ -2058,8 +2110,8 @@ impl Hostable {
             .services
             .iter()
             .map(|s| match s.as_str() {
-                "mailbox" => "a mailbox".to_owned(),
-                "rendezvous" => "introductions".to_owned(),
+                "mailbox" => "a mailbox".to_owned(), // technical: Technical details
+                "rendezvous" => "introductions".to_owned(), // technical: Technical details
                 other => other.to_owned(),
             })
             .collect();
@@ -2119,13 +2171,6 @@ impl HostingList {
             .find(|h| !h.mine && !h.ended && h.is(who))
     }
 
-    /// Offers to host this person not yet answered.
-    pub fn offers(&self) -> impl Iterator<Item = &Hosting> {
-        self.hosting
-            .iter()
-            .filter(|h| !h.mine && !h.ended && !h.accepted)
-    }
-
     /// Why this person cannot host anyone now, where none of their devices
     /// can give anything; the service's words, or ours where it gives none.
     pub fn cannot(&self) -> Option<String> {
@@ -2138,7 +2183,7 @@ impl HostingList {
             .map(str::trim)
             .filter(|s| !s.is_empty());
         Some(theirs.map_or_else(
-            || "None of your devices can host anyone now.".to_owned(),
+            || "None of your devices can keep messages for others now.".to_owned(),
             str::to_owned,
         ))
     }
@@ -2146,17 +2191,12 @@ impl HostingList {
 
 /// The button on a trusted contact's page.
 pub fn host_button(name: &str) -> String {
-    format!("Host {name}…")
+    format!("Offer to keep {name}'s messages…")
 }
 
 /// Said to the host's person before they offer.
 pub fn host_tells(name: &str) -> String {
-    format!("{name}'s trusted contacts will learn where these devices are.")
-}
-
-/// The first line of an offer to this person, above what the host sees.
-pub fn host_offer_line(name: &str) -> String {
-    format!("{name} offers to host you, on their devices that can always be reached.")
+    format!("{name}'s contacts will learn where these devices are.")
 }
 
 impl Hosting {
@@ -2176,24 +2216,27 @@ impl Hosting {
             format!(" on {}", list_and(&self.devices))
         };
         match (self.mine, self.accepted) {
-            (true, true) => format!("You host {}{on}.", self.name),
+            (true, true) => format!("You keep {}'s messages{on}.", self.name),
             (true, false) => format!(
-                "You offered to host {}{on}. They have not answered yet.",
+                "You offered to keep {}'s messages{on}. Waiting for an answer.",
                 self.name
             ),
-            (false, true) => format!("{} hosts you.", self.name),
-            (false, false) => format!("{} offers to host you.", self.name),
+            (false, true) => format!("{} keeps your messages while you're offline.", self.name),
+            (false, false) => format!(
+                "{} offers to keep your messages while you're offline.",
+                self.name
+            ),
         }
     }
 
-    /// The quota: "Up to 256 envelopes waiting, and 50 MB relayed a day."
+    /// The quota: "Up to 256 waiting messages, and 50 MB passed on a day."
     pub fn quota_line(&self) -> Option<String> {
         let envelopes = self
             .envelopes
-            .map(|n| format!("{n} envelope{} waiting", if n == 1 { "" } else { "s" }));
+            .map(|n| format!("{n} waiting message{}", if n == 1 { "" } else { "s" }));
         let relay = self
             .relay_bytes
-            .map(|b| format!("{} relayed a day", megabytes(b)));
+            .map(|b| format!("{} passed on a day", megabytes(b)));
         match (envelopes, relay) {
             (Some(e), Some(r)) => Some(format!("Up to {e}, and {r}.")),
             (Some(e), None) => Some(format!("Up to {e}.")),
@@ -2207,8 +2250,8 @@ impl Hosting {
         let n = self.waiting?;
         Some(match n {
             0 => format!("Nothing waits for {} on this device.", self.name),
-            1 => format!("1 envelope waits for {} on this device.", self.name),
-            n => format!("{n} envelopes wait for {} on this device.", self.name),
+            1 => format!("1 message waits for {} on this device.", self.name),
+            n => format!("{n} messages wait for {} on this device.", self.name),
         })
     }
 
@@ -2248,23 +2291,23 @@ pub fn quota_typed(text: &str) -> Option<u64> {
 }
 
 /// Under Hosting in Settings.
-pub const HOSTING_WHY: &str = "A trusted contact you host can be reached through your devices \
-     that can always be reached, while theirs cannot: messages wait there for them.";
-pub const HOSTING_NONE: &str = "You host nobody, and nobody hosts you.";
+pub const HOSTING_WHY: &str = "When your always-on device keeps someone's messages, what \
+     others write to them waits there while all their devices are off.";
+pub const HOSTING_NONE: &str = "You keep nobody's messages, and nobody keeps yours.";
 pub const HOST_ACCEPT: &str = "Accept";
 pub const HOST_DECLINE: &str = "Decline";
 pub const HOST_CHANGE: &str = "Change…";
-pub const HOST_END: &str = "End";
+pub const HOST_END: &str = "End hosting"; // technical: Connection and Helping others
 pub const HOST_OFFER: &str = "Offer";
 pub const HOST_SAVE: &str = "Save";
-pub const HOST_ENVELOPES_FIELD: &str = "Envelopes waiting, at most";
-pub const HOST_RELAY_FIELD: &str = "MB relayed a day, at most";
+pub const HOST_ENVELOPES_FIELD: &str = "Waiting messages, at most";
+pub const HOST_RELAY_FIELD: &str = "MB passed on a day, at most";
 pub const HOST_NUMBERS: &str = "Give both as whole numbers above 0.";
 pub const HOST_PICK_ONE: &str = "Choose at least one device.";
 
 /// Above the devices in the dialog.
 pub fn host_on(name: &str) -> String {
-    format!("Which of your devices host {name}:")
+    format!("Which of your devices keep {name}'s messages:")
 }
 
 /// Said once an offer is made: what the person offered is told the
@@ -2276,8 +2319,8 @@ pub fn host_offered_sees(name: &str, sees: &str) -> String {
 /// Settings, under the list: the devices that can host someone now.
 pub fn can_host_line(can: &[String]) -> String {
     match can {
-        [one] => format!("{one} can host someone now."),
-        _ => format!("{} can host someone now.", list_and(can)),
+        [one] => format!("{one} can keep messages for others now."),
+        _ => format!("{} can keep messages for others now.", list_and(can)),
     }
 }
 
@@ -2289,30 +2332,34 @@ pub fn host_offered(name: &str, on: &[String], changing: bool) -> String {
         format!(" on {}", list_and(on))
     };
     if changing {
-        format!("Hosting {name}{on}, as changed.")
+        format!("Keeping {name}'s messages{on}, as changed.")
     } else {
-        format!("Offered to host {name}{on}.")
+        format!("Offered to keep {name}'s messages{on}.")
     }
 }
 
 pub fn host_accepted(name: &str) -> String {
-    format!("{name} hosts you now.")
+    format!("{name} keeps your messages now.")
 }
 
 pub fn host_declined(name: &str) -> String {
     format!("Declined {name}'s offer.")
 }
 
-pub fn host_ended(name: &str) -> String {
-    format!("Hosting with {name} ended.")
+pub fn host_ended(name: &str, mine: bool) -> String {
+    if mine {
+        format!("You no longer keep {name}'s messages.")
+    } else {
+        format!("{name} no longer keeps your messages.")
+    }
 }
 
 /// Asked before End.
 pub fn host_end_title(h: &Hosting) -> String {
     if h.mine {
-        format!("Stop hosting {}?", h.name)
+        format!("Stop keeping {}'s messages?", h.name)
     } else {
-        format!("Stop being hosted by {}?", h.name)
+        format!("Stop {} keeping your messages?", h.name)
     }
 }
 
@@ -2320,13 +2367,13 @@ pub fn host_end_says(h: &Hosting) -> String {
     if h.mine {
         format!(
             "Your devices stop keeping messages for {0} and passing them on. What waits for {0} \
-             stays a week. To host {0} again, you offer again.",
+             stays a week. To keep them again, you offer again.",
             h.name
         )
     } else {
         format!(
-            "{0}'s devices stop keeping messages for you and passing them on. To be hosted by \
-             {0} again, they offer again.",
+            "{0}'s devices stop keeping messages for you and passing them on. For them to keep \
+             your messages again, they offer again.",
             h.name
         )
     }
@@ -2364,6 +2411,9 @@ pub struct HostCard {
     pub mail: bool,
     /// This device ended it, or declined it.
     pub ended_here: bool,
+    /// It was accepted at some point: an end is of what stood, not of an
+    /// offer.
+    pub was_accepted: bool,
 }
 
 impl HostCard {
@@ -2380,26 +2430,54 @@ impl HostCard {
         matches!(self.state, CardState::Offered | CardState::Accepted)
     }
 
-    /// What the card says, short and plain.
+    /// What the card says, short and plain (design language §2).
     pub fn line(&self) -> String {
         let n = &self.name;
         match (self.mine, self.state, self.mail) {
             (false, CardState::Offered, true) => {
-                format!("{n} offers to keep your mail on their always-on devices.")
+                format!("{n} offers to keep your messages while you're offline.")
             }
             (false, CardState::Offered, false) => {
-                format!("{n} offers to pass your messages on through their always-on devices.")
+                format!("{n} offers to pass your messages on while you're offline.")
             }
-            (false, CardState::Accepted, true) => format!("{n} keeps your mail"),
-            (false, CardState::Accepted, false) => format!("{n} passes your messages on"),
+            (false, CardState::Accepted, true) => format!("✓ {n} keeps your messages"),
+            (false, CardState::Accepted, false) => format!("✓ {n} passes your messages on"),
             (false, CardState::Declined, _) => format!("You declined {n}'s offer"),
-            (true, CardState::Offered, true) => format!("You offered to keep {n}'s mail"),
+            (false, CardState::Ended, _) if !self.was_accepted => format!("{n}'s offer ended"),
+            (true, CardState::Ended, _) if !self.was_accepted => {
+                format!("Your offer to {n} ended")
+            }
+            (false, CardState::Ended, _) if self.ended_here => {
+                format!("You stopped {n} keeping your messages")
+            }
+            (false, CardState::Ended, _) => format!("{n} stopped keeping your messages"),
+            (true, CardState::Offered, true) => format!("You offered to keep {n}'s messages"),
             (true, CardState::Offered, false) => {
                 format!("You offered to pass {n}'s messages on")
             }
             (true, CardState::Accepted, _) => format!("{n} accepted"),
             (true, CardState::Declined, _) => format!("{n} declined"),
-            (_, CardState::Ended, _) => "Hosting ended".to_owned(),
+            (true, CardState::Ended, _) if self.ended_here => {
+                format!("You stopped keeping {n}'s messages")
+            }
+            (true, CardState::Ended, _) => {
+                format!("{n} no longer wants you to keep their messages")
+            }
+        }
+    }
+
+    /// The card as a line among the messages, with when it happened:
+    /// "✓ Sam keeps your messages · 10:42". The host's own offer, still
+    /// unanswered, says "Waiting" instead.
+    pub fn line_at(&self, now: &glib::DateTime) -> String {
+        if self.mine && self.state == CardState::Offered {
+            return format!("{} · Waiting", self.line());
+        }
+        let at = short_when(self.at, now);
+        if at.is_empty() {
+            self.line()
+        } else {
+            format!("{} · {at}", self.line())
         }
     }
 
@@ -2442,6 +2520,7 @@ pub fn fold_host_cards(
             Some(i) => {
                 let c = &mut cards[i];
                 c.state = state;
+                c.was_accepted |= h.accepted;
                 c.name.clone_from(&h.name);
                 c.mail = keeps_mail(h);
                 matched[i] = true;
@@ -2451,10 +2530,12 @@ pub fn fold_host_cards(
                     who: h.who.clone(),
                     name: h.name.clone(),
                     mine: h.mine,
-                    at: now,
+                    // Placed by the service's time where it gives one.
+                    at: h.at.unwrap_or(now),
                     state,
                     mail: keeps_mail(h),
                     ended_here: false,
+                    was_accepted: h.accepted,
                 };
                 if c.asks() {
                     new_offers.push(c.clone());
@@ -2485,6 +2566,40 @@ pub fn host_cards_of<'a>(cards: &'a [HostCard], who: &str) -> Vec<&'a HostCard> 
     of
 }
 
+/// Whether a card is drawn live, with its buttons: only the newest of its
+/// relationship (who offered whom), and only while it waits for an answer.
+/// Every other card is a one-line system entry with its time.
+pub fn card_live(cards: &[&HostCard], i: usize) -> bool {
+    let c = cards[i];
+    let newest = !cards[i + 1..].iter().any(|o| o.mine == c.mine);
+    newest && c.state == CardState::Offered
+}
+
+/// Whether `who` has a live offer to this person: the row's preview.
+pub fn live_offer(cards: &[HostCard], who: &str) -> bool {
+    let of = host_cards_of(cards, who);
+    (0..of.len()).any(|i| of[i].asks() && card_live(&of, i))
+}
+
+/// When something happened, short, for a line in a conversation or the
+/// list of chats: "10:42 AM", "Yesterday", "Tue", "12 Nov".
+pub fn short_when(ms: u64, now: &glib::DateTime) -> String {
+    let Ok(t) = glib::DateTime::from_unix_local((ms / 1000) as i64) else {
+        return String::new();
+    };
+    let f = |pattern: &str| t.format(pattern).map(|s| s.trim().to_owned());
+    let days = match t.year() == now.year() {
+        true => now.day_of_year() - t.day_of_year(),
+        false => i32::MAX,
+    };
+    match days {
+        i32::MIN..=0 => f("%-l:%M %p").unwrap_or_default(),
+        1 => "Yesterday".to_owned(),
+        2..=6 => f("%a").unwrap_or_default(),
+        _ => f("%-e %b").unwrap_or_default(),
+    }
+}
+
 /// Where a card goes among the messages shown: before the first that came
 /// after it.
 pub fn card_place(said: &[Message], at: u64) -> usize {
@@ -2504,7 +2619,7 @@ pub fn write_host_cards(cards: &[HostCard]) -> String {
 /// The notification of an offer new here.
 pub fn host_offer_told(name: &str, mail: bool) -> String {
     if mail {
-        format!("{name} offers to keep your mail")
+        format!("{name} offers to keep your messages")
     } else {
         format!("{name} offers to pass your messages on")
     }
@@ -2857,9 +2972,22 @@ mod tests {
     }
 
     #[test]
+    fn avatar_colours_are_the_same_in_every_client() {
+        assert_eq!(avatar_colour("00000000ffff"), 0);
+        assert_eq!(avatar_colour("0000000a"), 2);
+        assert_eq!(avatar_colour("ffffffff"), 7);
+        assert_eq!(avatar_colour("g:00000003ab"), 3);
+        assert_eq!(avatar_colour("zz"), 0);
+        let c = Conversation { unread: 2, ..Default::default() };
+        assert_eq!(row_preview(&c, true), ("Offers to keep your messages".to_owned(), 3));
+        assert_eq!(unread_words(4), "4 unread");
+    }
+
+    #[test]
     fn nobody_is_told_a_technical_word() {
         let c = Conversation::default();
-        assert_eq!(c.standing(), "Through always-on devices only");
+        assert_eq!(c.standing(), "Not connected");
+        assert_eq!(c.route(), "Through always-on devices only");
         for word in ["host", "key", "session", "token", "identity"] {
             assert!(!c.standing().to_lowercase().contains(word));
             for s in ["waiting", "sent", "read"] {
@@ -3961,14 +4089,14 @@ mod tests {
         let l: HostingList = api::from_value(v).unwrap();
         assert_eq!(l.cannot(), None);
         let g = l.hosts("aa").unwrap();
-        assert_eq!(g.line(), "You host Grandma on Saint Joseph and Den.");
+        assert_eq!(g.line(), "You keep Grandma's messages on Saint Joseph and Den.");
         assert_eq!(
             g.quota_line().as_deref(),
-            Some("Up to 256 envelopes waiting, and 50 MB relayed a day.")
+            Some("Up to 256 waiting messages, and 50 MB passed on a day.")
         );
         assert_eq!(
             g.waiting_line().as_deref(),
-            Some("3 envelopes wait for Grandma on this device.")
+            Some("3 messages wait for Grandma on this device.")
         );
         assert_eq!(g.quota_or_default(), (256, 50));
         assert!(l.hosted_by("aa").is_none() && l.hosts("bb").is_none());
@@ -3979,22 +4107,18 @@ mod tests {
         };
         assert!(long.is("aa00") && !long.is("ab") && !long.is(""));
         let b = l.hosted_by("bb").unwrap();
-        assert_eq!(b.line(), "Ben offers to host you.");
+        assert_eq!(b.line(), "Ben offers to keep your messages while you're offline.");
         assert_eq!(
             b.quota_line().as_deref(),
-            Some("Up to 100 envelopes waiting, and 1.5 GB relayed a day.")
+            Some("Up to 100 waiting messages, and 1.5 GB passed on a day.")
         );
         assert_eq!(b.waiting_line(), None);
         assert_eq!(b.sees, sees);
-        assert_eq!(
-            l.offers().map(|h| h.name.as_str()).collect::<Vec<_>>(),
-            ["Ben"]
-        );
         let accepted = Hosting {
             accepted: true,
             ..b.clone()
         };
-        assert_eq!(accepted.line(), "Ben hosts you.");
+        assert_eq!(accepted.line(), "Ben keeps your messages while you're offline.");
         let offered = Hosting {
             accepted: false,
             devices: vec!["Saint Joseph".into()],
@@ -4002,10 +4126,10 @@ mod tests {
         };
         assert_eq!(
             offered.line(),
-            "You offered to host Grandma on Saint Joseph. They have not answered yet."
+            "You offered to keep Grandma's messages on Saint Joseph. Waiting for an answer."
         );
-        assert_eq!(host_end_title(g), "Stop hosting Grandma?");
-        assert_eq!(host_end_title(b), "Stop being hosted by Ben?");
+        assert_eq!(host_end_title(g), "Stop keeping Grandma's messages?");
+        assert_eq!(host_end_title(b), "Stop Ben keeping your messages?");
     }
 
     #[test]
@@ -4018,15 +4142,15 @@ mod tests {
         // One that gives no reason still says none can.
         let bare = HostingList::default();
         assert!(bare.cannot().unwrap().starts_with("None of your devices"));
-        assert_eq!(host_button("Grandma"), "Host Grandma…");
+        assert_eq!(host_button("Grandma"), "Offer to keep Grandma's messages…");
         assert_eq!(
             host_tells("Grandma"),
-            "Grandma's trusted contacts will learn where these devices are."
+            "Grandma's contacts will learn where these devices are."
         );
-        assert_eq!(can_host_line(&["Den".into()]), "Den can host someone now.");
+        assert_eq!(can_host_line(&["Den".into()]), "Den can keep messages for others now.");
         assert_eq!(
             can_host_line(&["Den".into(), "Hall".into()]),
-            "Den and Hall can host someone now."
+            "Den and Hall can keep messages for others now."
         );
     }
 
@@ -4127,9 +4251,9 @@ mod tests {
         assert!(cards[0].asks());
         assert_eq!(
             cards[0].line(),
-            "Daniel offers to keep your mail on their always-on devices."
+            "Daniel offers to keep your messages while you're offline."
         );
-        assert_eq!(host_offer_told("Daniel", true), "Daniel offers to keep your mail");
+        assert_eq!(host_offer_told("Daniel", true), "Daniel offers to keep your messages");
         // Seen again: no news, and the card keeps its place.
         let (again, new) = fold_host_cards(&cards, &offered, 5000);
         assert!(new.is_empty());
@@ -4137,11 +4261,11 @@ mod tests {
         // Accepted, on whichever device: no buttons.
         let accepted = listing(vec![hosting(&who, false, true, &["mailbox"])]);
         let (cards, _) = fold_host_cards(&again, &accepted, 6000);
-        assert_eq!(cards[0].line(), "Daniel keeps your mail");
+        assert_eq!(cards[0].line(), "✓ Daniel keeps your messages");
         assert!(!cards[0].asks());
         // Gone once accepted: it ended.
         let (cards, _) = fold_host_cards(&cards, &listing(vec![]), 7000);
-        assert_eq!(cards[0].line(), "Hosting ended");
+        assert_eq!(cards[0].line(), "Daniel stopped keeping your messages");
         // Offered again: a card of its own, from then.
         let (cards, new) = fold_host_cards(&cards, &offered, 8000);
         assert_eq!((cards.len(), new.len()), (2, 1));
@@ -4160,12 +4284,12 @@ mod tests {
         // Declined elsewhere, or taken back by the host: it ended.
         let (cards, _) = fold_host_cards(&[], &to_me, 1);
         let (cards, _) = fold_host_cards(&cards, &listing(vec![]), 2);
-        assert_eq!(cards[0].line(), "Hosting ended");
+        assert_eq!(cards[0].line(), "Daniel's offer ended");
         // The host's side.
         let mine = listing(vec![hosting(&who, true, false, &["mailbox"])]);
         let (cards, new) = fold_host_cards(&[], &mine, 1);
         assert!(new.is_empty(), "one's own offer is not news");
-        assert_eq!(cards[0].line(), "You offered to keep Grandma's mail");
+        assert_eq!(cards[0].line(), "You offered to keep Grandma's messages");
         assert!(!cards[0].asks());
         let (gone, _) = fold_host_cards(&cards, &listing(vec![]), 2);
         assert_eq!(gone[0].line(), "Grandma declined");
@@ -4178,7 +4302,7 @@ mod tests {
         let mut taken_back = cards.clone();
         taken_back[0].ended_here = true;
         let (gone, _) = fold_host_cards(&taken_back, &listing(vec![]), 2);
-        assert_eq!(gone[0].line(), "Hosting ended");
+        assert_eq!(gone[0].line(), "Your offer to Grandma ended");
     }
 
     #[test]
@@ -4191,7 +4315,7 @@ mod tests {
         );
         assert_eq!(
             cards[0].line(),
-            "Daniel offers to pass your messages on through their always-on devices."
+            "Daniel offers to pass your messages on while you're offline."
         );
         assert_eq!(
             host_offer_told("Daniel", false),

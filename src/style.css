@@ -122,3 +122,16 @@ row:drop(active), button:drop(active) {
   color: white;
 }
 .video-ask button { color: white; font-weight: bold; }
+/* A chat's preview while unread. */
+.unread { font-weight: bold; }
+/* The small group glyph on a group's face. */
+.group-glyph {
+  border-radius: 9999px;
+  padding: 2px;
+  background-color: @window_bg_color;
+}
+/* A card that has been answered, or the host's own: one line, centred, no
+   background (design language §2). */
+.system-line { font-size: 0.9em; opacity: 0.8; }
+.system-line-button { padding: 2px 10px; min-height: 0; }
+.host-card { padding: 14px 16px; }
