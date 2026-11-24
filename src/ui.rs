@@ -889,7 +889,7 @@ fn message_widget(
         d.set_margin_bottom(6);
         outer.append(&d);
     }
-    if at.first && !at.new_day.is_some() {
+    if at.first && at.new_day.is_none() {
         outer.set_margin_top(8);
     }
     let side = if m.mine {
@@ -957,7 +957,7 @@ fn message_widget(
             bubble.append(&save);
         }
     }
-    let when = m.time.map(|t| model::clock(t)).unwrap_or_default();
+    let when = m.time.map(model::clock).unwrap_or_default();
     let (mark, status) = model::status_mark(m, name);
     if at.last {
         let foot = row(4);
@@ -6398,11 +6398,7 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
         chat.introduce
             .set_title(&format!("Introduce {} to…", c.name));
     }
-    if c.is_group() {
-        chat.standing.set_text(&c.standing());
-    } else {
-        chat.standing.set_text(&c.standing());
-    }
+    chat.standing.set_text(&c.standing());
     chat.person.set_visible(!c.is_group());
     chat.group.set_visible(c.is_group());
     if c.is_group() {
