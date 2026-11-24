@@ -4,8 +4,12 @@ box grows a line at a time to six and then scrolls, Shift+Enter starts a new
 line and Enter sends, and the message at the bottom of the conversation stays
 there as the box grows, at the end or after scrolling back. Judged by what the
 other person's service holds and by where the window says its view is
-(CARDINAL_UI_REPORT). Same isolation as scene.py.
+(CARDINAL_UI_REPORT). The box starts one line tall, as tall as the buttons
+beside it; and a conversation whose newest messages are a picture and a line
+opens at its end, the line in view, though the picture is laid out late.
+Same isolation as scene.py.
 """
+import json
 import os
 import re
 import shutil
@@ -68,7 +72,14 @@ def main():
         until(lambda: ana.ask({"cmd": "contacts"})["contacts"], "met")
         for i in range(1, 41):
             ben.ask({"cmd": "say", "who": "Ana", "text": f"line {i}"})
-        until(lambda: len(ana.ask({"cmd": "messages", "who": "Ben"})["messages"]) == 40, "they arrive")
+        # Last, a picture, whose height is known only once it is drawn, and
+        # a line under it.
+        photo = Path(root) / "photo.jpg"
+        subprocess.run(["convert", "-size", "960x640", "plasma:green-yellow", str(photo)],
+                       check=True, timeout=60)
+        ben.ask({"cmd": "say", "who": "Ana", "text": "", "attach": [str(photo)]})
+        ben.ask({"cmd": "say", "who": "Ana", "text": "the very last line"})
+        until(lambda: len(ana.ask({"cmd": "messages", "who": "Ben"})["messages"]) == 42, "they arrive")
         said = lambda: ben.ask({"cmd": "messages", "who": "Ana"})["messages"]
 
         xvfb = subprocess.Popen(["Xvfb", DISPLAY, "-screen", "0", "1120x720x24", "-nolisten", "tcp"],
@@ -79,7 +90,7 @@ def main():
                "CARDINAL_SOCKET": str(ana.sock), "NO_AT_BRIDGE": "1",
                "XDG_DATA_HOME": str(Path(root) / "data"),
                "CARDINAL_UI_ALWAYS_ACTIVE": "1", "CARDINAL_UI_OPEN": "person:Ben",
-               "CARDINAL_UI_REPORT": "1"}
+               "CARDINAL_UI_REPORT": "1", "CARDINAL_UI_PLACES": str(Path(root) / "places.json")}
         env.pop("WAYLAND_DISPLAY", None)
         client = subprocess.Popen([CLIENT], env=env, stdout=subprocess.DEVNULL, stderr=open(log, "w"))
         time.sleep(3)
@@ -89,6 +100,20 @@ def main():
         shot("writing-1-open.png")
         v = view(log)
         check(f"a conversation opens at its end ({v})", v is not None and v[0] == 0)
+        # Where the window says the last line is drawn, not only where its
+        # view says it is.
+        def last_line():
+            try:
+                listed = json.loads((Path(root) / "places.json").read_text())
+            except (OSError, ValueError):
+                return None
+            return next((p for p in listed if p.get("words") == "the very last line"), None)
+        until(last_line, "the window says where its lines are", 10)
+        last = last_line()
+        check(f"and its last line is in view, just above the box, under the picture ({last})",
+              last is not None and last.get("in_view") and FIELD[1] - 110 < last["y"] < FIELD[1] - 15)
+        check(f"the box starts one line tall, as tall as the buttons beside it ({v})",
+              v is not None and 30 <= v[2] <= 40)
 
         xdo("mousemove", *FIELD, "click", 1)
         time.sleep(0.3)

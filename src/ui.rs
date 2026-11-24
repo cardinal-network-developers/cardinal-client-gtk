@@ -898,8 +898,11 @@ fn message_widget(
         d.set_margin_bottom(6);
         outer.append(&d);
     }
+    // Runs apart; within a run a little room, clearly less.
     if at.first && at.new_day.is_none() {
         outer.set_margin_top(8);
+    } else if !at.first {
+        outer.set_margin_top(3);
     }
     let side = if m.mine {
         gtk::Align::End
@@ -1692,7 +1695,9 @@ fn build_chat() -> (adw::OverlaySplitView, Chat) {
     messages.add_css_class("messages-list");
     messages.update_property(&[Property::Label("Messages")]);
     margins(&messages, 18, 12);
-    messages.set_valign(gtk::Align::End);
+    // From the top, under the header: a short conversation leaves no gap
+    // above it.
+    messages.set_valign(gtk::Align::Start);
     let empty = label("No messages yet", &["dim-label"]);
     empty.set_halign(gtk::Align::Center);
     empty.set_valign(gtk::Align::Center);
@@ -12219,12 +12224,48 @@ fn connect(ui: &Rc<Ui>) {
     let u = ui.clone();
     chat.refuse.connect_clicked(move |_| ask_refuse(&u));
 
-    // Follow the newest message, unless the person has scrolled back. What
-    // is at the bottom of the view stays there when the view gets shorter
-    // or taller (the box written in growing a line, the window resized), and
-    // scrolling chooses what is at the bottom.
+    // Follow the newest message until the person scrolls back; at the
+    // bottom again, follow it again. What is at the bottom of the view stays
+    // there when the view gets shorter or taller (the box written in growing
+    // a line, the window resized), and scrolling chooses what is at the
+    // bottom. Only the person lets go of the bottom: the view also moves as
+    // it is laid out (a picture coming in, a message wrapping), and a
+    // place said while it is laid out is not drawn, so where it should be is
+    // said again once it is (`stick`).
     let adj = chat.scroller.vadjustment();
     let from_bottom = Rc::new(Cell::new(0.0f64));
+    // When the person last scrolled, dragged or pressed a key on it.
+    let moved: Rc<Cell<Option<std::time::Instant>>> = Rc::default();
+    let dragging = Rc::new(Cell::new(false));
+    let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
+    wheel.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let m = moved.clone();
+    wheel.connect_scroll(move |_, _, _| {
+        m.set(Some(std::time::Instant::now()));
+        glib::Propagation::Proceed
+    });
+    chat.scroller.add_controller(wheel);
+    let drag = gtk::GestureDrag::new();
+    drag.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let (m, d) = (moved.clone(), dragging.clone());
+    drag.connect_drag_begin(move |_, _, _| {
+        d.set(true);
+        m.set(Some(std::time::Instant::now()));
+    });
+    let (m, d) = (moved.clone(), dragging.clone());
+    drag.connect_drag_end(move |_, _, _| {
+        d.set(false);
+        m.set(Some(std::time::Instant::now()));
+    });
+    chat.scroller.add_controller(drag);
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let m = moved.clone();
+    keys.connect_key_pressed(move |_, _, _, _| {
+        m.set(Some(std::time::Instant::now()));
+        glib::Propagation::Proceed
+    });
+    chat.scroller.add_controller(keys);
     // For tests that drive the window: where the view is, as it changes.
     let report = std::env::var_os("CARDINAL_UI_REPORT").is_some();
     let u = ui.clone();
@@ -12233,8 +12274,9 @@ fn connect(ui: &Rc<Ui>) {
             let below = a.upper() - a.page_size() - a.value();
             let box_height = u.chat.entry.widget.height();
             eprintln!(
-                "view below={below:.0} page={:.0} box={box_height}",
-                a.page_size()
+                "view below={below:.0} page={:.0} box={box_height} pinned={}",
+                a.page_size(),
+                u.chat.pinned.get()
             );
         }
     };
@@ -12245,16 +12287,45 @@ fn connect(ui: &Rc<Ui>) {
     adj.connect_value_changed(move |a| {
         let below = a.upper() - a.page_size() - a.value();
         fb.set(below.max(0.0));
-        u.chat.pinned.set(below <= 24.0);
+        let by_person = dragging.get()
+            || moved
+                .get()
+                .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(1500));
+        if below <= 24.0 {
+            u.chat.pinned.set(true);
+        } else if by_person {
+            u.chat.pinned.set(false);
+        }
     });
+    // Where the view is to be, said now and again once it is laid out.
+    let queued = Rc::new(Cell::new(false));
+    let u = ui.clone();
+    let stick = move |below: f64| {
+        let a = u.chat.scroller.vadjustment();
+        a.set_value(a.upper() - a.page_size() - below);
+        if queued.replace(true) {
+            return;
+        }
+        let (u, queued) = (u.clone(), queued.clone());
+        glib::idle_add_local_once(move || {
+            queued.set(false);
+            let a = u.chat.scroller.vadjustment();
+            let below = if u.chat.pinned.get() { 0.0 } else { below };
+            a.set_value(a.upper() - a.page_size() - below);
+            if let Some(c) = u.chat.scroller.child() {
+                c.queue_allocate();
+            }
+        });
+    };
     let u = ui.clone();
     let fb = from_bottom.clone();
-    adj.connect_upper_notify(move |a| {
+    let s = stick.clone();
+    adj.connect_upper_notify(move |_| {
         if u.chat.pinned.get() {
-            a.set_value(a.upper() - a.page_size());
+            s(0.0);
         } else if u.chat.adding_older.replace(false) {
             // Older messages went in above: the ones read stay in view.
-            a.set_value(a.upper() - a.page_size() - fb.get());
+            s(fb.get());
         }
     });
     // Scrolled to the top: the page of messages before these.
@@ -12275,7 +12346,7 @@ fn connect(ui: &Rc<Ui>) {
         } else {
             from_bottom.get()
         };
-        a.set_value(a.upper() - a.page_size() - below);
+        stick(below);
         tell(a);
     });
 

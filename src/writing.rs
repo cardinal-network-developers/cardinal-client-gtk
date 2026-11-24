@@ -8,9 +8,9 @@ use gtk::{gdk, glib, pango};
 
 /// How tall the box grows, in lines, before what is in it scrolls.
 pub const MOST_LINES: i32 = 6;
-/// Above and below what is written: one line is then about as tall as the
-/// buttons beside it.
-const PAD: i32 = 12;
+/// Above and below what is written: one line is then as tall as the buttons
+/// beside it, as a GNOME entry is, and centred in it.
+const PAD: i32 = 8;
 
 #[derive(Clone)]
 pub struct Writing {
@@ -36,7 +36,9 @@ impl Writing {
         let most = line.max(14) * MOST_LINES + 2 * PAD;
         let scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
-            .vscrollbar_policy(gtk::PolicyType::Automatic)
+            // No scrollbar until it is needed: one counts towards the box's
+            // height, and would make one line almost two.
+            .vscrollbar_policy(gtk::PolicyType::Never)
             .max_content_height(most)
             .child(&view)
             .hexpand(true)
@@ -47,10 +49,21 @@ impl Writing {
         let fit = {
             let (view, scroll) = (view.clone(), scroll.clone());
             move || {
+                // The lines' own height, from the first line's top: where
+                // the first starts already counts the margin above it.
                 let b = view.buffer();
+                let (top, _) = view.line_yrange(&b.start_iter());
                 let (y, h) = view.line_yrange(&b.end_iter());
-                let tall = y + h + view.top_margin() + view.bottom_margin();
+                let tall = y + h - top + view.top_margin() + view.bottom_margin();
                 scroll.set_min_content_height(tall.clamp(line + 2 * PAD, most));
+                let policy = if tall > most {
+                    gtk::PolicyType::Automatic
+                } else {
+                    gtk::PolicyType::Never
+                };
+                if scroll.vscrollbar_policy() != policy {
+                    scroll.set_vscrollbar_policy(policy);
+                }
                 // All of it fits: none of it is to be scrolled past, as it
                 // was while the box was a line shorter.
                 if tall <= most {
