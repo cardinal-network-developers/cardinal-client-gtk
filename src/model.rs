@@ -1500,7 +1500,6 @@ pub struct Attached {
     pub kind: String,
 }
 
-
 /// One reaction to a message, with how many gave it.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 pub struct Reactions {
@@ -1690,7 +1689,11 @@ pub fn day_line(ms: u64, now: &glib::DateTime) -> String {
     let Ok(t) = glib::DateTime::from_unix_local((ms / 1000) as i64) else {
         return String::new();
     };
-    let f = |pattern: &str| t.format(pattern).map(|s| s.trim().to_owned()).unwrap_or_default();
+    let f = |pattern: &str| {
+        t.format(pattern)
+            .map(|s| s.trim().to_owned())
+            .unwrap_or_default()
+    };
     if t.year() != now.year() {
         return f("%-e %B %Y");
     }
@@ -1743,8 +1746,17 @@ pub const TEXT_SIZES: [u32; 6] = [85, 100, 115, 130, 160, 200];
 /// The next stop up (`step` 1) or down (-1) from `now`.
 pub fn text_size_step(now: u32, step: i32) -> u32 {
     match step.signum() {
-        1 => TEXT_SIZES.iter().copied().find(|s| *s > now).unwrap_or(TEXT_SIZES[5]),
-        -1 => TEXT_SIZES.iter().rev().copied().find(|s| *s < now).unwrap_or(TEXT_SIZES[0]),
+        1 => TEXT_SIZES
+            .iter()
+            .copied()
+            .find(|s| *s > now)
+            .unwrap_or(TEXT_SIZES[5]),
+        -1 => TEXT_SIZES
+            .iter()
+            .rev()
+            .copied()
+            .find(|s| *s < now)
+            .unwrap_or(TEXT_SIZES[0]),
         _ => 100,
     }
 }
@@ -2142,10 +2154,17 @@ pub struct Hosting {
     pub who: String,
     /// Each device that hosts them, with what it gives.
     pub serving: Vec<Hostable>,
-    /// When it was offered, in milliseconds, where the service says (node
-    /// 0.1.24 adds the times to `hosting`): a card is placed by it, the
-    /// same on every device. Until then, by when this device first saw it.
-    pub at: Option<u64>,
+    /// When it was offered, accepted and ended, in milliseconds, by the
+    /// author's clock (node 0.1.24); none from an older service.
+    pub offered_at: Option<u64>,
+    pub accepted_at: Option<u64>,
+    pub ended_at: Option<u64>,
+    /// The message the offer comes just after, as `messages` orders them;
+    /// none where it comes before every one.
+    pub after: Option<String>,
+    /// Whose end counts, and whether the person offered declined it.
+    pub ended_by: Option<String>,
+    pub declined: bool,
 }
 
 /// A device that can host someone, or hosts them, as `hosting` and
@@ -2480,6 +2499,13 @@ pub struct HostCard {
     /// It was accepted at some point: an end is of what stood, not of an
     /// offer.
     pub was_accepted: bool,
+    /// When it came to stand as it does (accepted, declined or ended), where
+    /// the service says; a line says that time.
+    pub state_at: Option<u64>,
+    /// Placed by the service (0.1.24): just after this message, or before
+    /// every one where `after` is none.
+    pub placed: bool,
+    pub after: Option<String>,
 }
 
 impl HostCard {
@@ -2539,7 +2565,7 @@ impl HostCard {
         if self.mine && self.state == CardState::Offered {
             return format!("{} · Waiting", self.line());
         }
-        let at = short_when(self.at, now);
+        let at = short_when(self.state_at.unwrap_or(self.at), now);
         if at.is_empty() {
             self.line()
         } else {
@@ -2556,7 +2582,10 @@ impl HostCard {
 /// Whether the host's devices keep mail: one of them gives a mailbox, or
 /// the service does not say what they give.
 fn keeps_mail(h: &Hosting) -> bool {
-    h.serving.is_empty() || h.serving.iter().any(|d| d.services.iter().any(|s| s == "mailbox"))
+    h.serving.is_empty()
+        || h.serving
+            .iter()
+            .any(|d| d.services.iter().any(|s| s == "mailbox"))
 }
 
 /// The cards, with what `hosting` lists now folded in: a hosting new to
@@ -2597,11 +2626,12 @@ pub fn fold_host_cards(
                     name: h.name.clone(),
                     mine: h.mine,
                     // Placed by the service's time where it gives one.
-                    at: h.at.unwrap_or(now),
+                    at: h.offered_at.unwrap_or(now),
                     state,
                     mail: keeps_mail(h),
                     ended_here: false,
                     was_accepted: h.accepted,
+                    ..Default::default()
                 };
                 if c.asks() {
                     new_offers.push(c.clone());
@@ -2623,6 +2653,81 @@ pub fn fold_host_cards(
         };
     }
     (cards, new_offers)
+}
+
+/// The cards as the service gives them (node 0.1.24): every hosting, ended
+/// and declined ones too, each with its times and its place among the
+/// messages, the same on every device. `me` is this person's identity, to
+/// tell an end of their own. None from an older service, which gives no
+/// times: then the window keeps what it saw ([`fold_host_cards`]).
+pub fn cards_from_service(list: &HostingList, me: &str) -> Option<Vec<HostCard>> {
+    if list.hosting.is_empty() || list.hosting.iter().any(|h| h.offered_at.is_none()) {
+        return None;
+    }
+    let same =
+        |a: &str, b: &str| !a.is_empty() && !b.is_empty() && (a.starts_with(b) || b.starts_with(a));
+    Some(
+        list.hosting
+            .iter()
+            .map(|h| {
+                let state = match (h.ended, h.declined, h.accepted) {
+                    (true, true, _) => CardState::Declined,
+                    (true, false, _) => CardState::Ended,
+                    (false, _, true) => CardState::Accepted,
+                    (false, _, false) => CardState::Offered,
+                };
+                let was_accepted = h.accepted_at.is_some() || (h.accepted && !h.ended);
+                HostCard {
+                    who: h.who.clone(),
+                    name: h.name.clone(),
+                    mine: h.mine,
+                    at: h.offered_at.unwrap_or(0),
+                    state,
+                    mail: keeps_mail(h),
+                    ended_here: h.ended_by.as_deref().is_some_and(|b| same(b, me)),
+                    was_accepted,
+                    state_at: match state {
+                        CardState::Accepted => h.accepted_at,
+                        CardState::Declined | CardState::Ended => h.ended_at,
+                        CardState::Offered => None,
+                    },
+                    placed: true,
+                    after: h.after.clone(),
+                }
+            })
+            .collect(),
+    )
+}
+
+/// The offers to this person in `now` that `known` did not have: told of,
+/// as a message is.
+pub fn new_offers(known: &[HostCard], now: &[HostCard]) -> Vec<HostCard> {
+    now.iter()
+        .filter(|c| {
+            c.asks()
+                && !known
+                    .iter()
+                    .any(|k| k.mine == c.mine && k.at == c.at && k.is(&c.who))
+        })
+        .cloned()
+        .collect()
+}
+
+/// Where a card goes among the messages shown: just after the message the
+/// service names; before every one where it names none; else by time.
+pub fn card_place_of(said: &[Message], card: &HostCard) -> usize {
+    if !card.placed {
+        return card_place(said, card.at);
+    }
+    match &card.after {
+        None => 0,
+        Some(id) => said
+            .iter()
+            .position(|m| {
+                !m.id.is_empty() && (m.id.starts_with(id.as_str()) || id.starts_with(&m.id))
+            })
+            .map_or_else(|| card_place(said, card.at), |i| i + 1),
+    }
 }
 
 /// The cards of the conversation with `who`, oldest first.
@@ -3039,7 +3144,11 @@ mod tests {
 
     #[test]
     fn status_is_a_mark_with_words() {
-        let mut m = Message { mine: true, state: Some("read".into()), ..Default::default() };
+        let mut m = Message {
+            mine: true,
+            state: Some("read".into()),
+            ..Default::default()
+        };
         assert_eq!(status_mark(&m, "Sam"), (Some("✓✓".into()), "Read".into()));
         m.state = Some("waiting".into());
         assert_eq!(status_mark(&m, "Sam").1, "Waiting for Sam");
@@ -3054,8 +3163,14 @@ mod tests {
         assert_eq!(avatar_colour("ffffffff"), 7);
         assert_eq!(avatar_colour("g:00000003ab"), 3);
         assert_eq!(avatar_colour("zz"), 0);
-        let c = Conversation { unread: 2, ..Default::default() };
-        assert_eq!(row_preview(&c, true), ("Offers to keep your messages".to_owned(), 3));
+        let c = Conversation {
+            unread: 2,
+            ..Default::default()
+        };
+        assert_eq!(
+            row_preview(&c, true),
+            ("Offers to keep your messages".to_owned(), 3)
+        );
         assert_eq!(unread_words(4), "4 unread");
     }
 
@@ -4165,7 +4280,10 @@ mod tests {
         let l: HostingList = api::from_value(v).unwrap();
         assert_eq!(l.cannot(), None);
         let g = l.hosts("aa").unwrap();
-        assert_eq!(g.line(), "You keep Grandma's messages on Saint Joseph and Den.");
+        assert_eq!(
+            g.line(),
+            "You keep Grandma's messages on Saint Joseph and Den."
+        );
         assert_eq!(
             g.quota_line().as_deref(),
             Some("Up to 256 waiting messages, and 50 MB passed on a day.")
@@ -4183,7 +4301,10 @@ mod tests {
         };
         assert!(long.is("aa00") && !long.is("ab") && !long.is(""));
         let b = l.hosted_by("bb").unwrap();
-        assert_eq!(b.line(), "Ben offers to keep your messages while you're offline.");
+        assert_eq!(
+            b.line(),
+            "Ben offers to keep your messages while you're offline."
+        );
         assert_eq!(
             b.quota_line().as_deref(),
             Some("Up to 100 waiting messages, and 1.5 GB passed on a day.")
@@ -4194,7 +4315,10 @@ mod tests {
             accepted: true,
             ..b.clone()
         };
-        assert_eq!(accepted.line(), "Ben keeps your messages while you're offline.");
+        assert_eq!(
+            accepted.line(),
+            "Ben keeps your messages while you're offline."
+        );
         let offered = Hosting {
             accepted: false,
             devices: vec!["Saint Joseph".into()],
@@ -4223,7 +4347,10 @@ mod tests {
             host_tells("Grandma"),
             "Grandma's contacts will learn where these devices are."
         );
-        assert_eq!(can_host_line(&["Den".into()]), "Den can keep messages for others now.");
+        assert_eq!(
+            can_host_line(&["Den".into()]),
+            "Den can keep messages for others now."
+        );
         assert_eq!(
             can_host_line(&["Den".into(), "Hall".into()]),
             "Den and Hall can keep messages for others now."
@@ -4329,7 +4456,10 @@ mod tests {
             cards[0].line(),
             "Daniel offers to keep your messages while you're offline."
         );
-        assert_eq!(host_offer_told("Daniel", true), "Daniel offers to keep your messages");
+        assert_eq!(
+            host_offer_told("Daniel", true),
+            "Daniel offers to keep your messages"
+        );
         // Seen again: no news, and the card keeps its place.
         let (again, new) = fold_host_cards(&cards, &offered, 5000);
         assert!(new.is_empty());
@@ -4400,6 +4530,63 @@ mod tests {
     }
 
     #[test]
+    fn the_service_places_and_times_each_card() {
+        let me = "aa".repeat(32);
+        let who = "cd".repeat(32);
+        let older = HostingList::default();
+        assert!(
+            cards_from_service(&older, &me).is_none(),
+            "an older service gives no times"
+        );
+        let h = |accepted: bool, ended: bool, declined: bool, after: Option<&str>| Hosting {
+            who: who.clone(),
+            name: "Daniel".into(),
+            accepted,
+            ended,
+            declined,
+            offered_at: Some(1000),
+            accepted_at: accepted.then_some(2000),
+            ended_at: ended.then_some(3000),
+            ended_by: ended.then(|| me.clone()),
+            after: after.map(str::to_owned),
+            ..Default::default()
+        };
+        let mut list = HostingList {
+            hosting: vec![
+                h(true, true, false, Some("m1")),
+                h(false, true, true, None),
+                h(false, false, false, Some("m2")),
+            ],
+            ..Default::default()
+        };
+        for (i, h) in list.hosting.iter_mut().enumerate() {
+            h.offered_at = Some(1000 + i as u64);
+        }
+        let cards = cards_from_service(&list, &me).unwrap();
+        assert_eq!(cards[0].state, CardState::Ended);
+        assert!(cards[0].ended_here && cards[0].was_accepted);
+        assert_eq!(cards[0].line(), "You stopped Daniel keeping your messages");
+        assert_eq!(cards[0].state_at, Some(3000));
+        assert_eq!(cards[1].state, CardState::Declined);
+        assert!(cards[2].asks());
+        let of: Vec<&HostCard> = cards.iter().collect();
+        assert!(!card_live(&of, 0) && !card_live(&of, 1) && card_live(&of, 2));
+        let said: Vec<Message> = ["m0", "m1", "m2"]
+            .iter()
+            .map(|i| Message {
+                id: i.to_string(),
+                time: Some(5),
+                ..Default::default()
+            })
+            .collect();
+        assert_eq!(card_place_of(&said, &cards[0]), 2);
+        assert_eq!(card_place_of(&said, &cards[1]), 0);
+        assert_eq!(card_place_of(&said, &cards[2]), 3);
+        assert_eq!(new_offers(&cards[..2], &cards).len(), 1);
+        assert!(new_offers(&cards, &cards).is_empty());
+    }
+
+    #[test]
     fn a_card_goes_where_it_came_and_is_kept() {
         let said: Vec<Message> = [10u64, 20, 30]
             .iter()
@@ -4413,11 +4600,7 @@ mod tests {
         assert_eq!(card_place(&said, 25), 2);
         assert_eq!(card_place(&said, 99), 3);
         let who = "ab".repeat(32);
-        let (cards, _) = fold_host_cards(
-            &[],
-            &listing(vec![hosting(&who, false, false, &[])]),
-            7,
-        );
+        let (cards, _) = fold_host_cards(&[], &listing(vec![hosting(&who, false, false, &[])]), 7);
         assert_eq!(read_host_cards(&write_host_cards(&cards)), cards);
         assert!(read_host_cards("not json").is_empty());
     }

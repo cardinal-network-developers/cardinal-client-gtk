@@ -222,9 +222,12 @@ def main():
               until_true(lambda: not hostings(daniel) and not hostings(grandma), 30))
         for s, who, says in ((g, "Grandma", f"{him} no longer keeps your messages · "),
                              (t, "Tablet", f"{him_t} no longer keeps your messages · "),
-                             (d, "Daniel", f"You no longer keep {her}'s messages · ")):
+                             # He ended it: a 0.1.24 service says so (ended_by).
+                             (d, "Daniel", (f"You stopped keeping {her}'s messages · ",
+                                            f"You no longer keep {her}'s messages · "))):
+            says = says if isinstance(says, tuple) else (says,)
             check(f"{who}'s card says it ended, with its time",
-                  until_true(lambda: shows(s, says), 60))
+                  until_true(lambda: any(shows(s, x) for x in says), 60))
         time.sleep(1)
         g.shot("card-8-grandma-ended.png")
 

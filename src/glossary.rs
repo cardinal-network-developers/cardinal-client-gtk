@@ -155,7 +155,8 @@ mod tests {
             let end = start + word.len();
             let before = lower[..start].chars().next_back();
             let after = lower[end..].chars().next();
-            let edge = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric() && c != '_' && c != '-');
+            let edge =
+                |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric() && c != '_' && c != '-');
             if edge(before) && edge(after) {
                 return true;
             }
@@ -202,7 +203,11 @@ mod tests {
         assert!(has_word("Members", "members"));
         assert!(!breaches("x", "let a = \"host-offer\";\n").is_empty() == false);
         assert_eq!(breaches("x", "let a = \"Sam hosts you\";\n").len(), 1);
-        assert!(breaches("x", "// technical: Connection\nlet a = \"Sam hosts you\";\n").is_empty());
+        assert!(breaches(
+            "x",
+            "// technical: Connection\nlet a = \"Sam hosts you\";\n"
+        )
+        .is_empty());
         assert_eq!(breaches("x", "let a = \"End\";\n").len(), 1);
     }
 

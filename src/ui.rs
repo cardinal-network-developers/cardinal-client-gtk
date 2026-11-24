@@ -7,8 +7,8 @@ use std::rc::Rc;
 
 use crate::api::{self, Value};
 use crate::named;
-use gtk::accessible::Property;
 use adw::prelude::*;
+use gtk::accessible::Property;
 use gtk::{gdk, gio, glib};
 
 use crate::call::CallAudio;
@@ -639,7 +639,10 @@ fn choice(text: &str) -> gtk::CheckButton {
 fn page() -> (gtk::ScrolledWindow, gtk::Box) {
     let inner = column(18);
     margins(&inner, 18, 12);
-    let clamp = adw::Clamp::builder().maximum_size(600).child(&inner).build();
+    let clamp = adw::Clamp::builder()
+        .maximum_size(600)
+        .child(&inner)
+        .build();
     let s = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .vexpand(true)
@@ -711,7 +714,13 @@ fn fill_person_row(r: &gtk::ListBoxRow, c: &Conversation, offer: bool) {
     let (preview, unread) = model::row_preview(c, offer);
     let line = row(12);
     margins(&line, 6, 6);
-    line.append(&face_of(&c.id, &c.initial(), c.picture.as_deref(), 40, c.is_group()));
+    line.append(&face_of(
+        &c.id,
+        &c.initial(),
+        c.picture.as_deref(),
+        40,
+        c.is_group(),
+    ));
     let words = column(2);
     words.set_hexpand(true);
     words.set_valign(gtk::Align::Center);
@@ -721,11 +730,21 @@ fn fill_person_row(r: &gtk::ListBoxRow, c: &Conversation, offer: bool) {
     top.append(&name);
     let now = glib::DateTime::now_local().unwrap_or_else(|_| glib::DateTime::now_utc().unwrap());
     if let Some(t) = c.last.as_ref().and_then(|l| l.time) {
-        top.append(&one_line(&model::short_when(t, &now), &["dim-label", "caption"]));
+        top.append(&one_line(
+            &model::short_when(t, &now),
+            &["dim-label", "caption"],
+        ));
     }
     words.append(&top);
     let bottom = row(6);
-    let shown = one_line(&preview, if unread > 0 { &["unread"] } else { &["dim-label"] });
+    let shown = one_line(
+        &preview,
+        if unread > 0 {
+            &["unread"]
+        } else {
+            &["dim-label"]
+        },
+    );
     shown.set_hexpand(true);
     bottom.append(&shown);
     let mut says = c.name.clone();
@@ -742,10 +761,7 @@ fn fill_person_row(r: &gtk::ListBoxRow, c: &Conversation, offer: bool) {
     r.set_widget_name(&c.id);
     r.set_child(Some(&line));
     note_words(r, &c.name);
-    r.update_property(&[
-        Property::Label(&says),
-        Property::Description(&preview),
-    ]);
+    r.update_property(&[Property::Label(&says), Property::Description(&preview)]);
 }
 
 fn widget_key(w: &gtk::Widget) -> String {
@@ -837,7 +853,12 @@ fn place_of(all: &[Message], i: usize, now: &glib::DateTime) -> Place {
     };
     Place {
         first: new_day.is_some() || before.is_none_or(|b| !same(b, m)),
-        last: after.is_none_or(|a| !same(m, a) || a.time.zip(m.time).is_some_and(|(x, y)| !model::same_day(x, y))),
+        last: after.is_none_or(|a| {
+            !same(m, a)
+                || a.time
+                    .zip(m.time)
+                    .is_some_and(|(x, y)| !model::same_day(x, y))
+        }),
         new_day,
     }
 }
@@ -894,7 +915,10 @@ fn message_widget(
         let original = all.iter().find(|o| &o.id == to);
         // In a group, what a reply quotes says who wrote it.
         let by = original.and_then(|o| o.from.as_deref()).unwrap_or(name);
-        let quote = label(&model::replying_to(original, by), &["bubble-quote", "small"]);
+        let quote = label(
+            &model::replying_to(original, by),
+            &["bubble-quote", "small"],
+        );
         quote.set_lines(2);
         quote.set_ellipsize(gtk::pango::EllipsizeMode::End);
         bubble.append(&quote);
@@ -955,7 +979,11 @@ fn message_widget(
     }
     // At most 80% of the column, 88% at large text.
     let large = ui.state.borrow().text_size >= 150;
-    outer.append(&fraction_of(&bubble, m.mine, if large { 0.88 } else { 0.8 }));
+    outer.append(&fraction_of(
+        &bubble,
+        m.mine,
+        if large { 0.88 } else { 0.8 },
+    ));
     if !m.reactions.is_empty() {
         let shown = row(4);
         shown.set_halign(side);
@@ -1048,7 +1076,8 @@ fn card_row(w: &gtk::Widget) -> gtk::ListBoxRow {
 
 /// Where a row is in the conversation, to put another before it.
 fn row_index(w: &gtk::Widget) -> i32 {
-    w.downcast_ref::<gtk::ListBoxRow>().map_or(-1, |r| r.index())
+    w.downcast_ref::<gtk::ListBoxRow>()
+        .map_or(-1, |r| r.index())
 }
 
 /// Holds `child` at most `fraction` of the width it is given, at its start
@@ -1990,12 +2019,7 @@ fn build_chat() -> (adw::OverlaySplitView, Chat) {
     let side_scroll = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .vexpand(true)
-        .child(
-            &adw::Clamp::builder()
-                .maximum_size(600)
-                .child(&side)
-                .build(),
-        )
+        .child(&adw::Clamp::builder().maximum_size(600).child(&side).build())
         .build();
     let details_head = adw::HeaderBar::new();
     details_head.set_show_end_title_buttons(false);
@@ -2172,7 +2196,11 @@ fn build_call() -> (gtk::Overlay, CallPage) {
     call_button(hide.upcast_ref(), "view-conceal-symbolic", "Hide video");
     hide.set_visible(false);
     let mute = gtk::ToggleButton::new();
-    call_button(mute.upcast_ref(), "microphone-sensitivity-high-symbolic", "Mute");
+    call_button(
+        mute.upcast_ref(),
+        "microphone-sensitivity-high-symbolic",
+        "Mute",
+    );
     let end = gtk::Button::new();
     call_button(end.upcast_ref(), "call-stop-symbolic", "End call");
     end.add_css_class("destructive-action");
@@ -2724,12 +2752,19 @@ fn build_settings() -> (adw::PreferencesDialog, SettingsPage) {
         1.0,
     );
     for s in model::TEXT_SIZES {
-        text_size.add_mark(f64::from(s), gtk::PositionType::Bottom, Some(&format!("{s}%")));
+        text_size.add_mark(
+            f64::from(s),
+            gtk::PositionType::Bottom,
+            Some(&format!("{s}%")),
+        );
     }
     text_size.set_value(f64::from(read_text_size()));
     text_size.update_property(&[Property::Label("Text size in conversations")]);
     size_box.append(&text_size);
-    let preview = label("Sunday at six? I'll bring bread.", &["bubble-box", "conversation-text"]);
+    let preview = label(
+        "Sunday at six? I'll bring bread.",
+        &["bubble-box", "conversation-text"],
+    );
     preview.set_halign(gtk::Align::Start);
     preview.set_margin_top(4);
     size_box.append(&preview);
@@ -2744,8 +2779,16 @@ fn build_settings() -> (adw::PreferencesDialog, SettingsPage) {
         .title("On this computer")
         .build();
     for (words, why, action) in [
-        ("Open at login", "Cardinal starts with no window, and tells of messages and calls.", "app.autostart"),
-        ("Share from Files", "Files' right-click menu offers to share what is chosen.", "app.files-item"),
+        (
+            "Open at login",
+            "Cardinal starts with no window, and tells of messages and calls.",
+            "app.autostart",
+        ),
+        (
+            "Share from Files",
+            "Files' right-click menu offers to share what is chosen.",
+            "app.files-item",
+        ),
     ] {
         let switch = gtk::Switch::new();
         switch.set_valign(gtk::Align::Center);
@@ -2784,7 +2827,9 @@ fn build_settings() -> (adw::PreferencesDialog, SettingsPage) {
         .description("Advanced")
         .icon_name("network-wired-symbolic")
         .build();
-    let net = adw::PreferencesGroup::builder().title("This network").build();
+    let net = adw::PreferencesGroup::builder()
+        .title("This network")
+        .build();
     let net_box = column(4);
     margins(&net_box, 6, 0);
     let network = label("", &[]);
@@ -3039,9 +3084,7 @@ fn build_setup() -> (gtk::ScrolledWindow, Setup) {
     recover_start.add_css_class("suggested-action");
     asking.append(&recover_start);
     let here_first = gtk::Button::with_label("A guardian is here with me…");
-    here_first.set_tooltip_text(Some(
-        "Invite a guardian who is beside you, on this device",
-    ));
+    here_first.set_tooltip_text(Some("Invite a guardian who is beside you, on this device"));
     asking.append(&here_first);
     let recover_said = label("", &["dim-label"]);
     recover_said.set_wrap(true);
@@ -3595,7 +3638,10 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
     // For tests: `CARDINAL_UI_SIZE=360x640` starts the window at that size.
     if let Some((w, h)) = std::env::var("CARDINAL_UI_SIZE")
         .ok()
-        .and_then(|v| v.split_once('x').map(|(w, h)| (w.parse().ok(), h.parse().ok())))
+        .and_then(|v| {
+            v.split_once('x')
+                .map(|(w, h)| (w.parse().ok(), h.parse().ok()))
+        })
         .and_then(|(w, h)| w.zip(h))
     {
         window.set_default_size(w, h);
@@ -3811,15 +3857,27 @@ fn app_actions(ui: &Rc<Ui>) {
     app.set_accels_for_action("app.settings", &["<Control>comma"]);
     // The conversation's text size (design language §6).
     for (name, step, keys) in [
-        ("text-bigger", 1, &["<Control>plus", "<Control>equal", "<Control>KP_Add"][..]),
-        ("text-smaller", -1, &["<Control>minus", "<Control>KP_Subtract"][..]),
+        (
+            "text-bigger",
+            1,
+            &["<Control>plus", "<Control>equal", "<Control>KP_Add"][..],
+        ),
+        (
+            "text-smaller",
+            -1,
+            &["<Control>minus", "<Control>KP_Subtract"][..],
+        ),
         ("text-reset", 0, &["<Control>0", "<Control>KP_0"][..]),
     ] {
         let a = gio::SimpleAction::new(name, None);
         let u = ui.clone();
         a.connect_activate(move |_, _| {
             let now = u.state.borrow().text_size;
-            let to = if step == 0 { 100 } else { model::text_size_step(now, step) };
+            let to = if step == 0 {
+                100
+            } else {
+                model::text_size_step(now, step)
+            };
             set_text_size(&u, to);
         });
         app.add_action(&a);
@@ -3855,7 +3913,10 @@ fn app_actions(ui: &Rc<Ui>) {
     app.add_action(&find);
     app.set_accels_for_action("app.find", &["<Control>f", "<Control>k"]);
     // The previous and next chat in the list.
-    for (name, step, keys) in [("previous-chat", -1, "<Alt>Up"), ("next-chat", 1, "<Alt>Down")] {
+    for (name, step, keys) in [
+        ("previous-chat", -1, "<Alt>Up"),
+        ("next-chat", 1, "<Alt>Down"),
+    ] {
         let a = gio::SimpleAction::new(name, None);
         let u = ui.clone();
         a.connect_activate(move |_, _| step_chat(&u, step));
@@ -3875,7 +3936,9 @@ fn app_actions(ui: &Rc<Ui>) {
             let c = &u.calling;
             match name {
                 "call-mute" if c.mute.is_visible() => c.mute.set_active(!c.mute.is_active()),
-                "call-camera" if c.camera.is_visible() => c.camera.set_active(!c.camera.is_active()),
+                "call-camera" if c.camera.is_visible() => {
+                    c.camera.set_active(!c.camera.is_active())
+                }
                 "call-end" if c.end.is_visible() => c.end.emit_clicked(),
                 _ => {}
             }
@@ -4207,11 +4270,18 @@ fn show_shortcuts(ui: &Rc<Ui>) {
     let group = |title: &str, keys: &[(&str, &str)]| {
         let g = gtk::ShortcutsGroup::builder().title(title).build();
         for (accel, what) in keys {
-            g.add_shortcut(&gtk::ShortcutsShortcut::builder().accelerator(*accel).title(*what).build());
+            g.add_shortcut(
+                &gtk::ShortcutsShortcut::builder()
+                    .accelerator(*accel)
+                    .title(*what)
+                    .build(),
+            );
         }
         g
     };
-    let section = gtk::ShortcutsSection::builder().section_name("main").build();
+    let section = gtk::ShortcutsSection::builder()
+        .section_name("main")
+        .build();
     section.add_group(&group(
         "Chats",
         &[
@@ -4542,7 +4612,10 @@ fn say(ui: &Rc<Ui>, text: &str, undo: Option<String>) {
         }
     }
     ui.state.borrow_mut().undo = undo.clone();
-    let toast = adw::Toast::builder().title(text).timeout(NOTE_FOR as u32).build();
+    let toast = adw::Toast::builder()
+        .title(text)
+        .timeout(NOTE_FOR as u32)
+        .build();
     if undo.is_some() {
         toast.set_button_label(Some("Undo"));
         let u = ui.clone();
@@ -4570,7 +4643,10 @@ fn announce(ui: &Ui, text: &str) {
 /// For finding what keeps a window wide: `CARDINAL_UI_WIDE=N` prints, a
 /// few seconds after it opens, each widget whose least width is over N.
 fn note_wide() {
-    let Some(most) = std::env::var("CARDINAL_UI_WIDE").ok().and_then(|v| v.parse::<i32>().ok()) else {
+    let Some(most) = std::env::var("CARDINAL_UI_WIDE")
+        .ok()
+        .and_then(|v| v.parse::<i32>().ok())
+    else {
         return;
     };
     glib::timeout_add_seconds_local_once(5, move || {
@@ -4580,7 +4656,13 @@ fn note_wide() {
             }
             let (min, _, _, _) = w.measure(gtk::Orientation::Horizontal, -1);
             if min > most {
-                eprintln!("wide {}{} {} {:?}", " ".repeat(depth), w.type_().name(), min, w.css_classes());
+                eprintln!(
+                    "wide {}{} {} {:?}",
+                    " ".repeat(depth),
+                    w.type_().name(),
+                    min,
+                    w.css_classes()
+                );
             }
             let mut c = w.first_child();
             while let Some(x) = c {
@@ -4609,7 +4691,13 @@ fn note_places() {
             }
             let (dx, dy) = win.surface_transform();
             let title = win.title().map(|t| t.to_string()).unwrap_or_default();
-            note_places_in(win.upcast_ref(), win.upcast_ref(), (dx, dy), &title, &mut out);
+            note_places_in(
+                win.upcast_ref(),
+                win.upcast_ref(),
+                (dx, dy),
+                &title,
+                &mut out,
+            );
         }
         let _ = std::fs::write(&path, serde_json::Value::Array(out).to_string());
         glib::ControlFlow::Continue
@@ -4628,7 +4716,10 @@ fn note_places_in(
     }
     // A popover is a surface of its own, placed on its window's: what is in
     // it is placed from there.
-    if let Some(p) = w.downcast_ref::<gtk::Popover>().filter(|p| p.upcast_ref::<gtk::Widget>() != win) {
+    if let Some(p) = w
+        .downcast_ref::<gtk::Popover>()
+        .filter(|p| p.upcast_ref::<gtk::Widget>() != win)
+    {
         let popup = p.surface().and_downcast::<gdk::Popup>();
         if let Some(popup) = popup {
             let (sx, sy) = p.surface_transform();
@@ -4694,7 +4785,10 @@ fn note_places_in(
         let middle = gtk::graphene::Point::new(w.width() as f32 / 2.0, w.height() as f32 / 2.0);
         // Only what is on the window: a sidebar slid away stays mapped.
         let inside = |p: &gtk::graphene::Point| {
-            p.x() >= 0.0 && p.y() >= 0.0 && p.x() < win.width() as f32 && p.y() < win.height() as f32
+            p.x() >= 0.0
+                && p.y() >= 0.0
+                && p.x() < win.width() as f32
+                && p.y() < win.height() as f32
         };
         // Nor what a scrolled list has scrolled out of its view.
         let in_view = || {
@@ -4940,7 +5034,9 @@ fn draw_network(ui: &Rc<Ui>, status: &Value, view: &View) {
     let n: model::Network = api::from_value(status["network"].clone()).unwrap_or_default();
     // Dismissed, it never comes back for that network.
     let key = n.router.clone().or_else(|| n.name.clone());
-    let dismissed = key.as_deref().is_some_and(|k| network_dismissed_at(k).exists());
+    let dismissed = key
+        .as_deref()
+        .is_some_and(|k| network_dismissed_at(k).exists());
     ui.state.borrow_mut().network = key;
     ui.network_bar
         .set_visible(n.ask && !dismissed && *view != View::Settings);
@@ -4949,7 +5045,10 @@ fn draw_network(ui: &Rc<Ui>, status: &Value, view: &View) {
 /// Where this window notes that the person closed "Is this your
 /// network?" for a network.
 fn network_dismissed_at(network: &str) -> std::path::PathBuf {
-    let name: String = network.chars().filter(char::is_ascii_alphanumeric).collect();
+    let name: String = network
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .collect();
     glib::user_data_dir()
         .join("cardinal-gtk")
         .join(format!("network-not-now-{name}"))
@@ -5233,11 +5332,15 @@ fn draw_call(ui: &Rc<Ui>, call: &Value, view: &View) {
     let group = !call["group"].is_null();
     // Who each face is; the service says again when someone new is heard.
     *c.voices.borrow_mut() = model::call_voices(call);
-    set_call_words(&c.end, "call-stop-symbolic", match (state, group) {
-        ("ringing", _) => "Decline",
-        (_, true) => "Leave call",
-        _ => "End call",
-    });
+    set_call_words(
+        &c.end,
+        "call-stop-symbolic",
+        match (state, group) {
+            ("ringing", _) => "Decline",
+            (_, true) => "Leave call",
+            _ => "End call",
+        },
+    );
     c.answer.set_visible(state == "ringing");
     c.mute.set_visible(state == "live");
     // A group's files are not in the one folder yet.
@@ -6252,12 +6355,20 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
     show_face(&chat.face, &c.initial(), c.picture.as_deref(), 32);
     if !c.is_group() {
         let theirs = c.their_name_line();
-        let theirs = theirs.as_deref().map(|t| t.trim_start_matches("Their name: "));
+        let theirs = theirs
+            .as_deref()
+            .map(|t| t.trim_start_matches("Their name: "));
         chat.their_row.set_subtitle(theirs.unwrap_or(""));
         chat.their_row.set_visible(theirs.is_some());
         chat.clear_name.set_visible(c.is_own());
         clear(&chat.picture);
-        chat.picture.append(&face_of(&c.id, &c.initial(), c.picture.as_deref(), 96, false));
+        chat.picture.append(&face_of(
+            &c.id,
+            &c.initial(),
+            c.picture.as_deref(),
+            96,
+            false,
+        ));
         chat.clear_picture.set_visible(c.picture.is_some());
         chat.hero_name.set_text(&c.name);
         chat.hero_presence.set_text(&c.standing());
@@ -6265,11 +6376,13 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
         chat.hero_video_box.set_visible(c.open() && video_here());
         chat.hero_files_box.set_visible(true);
         chat.connection_row.set_subtitle(c.connection());
-        chat.conn_state.set_text(&format!("{}. {}.", c.connection(), c.route()));
+        chat.conn_state
+            .set_text(&format!("{}. {}.", c.connection(), c.route()));
         chat.reach_through
             .set_title(&format!("Let others reach you through {}", c.name));
         chat.refuse.set_label(&format!("Refuse {}…", c.name));
-        chat.introduce.set_title(&format!("Introduce {} to…", c.name));
+        chat.introduce
+            .set_title(&format!("Introduce {} to…", c.name));
     }
     if c.is_group() {
         chat.standing.set_text(&c.standing());
@@ -6718,10 +6831,7 @@ fn hosting_card(ui: &Rc<Ui>, h: &model::Hosting, list: &model::HostingList) -> g
         card.append(&sees);
         let yes = gtk::Button::with_label(model::HOST_ACCEPT);
         yes.add_css_class("suggested-action");
-        yes.update_property(&[Property::Label(&format!(
-            "Accept {}'s offer",
-            h.name
-        ))]);
+        yes.update_property(&[Property::Label(&format!("Accept {}'s offer", h.name))]);
         let (u, who, name) = (ui.clone(), h.who.clone(), h.name.clone());
         yes.connect_clicked(move |b| {
             b.set_sensitive(false);
@@ -6738,7 +6848,10 @@ fn hosting_card(ui: &Rc<Ui>, h: &model::Hosting, list: &model::HostingList) -> g
     } else {
         if h.mine {
             let change = gtk::Button::with_label(model::HOST_CHANGE);
-            change.update_property(&[Property::Label(&format!("Change what you keep for {}", h.name))]);
+            change.update_property(&[Property::Label(&format!(
+                "Change what you keep for {}",
+                h.name
+            ))]);
             let (u, h2) = (ui.clone(), h.clone());
             change.connect_clicked(move |_| host_dialog(&u, &h2.who, &h2.name, Some(h2.clone())));
             // Only while one of this person's devices can still host.
@@ -6800,7 +6913,15 @@ fn fold_host_cards(ui: &Rc<Ui>, me: &str, list: &model::HostingList, people: &[C
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
-    let (cards, new) = model::fold_host_cards(&known, list, now);
+    // From the service where it gives each hosting's times and place, the
+    // same on every device; else as this device saw them.
+    let (cards, new) = match model::cards_from_service(list, me) {
+        Some(cards) => {
+            let new = model::new_offers(&known, &cards);
+            (cards, new)
+        }
+        None => model::fold_host_cards(&known, list, now),
+    };
     if cards != known {
         keep_host_cards(me, &cards);
         ui.state.borrow_mut().host_cards = cards;
@@ -6838,7 +6959,12 @@ fn draw_host_cards(ui: &Rc<Ui>, c: &Conversation) {
     }
     *chat.host_cards_drawn.borrow_mut() = Some(key);
     if let Some(f) = gtk::prelude::GtkWindowExt::focus(&ui.window) {
-        if chat.host_cards.borrow().iter().any(|w| f.is_ancestor(w) || &f == w) {
+        if chat
+            .host_cards
+            .borrow()
+            .iter()
+            .any(|w| f.is_ancestor(w) || &f == w)
+        {
             gtk::prelude::GtkWindowExt::set_focus(&ui.window, None::<&gtk::Widget>);
         }
     }
@@ -6857,7 +6983,7 @@ fn draw_host_cards(ui: &Rc<Ui>, c: &Conversation) {
     let mut last: Option<(usize, gtk::Widget)> = None;
     let of: Vec<&model::HostCard> = cards.iter().collect();
     for (i, card) in cards.iter().enumerate() {
-        let place = model::card_place(&said, card.at).min(shown.len());
+        let place = model::card_place_of(&said, card).min(shown.len());
         let after = match &last {
             Some((p, w)) if *p == place => Some(w.clone()),
             _ => place.checked_sub(1).map(|i| shown[i].clone()),
@@ -6967,7 +7093,12 @@ fn host_card_widget(ui: &Rc<Ui>, card: &model::HostCard, live: bool) -> gtk::Wid
     );
     no.connect_clicked(move |b| {
         busy(b, &a);
-        host_end(&u, &who, model::host_declined(&name), Some(Box::new(f.clone())));
+        host_end(
+            &u,
+            &who,
+            model::host_declined(&name),
+            Some(Box::new(f.clone())),
+        );
     });
     let (u, card2) = (ui.clone(), card.clone());
     more.connect_clicked(move |_| host_more_info(&u, &card2));
@@ -7017,7 +7148,10 @@ fn note_words(w: &impl IsA<gtk::Widget>, words: &str) {
 
 fn words_of(w: &gtk::Widget) -> Option<String> {
     // SAFETY: set by `note_words` as a String.
-    unsafe { w.data::<String>("cardinal-words").map(|p| p.as_ref().clone()) }
+    unsafe {
+        w.data::<String>("cardinal-words")
+            .map(|p| p.as_ref().clone())
+    }
 }
 
 /// More info on a hosting card: what the page about the person says of it
@@ -11431,16 +11565,25 @@ fn connect(ui: &Rc<Ui>) {
     // wheel over the conversation.
     apply_text_size(ui.state.borrow().text_size);
     let u = ui.clone();
-    ui.chat.size_reset.connect_clicked(move |_| set_text_size(&u, 100));
+    ui.chat
+        .size_reset
+        .connect_clicked(move |_| set_text_size(&u, 100));
     let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
     wheel.set_propagation_phase(gtk::PropagationPhase::Capture);
     let u = ui.clone();
     wheel.connect_scroll(move |c, _, dy| {
-        if !c.current_event_state().contains(gdk::ModifierType::CONTROL_MASK) || dy == 0.0 {
+        if !c
+            .current_event_state()
+            .contains(gdk::ModifierType::CONTROL_MASK)
+            || dy == 0.0
+        {
             return glib::Propagation::Proceed;
         }
         let now = u.state.borrow().text_size;
-        set_text_size(&u, model::text_size_step(now, if dy < 0.0 { 1 } else { -1 }));
+        set_text_size(
+            &u,
+            model::text_size_step(now, if dy < 0.0 { 1 } else { -1 }),
+        );
         glib::Propagation::Stop
     });
     ui.chat.scroller.add_controller(wheel);
@@ -11463,7 +11606,8 @@ fn connect(ui: &Rc<Ui>) {
     ui.one_pane.connect_unapply(move |_| narrowed(&u, false));
     // Preferences closed: no longer asked for.
     let u = ui.clone();
-    ui.prefs.connect_closed(move |_| u.state.borrow_mut().prefs_open = false);
+    ui.prefs
+        .connect_closed(move |_| u.state.borrow_mut().prefs_open = false);
     // Its text size slider, live.
     if let Some(scale) = ui.settings.text_size.clone() {
         let u = ui.clone();
@@ -11525,7 +11669,8 @@ fn connect(ui: &Rc<Ui>) {
     ui.chat.entry.on_changed(move |_| can_send(&u));
     can_send(ui);
     let u = ui.clone();
-    ui.invite_first.connect_clicked(move |_| show(&u, View::Add));
+    ui.invite_first
+        .connect_clicked(move |_| show(&u, View::Add));
     let u = ui.clone();
     ui.network_close.connect_clicked(move |_| {
         u.network_bar.set_visible(false);
@@ -11599,7 +11744,11 @@ fn connect(ui: &Rc<Ui>) {
         if b.is_active() {
             set_call_words(b.upcast_ref(), "microphone-disabled-symbolic", "Unmute");
         } else {
-            set_call_words(b.upcast_ref(), "microphone-sensitivity-high-symbolic", "Mute");
+            set_call_words(
+                b.upcast_ref(),
+                "microphone-sensitivity-high-symbolic",
+                "Mute",
+            );
         }
         announce(&u, if b.is_active() { "Muted" } else { "Unmuted" });
         if let Some(s) = u.calling.sound.borrow().as_ref() {
@@ -11749,12 +11898,14 @@ fn connect(ui: &Rc<Ui>) {
     chat.connection_row
         .connect_activated(move |_| u.chat.details_nav.push_by_tag("connection"));
     let u = ui.clone();
-    chat.hero_call.connect_clicked(move |_| u.chat.call.emit_clicked());
+    chat.hero_call
+        .connect_clicked(move |_| u.chat.call.emit_clicked());
     let u = ui.clone();
     chat.hero_video
         .connect_clicked(move |_| u.chat.video_call.emit_clicked());
     let u = ui.clone();
-    chat.hero_files.connect_clicked(move |_| u.chat.shared.emit_clicked());
+    chat.hero_files
+        .connect_clicked(move |_| u.chat.shared.emit_clicked());
     let u = ui.clone();
     chat.name.connect_entry_activated(move |_| rename(&u));
     let u = ui.clone();
@@ -11866,7 +12017,6 @@ fn connect(ui: &Rc<Ui>) {
         a.set_value(a.upper() - a.page_size() - below);
         tell(a);
     });
-
 
     let u = ui.clone();
     ui.files.list.connect_row_activated(move |_, r| {
