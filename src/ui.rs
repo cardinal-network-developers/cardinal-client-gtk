@@ -11492,6 +11492,7 @@ fn use_invitation(ui: &Rc<Ui>) {
                 // was typed (§9).
                 ui.add.said.add_css_class("error");
                 ui.add.said.set_text(&model::invitation_error(&e.why));
+                scroll_to(&ui.add.page, &ui.add.said);
             }
         }
     });
@@ -12017,35 +12018,60 @@ fn connect(ui: &Rc<Ui>) {
     let u = ui.clone();
     chat.attached_stop
         .connect_clicked(move |_| send_no_files(&u));
-    // The narrow header's menu: what the hidden buttons would offer now.
-    for (name, button) in [
-        ("chat-call", chat.call.clone()),
-        ("chat-video", chat.video_call.clone()),
+    // The narrow header's menu: what the hidden buttons would offer now,
+    // each a flat item that does what its button does.
+    let items = column(0);
+    let more = gtk::Popover::new();
+    more.set_child(Some(&items));
+    let mut entries: Vec<(gtk::Button, gtk::Widget)> = Vec::new();
+    for (words, icon, w) in [
+        (
+            "Call",
+            "call-start-symbolic",
+            ui.chat.call.clone().upcast::<gtk::Widget>(),
+        ),
+        (
+            "Video call",
+            "camera-video-symbolic",
+            ui.chat.video_call.clone().upcast(),
+        ),
+        (
+            "Details",
+            "sidebar-show-right-symbolic",
+            ui.chat.about.clone().upcast(),
+        ),
     ] {
-        let a = gio::SimpleAction::new(name, None);
-        a.connect_activate(move |_, _| button.emit_clicked());
-        ui.window.add_action(&a);
+        let item = menu_item(words, icon);
+        items.append(&item);
+        let (pop, target) = (more.clone(), w.clone());
+        item.connect_clicked(move |_| {
+            pop.popdown();
+            if let Some(t) = target.downcast_ref::<gtk::ToggleButton>() {
+                t.set_active(!t.is_active());
+            } else if let Some(b) = target.downcast_ref::<gtk::Button>() {
+                b.emit_clicked();
+            }
+        });
+        entries.push((item, w));
     }
-    let details = gio::SimpleAction::new("chat-details", None);
-    let u = ui.clone();
-    details.connect_activate(move |_, _| u.chat.about.set_active(!u.chat.about.is_active()));
-    ui.window.add_action(&details);
-    let u = ui.clone();
-    ui.head_more.set_create_popup_func(move |b| {
-        let menu = gio::Menu::new();
-        let usable = |w: &gtk::Widget| w.is_visible() && w.is_sensitive();
-        for (w, action) in [
-            (u.chat.call.upcast_ref::<gtk::Widget>(), "win.chat-call"),
-            (u.chat.video_call.upcast_ref(), "win.chat-video"),
-            (u.chat.about.upcast_ref(), "win.chat-details"),
-        ] {
-            if usable(w) {
-                let words = w.tooltip_text().unwrap_or_default();
-                menu.append(Some(&words), Some(action));
+    more.connect_show(move |_| {
+        for (item, w) in &entries {
+            item.set_visible(w.is_visible() && w.is_sensitive());
+            // Its words as the button's own now: "Call everyone" in a group.
+            if let Some(t) = w.tooltip_text() {
+                if let Some(l) = item
+                    .child()
+                    .and_then(|c| c.last_child())
+                    .and_downcast::<gtk::Label>()
+                {
+                    l.set_text(&t);
+                }
+                item.update_property(&[Property::Label(&t)]);
+                note_words(item, &t);
             }
         }
-        b.set_menu_model(Some(&menu));
     });
+    ui.head_more.set_popover(Some(&more));
     let u = ui.clone();
     ui.settings.devices_row.connect_activated(move |_| {
         u.prefs.close();
