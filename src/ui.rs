@@ -4867,6 +4867,8 @@ fn note_places_in(
             .map(|l| l.to_string())
             .filter(|l| !l.is_empty())
             .or_else(|| b.tooltip_text().map(|t| t.to_string()))
+            // A header bar's own close button, a window's or a dialog's.
+            .or_else(|| b.has_css_class("close").then(|| "Close".to_owned()))
     } else if let Some(e) = w.downcast_ref::<gtk::Expander>() {
         e.label().map(|l| l.to_string())
     } else if w.type_().name() == "GtkModelButton" {

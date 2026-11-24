@@ -98,6 +98,24 @@ def under(screen, line, words):
             if ly is not None and 0 < p["y"] - ly < 90]
 
 
+def close_more_info(screen, title):
+    """Clicks More info's own Close, in its header bar beside its title:
+    not the window's, at the top. The dialog slides in: it is clicked once
+    it has settled."""
+    time.sleep(1.2)
+    end = time.time() + 10
+    while time.time() < end:
+        ty = label_y(screen, title)
+        hits = sorted(found(screen, "Close", "Cardinal"), key=lambda p: abs(p["y"] - (ty or 0)))
+        # The window's own Close is at the top; the dialog's beside its title.
+        hits = [p for p in hits if ty is not None and abs(p["y"] - ty) < 30]
+        if hits:
+            time.sleep(0.5)
+            screen.click((int(hits[0]["x"]), int(hits[0]["y"])))
+            return
+        time.sleep(0.3)
+
+
 def name_of(p, other):
     for c in p.ask({"cmd": "contacts"})["contacts"]:
         if c["name"].lower() == other.lower():
@@ -198,8 +216,8 @@ def main():
               until_true(lambda: sees in lines(g, "Cardinal"), 10))
         check("and the device serving her, with what it gives",
               any(": reachable from outside; gives a mailbox" in l for l in lines(g, "Cardinal")))
-        g.xdo("key", "Escape")
-        until_true(lambda: not opened(), 10)
+        close_more_info(g, title)
+        check("its header bar's Close closes it", until_true(lambda: not opened(), 10))
 
         # Accept on the card.
         tap_under(g, offer_line, "Accept")
@@ -213,7 +231,7 @@ def main():
         line = next(p["words"] for p in on_screen(g) if p["words"].startswith(kept))
         tap(g, line, "Cardinal")
         check("the line opens More info", until_true(opened, 10))
-        g.xdo("key", "Escape")
+        close_more_info(g, title)
         until_true(lambda: not opened(), 10)
         check("Tablet, her second device, shows it accepted",
               until_true(lambda: shows(t, f"✓ {him_t} keeps your messages · "), 60))
