@@ -124,6 +124,9 @@ def main():
             client.terminate()
             client.wait(5)
         client = None
+        # Nothing on the pictures is judged; that the window stayed up for
+        # every one is, and is counted as one check, for the drives' table.
+        print(f"{1 if ok else 0} passed, {0 if ok else 1} failed")
         return 0 if ok else 1
     finally:
         if client:
