@@ -4461,15 +4461,12 @@ fn app_actions(ui: &Rc<Ui>) {
             let u = u.clone();
             glib::spawn_future_local(async move {
                 let now = ask(named!({"cmd": "call"})).await.unwrap_or_default();
-                // Where answering must say whether to share the always-on
-                // device, the window asks; the notification only opens it.
-                let asks = cmd == "call-answer" && model::ring_asks(&now["call"]);
-                if now["call"]["id"].as_str() == Some(call.as_str()) && !asks {
-                    let mut req = with_formats(named!({"cmd": cmd}));
-                    if cmd == "call-answer" && now["call"]["joins"] == true {
-                        req["join"] = named!(true);
-                    }
-                    if let Err(e) = ask(req).await {
+                // Where answering joins a group, the window says so first,
+                // and asks there about the always-on device where it must:
+                // the notification only opens it, and answers nothing.
+                let joins = cmd == "call-answer" && now["call"]["joins"] == true;
+                if now["call"]["id"].as_str() == Some(call.as_str()) && !joins {
+                    if let Err(e) = ask(with_formats(named!({"cmd": cmd}))).await {
                         say(&u, &e, None);
                     }
                 }
