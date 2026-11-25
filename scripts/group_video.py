@@ -276,6 +276,12 @@ def main():
         check("the compact row shows over the bottom of the faces",
               da["controls"]["compact"] and not da["controls"]["faded"] and band and band[1] > vh * 0.75)
         check("and no face's name is under it", names and band and not any(meets(n, band) for n in names))
+        ad = a.buttons().get("add_people")
+        check(f"Add people is in the row, and nothing is stacked below the faces ({ad})",
+              ad is not None and band is not None
+              and abs((ad[1] + ad[3] / 2) - (y0 + band[1] + band[3] / 2)) < 12
+              and band[0] >= 0 and band[0] + band[2] <= vw
+              and da["controls"].get("stacked") is False)
         a.xdo("mousemove", 5, 5)
         da = drawn(reports["Ana"])
         print("ana, three speaking:", json.dumps(da.get("faces")), da.get("mode"))

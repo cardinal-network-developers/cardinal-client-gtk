@@ -177,6 +177,12 @@ struct CallPage {
     row_name: gtk::Label,
     row_line: gtk::Label,
     row_shared: gtk::Button,
+    /// Over video, Add people in the compact row, in place of the one
+    /// below the picture.
+    row_add: gtk::Button,
+    /// Whether Add people is offered on this call now, and may be used
+    /// (`draw_group_call`); where it shows follows the row (`show_add`).
+    add_offered: Cell<(bool, bool)>,
     /// Whom a call with one person is with, by id.
     with: RefCell<Option<String>>,
     /// The sound, while the call is live.
@@ -2375,12 +2381,18 @@ fn build_call() -> (gtk::Overlay, CallPage) {
     row_shared.update_property(&[Property::Label("Shared files")]);
     row_shared.set_tooltip_text(Some("Shared files"));
     row_shared.set_visible(false);
+    let row_add = gtk::Button::new();
+    call_button(row_add.upcast_ref(), "list-add-symbolic", "Add");
+    row_add.update_property(&[Property::Label(model::ADD_PEOPLE)]);
+    row_add.set_tooltip_text(Some(model::ADD_PEOPLE));
+    row_add.set_visible(false);
     buttons.append(&row_title);
     buttons.append(&answer);
     buttons.append(&mute);
     buttons.append(&camera);
     buttons.append(&hide);
     buttons.append(&row_shared);
+    buttons.append(&row_add);
     buttons.append(&end);
     // Their picture fills the room it has, keeping its centre
     // (`basics/video.md#viewports`); clicked, it shows whole, with bars of
@@ -2546,6 +2558,8 @@ fn build_call() -> (gtk::Overlay, CallPage) {
         row_name,
         row_line,
         row_shared,
+        row_add,
+        add_offered: Cell::new((false, false)),
         with: RefCell::new(None),
         sound: RefCell::new(None),
         theirs,
@@ -2646,6 +2660,7 @@ fn place_controls(c: &CallPage, compact: bool, portrait: bool) {
             c.camera.upcast_ref(),
             c.hide.upcast_ref(),
             c.row_shared.upcast_ref(),
+            c.row_add.upcast_ref(),
             c.end.upcast_ref(),
         ] {
             b.set_size_request(w, h);
@@ -2687,10 +2702,48 @@ fn place_controls(c: &CallPage, compact: bool, portrait: bool) {
     if c.row_shared.is_visible() != shared {
         c.row_shared.set_visible(shared);
     }
+    show_add(c);
     // Below the picture only when it says something.
     let trouble = !compact || !c.trouble.text().is_empty();
     if c.trouble.is_visible() != trouble {
         c.trouble.set_visible(trouble);
+    }
+}
+
+/// Add people where the call's buttons are: below them, with who may add
+/// under it and on a group call who is in it; over video, in the compact
+/// row, which keeps everything else off the picture.
+fn show_add(c: &CallPage) {
+    let (offered, may) = c.add_offered.get();
+    let compact = c.compact.get();
+    for (b, shown) in [
+        (&c.add, offered && !compact),
+        (&c.row_add, offered && compact),
+    ] {
+        if b.is_visible() != shown {
+            b.set_visible(shown);
+        }
+        if b.is_sensitive() != may {
+            b.set_sensitive(may);
+        }
+    }
+    // In the row, who may add is its tooltip.
+    let why = c.add_why.text();
+    let tip = if may || why.is_empty() {
+        model::ADD_PEOPLE.to_owned()
+    } else {
+        why.to_string()
+    };
+    if c.row_add.tooltip_text().as_deref() != Some(tip.as_str()) {
+        c.row_add.set_tooltip_text(Some(&tip));
+    }
+    let why_shown = offered && !may && !compact && !why.is_empty();
+    if c.add_why.is_visible() != why_shown {
+        c.add_why.set_visible(why_shown);
+    }
+    let people = !compact && c.people.first_child().is_some();
+    if c.people.is_visible() != people {
+        c.people.set_visible(people);
     }
 }
 
@@ -5757,6 +5810,7 @@ fn draw_call(ui: &Rc<Ui>, call: &Value, view: &View) {
         c.joins.set(false);
         c.group_lines.set_visible(false);
         c.reach_answers.set_visible(false);
+        c.add_offered.set((false, false));
         c.add.set_visible(false);
         c.add_why.set_visible(false);
         c.people.set_visible(false);
@@ -6495,7 +6549,11 @@ fn show_video(ui: &Rc<Ui>) {
                 "band": row_band.map(|(x, y, w, h)| [x, y, w, h]),
                 // Who and how long in the row, or in lines below the picture.
                 "titled": c.row_title.is_drawable(),
-                "stacked": c.name.is_drawable() || c.shared.is_drawable(),
+                "stacked": c.name.is_drawable()
+                    || c.shared.is_drawable()
+                    || c.add.is_drawable()
+                    || c.add_why.is_drawable()
+                    || c.people.is_drawable(),
             });
             if let Some((w, h)) = shown {
                 drawn["theirs"] = serde_json::json!([w, h]);
@@ -6653,8 +6711,9 @@ fn report_buttons(ui: &Rc<Ui>, file: std::path::PathBuf) {
         let c = &ui.calling;
         let (sx, sy) = ui.window.surface_transform();
         let mut out = serde_json::Map::new();
-        let named: [(&str, &gtk::Widget); 13] = [
+        let named: [(&str, &gtk::Widget); 14] = [
             ("add_people", c.add.upcast_ref()),
+            ("add_people", c.row_add.upcast_ref()),
             ("answer_share", c.answer_share.upcast_ref()),
             ("answer_no_share", c.answer_no_share.upcast_ref()),
             ("answer", c.answer.upcast_ref()),
@@ -7219,8 +7278,7 @@ fn draw_group_call(ui: &Rc<Ui>, call: &Value, state: &str) {
         .map(|m| m.role.clone())
         .unwrap_or_default();
     let may = group.is_none() || model::may_add_people(&mine);
-    c.add.set_visible(calls_here && live);
-    c.add.set_sensitive(may);
+    c.add_offered.set((calls_here && live, may));
     let admins: Vec<String> = call["admins"]
         .as_array()
         .into_iter()
@@ -7229,7 +7287,6 @@ fn draw_group_call(ui: &Rc<Ui>, call: &Value, state: &str) {
         .collect();
     let why = (calls_here && live && !may).then(|| model::who_adds_line(&admins));
     c.add_why.set_text(why.as_deref().unwrap_or(""));
-    c.add_why.set_visible(why.is_some());
     // Who is in the group: on the call, or Ring for a contact who is not.
     let on_call: std::collections::HashSet<String> = call["voices"]
         .as_array()
@@ -7272,7 +7329,7 @@ fn draw_group_call(ui: &Rc<Ui>, call: &Value, state: &str) {
         }
         *c.people_drawn.borrow_mut() = key;
     }
-    c.people.set_visible(!shown.is_empty());
+    show_add(c);
 }
 
 /// Keep this group, in Details of a group made for a call: asks for its
@@ -13436,6 +13493,8 @@ fn connect(ui: &Rc<Ui>) {
     });
     let u = ui.clone();
     ui.calling.add.connect_clicked(move |_| add_to_call(&u));
+    let u = ui.clone();
+    ui.calling.row_add.connect_clicked(move |_| add_to_call(&u));
     let u = ui.clone();
     ui.calling
         .answer_share

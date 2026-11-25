@@ -21,9 +21,9 @@ the other the shape its picture is shown in (`basics/video.md#viewports`),
 fills that shape with the centre of the picture, and cuts its own self-view
 to what the other keeps; but sends its whole picture, so that the other,
 clicking, sees all of it. The buttons are one compact row over the bottom
-of the picture, with who and how long and Shared files in it, and nothing
-stacked below the picture; slimmer in Sam's tall window, it fades with
-nothing moving and comes back when the pointer moves.
+of the picture, with who and how long, Shared files and Add people in
+it, and nothing stacked below the picture; slimmer in Sam's tall window,
+it fades with nothing moving and comes back when the pointer moves.
 
 A call started with Call asks nothing at the start, cameras off; Ana's
 camera on asks Sam; his own on, he is asked nothing and sees her, and she
@@ -410,6 +410,15 @@ def main():
         check(f"Shared files is in the row ({sh})", sh is not None and band_a is not None
               and abs((sh[1] + sh[3] / 2) - (da["at"][1] + band_a[1] + band_a[3] / 2)) < 12)
         check(f"so the picture takes the page's height ({da['view']})", da["view"][1] > 620)
+        ad, ads = a.buttons().get("add_people"), s.buttons().get("add_people")
+        check(f"Add people is in the row too, in each window ({ad}, {ads})",
+              ad is not None and band_a is not None and band_s is not None and ads is not None
+              and abs((ad[1] + ad[3] / 2) - (da["at"][1] + band_a[1] + band_a[3] / 2)) < 12
+              and abs((ads[1] + ads[3] / 2) - (ds["at"][1] + band_s[1] + band_s[3] / 2)) < 12)
+        check(f"and every button fits on the picture, in Sam's tall window too ({band_a}, {band_s}, {ds['view']})",
+              band_a is not None and band_s is not None
+              and band_a[0] >= 0 and band_a[0] + band_a[2] <= da["view"][0]
+              and band_s[0] >= 0 and band_s[0] + band_s[2] <= ds["view"][0])
         check("in Sam's tall window, the same buttons, slimmer",
               ds["controls"]["slim"] and not da["controls"]["slim"] and band_s[3] <= band_a[3])
         check("the self-view sits above the row where they would meet",
