@@ -233,6 +233,9 @@ struct Chat {
     /// Under the name of someone whose device speaks a Cardinal this one
     /// cannot read, as the service says it; it clears once they sync.
     unreadable: gtk::Label,
+    /// Above the field in a group: whom nothing connects this person to
+    /// there, as their own device finds it (D89).
+    no_route: gtk::Label,
     /// Under a group's name: that it moved on, ended, or holds back what
     /// this person wrote, as the service says.
     moves: gtk::Box,
@@ -561,6 +564,11 @@ struct Ui {
     head_more: gtk::MenuButton,
     /// "No chats yet", with Invite someone.
     no_chats: adw::StatusPage,
+    /// Beneath the chats: groups this person left and may come back to,
+    /// which they owned or looked after (D89), each with Rejoin.
+    left_groups: gtk::Box,
+    /// What that was last drawn from.
+    left_drawn: RefCell<Vec<model::Rejoin>>,
     invite_first: gtk::Button,
     network_close: gtk::Button,
     /// What the desktop is told of new messages and calls.
@@ -1831,7 +1839,14 @@ fn build_chat() -> (adw::OverlaySplitView, Chat) {
     doing.append(&doing_says);
     doing.append(&doing_stop);
     doing.set_visible(false);
+    // Quietly, above the field: whom nothing connects this person to in
+    // a group (D89).
+    let no_route = label("", &["dim-label", "small"]);
+    margins(&no_route, 6, 14);
+    no_route.set_xalign(0.0);
+    no_route.set_visible(false);
     let compose_inner = column(0);
+    compose_inner.append(&no_route);
     compose_inner.append(&doing);
     compose_inner.append(&attached);
     compose_inner.append(&foot);
@@ -2164,6 +2179,7 @@ fn build_chat() -> (adw::OverlaySplitView, Chat) {
         public,
         recovered,
         unreadable,
+        no_route,
         moves,
         compose,
         reading,
@@ -3668,6 +3684,13 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
     let listed = column(0);
     listed.append(&no_chats);
     listed.append(&people);
+    let left_groups = column(4);
+    left_groups.set_margin_start(12);
+    left_groups.set_margin_end(12);
+    left_groups.set_margin_top(12);
+    left_groups.set_margin_bottom(6);
+    left_groups.set_visible(false);
+    listed.append(&left_groups);
     let list = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .vexpand(true)
@@ -3903,6 +3926,8 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
         page_title,
         head_more,
         no_chats,
+        left_groups,
+        left_drawn: RefCell::default(),
         invite_first,
         network_close,
         call_bar,
@@ -5276,8 +5301,11 @@ async fn load(ui: &Rc<Ui>) {
             fold_host_cards(ui, me, h, &list);
         }
         ui.state.borrow_mut().hosting = hosting;
+        let rejoin: Vec<model::Rejoin> =
+            api::from_value(groups["rejoin"].clone()).unwrap_or_default();
         draw_waiting(ui, &list, offers, intros);
         draw_people(ui, list.clone());
+        draw_left_groups(ui, rejoin);
         if let Some(me) = status["identity"].as_str() {
             let open = focused(ui);
             notices::look(&ui.notices, me, &list, open.as_deref()).await;
@@ -6625,6 +6653,11 @@ async fn load_chat(ui: &Rc<Ui>, id: &str) {
         if let Ok(v) = ask(about("group-members", id, named!({}))).await {
             let members: Vec<model::Member> =
                 api::from_value(v["members"].clone()).unwrap_or_default();
+            if who(ui).as_deref() == Some(id) {
+                let line = model::no_route_line(&c.name, &members).filter(|_| c.open());
+                ui.chat.no_route.set_text(line.as_deref().unwrap_or(""));
+                ui.chat.no_route.set_visible(line.is_some());
+            }
             draw_members(ui, &c, &members);
         }
     } else if let Ok(v) = ask(named!({"cmd": "contacts"})).await {
@@ -6723,6 +6756,8 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
     if c.is_group() {
         chat.recovered.set_visible(false);
         chat.unreadable.set_visible(false);
+    } else {
+        chat.no_route.set_visible(false);
     }
     chat.add_people.set_visible(c.admin && c.open());
     chat.public.set_visible(c.public);
@@ -7923,6 +7958,39 @@ fn draw_waiting(
     }
 }
 
+/// Groups you left, beneath the chats: each that this person owned or
+/// looked after and may come back to (D89), with Rejoin. Drawn again only
+/// when it changes.
+fn draw_left_groups(ui: &Rc<Ui>, rejoin: Vec<model::Rejoin>) {
+    if *ui.left_drawn.borrow() == rejoin {
+        return;
+    }
+    let b = &ui.left_groups;
+    clear_unfocused(ui, b);
+    b.set_visible(!rejoin.is_empty());
+    if !rejoin.is_empty() {
+        let head = label("Groups you left", &["heading", "dim-label"]);
+        head.set_xalign(0.0);
+        b.append(&head);
+    }
+    for r in &rejoin {
+        let line = row(8);
+        let words = column(0);
+        words.set_hexpand(true);
+        words.append(&one_line(&r.name, &[]));
+        words.append(&one_line(&r.line(), &["dim-label", "caption"]));
+        line.append(&words);
+        let again = gtk::Button::with_label("Rejoin");
+        again.set_valign(gtk::Align::Center);
+        again.update_property(&[Property::Label(&format!("Rejoin {}", r.name))]);
+        let (u, r) = (ui.clone(), r.clone());
+        again.connect_clicked(move |_| rejoin_group(&u, &r));
+        line.append(&again);
+        b.append(&line);
+    }
+    *ui.left_drawn.borrow_mut() = rejoin;
+}
+
 /// Says, where the service answered that a yes waits for the always-on
 /// device, that it does.
 fn say_if_waiting(ui: &Rc<Ui>, reply: &Value, group: &str) {
@@ -8034,9 +8102,15 @@ fn draw_members(ui: &Rc<Ui>, c: &Conversation, members: &[model::Member]) {
         } else if m.role == "reader" {
             name = format!("{name} · Reader");
         }
-        let n = one_line(&name, &[]);
-        n.set_hexpand(true);
-        line.append(&n);
+        let words = column(0);
+        words.set_hexpand(true);
+        words.set_valign(gtk::Align::Center);
+        words.append(&one_line(&name, &[]));
+        // How this person reaches them, in words (D89).
+        if let Some(reach) = m.reach_words() {
+            words.append(&one_line(&reach, &["dim-label", "caption"]));
+        }
+        line.append(&words);
         if !m.you && !m.contact {
             let meet = gtk::Button::with_label("Ask to meet");
             meet.add_css_class("flat");
@@ -8481,30 +8555,182 @@ fn share_here(ui: &Rc<Ui>, share: bool) {
 }
 
 /// Leave group, confirmed (design language §3), saying what the others see.
+/// What leaving would leave behind is asked first (D89): an owner leaving
+/// others with nobody to look after the group chooses someone, and where
+/// this person's devices have been passing messages between two members
+/// who name no host there, that is said, with "may".
 fn ask_leave_group(ui: &Rc<Ui>) {
-    let Some(c) = who(ui).and_then(|id| person(ui, &id)) else {
-        return;
-    };
+    let Some(id) = who(ui) else { return };
+    let Some(c) = person(ui, &id) else { return };
     let u = ui.clone();
-    asking(
-        ui,
-        &format!("Leave {}?", c.name),
-        "Its messages stop coming to you, and the others see that you left. Someone in it \
-         can add you again.",
-        None,
-        "Leave group",
-        true,
-        move || leave_group(&u),
-    );
+    glib::spawn_future_local(async move {
+        let leaving = ask(about("group-leaving", &id, named!({})))
+            .await
+            .ok()
+            .and_then(|v| api::from_value::<model::Leaving>(v).ok());
+        let members: Vec<model::Member> = match &leaving {
+            Some(l) if l.choose_admin || !l.relayed_for.is_empty() => {
+                ask(about("group-members", &id, named!({})))
+                    .await
+                    .ok()
+                    .and_then(|v| api::from_value(v["members"].clone()).ok())
+                    .unwrap_or_default()
+            }
+            _ => Vec::new(),
+        };
+        if who(&u).as_deref() != Some(id.as_str()) {
+            return;
+        }
+        let mut l = leaving.unwrap_or_default();
+        if l.name.is_empty() {
+            l.name = c.name.clone();
+        }
+        leave_dialog(&u, &id, &l, &members);
+    });
 }
 
-fn leave_group(ui: &Rc<Ui>) {
-    let Some(id) = who(ui) else { return };
-    let req = about("group-leave", &id, named!({}));
+/// The dialog that leaves: Cancel, and Leave group; with someone to
+/// choose, a tick for each of the others, Leave greyed until one is
+/// ticked; with a warning, Introduce them first where that can be done
+/// from here, and Leave anyway.
+fn leave_dialog(ui: &Rc<Ui>, id: &str, l: &model::Leaving, members: &[model::Member]) {
+    const LEAVES: &str = "Its messages stop coming to you, and the others see that you left. \
+                          Someone in it can add you again.";
+    let warning = l.relayed_warning();
+    let (title, says) = if l.choose_admin {
+        (
+            l.who_looks_after(),
+            format!(
+                "You own {}. Once you leave, nobody in it can add anyone, you included, unless \
+                 someone looks after it. Choose who does: they become its admins.",
+                l.name
+            ),
+        )
+    } else {
+        (format!("Leave {}?", l.name), LEAVES.to_owned())
+    };
+    let d = adw::AlertDialog::new(Some(&title), Some(&says));
+    let under = column(8);
+    let ticks: Rc<RefCell<Vec<(gtk::CheckButton, String)>>> = Rc::default();
+    if l.choose_admin {
+        let others = members.iter().filter(|m| !m.you && !m.left && !m.taken_out);
+        let list = gtk::ListBox::new();
+        list.add_css_class("boxed-list");
+        list.set_selection_mode(gtk::SelectionMode::None);
+        list.update_property(&[Property::Label(&title)]);
+        for m in others {
+            let tick = gtk::CheckButton::new();
+            let r = adw::ActionRow::builder().title(&m.name).build();
+            r.add_prefix(&tick);
+            r.set_activatable_widget(Some(&tick));
+            list.append(&r);
+            let who = if m.id.is_empty() {
+                m.name.clone()
+            } else {
+                m.id.clone()
+            };
+            ticks.borrow_mut().push((tick, who));
+        }
+        under.append(&list);
+    }
+    if let Some(w) = &warning {
+        under.append(&label(w, &["warning"]));
+    }
+    if l.choose_admin || warning.is_some() {
+        d.set_extra_child(Some(&under));
+    }
+    let introductions = l.introductions(members);
+    d.add_response("cancel", "Cancel");
+    if warning.is_some() && !introductions.is_empty() {
+        d.add_response("introduce", "Introduce them first");
+    }
+    let leave = if warning.is_some() {
+        "Leave anyway"
+    } else {
+        "Leave group"
+    };
+    d.add_response("leave", leave);
+    d.set_response_appearance("leave", adw::ResponseAppearance::Destructive);
+    d.set_default_response(Some("cancel"));
+    d.set_close_response("cancel");
+    if l.choose_admin {
+        d.set_response_enabled("leave", false);
+        for (tick, _) in ticks.borrow().iter() {
+            let (d, ticks) = (d.clone(), ticks.clone());
+            tick.connect_toggled(move |_| {
+                let any = ticks.borrow().iter().any(|(t, _)| t.is_active());
+                d.set_response_enabled("leave", any);
+            });
+        }
+    }
+    let (u, id2, anyway) = (ui.clone(), id.to_owned(), warning.is_some());
+    d.connect_response(Some("leave"), move |_, _| {
+        let admins: Vec<Value> = ticks
+            .borrow()
+            .iter()
+            .filter(|(t, _)| t.is_active())
+            .map(|(_, who)| api::id(who))
+            .collect();
+        leave_group(&u, &id2, admins, anyway);
+    });
+    let (u, pairs) = (ui.clone(), l.relayed_for.clone());
+    d.connect_response(Some("introduce"), move |_, _| {
+        let (u, pairs, introductions) = (u.clone(), pairs.clone(), introductions.clone());
+        glib::spawn_future_local(async move {
+            for (a, b) in &introductions {
+                let req = named!({"cmd": "introduce", "who": api::id(a), "to": api::id(b)});
+                if let Err(e) = ask(req).await {
+                    say(&u, &e, None);
+                    return;
+                }
+            }
+            let names: Vec<String> = pairs
+                .iter()
+                .filter(|p| introductions.contains(&(p.a_id.clone(), p.b_id.clone())))
+                .map(|p| format!("{} and {}", p.a, p.b))
+                .collect();
+            say(&u, &model::introduced_first_line(&names), None);
+        });
+    });
+    d.present(Some(&ui.window));
+}
+
+fn leave_group(ui: &Rc<Ui>, id: &str, admins: Vec<Value>, anyway: bool) {
+    let mut req = about("group-leave", id, named!({}));
+    if !admins.is_empty() {
+        req["admins"] = Value::List(admins);
+    }
+    if anyway {
+        req["anyway"] = named!(true);
+    }
     let u = ui.clone();
     glib::spawn_future_local(async move {
         match ask(req).await {
-            Ok(_) => show(&u, View::Nobody),
+            Ok(v) => {
+                show(&u, View::Nobody);
+                let made: Vec<String> = api::from_value(v["admins"].clone()).unwrap_or_default();
+                if let Some(line) = model::admins_made_line(&made) {
+                    say(&u, &line, None);
+                }
+            }
+            Err(e) => say(&u, &e, None),
+        }
+        refresh(&u);
+    });
+}
+
+/// Back in a group this person left, which they owned or looked after
+/// (D89), from Groups you left.
+fn rejoin_group(ui: &Rc<Ui>, r: &model::Rejoin) {
+    let req = named!({"cmd": "group-rejoin", "group": api::id(&r.group)});
+    let (u, name) = (ui.clone(), r.name.clone());
+    glib::spawn_future_local(async move {
+        match ask(req).await {
+            Ok(v) => {
+                let name = v["name"].as_str().unwrap_or(&name).to_owned();
+                say(&u, &format!("You are back in {name}."), None);
+                u.state.borrow_mut().opening = Some((name, false));
+            }
             Err(e) => say(&u, &e, None),
         }
         refresh(&u);

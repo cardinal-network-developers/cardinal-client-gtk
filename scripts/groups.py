@@ -12,8 +12,14 @@ where everyone else is her contact, it names itself unasked (D75), and
 Share keeps it there.
 Someone who leaves a group is no longer counted in it. Refusing someone who
 is in a group that sees the address asks about that then, and Stop sharing
-it there empties what the group sees. Judged by what the services hold. Same isolation as
-scene.py.
+it there empties what the group sees. Then D89, the Test Group story: Ana
+owns a group with Kids and Claude, who are her contacts and not each
+other's. Details says how she reaches each. Leaving, she is asked who looks
+after it, Leave greyed until someone is ticked, and told with "may" that her
+devices have been passing their messages on, with Introduce them first and
+Leave anyway. Once she has left, Kids's window says nothing connects him
+with Claude, above the field and in Details; and Ana comes back from Groups
+you left. Judged by what the services hold. Same isolation as scene.py.
 
     scripts/groups.py [shots-directory]
 
@@ -21,8 +27,8 @@ GROUPS_PROBE stops it at a screenshot, for finding where things are: `new`
 at the New group dialog, `members` at About the group, `asks` at a group
 that asks first, `told` at someone new, `about` at the choice in About,
 `left` at a group someone has left, `device` at an always-on device that is
-new, `refuse` at About someone to refuse and `refused` at what is asked once
-they are.
+new, `refuse` at About someone to refuse, `refused` at what is asked once
+they are, and `leaving` at Who looks after Test Group?.
 """
 import os
 import shutil
@@ -253,6 +259,119 @@ def refusing(ana, bo, client):
     shot(OUT / "groups-15-stopped.png")
 
 
+def tap_dialog(words):
+    """Clicks the rightmost of what shows `words`: in a dialog over the
+    window, not the chat of the same name in the list beside it."""
+    end = time.time() + 20
+    while time.time() < end:
+        hits = guardians.found(drive.W, words, "Cardinal")
+        if hits:
+            p = max(hits, key=lambda h: h["x"])
+            time.sleep(0.5)
+            again = [h for h in guardians.found(drive.W, words, "Cardinal") if h["x"] == p["x"]]
+            if again and again[0]["y"] == p["y"]:
+                click((int(p["x"]), int(p["y"])))
+                return
+        time.sleep(0.2)
+    raise SystemExit(f"no dialog shows {words!r}")
+
+
+def member(p, group, name):
+    ms = p.ask({"cmd": "group-members", "group": group})["members"]
+    return next((m for m in ms if m["name"] == name), {})
+
+
+def owner_leaves(ana, kids, claude, window):
+    """D89, the Test Group story, in Ana's window and then Kids's."""
+    lines = lambda: guardians.lines(drive.W, "Cardinal")
+    g = ana.ask({"cmd": "group-create", "name": "Test Group", "people": ["Kids", "Claude"]})["group"]
+    for p in (kids, claude):
+        until(lambda: any(o["name"] == "Test Group" for o in p.ask({"cmd": "groups"})["offers"]),
+              f"{p.name} is offered Test Group", 30)
+        p.ask({"cmd": "group-join", "group": g})
+    kids.ask({"cmd": "say", "group": g, "text": "hi claude"})
+    until(lambda: ("Kids", "hi claude") in said(claude, g), "kids's message reaches claude through ana", 40)
+    claude.ask({"cmd": "say", "group": g, "text": "hi kids"})
+    until(lambda: ("Claude", "hi kids") in said(kids, g), "and back", 40)
+    check("Kids reaches Claude through Ana", member(kids, g, "Claude").get("through") == "Ana")
+
+    time.sleep(1.5)
+    tap("Test Group")
+    time.sleep(0.8)
+    tap("Details")
+    check("Details says how Ana reaches each member",
+          guardians.until_true(lambda: lines().count("Contact") == 2, 10))
+    shot(OUT / "groups-16-test-group.png")
+
+    # Leaving: who looks after it, and whom her devices passed messages between.
+    tap("Leave group…")
+    asked = guardians.until_true(lambda: "Who looks after Test Group?" in lines(), 10)
+    check("an owner leaving is asked who looks after the group", asked)
+    warning = ("Your devices have been passing messages between Claude and Kids, and neither has "
+               "named a host in Test Group. They may not reach each other once you leave.")
+    flipped = warning.replace("Claude and Kids", "Kids and Claude")
+    check("and is told, with may, whom her devices have been passing messages between",
+          guardians.until_true(lambda: warning in lines() or flipped in lines(), 5))
+    check("Leave anyway is greyed until someone is ticked",
+          guardians.found(drive.W, "Leave anyway", "Cardinal", sensitive=False)
+          and not guardians.found(drive.W, "Leave anyway", "Cardinal"))
+    shot(OUT / "groups-17-who-looks-after.png")
+    if PROBE == "leaving":
+        raise SystemExit(0)
+    # Both are her contacts the group introduces: Introduce them first is
+    # offered, and introduces them, and nothing is left.
+    if all(member(ana, g, n).get("introduce") for n in ("Kids", "Claude")):
+        tap("Introduce them first")
+        introduced = lambda p: any(i.get("from") == "Ana" for i in p.ask({"cmd": "introductions"})["introductions"])
+        check("Introduce them first introduces them, and leaves nothing",
+              guardians.until_true(lambda: introduced(kids) or introduced(claude), 20)
+              and not member(kids, g, "Ana").get("left"))
+        time.sleep(1)
+        tap("Leave group…")
+        guardians.until_true(lambda: "Who looks after Test Group?" in lines(), 10)
+    else:
+        check("Introduce them first is left out where the group does not introduce them",
+              not guardians.found(drive.W, "Introduce them first", "Cardinal"))
+    tap_dialog("Kids")
+    check("a tick un-greys Leave anyway",
+          guardians.until_true(lambda: guardians.found(drive.W, "Leave anyway", "Cardinal"), 5))
+    tap("Leave anyway")
+    until(lambda: member(kids, g, "Ana").get("left") is True, "kids sees that ana left", 30)
+    until(lambda: member(kids, g, "You").get("role") == "admin", "kids looks after it", 30)
+    check("Leave anyway leaves, with the one ticked made its admin", True)
+    time.sleep(2)
+    shot(OUT / "groups-18-left.png")
+    check("Groups you left lists Test Group, with Rejoin",
+          guardians.until_true(lambda: "Groups you left" in lines()
+                               and guardians.found(drive.W, "Rejoin", "Cardinal"), 15))
+
+    # In Kids's window: nothing connects him with Claude now, and it says so.
+    until(lambda: member(kids, g, "Claude").get("reach") == "none", "kids has no way to claude", 30)
+    window(kids)
+    time.sleep(2)
+    tap("Test Group")
+    line = "You can't reach Claude right now: nobody in Test Group connects you."
+    check("Kids's conversation says, above the field, that nothing connects him with Claude",
+          guardians.until_true(lambda: line in lines(), 15))
+    tap("Details")
+    check("and Details says Can't reach of Claude",
+          guardians.until_true(lambda: "Can't reach" in lines(), 10))
+    time.sleep(0.8)
+    shot(OUT / "groups-19-no-route.png")
+
+    # Ana comes back, from Groups you left.
+    window(ana)
+    time.sleep(2)
+    tap("Rejoin")
+    until(lambda: member(kids, g, "Ana").get("left") is False, "kids sees ana back", 30)
+    check("Rejoin takes Ana back into Test Group, still its owner",
+          member(kids, g, "Ana").get("role") == "owner")
+    check("and Groups you left is empty again",
+          guardians.until_true(lambda: "Groups you left" not in lines(), 15))
+    time.sleep(1)
+    shot(OUT / "groups-20-back.png")
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix="cgg", dir=scene.TMP))
@@ -277,11 +396,25 @@ def main():
         drive.W = Win(drive.DISPLAY, root / "places.json", xdo, OUT)
         guardians.call.OUT = OUT
         env.pop("WAYLAND_DISPLAY", None)
-        client = subprocess.Popen([CLIENT], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        time.sleep(2)
-        win = xdo("search", "--name", "^Cardinal$").split()
-        if win:
-            xdo("windowfocus", win[0])
+
+        def window(p):
+            """The window, on `p`'s service: the one open before closes."""
+            nonlocal client
+            if client:
+                client.terminate()
+                try:
+                    client.wait(5)
+                except subprocess.TimeoutExpired:
+                    client.kill()
+                (root / "places.json").unlink(missing_ok=True)
+            client = subprocess.Popen([CLIENT], env={**env, "CARDINAL_SOCKET": str(p.sock)},
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            time.sleep(2)
+            win = xdo("search", "--name", "^Cardinal$").split()
+            if win:
+                xdo("windowfocus", win[0])
+
+        window(ana)
         shot(OUT / "groups-0-list.png")
 
         # A conversation with Bo is open, with messages in it, when the
@@ -361,6 +494,14 @@ def main():
         always_on(ana, bo, root, people)
         someone_leaves(ana, cy, group)
         refusing(ana, bo, client)
+        kids, claude = Person(root, "Kids"), Person(root, "Claude")
+        people += [kids, claude]
+        for p in (kids, claude):
+            p.cli("init", "--yes", "--name", p.name)
+            until(lambda: p.ask({"cmd": "status"}).get("mounted"), f"{p.name} mounts")
+        meet(ana, kids, "Ana", "Kids")
+        meet(ana, claude, "Ana", "Claude")
+        owner_leaves(ana, kids, claude, window)
     finally:
         if client:
             client.terminate()

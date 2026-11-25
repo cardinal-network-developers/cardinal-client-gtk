@@ -212,6 +212,26 @@ in place of the field, that they can read the group and not write in it.
 Members taken out are listed beneath the others, apart from those who
 left.
 
+## Leaving a group, and coming back
+
+Leave group… asks the service first what leaving would leave behind
+(`group-leaving`, D89). An owner leaving others with nobody to look after
+the group is asked "Who looks after Test Group?", with a tick for each of
+the others; Leave stays greyed until one is ticked, and those ticked are
+made its admins (`admins` in `group-leave`). Where this person's devices
+have been passing messages between two members who name no host there
+(`relayed_for`), the dialog says so by name, with "may", and offers Leave
+anyway (`anyway`) and, where both are this person's contacts the group
+introduces, Introduce them first (`introduce`), which leaves nothing.
+
+Details names how this person reaches each member, from `reach` and
+`through`: Contact, Through their host, Through Ana, or Can't reach. Where
+nothing connects them with someone (`reach` `none`, or `reaches_you`
+false), a quiet line above the field says so: "You can't reach Kids right
+now: nobody in Test Group connects you." A group the person owned or looked
+after and left is listed beneath the chats, under Groups you left, with
+Rejoin (`rejoin` in `groups`, `group-rejoin`).
+
 ## Guardians and recovery
 
 Your devices adds a device by the code it shows; the person typing it

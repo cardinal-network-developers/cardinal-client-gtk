@@ -1436,6 +1436,179 @@ pub struct Member {
     /// saw, not having left.
     #[serde(default)]
     pub taken_out: bool,
+    /// Their id, in the short form the service hands out.
+    #[serde(default)]
+    pub id: String,
+    /// Whether the group introduces them.
+    #[serde(default)]
+    pub introduce: bool,
+    /// How what this person writes gets to them, as this device sees it
+    /// (D89): `contact`, `host`, `through` another member, or `none`. A
+    /// service that cannot say gives nothing.
+    #[serde(default)]
+    pub reach: Option<String>,
+    /// With `reach` `through`: the member it goes through.
+    #[serde(default)]
+    pub through: Option<String>,
+    /// Whether anything could carry what they write to this person.
+    #[serde(default)]
+    pub reaches_you: Option<bool>,
+}
+
+impl Member {
+    /// How this person reaches them, in words, in the members list (D89).
+    pub fn reach_words(&self) -> Option<String> {
+        if self.you || self.left || self.taken_out {
+            return None;
+        }
+        Some(match self.reach.as_deref()? {
+            "contact" => "Contact".to_owned(),
+            // D89's own words (profiles.md, Group): the glossary has none yet
+            // technical: for a host named in a group.
+            "host" => "Through their host".to_owned(),
+            "through" => match self.through.as_deref() {
+                Some(t) if !t.is_empty() => format!("Through {t}"),
+                _ => "Through someone in the group".to_owned(),
+            },
+            "none" => "Can't reach".to_owned(),
+            _ => return None,
+        })
+    }
+}
+
+/// Above the field in a group's conversation, where this person's device
+/// finds that nothing carries what they write to someone in it, or what
+/// someone writes to them (D89). It is certain, so it is said plainly.
+pub fn no_route_line(group: &str, members: &[Member]) -> Option<String> {
+    let here = || members.iter().filter(|m| !m.you && !m.left && !m.taken_out);
+    let unreached: Vec<String> = here()
+        .filter(|m| m.reach.as_deref() == Some("none"))
+        .map(|m| m.name.clone())
+        .collect();
+    let unreaching: Vec<String> = here()
+        .filter(|m| m.reach.as_deref() != Some("none") && m.reaches_you == Some(false))
+        .map(|m| m.name.clone())
+        .collect();
+    let mut says = Vec::new();
+    if !unreached.is_empty() {
+        says.push(format!(
+            "You can't reach {} right now: nobody in {group} connects you.",
+            and_list(&unreached)
+        ));
+    }
+    if !unreaching.is_empty() {
+        says.push(format!(
+            "{} can't reach you right now: nobody in {group} connects you.",
+            and_list(&unreaching)
+        ));
+    }
+    (!says.is_empty()).then(|| says.join(" "))
+}
+
+/// Two others this person's devices have been passing messages between,
+/// as `group-leaving` names them.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Relayed {
+    pub a: String,
+    pub a_id: String,
+    pub b: String,
+    pub b_id: String,
+}
+
+/// What leaving a group would leave behind, asked before it is left (D89).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Leaving {
+    pub group: String,
+    pub name: String,
+    /// The others who look after it.
+    pub admins: Vec<String>,
+    /// Whether the person must choose someone to look after it first.
+    pub choose_admin: bool,
+    pub relayed_for: Vec<Relayed>,
+}
+
+impl Leaving {
+    /// "Who looks after Test Group?"
+    pub fn who_looks_after(&self) -> String {
+        format!("Who looks after {}?", self.name)
+    }
+
+    /// Whom this person's devices have been passing messages between, by
+    /// name, with "may": a leaver cannot know whether two others are each
+    /// other's contacts, only what their devices did.
+    pub fn relayed_warning(&self) -> Option<String> {
+        let pairs: Vec<String> = self
+            .relayed_for
+            .iter()
+            .map(|p| format!("{} and {}", p.a, p.b))
+            .collect();
+        match pairs.as_slice() {
+            [] => None,
+            [one] => Some(format!(
+                // technical: D89's own words (profiles.md, Group), as above.
+                "Your devices have been passing messages between {one}, and neither has \
+                 named a host in {}. They may not reach each other once you leave.",
+                self.name
+            )),
+            many => Some(format!(
+                // technical: as above.
+                "Your devices have been passing messages between {}, and none of them has \
+                 named a host in {}. They may not reach each other once you leave.",
+                many.join("; between "),
+                self.name
+            )),
+        }
+    }
+
+    /// The introductions that can be made first: each pair whose two are
+    /// both this person's contacts and introduced by the group, by id.
+    pub fn introductions(&self, members: &[Member]) -> Vec<(String, String)> {
+        let introduces = |id: &str| {
+            members
+                .iter()
+                .any(|m| m.id == id && !id.is_empty() && m.contact && m.introduce && !m.left)
+        };
+        self.relayed_for
+            .iter()
+            .filter(|p| introduces(&p.a_id) && introduces(&p.b_id))
+            .map(|p| (p.a_id.clone(), p.b_id.clone()))
+            .collect()
+    }
+}
+
+/// Said once introductions are asked for before leaving.
+pub fn introduced_first_line(pairs: &[String]) -> String {
+    format!(
+        "Introduced {}. Leave once they have met.",
+        pairs.join(", and ")
+    )
+}
+
+/// Said once a group is left with someone made to look after it.
+pub fn admins_made_line(made: &[String]) -> Option<String> {
+    let looks = if made.len() == 1 { "looks" } else { "look" };
+    (!made.is_empty()).then(|| format!("You left. {} {looks} after it now.", and_list(made)))
+}
+
+/// A group this person left and may add themselves back to, as `groups`
+/// lists it in `rejoin` (D89).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Rejoin {
+    pub group: String,
+    pub name: String,
+    pub members: u64,
+}
+
+impl Rejoin {
+    pub fn line(&self) -> String {
+        match self.members {
+            1 => "1 person in it".to_owned(),
+            n => format!("{n} people in it"),
+        }
+    }
 }
 
 /// How two people met, as the service keeps it.
@@ -3581,6 +3754,103 @@ mod tests {
         assert!(members[0].left && !members[1].left);
         assert_eq!(left_line(&members).as_deref(), Some("Left the group: Bo"));
         assert_eq!(left_line(&members[1..]), None);
+    }
+
+    /// D89: how each member is reached, in words; a line where nothing
+    /// connects someone, and none from a service that cannot say.
+    #[test]
+    fn each_member_says_how_they_are_reached() {
+        let all = named!({"members": [
+            {"name": "You", "you": true, "role": "owner"},
+            {"name": "Ana", "contact": true, "reach": "contact", "reaches_you": true},
+            {"name": "Bo", "reach": "host", "reaches_you": true},
+            {"name": "Cy", "reach": "through", "through": "Ana", "reaches_you": true},
+            {"name": "Kids", "reach": "none", "reaches_you": false},
+            {"name": "Dee", "left": true},
+        ]});
+        let members: Vec<Member> = api::from_value(all["members"].clone()).unwrap();
+        let words: Vec<Option<String>> = members.iter().map(Member::reach_words).collect();
+        assert_eq!(
+            words,
+            [
+                None,
+                Some("Contact".into()),
+                Some("Through their host".into()),
+                Some("Through Ana".into()),
+                Some("Can't reach".into()),
+                None
+            ]
+        );
+        assert_eq!(
+            no_route_line("Test Group", &members).as_deref(),
+            Some("You can't reach Kids right now: nobody in Test Group connects you.")
+        );
+        // Reached, but nothing carries what they write back.
+        let mut back = members.clone();
+        back[4].reach = Some("contact".into());
+        back[2].reaches_you = Some(false);
+        assert_eq!(
+            no_route_line("Test Group", &back).as_deref(),
+            Some("Bo and Kids can't reach you right now: nobody in Test Group connects you.")
+        );
+        // Silence from a service that says nothing of reach.
+        let old: Vec<Member> =
+            api::from_value(named!([{"name": "Ana"}, {"name": "Bo", "contact": true}])).unwrap();
+        assert_eq!(no_route_line("Test Group", &old), None);
+        assert!(old.iter().all(|m| m.reach_words().is_none()));
+    }
+
+    /// D89: leaving asks who looks after the group, and names whom this
+    /// person's devices have been passing messages between, with "may".
+    #[test]
+    fn leaving_says_what_it_leaves_behind() {
+        let v = named!({"group": "ab", "name": "Test Group", "admins": [],
+            "choose_admin": true,
+            "relayed_for": [{"a": "Kids", "a_id": "01", "b": "Claude", "b_id": "02"}]});
+        let l: Leaving = api::from_value(v).unwrap();
+        assert!(l.choose_admin);
+        assert_eq!(l.who_looks_after(), "Who looks after Test Group?");
+        assert_eq!(
+            l.relayed_warning().as_deref(),
+            Some(
+                "Your devices have been passing messages between Kids and Claude, and neither \
+                 has named a host in Test Group. They may not reach each other once you leave."
+            )
+        );
+        // Introduced first only where both are contacts the group introduces.
+        let m = |id: &str, contact: bool, introduce: bool| Member {
+            id: id.into(),
+            contact,
+            introduce,
+            ..Member::default()
+        };
+        assert_eq!(
+            l.introductions(&[m("01", true, true), m("02", true, true)]),
+            [("01".to_owned(), "02".to_owned())]
+        );
+        assert!(l
+            .introductions(&[m("01", true, true), m("02", false, true)])
+            .is_empty());
+        assert!(l
+            .introductions(&[m("01", true, false), m("02", true, true)])
+            .is_empty());
+        let none: Leaving = api::from_value(named!({"name": "Test Group"})).unwrap();
+        assert_eq!(none.relayed_warning(), None);
+        assert!(!none.choose_admin);
+        let r: Vec<Rejoin> = api::from_value(named!([
+            {"group": "cd", "name": "Test Group", "members": 2}
+        ]))
+        .unwrap();
+        assert_eq!(r[0].line(), "2 people in it");
+        assert_eq!(
+            admins_made_line(&["Kids".into()]).as_deref(),
+            Some("You left. Kids looks after it now.")
+        );
+        assert_eq!(
+            admins_made_line(&["Kids".into(), "Bo".into()]).as_deref(),
+            Some("You left. Kids and Bo look after it now.")
+        );
+        assert_eq!(admins_made_line(&[]), None);
     }
 
     #[test]

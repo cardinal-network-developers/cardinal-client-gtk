@@ -1232,7 +1232,7 @@ mod tests {
     fn a_page_is_cut_from_the_lists_in_turn() {
         assert_eq!(
             paged_lists(request("groups").unwrap()),
-            ["groups", "offers"]
+            ["groups", "offers", "rejoin"]
         );
         assert_eq!(paged_lists(request("messages").unwrap()), ["messages"]);
         assert!(paged_lists(request("say").unwrap()).is_empty());
