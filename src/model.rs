@@ -106,6 +106,27 @@ pub struct Conversation {
     /// `reader`), where the service says it.
     #[serde(default)]
     pub role: Option<String>,
+    /// A group made for a call (D92): listed with calls, not with groups.
+    #[serde(default)]
+    pub for_call: bool,
+    /// The last call in a group that ended on this device, and how; this
+    /// device's own (D92).
+    #[serde(default)]
+    pub last_call: Option<CallEnded>,
+    /// For a group made for a call, the name it was made with, as the
+    /// service says it: `name` is then what this person calls its people.
+    #[serde(skip)]
+    pub stored: Option<String>,
+}
+
+/// A call that ended on this device, as the service says it (*call
+/// ended*): how, and when, in milliseconds.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct CallEnded {
+    pub id: String,
+    pub how: String,
+    pub at: Option<u64>,
 }
 
 /// What moving a group on changed: who was taken out, and whose role
@@ -1143,7 +1164,9 @@ pub fn take_out_title(who: &str, group: &str) -> String {
 pub fn take_out_says(who: &str, group: &str) -> String {
     format!(
         "{group} carries on without {who}, for everyone else. {who} keeps what they already \
-         have from it, and will not see anything new. They are told the group ended for them."
+         have from it, and will not see anything new. They are told the group ended for them. \
+         {}",
+        replaces_line(group)
     )
 }
 
@@ -1370,6 +1393,12 @@ pub struct Offer {
     pub from: String,
     pub public: bool,
     pub reach: Reach,
+    /// How many are in it.
+    pub members: u64,
+    /// A group made for a call: listed with calls (D92).
+    pub for_call: bool,
+    /// The last call in it that ended on this device.
+    pub last_call: Option<CallEnded>,
 }
 
 impl Offer {
@@ -3344,6 +3373,352 @@ pub fn undeleted_note(name: &str, now_at: &str) -> String {
     }
 }
 
+// Calls with several people (D92 to D94): a call with more than two people
+// is a call in a group, one made for the call where no group holds just the
+// people wanted (`profiles.md#a-group-made-for-a-call`).
+
+/// The heading the groups made for a call are listed under.
+pub const CALLS: &str = "Calls";
+/// Where calls and conversations are started.
+pub const NEW_GROUP_CALL: &str = "New group call";
+/// On a call's page, and in Details of a group made for a call.
+pub const ADD_PEOPLE: &str = "Add people";
+/// Beside someone in a group who is not on its call.
+pub const RING: &str = "Ring";
+/// In Details of a group made for a call.
+pub const KEEP_GROUP: &str = "Keep this group";
+/// On a call group's row under Calls.
+pub const REMOVE_FROM_CALLS: &str = "Remove from calls";
+/// Beside a member who could be made an admin.
+pub const MAKE_ADMIN: &str = "Make admin";
+/// Above the lines of a ring in a group.
+pub const GROUP_CALL: &str = "Group call";
+/// The answers to a ring that joins a group whose people would see the
+/// always-on device (`clients.md`, a ring that joins a group).
+pub const ANSWER_SHARING: &str = "Answer and share it";
+pub const ANSWER_NOT_SHARING: &str = "Answer without sharing it";
+
+/// The name a group made for a call is made with: the names its people
+/// suggest for themselves, the person's own first, joined with ", "; with
+/// more than four, the first three and how many others. Never a petname:
+/// the name is the group's, and everyone in it sees it.
+pub fn call_group_name(names: &[String]) -> String {
+    if names.len() > 4 {
+        format!("{} and {} others", names[..3].join(", "), names.len() - 3)
+    } else {
+        names.join(", ")
+    }
+}
+
+/// How a group made for a call is shown to this person: its other people,
+/// by what this person calls them, as [`call_group_name`] would have them
+/// with this person first, leaving this person out ("Bo, Cy", "Bo, Cy and
+/// 2 others"). None with nobody else in it.
+pub fn call_group_shown(others: &[String]) -> Option<String> {
+    match others.len() {
+        0 => None,
+        n if n + 1 > 4 => Some(format!("{} and {} others", others[..2].join(", "), n - 2)),
+        _ => Some(others.join(", ")),
+    }
+}
+
+/// The others in a group, by what this person calls them (their own name
+/// for a contact, or else the group's, as `group-members` names them):
+/// nobody who left or was taken out.
+pub fn others_in(members: &[Member]) -> Vec<String> {
+    members
+        .iter()
+        .filter(|m| !m.you && !m.left && !m.taken_out)
+        .map(|m| m.name.clone())
+        .collect()
+}
+
+/// The ids of the others still in a group.
+fn ids_in(members: &[Member]) -> std::collections::BTreeSet<String> {
+    members
+        .iter()
+        .filter(|m| !m.you && !m.left && !m.taken_out)
+        .map(|m| m.id.clone())
+        .collect()
+}
+
+/// The group made for a call whose people are exactly `wanted` (contacts'
+/// ids) and this person, among the groups this person is in, with who is in
+/// each: one this person has not left, that has not ended for them, and is
+/// still one made for a call. By the conversation's id.
+pub fn find_call_group(groups: &[(Conversation, Vec<Member>)], wanted: &[String]) -> Option<String> {
+    let wanted: std::collections::BTreeSet<String> = wanted.iter().cloned().collect();
+    groups
+        .iter()
+        .find(|(c, members)| {
+            c.for_call
+                && c.open()
+                && members.iter().any(|m| m.you && !m.left && !m.taken_out)
+                && ids_in(members) == wanted
+        })
+        .map(|(c, _)| c.id.clone())
+}
+
+/// What is listed under Calls: a group made for a call, or one offered.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CallItem {
+    Group(Conversation),
+    Offer(Offer),
+}
+
+impl CallItem {
+    pub fn last_call(&self) -> Option<&CallEnded> {
+        match self {
+            CallItem::Group(c) => c.last_call.as_ref(),
+            CallItem::Offer(o) => o.last_call.as_ref(),
+        }
+    }
+}
+
+/// Under Calls, the groups made for a call and those offered, the most
+/// recent call on this device first; those with none here last, in the
+/// order the service gave them.
+pub fn calls_listed(groups: &[Conversation], offers: &[Offer]) -> Vec<CallItem> {
+    let mut all: Vec<CallItem> = groups
+        .iter()
+        .filter(|c| c.for_call)
+        .cloned()
+        .map(CallItem::Group)
+        .chain(
+            offers
+                .iter()
+                .filter(|o| o.for_call)
+                .cloned()
+                .map(CallItem::Offer),
+        )
+        .collect();
+    all.sort_by_key(|i| std::cmp::Reverse(i.last_call().and_then(|l| l.at)));
+    all
+}
+
+/// How a call ended, in a word or two, as `call` says it (`ended`, `how`).
+pub fn ended_how(how: &str) -> &'static str {
+    match how {
+        "missed" => "Missed",
+        "answered_elsewhere" => "Answered on another device",
+        "declined_elsewhere" => "Declined on another device",
+        "declined" => "Declined",
+        "not_answered" => "No answer",
+        "they_declined" => "They declined",
+        "busy" => "Busy",
+        "cancelled" => "Cancelled",
+        _ => "Ended",
+    }
+}
+
+/// The line under a call group's name under Calls: how its last call here
+/// ended, and when.
+pub fn call_row_line(last: Option<&CallEnded>, now: &glib::DateTime) -> String {
+    match last {
+        Some(l) => match l.at {
+            Some(at) => format!("{} · {}", ended_how(&l.how), short_when(at, now)),
+            None => ended_how(&l.how).to_owned(),
+        },
+        None => "No calls on this device".to_owned(),
+    }
+}
+
+/// What an offered group made for a call says under Calls: a call missed
+/// from whoever added this person, or that they were added.
+pub fn offered_call_line(o: &Offer, shown: &str) -> String {
+    match &o.last_call {
+        Some(l) if l.how == "missed" => format!("Missed group call from {}", o.from),
+        _ => format!("{} added you to {shown}.", o.from),
+    }
+}
+
+/// What a ring in a group says beneath the group's name: who is calling,
+/// where the service says; who else is in the group; who looks after it;
+/// that answering joins it, where it does; and the question about the
+/// always-on device, where the person must be asked.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GroupRing {
+    pub caller: Option<String>,
+    pub others: Option<String>,
+    pub admins: Option<String>,
+    pub joins: Option<String>,
+    pub ask: Option<String>,
+}
+
+impl GroupRing {
+    /// Its lines, in the order shown.
+    pub fn lines(&self) -> Vec<String> {
+        [&self.caller, &self.others, &self.admins, &self.joins, &self.ask]
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect()
+    }
+}
+
+/// A name in a sentence: "you" for this person.
+fn member_named(m: &api::Value) -> Option<String> {
+    if m["you"] == true {
+        return Some("you".to_owned());
+    }
+    m["name"].as_str().filter(|n| !n.is_empty()).map(str::to_owned)
+}
+
+/// The lines of a ring in the group `group` (as this person is shown it),
+/// from `call`, and who is in the group, as `group-members` says.
+pub fn group_ring(call: &api::Value, group: &str, members: &[Member]) -> GroupRing {
+    let caller_id = call["caller"]["id"].as_str().unwrap_or_default();
+    let caller = call["caller"]
+        .as_object()
+        .and_then(|_| member_named(&call["caller"]))
+        .filter(|_| call["caller"]["you"] != true)
+        .map(|n| format!("{n} is calling"));
+    let others: Vec<String> = members
+        .iter()
+        .filter(|m| !m.you && !m.left && !m.taken_out)
+        .filter(|m| caller.is_none() || m.id != caller_id)
+        .map(|m| m.name.clone())
+        .collect();
+    let others = (!others.is_empty()).then(|| format!("In the group: {}", and_list(&others)));
+    let admins: Vec<String> = call["admins"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(member_named)
+        .collect();
+    let admins = (!admins.is_empty()).then(|| format!("Looked after by {}", and_list(&admins)));
+    let joins = call["joins"] == true;
+    let reach: Reach = api::from_value(call["reach"].clone()).unwrap_or_default();
+    GroupRing {
+        caller,
+        others,
+        admins,
+        joins: joins.then(|| format!("Answering adds you to {group}.")),
+        ask: (joins && reach.ask).then(|| reach.question()),
+    }
+}
+
+/// Whether answering a ring must say whether to share the always-on
+/// device: the window asks, and sends neither answer unasked.
+pub fn ring_asks(call: &api::Value) -> bool {
+    call["joins"] == true && call["reach"]["ask"] == true
+}
+
+/// Whether this person may add people to a group, and so to its call:
+/// its owner and its admins.
+pub fn may_add_people(role: &str) -> bool {
+    matches!(role, "owner" | "admin")
+}
+
+/// Under Add people, where this person may not: who may.
+pub fn who_adds_line(admins: &[String]) -> String {
+    if admins.is_empty() {
+        "Only the people who look after this group can add people.".to_owned()
+    } else {
+        format!("Only {} can add people.", and_list(admins))
+    }
+}
+
+/// Before a call between two becomes a group call: what will happen.
+pub fn widen_title() -> &'static str {
+    "Start a group call?"
+}
+
+pub fn widen_says(other: &str, added: &[String]) -> String {
+    let mut all = vec![other.to_owned()];
+    all.extend(added.iter().cloned());
+    format!(
+        "A group call with {} is started, and this call ends. Everyone, {other} included, is \
+         rung and joins by answering.",
+        and_list(&all)
+    )
+}
+
+pub const WIDEN: &str = "Start group call";
+
+/// Before people are added to a group whose call is under way.
+pub fn add_to_call_title(group: &str) -> String {
+    format!("Add people to {group}?")
+}
+
+pub fn add_to_call_says(added: &[String], group: &str) -> String {
+    format!(
+        "{} can read what {group} already holds, its messages and files. They are rung into \
+         this call.",
+        and_list(added)
+    )
+}
+
+pub const ADD_AND_RING: &str = "Add and ring";
+
+/// Keep this group, asked first: it is for everyone, for good.
+pub const KEEP_TITLE: &str = "Keep this group?";
+pub const KEEP_SAYS: &str = "It is listed with groups from now on, for everyone in it, and is no \
+    longer a call's. This cannot be undone.";
+
+/// Said once it is kept.
+pub fn kept_line(name: &str) -> String {
+    format!("{name} is kept as a group.")
+}
+
+/// Make admin, asked first.
+pub fn make_admin_title(who: &str) -> String {
+    format!("Make {who} an admin?")
+}
+
+pub fn make_admin_says(who: &str, group: &str) -> String {
+    format!(
+        "An admin can add people to {group}, and so to its calls. {who} stays an admin unless \
+         the group is replaced: this cannot be taken back otherwise."
+    )
+}
+
+/// What lowering a role or taking someone out does to a group and its call.
+pub fn replaces_line(group: &str) -> String {
+    format!("This replaces {group} for everyone, and a call under way in it ends.")
+}
+
+/// Said before leaving a group made for a call that holds messages or files.
+pub fn leaving_call_group_line(messages: bool, files: bool) -> Option<String> {
+    let what = match (messages, files) {
+        (true, true) => "Its messages and files go",
+        (true, false) => "Its messages go",
+        (false, true) => "Its files go",
+        (false, false) => return None,
+    };
+    Some(format!("{what} with it, on all your devices."))
+}
+
+/// What a member's role is shown as beside their name: the owner and the
+/// admins, and readers; nothing for a member who writes.
+pub fn role_label(role: &str) -> Option<&'static str> {
+    match role {
+        "owner" => Some("Owner"),
+        "admin" => Some("Admin"),
+        "reader" => Some("Reader"),
+        _ => None,
+    }
+}
+
+/// The name a contact suggests for themselves, for the name of a group
+/// everyone in it sees: never what this person calls them, which is
+/// theirs alone. "Someone" where they have suggested none.
+pub fn suggested_name(c: &Conversation) -> String {
+    c.suggested
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| (!c.is_own()).then(|| c.name.clone()))
+        .unwrap_or_else(|| "Someone".to_owned())
+}
+
+/// Whether Make admin is offered for a member: by the owner or an admin,
+/// for anyone who is not yet one, not themselves.
+pub fn may_make_admin(mine: &str, theirs: &str, them_you: bool) -> bool {
+    may_add_people(mine) && !them_you && !matches!(theirs, "owner" | "admin")
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -4785,7 +5160,8 @@ mod tests {
         assert_eq!(
             take_out_says("Bo", "Choir"),
             "Choir carries on without Bo, for everyone else. Bo keeps what they already have \
-             from it, and will not see anything new. They are told the group ended for them."
+             from it, and will not see anything new. They are told the group ended for them. \
+             This replaces Choir for everyone, and a call under way in it ends."
         );
     }
 
@@ -5504,5 +5880,263 @@ mod tests {
             "Not reachable now"
         );
         assert_eq!(reach_now_line(&named!({"devices": []})), "Not reached yet");
+    }
+
+    fn member(id: &str, name: &str, role: &str) -> Member {
+        Member {
+            id: id.into(),
+            name: name.into(),
+            role: role.into(),
+            contact: true,
+            ..Member::default()
+        }
+    }
+
+    fn me() -> Member {
+        Member {
+            id: "00".into(),
+            name: "You".into(),
+            role: "owner".into(),
+            you: true,
+            ..Member::default()
+        }
+    }
+
+    fn call_group(id: &str, at: Option<u64>) -> Conversation {
+        Conversation {
+            id: format!("{GROUP_ID}{id}"),
+            group: Some(id.into()),
+            name: id.into(),
+            for_call: true,
+            last_call: at.map(|at| CallEnded {
+                how: "over".into(),
+                at: Some(at),
+                ..CallEnded::default()
+            }),
+            ..Conversation::default()
+        }
+    }
+
+    #[test]
+    fn a_call_group_is_named_by_what_its_people_suggest_the_persons_own_first() {
+        let n = |v: &[&str]| call_group_name(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(n(&["Ana", "Bo", "Cy"]), "Ana, Bo, Cy");
+        assert_eq!(n(&["Ana", "Bo", "Cy", "Dee"]), "Ana, Bo, Cy, Dee");
+        assert_eq!(n(&["Ana", "Bo", "Cy", "Dee", "Eve"]), "Ana, Bo, Cy and 2 others");
+    }
+
+    #[test]
+    fn a_call_group_is_shown_by_its_other_people_as_this_person_names_them() {
+        let s = |v: &[&str]| call_group_shown(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(s(&["Bo", "Cy"]).as_deref(), Some("Bo, Cy"));
+        assert_eq!(s(&["Bo", "Cy", "Dee"]).as_deref(), Some("Bo, Cy, Dee"));
+        assert_eq!(s(&["Bo", "Cy", "Dee", "Eve"]).as_deref(), Some("Bo, Cy and 2 others"));
+        assert_eq!(s(&[]), None);
+        let mut left = member("03", "Dee", "member");
+        left.left = true;
+        let ms = vec![me(), member("01", "Bo", "admin"), member("02", "Cy", "member"), left];
+        assert_eq!(others_in(&ms), vec!["Bo".to_owned(), "Cy".to_owned()]);
+    }
+
+    #[test]
+    fn the_call_group_of_exactly_these_people_is_found() {
+        let ms = vec![me(), member("01", "Bo", "member"), member("02", "Cy", "member")];
+        let mut left = ms.clone();
+        left[0].left = true;
+        let mut bigger = ms.clone();
+        bigger.push(member("03", "Dee", "member"));
+        let mut gone_dee = bigger.clone();
+        gone_dee[3].left = true;
+        let mut ordinary = call_group("aa", None);
+        ordinary.for_call = false;
+        let mut ended = call_group("ee", None);
+        ended.ended = Some("gone".into());
+        let groups = vec![
+            (ordinary, ms.clone()),
+            (ended, ms.clone()),
+            (call_group("bb", None), left),
+            (call_group("cc", None), bigger),
+            (call_group("dd", None), gone_dee),
+        ];
+        let want = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // A kept group, one ended, one this person left and one with Dee
+        // still in it are not it; the one Dee left is.
+        assert_eq!(
+            find_call_group(&groups, &want(&["02", "01"])).as_deref(),
+            Some("g:dd")
+        );
+        assert_eq!(find_call_group(&groups, &want(&["01"])), None);
+        assert_eq!(
+            find_call_group(&groups, &want(&["01", "02", "03"])).as_deref(),
+            Some("g:cc")
+        );
+    }
+
+    #[test]
+    fn calls_are_listed_the_most_recent_first_and_those_with_none_last() {
+        let mut kept = call_group("kk", Some(9));
+        kept.for_call = false;
+        let groups = vec![
+            call_group("aa", None),
+            call_group("bb", Some(5)),
+            kept,
+            call_group("cc", Some(7)),
+        ];
+        let offers = vec![
+            Offer {
+                group: "oo".into(),
+                for_call: true,
+                last_call: Some(CallEnded {
+                    how: "missed".into(),
+                    at: Some(6),
+                    ..CallEnded::default()
+                }),
+                ..Offer::default()
+            },
+            Offer {
+                group: "pp".into(),
+                ..Offer::default()
+            },
+        ];
+        let order: Vec<String> = calls_listed(&groups, &offers)
+            .iter()
+            .map(|i| match i {
+                CallItem::Group(c) => c.group.clone().unwrap(),
+                CallItem::Offer(o) => o.group.clone(),
+            })
+            .collect();
+        assert_eq!(order, ["cc", "oo", "bb", "aa"]);
+    }
+
+    #[test]
+    fn a_call_row_says_how_its_last_call_ended() {
+        let now = glib::DateTime::now_local().unwrap();
+        let ended = |how: &str| CallEnded {
+            how: how.into(),
+            at: None,
+            ..CallEnded::default()
+        };
+        assert_eq!(call_row_line(Some(&ended("missed")), &now), "Missed");
+        assert_eq!(call_row_line(Some(&ended("they_declined")), &now), "They declined");
+        assert_eq!(call_row_line(Some(&ended("over")), &now), "Ended");
+        assert_eq!(call_row_line(None, &now), "No calls on this device");
+        let at = (now.to_unix() as u64) * 1000;
+        let line = call_row_line(
+            Some(&CallEnded {
+                how: "declined".into(),
+                at: Some(at),
+                ..CallEnded::default()
+            }),
+            &now,
+        );
+        assert!(line.starts_with("Declined · "), "{line}");
+        let mut o = Offer {
+            from: "Ana".into(),
+            for_call: true,
+            ..Offer::default()
+        };
+        assert_eq!(offered_call_line(&o, "Bo, Cy"), "Ana added you to Bo, Cy.");
+        o.last_call = Some(ended("missed"));
+        assert_eq!(offered_call_line(&o, "Bo, Cy"), "Missed group call from Ana");
+    }
+
+    #[test]
+    fn a_ring_in_a_group_says_who_calls_who_else_is_in_it_and_who_looks_after_it() {
+        let ms = vec![
+            me(),
+            member("01", "Ana", "owner"),
+            member("02", "Bo", "admin"),
+            member("03", "Cy", "member"),
+        ];
+        let call = named!({
+            "state": "ringing", "group": "ff", "name": "Ana, Bo, Cy, You",
+            "caller": {"id": "01", "name": "Ana"},
+            "admins": [{"id": "01", "name": "Ana"}, {"id": "02", "name": "Bo"}],
+            "for_call": true,
+        });
+        let r = group_ring(&call, "Ana, Bo, Cy", &ms);
+        assert_eq!(r.caller.as_deref(), Some("Ana is calling"));
+        assert_eq!(r.others.as_deref(), Some("In the group: Bo and Cy"));
+        assert_eq!(r.admins.as_deref(), Some("Looked after by Ana and Bo"));
+        assert_eq!(r.joins, None);
+        assert_eq!(r.ask, None);
+        assert!(!ring_asks(&call));
+        // A ring whose caller the service does not give says the group,
+        // not a guess: nobody is named as calling, and everyone else is in it.
+        let passed_on = named!({"state": "ringing", "group": "ff", "admins": [{"id": "01", "name": "Ana"}]});
+        let r = group_ring(&passed_on, "Ana, Bo, Cy", &ms);
+        assert_eq!(r.caller, None);
+        assert_eq!(r.others.as_deref(), Some("In the group: Ana, Bo and Cy"));
+        // Only offered: answering joins, and where the always-on device is
+        // asked about, the question is asked there.
+        let offered = named!({
+            "state": "ringing", "group": "ff", "caller": {"id": "01", "name": "Ana"},
+            "admins": [{"id": "01", "name": "Ana"}, {"id": "00", "name": "You", "you": true}],
+            "joins": true,
+            "reach": {"ask": true, "who": ["Cy"], "what": ["203.0.113.5:7000"]},
+        });
+        let r = group_ring(&offered, "Bo, Cy", &ms);
+        assert_eq!(r.joins.as_deref(), Some("Answering adds you to Bo, Cy."));
+        assert_eq!(r.admins.as_deref(), Some("Looked after by Ana and you"));
+        assert!(r.ask.as_deref().unwrap().starts_with("You have not connected with Cy."));
+        assert!(ring_asks(&offered));
+        assert_eq!(r.lines().len(), 5);
+    }
+
+    #[test]
+    fn only_the_owner_and_admins_add_people_or_make_admins() {
+        assert!(may_add_people("owner"));
+        assert!(may_add_people("admin"));
+        assert!(!may_add_people("member"));
+        assert!(!may_add_people("reader"));
+        assert!(!may_add_people(""));
+        assert_eq!(
+            who_adds_line(&["Ana".to_owned(), "Bo".to_owned()]),
+            "Only Ana and Bo can add people."
+        );
+        assert!(may_make_admin("owner", "member", false));
+        assert!(may_make_admin("admin", "reader", false));
+        assert!(!may_make_admin("admin", "admin", false));
+        assert!(!may_make_admin("owner", "owner", false));
+        assert!(!may_make_admin("member", "member", false));
+        assert!(!may_make_admin("owner", "member", true));
+        assert_eq!(role_label("owner"), Some("Owner"));
+        assert_eq!(role_label("admin"), Some("Admin"));
+        assert_eq!(role_label("member"), None);
+    }
+
+    #[test]
+    fn what_is_said_before_a_call_widens_or_people_are_added() {
+        assert_eq!(
+            widen_says("Bo", &["Cy".to_owned(), "Dee".to_owned()]),
+            "A group call with Bo, Cy and Dee is started, and this call ends. Everyone, Bo \
+             included, is rung and joins by answering."
+        );
+        assert_eq!(
+            add_to_call_says(&["Dee".to_owned()], "Bo, Cy"),
+            "Dee can read what Bo, Cy already holds, its messages and files. They are rung into \
+             this call."
+        );
+        assert_eq!(
+            leaving_call_group_line(true, false).as_deref(),
+            Some("Its messages go with it, on all your devices.")
+        );
+        assert_eq!(leaving_call_group_line(false, false), None);
+    }
+
+    #[test]
+    fn a_call_group_is_named_by_what_people_suggest_never_by_a_petname() {
+        let mut c = Conversation {
+            name: "Mum".into(),
+            suggested: Some("Ana".into()),
+            own: Some(true),
+            ..Conversation::default()
+        };
+        assert_eq!(suggested_name(&c), "Ana");
+        c.suggested = None;
+        assert_eq!(suggested_name(&c), "Someone");
+        c.own = Some(false);
+        c.name = "Ana B".into();
+        assert_eq!(suggested_name(&c), "Ana B");
     }
 }

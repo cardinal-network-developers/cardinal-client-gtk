@@ -17,6 +17,16 @@ use crate::named;
 
 /// The interface this client was written for.
 pub const API: u64 = 2;
+/// The interface with groups made for a call and ringing some of a group
+/// (D92 to D94): against an older service the window offers neither, since
+/// it would ignore their arguments.
+pub const API_CALL_GROUPS: u64 = 3;
+
+/// Whether this window speaks the interface a service says (`hello`'s
+/// `api`): the one it was written for, or the one with call groups.
+pub fn fits(api: Option<u64>) -> bool {
+    api.is_some_and(|a| (API..=API_CALL_GROUPS).contains(&a))
+}
 /// How long a reply may take. Accepting an invitation is the slowest.
 const ANSWER_WITHIN: Duration = Duration::from_secs(30);
 /// How often to look for a service that went away.

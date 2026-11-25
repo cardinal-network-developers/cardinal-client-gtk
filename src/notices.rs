@@ -161,8 +161,9 @@ impl Notices {
         let (rang, missed) = notify::missed_or_not(self.rang.take(), now, declined, ended);
         match &rang {
             Some(r) if self.ringing.as_deref() != Some(r.id.as_str()) => {
-                let n = gio::Notification::new(&notify::ringing_line(&r.name));
-                n.set_body(Some("Cardinal call"));
+                let (title, body) = notify::ring_says(r);
+                let n = gio::Notification::new(&title);
+                n.set_body(Some(&body));
                 n.set_priority(gio::NotificationPriority::Urgent);
                 n.set_category(Some("call.incoming"));
                 n.set_default_action("app.show");
@@ -185,7 +186,7 @@ impl Notices {
         }
         self.rang = rang;
         if let Some(m) = missed.filter(|m| Some(m.conversation.as_str()) != open) {
-            let n = gio::Notification::new(&notify::missed_call_line(&m.name));
+            let n = gio::Notification::new(&notify::missed_ring_line(&m));
             n.set_priority(gio::NotificationPriority::High);
             n.set_category(Some("call.unanswered"));
             let target = m.conversation.to_variant();

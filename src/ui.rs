@@ -109,6 +109,18 @@ struct State {
     narrow: bool,
     /// Files is too narrow for its time column, beside Chats or alone.
     files_narrow: bool,
+    /// What `hello` said of the interface: groups made for a call, and
+    /// ringing some of a group, are offered only from 3 on.
+    api: u64,
+    /// Who is in each group made for a call, and each one offered, by the
+    /// group's id, as `group-members` last said: how each is shown, and
+    /// which holds just the people wanted.
+    call_members: std::collections::HashMap<String, Vec<model::Member>>,
+    /// How each group made for a call is shown, by its id: its people, as
+    /// this person names them.
+    call_names: std::collections::HashMap<String, String>,
+    /// Who is in the group whose call is under way, and its id.
+    call_group: Option<(String, Vec<model::Member>)>,
 }
 
 /// The page a call takes over.
@@ -194,6 +206,20 @@ struct CallPage {
     tiles: RefCell<std::collections::HashMap<crate::faces::Voice, FaceTile>>,
     /// Who each voice on a group call is, as `call` last said.
     voices: RefCell<std::collections::HashMap<crate::faces::Voice, model::CallVoice>>,
+    /// While a group call rings: that it is one, who is calling, who else
+    /// is in the group, who looks after it, and whether answering joins it.
+    group_lines: gtk::Box,
+    /// Where the always-on device must be asked about, the two answers.
+    reach_answers: gtk::Box,
+    answer_share: gtk::Button,
+    answer_no_share: gtk::Button,
+    /// Add people: between two, the call becomes a group call; in a group,
+    /// they are added and rung. Under it, who may, where this person may not.
+    add: gtk::Button,
+    add_why: gtk::Label,
+    /// On a group call, who is in the group: on the call, or Ring.
+    people: gtk::Box,
+    people_drawn: RefCell<String>,
 }
 
 /// One face of a group call: their newest picture, cut to fill it, or
@@ -327,6 +353,8 @@ struct Chat {
     group: gtk::Box,
     members: gtk::Box,
     add_people: gtk::Button,
+    /// In a group made for a call, for its owner and admins.
+    keep: gtk::Button,
     /// Whether the group's people have where this person's always-on
     /// device is: the same choice as when joining, later. It is shown,
     /// with the line under it, only where there is one to share.
@@ -595,6 +623,10 @@ struct Ui {
     search: gtk::SearchEntry,
     waiting: gtk::Box,
     people: gtk::ListBox,
+    /// Under Calls: the groups made for a call, and those offered.
+    calls_box: gtk::Box,
+    calls: gtk::ListBox,
+    calls_drawn: RefCell<String>,
     places: gtk::ListBox,
     sync: gtk::Label,
     /// Changes in the folder that could not be saved, where there are any.
@@ -2101,6 +2133,9 @@ fn build_chat() -> (adw::OverlaySplitView, Chat) {
     group.append(&members);
     let add_people = gtk::Button::with_label("Add people");
     group.append(&add_people);
+    let keep = gtk::Button::with_label(model::KEEP_GROUP);
+    keep.set_visible(false);
+    group.append(&keep);
     let group_shared_row = shared_files_row();
     group.append(&boxed(&group_shared_row));
     group.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
@@ -2243,6 +2278,7 @@ fn build_chat() -> (adw::OverlaySplitView, Chat) {
         group,
         members,
         add_people,
+        keep,
         share_here,
         share_waits,
         sharing,
@@ -2437,10 +2473,43 @@ fn build_call() -> (gtk::Overlay, CallPage) {
     page.append(&picture);
     page.append(&name);
     page.append(&standing);
+    // A ring in a group: that it is one, who is calling, who else is in it,
+    // who looks after it, whether answering joins it; and where the
+    // always-on device must be asked about, the question, answered here.
+    let group_lines = column(4);
+    group_lines.set_halign(gtk::Align::Center);
+    group_lines.set_visible(false);
+    page.append(&group_lines);
+    let reach_answers = row(8);
+    reach_answers.set_halign(gtk::Align::Center);
+    let answer_share = gtk::Button::with_label(model::ANSWER_SHARING);
+    answer_share.add_css_class("suggested-action");
+    answer_share.add_css_class("pill");
+    let answer_no_share = gtk::Button::with_label(model::ANSWER_NOT_SHARING);
+    answer_no_share.add_css_class("pill");
+    reach_answers.append(&answer_share);
+    reach_answers.append(&answer_no_share);
+    reach_answers.set_visible(false);
+    page.append(&reach_answers);
     page.append(&buttons);
     let shared = gtk::Button::with_label("Shared files");
     shared.set_halign(gtk::Align::Center);
     page.append(&shared);
+    // Add people, and under it who may where this person may not.
+    let add = gtk::Button::with_label(model::ADD_PEOPLE);
+    add.set_halign(gtk::Align::Center);
+    add.add_css_class("pill");
+    add.set_visible(false);
+    page.append(&add);
+    let add_why = label("", &["dim-label", "caption"]);
+    add_why.set_halign(gtk::Align::Center);
+    add_why.set_visible(false);
+    page.append(&add_why);
+    // On a group call, who is in the group: on the call, or Ring.
+    let people = column(4);
+    people.set_halign(gtk::Align::Center);
+    people.set_visible(false);
+    page.append(&people);
     page.append(&trouble);
     let call = CallPage {
         picture,
@@ -2489,6 +2558,14 @@ fn build_call() -> (gtk::Overlay, CallPage) {
         faces,
         tiles: RefCell::default(),
         voices: RefCell::default(),
+        group_lines,
+        reach_answers,
+        answer_share,
+        answer_no_share,
+        add,
+        add_why,
+        people,
+        people_drawn: RefCell::default(),
     };
     let over = gtk::Overlay::new();
     over.set_child(Some(&page));
@@ -3694,6 +3771,21 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
     let listed = column(0);
     listed.append(&no_chats);
     listed.append(&people);
+    // Groups made for a call are not among the chats: they are listed with
+    // calls, the most recent call first (`clients.md`, the layout).
+    let calls_box = column(4);
+    calls_box.set_margin_top(12);
+    let calls_head = label(model::CALLS, &["heading", "dim-label"]);
+    calls_head.set_xalign(0.0);
+    calls_head.set_margin_start(12);
+    calls_box.append(&calls_head);
+    let calls = gtk::ListBox::new();
+    calls.set_selection_mode(gtk::SelectionMode::Single);
+    calls.add_css_class("navigation-sidebar");
+    calls.update_property(&[Property::Label(model::CALLS)]);
+    calls_box.append(&calls);
+    calls_box.set_visible(false);
+    listed.append(&calls_box);
     let left_groups = column(4);
     left_groups.set_margin_start(12);
     left_groups.set_margin_end(12);
@@ -3730,6 +3822,7 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
     new_menu.append(Some("Invite someone"), Some("app.invite"));
     new_menu.append(Some("Use an invitation"), Some("app.use-invitation"));
     new_menu.append(Some("New group"), Some("app.new-group"));
+    new_menu.append(Some(model::NEW_GROUP_CALL), Some("app.new-group-call"));
     let new_chat = gtk::MenuButton::new();
     new_chat.set_icon_name("list-add-symbolic");
     new_chat.set_tooltip_text(Some("New chat"));
@@ -3951,6 +4044,9 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
         search,
         waiting,
         people,
+        calls_box,
+        calls,
+        calls_drawn: RefCell::default(),
         places,
         sync,
         not_saved,
@@ -3998,6 +4094,10 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
             files_narrow: false,
             prefs_open: false,
             drafts: Default::default(),
+            api: 0,
+            call_members: Default::default(),
+            call_names: Default::default(),
+            call_group: None,
         }),
     });
     connect(&ui);
@@ -4175,6 +4275,12 @@ fn app_actions(ui: &Rc<Ui>) {
     let u = ui.clone();
     group.connect_activate(move |_, _| new_group(&u));
     app.add_action(&group);
+    // Offered once the service says it can (`api` 3).
+    let group_call = gio::SimpleAction::new("new-group-call", None);
+    group_call.set_enabled(false);
+    let u = ui.clone();
+    group_call.connect_activate(move |_, _| new_group_call(&u));
+    app.add_action(&group_call);
     // Find a chat.
     let find = gio::SimpleAction::new("find", None);
     let u = ui.clone();
@@ -4350,7 +4456,10 @@ fn app_actions(ui: &Rc<Ui>) {
             let u = u.clone();
             glib::spawn_future_local(async move {
                 let now = ask(named!({"cmd": "call"})).await.unwrap_or_default();
-                if now["call"]["id"].as_str() == Some(call.as_str()) {
+                // Where answering must say whether to share the always-on
+                // device, the window asks; the notification only opens it.
+                let asks = cmd == "call-answer" && model::ring_asks(&now["call"]);
+                if now["call"]["id"].as_str() == Some(call.as_str()) && !asks {
                     if let Err(e) = ask(with_formats(named!({"cmd": cmd}))).await {
                         say(&u, &e, None);
                     }
@@ -4885,6 +4994,7 @@ fn show(ui: &Rc<Ui>, view: View) {
     send_no_files(ui);
     if !matches!(view, View::Chat(_)) {
         ui.people.unselect_all();
+        ui.calls.unselect_all();
     }
     refresh(ui);
 }
@@ -5190,7 +5300,19 @@ fn refresh(ui: &Rc<Ui>) {
 
 async fn load(ui: &Rc<Ui>) {
     let hello = ask(named!({"cmd": "hello"})).await;
-    let fits = hello.as_ref().is_ok_and(|h| h["api"] == service::API);
+    let api_said = hello.as_ref().ok().and_then(|h| h["api"].as_u64());
+    let fits = service::fits(api_said);
+    if fits {
+        let api = api_said.unwrap_or(service::API);
+        ui.state.borrow_mut().api = api;
+        if let Some(a) = ui
+            .app
+            .lookup_action("new-group-call")
+            .and_downcast::<gio::SimpleAction>()
+        {
+            a.set_enabled(api >= service::API_CALL_GROUPS);
+        }
+    }
     if !fits {
         // A service too old to know `hello` answers, and that is not the same
         // as nothing being there.
@@ -5250,7 +5372,66 @@ async fn load(ui: &Rc<Ui>) {
     if let Ok(c) = ask(named!({"cmd": "clip"})).await {
         ui.notices.borrow_mut().clip(&c);
     }
-    if let Ok(v) = ask(named!({"cmd": "call"})).await {
+    if let Ok(v) = ask(named!({"cmd": "conversations"})).await {
+        let mut list: Vec<Conversation> =
+            api::from_value(v["conversations"].clone()).unwrap_or_default();
+        // A service that says nothing of what a person is told of the
+        // always-on devices is not taken to say "nothing".
+        for (c, raw) in list
+            .iter_mut()
+            .zip(v["conversations"].as_array().into_iter().flatten())
+        {
+            c.reach_said = raw.get("reach").is_some_and(Value::is_object);
+        }
+        let groups = ask(named!({"cmd": "groups"})).await.unwrap_or_default();
+        let mut theirs: Vec<Conversation> =
+            api::from_value(groups["groups"].clone()).unwrap_or_default();
+        let mut offers: Vec<model::Offer> =
+            api::from_value(groups["offers"].clone()).unwrap_or_default();
+        name_call_groups(ui, &mut theirs, &mut offers).await;
+        list.extend(theirs.into_iter().map(Conversation::of_group));
+        // Groups and people together, the most recent first.
+        list.sort_by_key(|c| std::cmp::Reverse(c.last.as_ref().and_then(|l| l.time)));
+        // An offered group made for a call is listed with calls.
+        let (call_offers, offers): (Vec<model::Offer>, Vec<model::Offer>) =
+            offers.into_iter().partition(|o| o.for_call);
+        let intros = ask(named!({"cmd": "introductions"}))
+            .await
+            .unwrap_or_default();
+        let intros: Vec<model::Introduction> =
+            api::from_value(intros["introductions"].clone()).unwrap_or_default();
+        // A service that cannot host anyone says nothing of it.
+        let hosting = ask(named!({"cmd": "hosting"}))
+            .await
+            .ok()
+            .and_then(|v| api::from_value::<model::HostingList>(v).ok());
+        if let (Some(h), Some(me)) = (&hosting, status["identity"].as_str()) {
+            fold_host_cards(ui, me, h, &list);
+        }
+        ui.state.borrow_mut().hosting = hosting;
+        let rejoin: Vec<model::Rejoin> =
+            api::from_value(groups["rejoin"].clone()).unwrap_or_default();
+        draw_waiting(ui, &list, offers, intros);
+        draw_calls(ui, &list, &call_offers);
+        draw_people(ui, list.clone());
+        draw_left_groups(ui, rejoin);
+        if let Some(me) = status["identity"].as_str() {
+            let open = focused(ui);
+            notices::look(&ui.notices, me, &list, open.as_deref()).await;
+        }
+    }
+    if let Ok(mut v) = ask(named!({"cmd": "call"})).await {
+        // A group made for a call is shown by its people, here as anywhere.
+        let group = v["call"]["group"].as_str().map(str::to_owned);
+        if let Some(g) = &group {
+            let shown = ui.state.borrow().call_names.get(g).cloned();
+            if let Some(n) = shown {
+                v["call"]["name"] = named!(n);
+            }
+            call_group_members(ui, g).await;
+        } else {
+            ui.state.borrow_mut().call_group = None;
+        }
         draw_call(ui, &v["call"], &view);
         // On a metered link a group call asks for small pictures at most.
         let video = ui
@@ -5277,49 +5458,6 @@ async fn load(ui: &Rc<Ui>) {
         ui.notices
             .borrow_mut()
             .call(&v["call"], &v["ended"], open.as_deref());
-    }
-    if let Ok(v) = ask(named!({"cmd": "conversations"})).await {
-        let mut list: Vec<Conversation> =
-            api::from_value(v["conversations"].clone()).unwrap_or_default();
-        // A service that says nothing of what a person is told of the
-        // always-on devices is not taken to say "nothing".
-        for (c, raw) in list
-            .iter_mut()
-            .zip(v["conversations"].as_array().into_iter().flatten())
-        {
-            c.reach_said = raw.get("reach").is_some_and(Value::is_object);
-        }
-        let groups = ask(named!({"cmd": "groups"})).await.unwrap_or_default();
-        let theirs: Vec<Conversation> =
-            api::from_value(groups["groups"].clone()).unwrap_or_default();
-        list.extend(theirs.into_iter().map(Conversation::of_group));
-        // Groups and people together, the most recent first.
-        list.sort_by_key(|c| std::cmp::Reverse(c.last.as_ref().and_then(|l| l.time)));
-        let offers: Vec<model::Offer> =
-            api::from_value(groups["offers"].clone()).unwrap_or_default();
-        let intros = ask(named!({"cmd": "introductions"}))
-            .await
-            .unwrap_or_default();
-        let intros: Vec<model::Introduction> =
-            api::from_value(intros["introductions"].clone()).unwrap_or_default();
-        // A service that cannot host anyone says nothing of it.
-        let hosting = ask(named!({"cmd": "hosting"}))
-            .await
-            .ok()
-            .and_then(|v| api::from_value::<model::HostingList>(v).ok());
-        if let (Some(h), Some(me)) = (&hosting, status["identity"].as_str()) {
-            fold_host_cards(ui, me, h, &list);
-        }
-        ui.state.borrow_mut().hosting = hosting;
-        let rejoin: Vec<model::Rejoin> =
-            api::from_value(groups["rejoin"].clone()).unwrap_or_default();
-        draw_waiting(ui, &list, offers, intros);
-        draw_people(ui, list.clone());
-        draw_left_groups(ui, rejoin);
-        if let Some(me) = status["identity"].as_str() {
-            let open = focused(ui);
-            notices::look(&ui.notices, me, &list, open.as_deref()).await;
-        }
     }
     match view {
         View::Nobody => {}
@@ -5610,6 +5748,11 @@ fn draw_call(ui: &Rc<Ui>, call: &Value, view: &View) {
         c.hid.set(false);
         c.ask_line.set_visible(false);
         c.hide.set_visible(false);
+        c.group_lines.set_visible(false);
+        c.reach_answers.set_visible(false);
+        c.add.set_visible(false);
+        c.add_why.set_visible(false);
+        c.people.set_visible(false);
         place_controls(c, false, false);
         fill_with_video(c, false);
         c.picture.set_visible(true);
@@ -5674,8 +5817,10 @@ fn draw_call(ui: &Rc<Ui>, call: &Value, view: &View) {
             _ => "End call",
         },
     );
-    c.answer.set_visible(state == "ringing");
     c.mute.set_visible(state == "live");
+    // In a group: who is calling and who looks after it, Add people, and
+    // who is on it; between two, Add people. Answer is shown there too.
+    draw_group_call(ui, call, name, state);
     // Whose folder its files are: the person's, or the group's.
     *c.with.borrow_mut() = if group {
         call["group"]
@@ -6492,7 +6637,10 @@ fn report_buttons(ui: &Rc<Ui>, file: std::path::PathBuf) {
         let c = &ui.calling;
         let (sx, sy) = ui.window.surface_transform();
         let mut out = serde_json::Map::new();
-        let named: [(&str, &gtk::Widget); 10] = [
+        let named: [(&str, &gtk::Widget); 13] = [
+            ("add_people", c.add.upcast_ref()),
+            ("answer_share", c.answer_share.upcast_ref()),
+            ("answer_no_share", c.answer_no_share.upcast_ref()),
             ("answer", c.answer.upcast_ref()),
             ("mute", c.mute.upcast_ref()),
             ("camera", c.camera.upcast_ref()),
@@ -6553,6 +6701,613 @@ fn show_current(ui: &Ui, view: &View) {
     });
 }
 
+/// Who is in a group, as `group-members` says; none where it cannot say,
+/// as for an offer that has not opened yet.
+async fn members_of(group: &str) -> Option<Vec<model::Member>> {
+    let v = ask(named!({"cmd": "group-members", "group": api::id(group)}))
+        .await
+        .ok()?;
+    api::from_value(v["members"].clone()).ok()
+}
+
+/// Each group made for a call, and each offered, is shown by its people as
+/// this person names them, not by the name it was made with, which stays
+/// in `stored` (D92; `clients.md`). Who is in each is kept, to find the one
+/// that holds just the people wanted. An offer that has not opened yet
+/// keeps the name it came with.
+async fn name_call_groups(ui: &Rc<Ui>, groups: &mut [Conversation], offers: &mut [model::Offer]) {
+    let mut members = std::collections::HashMap::new();
+    let mut names = std::collections::HashMap::new();
+    for g in groups.iter_mut().filter(|g| g.for_call) {
+        let Some(id) = g.group.clone() else { continue };
+        g.stored = Some(g.name.clone());
+        if let Some(ms) = members_of(&id).await {
+            if let Some(shown) = model::call_group_shown(&model::others_in(&ms)) {
+                g.name = shown;
+            }
+            members.insert(id.clone(), ms);
+        }
+        names.insert(id, g.name.clone());
+    }
+    for o in offers.iter_mut().filter(|o| o.for_call) {
+        if let Some(ms) = members_of(&o.group).await {
+            if let Some(shown) = model::call_group_shown(&model::others_in(&ms)) {
+                o.name = shown;
+            }
+            members.insert(o.group.clone(), ms);
+        }
+        names.insert(o.group.clone(), o.name.clone());
+    }
+    let mut st = ui.state.borrow_mut();
+    st.call_members = members;
+    st.call_names = names;
+}
+
+/// Who is in the group whose call is under way: as listed with calls, or
+/// asked.
+async fn call_group_members(ui: &Rc<Ui>, group: &str) {
+    let known = ui.state.borrow().call_members.get(group).cloned();
+    let members = match known {
+        Some(m) => Some(m),
+        None => members_of(group).await,
+    };
+    ui.state.borrow_mut().call_group = members.map(|m| (group.to_owned(), m));
+}
+
+/// Under Calls: each group made for a call, by its people, with how its
+/// last call here ended and Call; each one offered with Join and No
+/// thanks; the most recent call first. Drawn again only when it changes.
+fn draw_calls(ui: &Rc<Ui>, list: &[Conversation], offers: &[model::Offer]) {
+    let items = model::calls_listed(list, offers);
+    let now = glib::DateTime::now_local().unwrap_or_else(|_| glib::DateTime::now_utc().unwrap());
+    let key = format!("{items:?}{}", now.format("%F").unwrap_or_default());
+    let active = who(ui);
+    if *ui.calls_drawn.borrow() != key {
+        clear_list(&ui.calls);
+        for item in &items {
+            let r = match item {
+                model::CallItem::Group(c) => call_row(ui, c, &now),
+                model::CallItem::Offer(o) => offered_call_row(ui, o),
+            };
+            ui.calls.append(&r);
+        }
+        ui.calls_box.set_visible(!items.is_empty());
+        *ui.calls_drawn.borrow_mut() = key;
+    }
+    let mut i = 0;
+    while let Some(r) = ui.calls.row_at_index(i) {
+        if active.as_deref() == Some(r.widget_name().as_str()) && !r.is_selected() {
+            ui.calls.select_row(Some(&r));
+        }
+        i += 1;
+    }
+}
+
+/// A group made for a call, under Calls: who, how its last call ended
+/// and when; Call, which calls it again; and Remove from calls.
+fn call_row(ui: &Rc<Ui>, c: &Conversation, now: &glib::DateTime) -> gtk::ListBoxRow {
+    let r = gtk::ListBoxRow::new();
+    let line = row(12);
+    margins(&line, 6, 6);
+    line.append(&face_of(&c.id, &c.initial(), None, 40, true));
+    let words = column(2);
+    words.set_hexpand(true);
+    words.set_valign(gtk::Align::Center);
+    words.append(&one_line(&c.name, &["heading"]));
+    let says = model::call_row_line(c.last_call.as_ref(), now);
+    let missed = c.last_call.as_ref().is_some_and(|l| l.how == "missed");
+    words.append(&one_line(
+        &says,
+        if missed {
+            &["error", "caption"]
+        } else {
+            &["dim-label", "caption"]
+        },
+    ));
+    line.append(&words);
+    let call = icon_button("call-start-symbolic", &format!("Call {}", c.name));
+    call.add_css_class("flat");
+    call.set_valign(gtk::Align::Center);
+    let group = c.group.clone().unwrap_or_default();
+    let u = ui.clone();
+    let g = group.clone();
+    call.connect_clicked(move |_| call_group_again(&u, &g));
+    call.set_sensitive(c.open());
+    line.append(&call);
+    let menu = gtk::MenuButton::new();
+    menu.set_icon_name("view-more-symbolic");
+    menu.add_css_class("flat");
+    menu.set_valign(gtk::Align::Center);
+    let more = format!("More about {}", c.name);
+    menu.set_tooltip_text(Some(&more));
+    menu.update_property(&[Property::Label(&more)]);
+    let pop = gtk::Popover::new();
+    let items = column(0);
+    let remove = menu_item(
+        &format!("{}…", model::REMOVE_FROM_CALLS),
+        "list-remove-symbolic",
+    );
+    let (u, p, id) = (ui.clone(), pop.clone(), c.id.clone());
+    remove.connect_clicked(move |_| {
+        p.popdown();
+        ask_leave(&u, id.clone(), false);
+    });
+    items.append(&remove);
+    pop.set_child(Some(&items));
+    menu.set_popover(Some(&pop));
+    line.append(&menu);
+    r.set_widget_name(&c.id);
+    r.set_child(Some(&line));
+    note_words(&r, &c.name);
+    r.update_property(&[Property::Label(&c.name), Property::Description(&says)]);
+    r
+}
+
+/// A group made for a call that someone added this person to, under
+/// Calls: a call missed from them, or that they were added; Join and No
+/// thanks, as any group offered has, asking first about the always-on
+/// device where the service says to.
+fn offered_call_row(ui: &Rc<Ui>, o: &model::Offer) -> gtk::ListBoxRow {
+    let r = gtk::ListBoxRow::new();
+    r.set_activatable(false);
+    r.set_selectable(false);
+    let col = column(6);
+    margins(&col, 6, 6);
+    let top = row(12);
+    top.append(&face_of(&o.group, &initial_of(&o.name), None, 40, true));
+    let words = column(2);
+    words.set_hexpand(true);
+    words.set_valign(gtk::Align::Center);
+    words.append(&one_line(&o.name, &["heading"]));
+    let line = model::offered_call_line(o, &o.name);
+    let says = label(&line, &["caption"]);
+    says.set_xalign(0.0);
+    words.append(&says);
+    top.append(&words);
+    col.append(&top);
+    let join = |reach: Option<bool>| {
+        let mut req = named!({"cmd": "group-join", "group": api::id(&o.group)});
+        if let Some(share) = reach {
+            req["reach"] = named!(share);
+        }
+        req
+    };
+    let no = (
+        "No thanks",
+        named!({"cmd": "group-decline", "group": api::id(&o.group)}),
+    );
+    let answers = if o.reach.ask {
+        let q = label(&o.reach.question(), &["dim-label", "caption"]);
+        q.set_xalign(0.0);
+        col.append(&q);
+        vec![
+            (model::JOIN_SHARING, join(Some(true))),
+            (model::JOIN_NOT_SHARING, join(Some(false))),
+            no,
+        ]
+    } else {
+        vec![("Join", join(None)), no]
+    };
+    let buttons = if answers.len() > 2 { column(6) } else { row(8) };
+    for (i, (words, req)) in answers.into_iter().enumerate() {
+        let b = gtk::Button::with_label(words);
+        if i == 0 {
+            b.add_css_class("suggested-action");
+        }
+        let (u, group) = (ui.clone(), o.group.clone());
+        b.connect_clicked(move |_| {
+            let (u, req, group) = (u.clone(), req.clone(), group.clone());
+            glib::spawn_future_local(async move {
+                match ask(req).await {
+                    Ok(v) => say_if_waiting(&u, &v, &group),
+                    Err(e) => say(&u, &e, None),
+                }
+                refresh(&u);
+            });
+        });
+        buttons.append(&b);
+    }
+    col.append(&buttons);
+    r.set_widget_name(&format!("{}{}", model::GROUP_ID, o.group));
+    r.set_child(Some(&col));
+    r.update_property(&[Property::Label(&o.name), Property::Description(&line)]);
+    r
+}
+
+/// Calls a group made for a call again, from its row under Calls.
+fn call_group_again(ui: &Rc<Ui>, group: &str) {
+    let req = named!({"cmd": "call-start", "group": api::id(group)});
+    let u = ui.clone();
+    glib::spawn_future_local(async move {
+        u.state.borrow_mut().call_aside = false;
+        if let Err(e) = ask(req).await {
+            say(&u, &e, None);
+        }
+        refresh(&u);
+    });
+}
+
+/// The groups made for a call this person is in, with who is in each, as
+/// last listed.
+fn call_groups_known(ui: &Ui) -> Vec<(Conversation, Vec<model::Member>)> {
+    let st = ui.state.borrow();
+    st.conversations
+        .iter()
+        .filter(|c| c.for_call)
+        .filter_map(|c| {
+            let ms = st.call_members.get(c.group.as_deref()?)?;
+            Some((c.clone(), ms.clone()))
+        })
+        .collect()
+}
+
+/// New group call: two or more of this person's contacts, called in the
+/// group made for a call that holds just them and this person, or in one
+/// made for it.
+fn new_group_call(ui: &Rc<Ui>) {
+    let people = trusted_people(ui, &[]);
+    pick_people(
+        ui,
+        model::NEW_GROUP_CALL,
+        "Call",
+        false,
+        false,
+        2,
+        people,
+        |u, _, chosen| start_group_call(u, chosen, false),
+    );
+}
+
+/// Calls `people` and this person together (D92): in the group made for a
+/// call whose people are exactly they, or in a new one, named by the names
+/// they suggest for themselves, this person's own first, never by what
+/// this person calls them. With `end_first`, the call under way ends
+/// before the group is rung.
+fn start_group_call(ui: &Rc<Ui>, people: Vec<Conversation>, end_first: bool) {
+    let wanted: Vec<String> = people.iter().map(|c| c.id.clone()).collect();
+    let found = model::find_call_group(&call_groups_known(ui), &wanted);
+    let u = ui.clone();
+    glib::spawn_future_local(async move {
+        let group = match found {
+            Some(id) => id.trim_start_matches(model::GROUP_ID).to_owned(),
+            None => {
+                let me = ask(named!({"cmd": "me"})).await.unwrap_or_default();
+                let mut names = vec![me["name"].as_str().unwrap_or("Someone").to_owned()];
+                names.extend(people.iter().map(model::suggested_name));
+                let mut req = named!({
+                    "cmd": "group-create",
+                    "name": model::call_group_name(&names),
+                    "for_call": true,
+                });
+                req["people"] = Value::List(wanted.iter().map(|id| api::id(id)).collect());
+                match ask(req).await {
+                    Ok(v) => v["group"].as_str().unwrap_or_default().to_owned(),
+                    Err(e) => {
+                        say(&u, &e, None);
+                        return;
+                    }
+                }
+            }
+        };
+        if end_first {
+            if let Err(e) = ask(named!({"cmd": "call-end"})).await {
+                say(&u, &e, None);
+                refresh(&u);
+                return;
+            }
+        }
+        u.state.borrow_mut().call_aside = false;
+        if let Err(e) = ask(named!({"cmd": "call-start", "group": api::id(&group)})).await {
+            say(&u, &e, None);
+        }
+        refresh(&u);
+    });
+}
+
+/// Add people, on a call's page: between two, the call becomes a group
+/// call; in a group, they are added to it and rung into its call.
+fn add_to_call(ui: &Rc<Ui>) {
+    let Some(with) = ui.calling.with.borrow().clone() else {
+        return;
+    };
+    match with.strip_prefix(model::GROUP_ID) {
+        Some(g) => add_to_group_call(ui, g.to_owned()),
+        None => widen_call(ui, with),
+    }
+}
+
+/// Between two: pick who else, then say in one sheet what happens, and on
+/// yes ring everyone in the group made for the call (`profiles.md`, "A call
+/// between two people is not widened").
+fn widen_call(ui: &Rc<Ui>, who: String) {
+    let Some(other) = person(ui, &who) else {
+        return;
+    };
+    let people: Vec<Conversation> = trusted_people(ui, &[])
+        .into_iter()
+        .filter(|c| c.id != who)
+        .collect();
+    pick_people(
+        ui,
+        "Add people to this call",
+        model::ADD_PEOPLE,
+        false,
+        false,
+        1,
+        people,
+        move |u, _, chosen| {
+            let names: Vec<String> = chosen.iter().map(|c| c.name.clone()).collect();
+            let mut everyone = vec![other.clone()];
+            everyone.extend(chosen);
+            let u2 = u.clone();
+            asking(
+                u,
+                model::widen_title(),
+                &model::widen_says(&other.name, &names),
+                None,
+                model::WIDEN,
+                false,
+                move || start_group_call(&u2, everyone.clone(), true),
+            );
+        },
+    );
+}
+
+/// In a group call: pick contacts who are not in the group, say that they
+/// can read what it holds, then add them and ring them alone into the
+/// call (D94).
+fn add_to_group_call(ui: &Rc<Ui>, group: String) {
+    let (members, name) = {
+        let st = ui.state.borrow();
+        let members = st
+            .call_group
+            .as_ref()
+            .filter(|(g, _)| *g == group)
+            .map(|(_, m)| m.clone())
+            .unwrap_or_default();
+        (members, ui.calling.name.text().to_string())
+    };
+    let inside: std::collections::HashSet<String> = members
+        .iter()
+        .filter(|m| !m.left && !m.taken_out)
+        .map(|m| m.id.clone())
+        .collect();
+    let people: Vec<Conversation> = trusted_people(ui, &[])
+        .into_iter()
+        .filter(|c| !inside.contains(&c.id))
+        .collect();
+    let title = format!("Add people to {name}");
+    pick_people(
+        ui,
+        &title,
+        model::ADD_PEOPLE,
+        false,
+        false,
+        1,
+        people,
+        move |u, _, chosen| {
+            let names: Vec<String> = chosen.iter().map(|c| c.name.clone()).collect();
+            let ids: Vec<Value> = chosen.iter().map(|c| api::id(&c.id)).collect();
+            let (u2, group) = (u.clone(), group.clone());
+            asking(
+                u,
+                &model::add_to_call_title(&name),
+                &model::add_to_call_says(&names, &name),
+                None,
+                model::ADD_AND_RING,
+                false,
+                move || {
+                    let (u, group, ids) = (u2.clone(), group.clone(), ids.clone());
+                    glib::spawn_future_local(async move {
+                        let mut add = named!({"cmd": "group-add", "group": api::id(&group)});
+                        add["people"] = Value::List(ids.clone());
+                        if let Err(e) = ask(add).await {
+                            say(&u, &e, None);
+                            refresh(&u);
+                            return;
+                        }
+                        let mut ring = named!({"cmd": "call-start", "group": api::id(&group)});
+                        ring["ring"] = Value::List(ids);
+                        if let Err(e) = ask(ring).await {
+                            say(&u, &e, None);
+                        }
+                        refresh(&u);
+                    });
+                },
+            );
+        },
+    );
+}
+
+/// Ring, beside someone in the group who is not on its call: rings them
+/// alone into it (D94).
+fn ring_into_call(ui: &Rc<Ui>, group: &str, who: &str) {
+    let mut req = named!({"cmd": "call-start", "group": api::id(group)});
+    req["ring"] = Value::List(vec![api::id(who)]);
+    let u = ui.clone();
+    glib::spawn_future_local(async move {
+        if let Err(e) = ask(req).await {
+            say(&u, &e, None);
+        }
+        refresh(&u);
+    });
+}
+
+/// Answers a ring that joins a group whose people would see the always-on
+/// device, with the person's answer about it.
+fn answer_with_reach(ui: &Rc<Ui>, share: bool) {
+    let mut req = with_formats(named!({"cmd": "call-answer"}));
+    req["reach"] = named!(share);
+    let u = ui.clone();
+    glib::spawn_future_local(async move {
+        if let Err(e) = ask(req).await {
+            say(&u, &e, None);
+        }
+        refresh(&u);
+    });
+}
+
+/// On a group call's page: that it is one and who is calling, who else is
+/// in it, who looks after it and whether answering joins it, while it
+/// rings; Add people while it is live, for whoever may; and who is in the
+/// group, each on the call or with Ring.
+fn draw_group_call(ui: &Rc<Ui>, call: &Value, name: &str, state: &str) {
+    let c = &ui.calling;
+    let group = call["group"].as_str().map(str::to_owned);
+    let calls_here = ui.state.borrow().api >= service::API_CALL_GROUPS;
+    let members: Vec<model::Member> = {
+        let st = ui.state.borrow();
+        st.call_group
+            .as_ref()
+            .filter(|(g, _)| Some(g) == group.as_ref())
+            .map(|(_, m)| m.clone())
+            .unwrap_or_default()
+    };
+    // While it rings.
+    let ringing = group.is_some() && state == "ringing";
+    let lines = if ringing {
+        let mut l = vec![model::GROUP_CALL.to_owned()];
+        l.extend(model::group_ring(call, name, &members).lines());
+        l
+    } else {
+        Vec::new()
+    };
+    let key = lines.join("\n");
+    if widget_key(c.group_lines.upcast_ref()) != key {
+        clear(&c.group_lines);
+        for (i, l) in lines.iter().enumerate() {
+            let w = label(l, if i == 0 { &["heading"] } else { &["dim-label"] });
+            w.set_justify(gtk::Justification::Center);
+            w.set_halign(gtk::Align::Center);
+            w.set_max_width_chars(56);
+            c.group_lines.append(&w);
+        }
+        set_widget_key(c.group_lines.upcast_ref(), key);
+    }
+    c.group_lines.set_visible(ringing);
+    let asks = ringing && model::ring_asks(call);
+    c.reach_answers.set_visible(asks);
+    c.answer.set_visible(state == "ringing" && !asks);
+    // Add people, while it is live, for whoever may add to the group.
+    let live = state == "live";
+    let mine = members
+        .iter()
+        .find(|m| m.you)
+        .map(|m| m.role.clone())
+        .unwrap_or_default();
+    let may = group.is_none() || model::may_add_people(&mine);
+    c.add.set_visible(calls_here && live);
+    c.add.set_sensitive(may);
+    let admins: Vec<String> = call["admins"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m["name"].as_str().map(str::to_owned))
+        .collect();
+    let why = (calls_here && live && !may).then(|| model::who_adds_line(&admins));
+    c.add_why.set_text(why.as_deref().unwrap_or(""));
+    c.add_why.set_visible(why.is_some());
+    // Who is in the group: on the call, or Ring for a contact who is not.
+    let on_call: std::collections::HashSet<String> = call["voices"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v["identity"].as_str().map(str::to_owned))
+        .collect();
+    let shown: Vec<(String, String, bool, bool)> = if calls_here && live && group.is_some() {
+        members
+            .iter()
+            .filter(|m| !m.you && !m.left && !m.taken_out)
+            .map(|m| (m.id.clone(), m.name.clone(), on_call.contains(&m.id), m.contact))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let key = format!("{shown:?}");
+    if *c.people_drawn.borrow() != key {
+        clear(&c.people);
+        for (id, who, on, contact) in &shown {
+            let line = row(8);
+            let n = one_line(who, &[]);
+            n.set_hexpand(true);
+            line.append(&n);
+            if *on {
+                line.append(&one_line("On the call", &["dim-label", "caption"]));
+            } else if *contact {
+                let ring = gtk::Button::with_label(model::RING);
+                ring.add_css_class("flat");
+                let says = format!("Ring {who}");
+                ring.update_property(&[Property::Label(&says)]);
+                note_words(&ring, &says);
+                let (u, g, id) = (ui.clone(), group.clone().unwrap_or_default(), id.clone());
+                ring.connect_clicked(move |_| ring_into_call(&u, &g, &id));
+                line.append(&ring);
+            } else {
+                line.append(&one_line("Not on the call", &["dim-label", "caption"]));
+            }
+            c.people.append(&line);
+        }
+        *c.people_drawn.borrow_mut() = key;
+    }
+    c.people.set_visible(!shown.is_empty());
+}
+
+/// Keep this group, in Details of a group made for a call: asks for its
+/// name, the one it was made with to start with, and says it cannot be
+/// undone; then it is an ordinary group, for everyone (D92).
+fn keep_group(ui: &Rc<Ui>) {
+    let Some(id) = who(ui) else { return };
+    let Some(c) = person(ui, &id) else { return };
+    let entry = gtk::Entry::new();
+    entry.set_placeholder_text(Some("Name"));
+    entry.update_property(&[Property::Label("Name")]);
+    entry.set_text(c.stored.as_deref().unwrap_or(&c.name));
+    let u = ui.clone();
+    let e = entry.clone();
+    let stored = c.stored.clone().unwrap_or_else(|| c.name.clone());
+    asking(
+        ui,
+        model::KEEP_TITLE,
+        model::KEEP_SAYS,
+        Some(entry.upcast_ref()),
+        model::KEEP_GROUP,
+        false,
+        move || {
+            let typed = e.text().trim().to_owned();
+            let name = if typed.is_empty() {
+                stored.clone()
+            } else {
+                typed
+            };
+            let req = about("group-set", &id, named!({"name": name, "for_call": false}));
+            send_change(&u, req, model::kept_line(&name));
+        },
+    );
+}
+
+/// Make admin, beside a member: says what an admin can do, and that it is
+/// not taken back but by replacing the group, then gives the role.
+fn make_admin(ui: &Rc<Ui>, group: &str, name: &str, m: &model::Member) {
+    let who = if m.id.is_empty() {
+        named!(m.name.clone())
+    } else {
+        api::id(&m.id)
+    };
+    let mut req = named!({"cmd": "group-role", "group": api::id(group), "role": "admin"});
+    req["who"] = who;
+    let done = model::role_changed_line(&m.name, "admin", name);
+    let u = ui.clone();
+    asking(
+        ui,
+        &model::make_admin_title(&m.name),
+        &model::make_admin_says(&m.name, name),
+        None,
+        model::MAKE_ADMIN,
+        false,
+        move || send_change(&u, req.clone(), done.clone()),
+    );
+}
+
 fn draw_people(ui: &Rc<Ui>, list: Vec<Conversation>) {
     // A group open here that moved on is open under its new id.
     let mut active = who(ui);
@@ -6565,13 +7320,15 @@ fn draw_people(ui: &Rc<Ui>, list: Vec<Conversation>) {
     }
     // Rows are changed in place, not torn down: the keyboard and a screen
     // reader stay where they were.
+    // A group made for a call is listed with calls, not here.
+    let rows: Vec<&Conversation> = list.iter().filter(|c| !c.for_call).collect();
     let offers: Vec<bool> = {
         let st = ui.state.borrow();
-        list.iter()
+        rows.iter()
             .map(|c| !c.is_group() && model::live_offer(&st.host_cards, &c.id))
             .collect()
     };
-    for (i, (c, offer)) in list.iter().zip(&offers).enumerate() {
+    for (i, (c, offer)) in rows.iter().zip(&offers).enumerate() {
         let key = format!("{c:?}{offer}");
         let at = ui.people.row_at_index(i as i32);
         let same = at.as_ref().is_some_and(|r| r.widget_name() == c.id);
@@ -6593,7 +7350,7 @@ fn draw_people(ui: &Rc<Ui>, list: Vec<Conversation>) {
             ui.people.select_row(Some(&r));
         }
     }
-    while let Some(r) = ui.people.row_at_index(list.len() as i32) {
+    while let Some(r) = ui.people.row_at_index(rows.len() as i32) {
         ui.people.remove(&r);
     }
     ui.no_chats.set_visible(list.is_empty());
@@ -6769,6 +7526,9 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
         chat.no_route.set_visible(false);
     }
     chat.add_people.set_visible(c.admin && c.open());
+    let calls_here = ui.state.borrow().api >= service::API_CALL_GROUPS;
+    chat.keep
+        .set_visible(calls_here && c.for_call && c.admin && c.open());
     chat.public.set_visible(c.public);
     chat.public.set_text(&model::public_line(&c.name));
     draw_moves(ui, c);
@@ -8105,11 +8865,10 @@ fn draw_members(ui: &Rc<Ui>, c: &Conversation, members: &[model::Member]) {
     for m in members.iter().filter(|m| !m.left && !m.taken_out) {
         let line = row(8);
         line.append(&face(&initial_of(&m.name), m.picture.as_deref(), 28));
+        // Each one's role beside their name: Owner, Admin, or Reader.
         let mut name = m.name.clone();
-        if m.role == "owner" || m.role == "admin" {
-            name = format!("{name} · Admin");
-        } else if m.role == "reader" {
-            name = format!("{name} · Reader");
+        if let Some(role) = model::role_label(&m.role) {
+            name = format!("{name} · {role}");
         }
         let words = column(0);
         words.set_hexpand(true);
@@ -8137,14 +8896,22 @@ fn draw_members(ui: &Rc<Ui>, c: &Conversation, members: &[model::Member]) {
             });
             line.append(&meet);
         }
-        let roles = if m.you {
+        // Make admin is its own item; Change role… offers the rest.
+        let admin = model::may_make_admin(mine, &m.role, m.you);
+        let mut roles = if m.you {
             Vec::new()
         } else {
             model::roles_offered(mine, &m.role)
         };
+        if admin {
+            roles.retain(|r| *r != "admin");
+            if roles.iter().all(|r| *r == m.role) {
+                roles.clear();
+            }
+        }
         let out = model::may_take_out(mine, &m.role, m.you);
-        if out || !roles.is_empty() {
-            line.append(&member_menu(ui, c, &group, m, out, roles));
+        if out || admin || !roles.is_empty() {
+            line.append(&member_menu(ui, c, &group, m, out, admin, roles));
         }
         list.append(&line);
     }
@@ -8165,6 +8932,7 @@ fn member_menu(
     group: &str,
     m: &model::Member,
     out: bool,
+    admin: bool,
     roles: Vec<&'static str>,
 ) -> gtk::MenuButton {
     let menu = gtk::MenuButton::new();
@@ -8177,6 +8945,21 @@ fn member_menu(
     let pop = gtk::Popover::new();
     let items = column(0);
     let (name, who, role) = (c.name.clone(), m.name.clone(), m.role.clone());
+    if admin {
+        let b = menu_item(&format!("{}…", model::MAKE_ADMIN), "starred-symbolic");
+        let (u, p, g, name, m) = (
+            ui.clone(),
+            pop.clone(),
+            group.to_owned(),
+            name.clone(),
+            m.clone(),
+        );
+        b.connect_clicked(move |_| {
+            p.popdown();
+            make_admin(&u, &g, &name, &m);
+        });
+        items.append(&b);
+    }
     if !roles.is_empty() {
         let b = menu_item("Change role…", "system-users-symbolic");
         let (u, p, g, name, who, role) = (
@@ -8280,7 +9063,8 @@ fn change_role(ui: &Rc<Ui>, group: &str, name: &str, who: &str, now: &str, roles
         choices.append(&b);
     }
     if roles.contains(&"reader") {
-        choices.append(&label(model::LOWER_ROLE_SAYS, &["dim-label", "small"]));
+        let says = format!("{} {}", model::LOWER_ROLE_SAYS, model::replaces_line(name));
+        choices.append(&label(&says, &["dim-label", "small"]));
     }
     let (u, group, name, who, now) = (
         ui.clone(),
@@ -8330,6 +9114,7 @@ fn pick_people(
     action: &str,
     named: bool,
     one: bool,
+    at_least: usize,
     people: Vec<Conversation>,
     done: impl Fn(&Rc<Ui>, String, Vec<Conversation>) + 'static,
 ) {
@@ -8387,6 +9172,18 @@ fn pick_people(
     go.add_css_class("suggested-action");
     buttons.append(&cancel);
     buttons.append(&go);
+    // Only once as many are picked as it takes: two for a group call.
+    if !one && at_least > 1 {
+        go.set_sensitive(false);
+        let boxes: Vec<gtk::CheckButton> = picks.iter().map(|(b, _)| b.clone()).collect();
+        for b in &boxes {
+            let (all, go) = (boxes.clone(), go.clone());
+            b.connect_toggled(move |_| {
+                let n = all.iter().filter(|b| b.is_active()).count();
+                go.set_sensitive(n >= at_least);
+            });
+        }
+    }
     col.append(&buttons);
     win.set_child(Some(&col));
     let w = win.clone();
@@ -8410,7 +9207,7 @@ fn pick_people(
                 .map(|(_, c)| c.clone())
                 .collect()
         };
-        if chosen.is_empty() {
+        if chosen.len() < at_least.max(1) {
             return;
         }
         let text = n.text().trim().to_owned();
@@ -8443,6 +9240,7 @@ fn new_group(ui: &Rc<Ui>) {
         "Make group",
         true,
         false,
+        1,
         people,
         |u, name, chosen| {
             let names: Vec<String> = chosen.iter().map(|c| c.name.clone()).collect();
@@ -8500,6 +9298,7 @@ fn add_people(ui: &Rc<Ui>) {
         "Add people",
         false,
         false,
+        1,
         people,
         move |u, _, chosen| {
             let names: Vec<String> = chosen.iter().map(|c| c.name.clone()).collect();
@@ -8526,6 +9325,7 @@ fn introduce(ui: &Rc<Ui>) {
         "Introduce",
         false,
         true,
+        1,
         people,
         move |u, _, chosen| {
             let Some(to) = chosen.first() else { return };
@@ -8570,6 +9370,14 @@ fn share_here(ui: &Rc<Ui>, share: bool) {
 /// who name no host there, that is said, with "may".
 fn ask_leave_group(ui: &Rc<Ui>) {
     let Some(id) = who(ui) else { return };
+    ask_leave(ui, id, true);
+}
+
+/// Leaving the group `id`, asked first as any leaving is; from its
+/// Details (`open_here`, asked only while it is still the one shown), or
+/// from its row under Calls. A group made for a call that holds messages
+/// or files says that they go with it. Nothing leaves one by itself.
+fn ask_leave(ui: &Rc<Ui>, id: String, open_here: bool) {
     let Some(c) = person(ui, &id) else { return };
     let u = ui.clone();
     glib::spawn_future_local(async move {
@@ -8587,14 +9395,27 @@ fn ask_leave_group(ui: &Rc<Ui>) {
             }
             _ => Vec::new(),
         };
-        if who(&u).as_deref() != Some(id.as_str()) {
+        if open_here && who(&u).as_deref() != Some(id.as_str()) {
             return;
         }
         let mut l = leaving.unwrap_or_default();
-        if l.name.is_empty() {
+        // A group made for a call is named as it is shown.
+        if l.name.is_empty() || c.for_call {
             l.name = c.name.clone();
         }
-        leave_dialog(&u, &id, &l, &members);
+        let note = if c.for_call {
+            let space = c.group.clone().unwrap_or_default();
+            let usage = ask(named!({"cmd": "space-usage"})).await.ok();
+            let files = usage.as_ref().is_some_and(|v| {
+                model::usage(v)
+                    .iter()
+                    .any(|u| u.space == space && u.live_bytes > 0)
+            });
+            model::leaving_call_group_line(c.last.is_some(), files)
+        } else {
+            None
+        };
+        leave_dialog(&u, &id, &l, &members, note);
     });
 }
 
@@ -8602,7 +9423,13 @@ fn ask_leave_group(ui: &Rc<Ui>) {
 /// choose, a tick for each of the others, Leave greyed until one is
 /// ticked; with a warning, Introduce them first where that can be done
 /// from here, and Leave anyway.
-fn leave_dialog(ui: &Rc<Ui>, id: &str, l: &model::Leaving, members: &[model::Member]) {
+fn leave_dialog(
+    ui: &Rc<Ui>,
+    id: &str,
+    l: &model::Leaving,
+    members: &[model::Member],
+    note: Option<String>,
+) {
     const LEAVES: &str = "Its messages stop coming to you, and the others see that you left. \
                           Someone in it can add you again.";
     let warning = l.relayed_warning();
@@ -8645,7 +9472,10 @@ fn leave_dialog(ui: &Rc<Ui>, id: &str, l: &model::Leaving, members: &[model::Mem
     if let Some(w) = &warning {
         under.append(&label(w, &["warning"]));
     }
-    if l.choose_admin || warning.is_some() {
+    if let Some(n) = &note {
+        under.append(&label(n, &["warning"]));
+    }
+    if l.choose_admin || warning.is_some() || note.is_some() {
         d.set_extra_child(Some(&under));
     }
     let introductions = l.introductions(members);
@@ -12064,6 +12894,7 @@ fn picture_for_whom(ui: &Rc<Ui>, path: &str) {
         "Use",
         false,
         true,
+        1,
         people,
         move |u, _, chosen| {
             if let Some(c) = chosen.first() {
@@ -12570,8 +13401,26 @@ fn connect(ui: &Rc<Ui>) {
 
     let u = ui.clone();
     ui.people.connect_row_activated(move |_, r| {
+        u.calls.unselect_all();
         show(&u, View::Chat(r.widget_name().to_string()));
     });
+    // A group made for a call opens as any group does: its conversation,
+    // and its files from there.
+    let u = ui.clone();
+    ui.calls.connect_row_activated(move |_, r| {
+        u.people.unselect_all();
+        show(&u, View::Chat(r.widget_name().to_string()));
+    });
+    let u = ui.clone();
+    ui.calling.add.connect_clicked(move |_| add_to_call(&u));
+    let u = ui.clone();
+    ui.calling
+        .answer_share
+        .connect_clicked(move |_| answer_with_reach(&u, true));
+    let u = ui.clone();
+    ui.calling
+        .answer_no_share
+        .connect_clicked(move |_| answer_with_reach(&u, false));
     let u = ui.clone();
     ui.places.connect_row_activated(move |_, r| {
         let view = match r.widget_name().as_str() {
@@ -12938,6 +13787,8 @@ fn connect(ui: &Rc<Ui>) {
     });
     let u = ui.clone();
     chat.add_people.connect_clicked(move |_| add_people(&u));
+    let u = ui.clone();
+    chat.keep.connect_clicked(move |_| keep_group(&u));
     let u = ui.clone();
     chat.share_here
         .connect_toggled(move |b| share_here(&u, b.is_active()));

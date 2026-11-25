@@ -222,6 +222,30 @@ pub fn missed_call_line(name: &str) -> String {
     format!("Missed call from {name}")
 }
 
+/// What a ring says, as its notification's title and body: who is calling
+/// and that it is a call; in a group, that it is a group call, and which,
+/// and who is calling where the service says (a ring passed on names no
+/// caller, and none is guessed: the group is said instead).
+pub fn ring_says(r: &Ring) -> (String, String) {
+    match (r.group, &r.caller) {
+        (false, _) => (ringing_line(&r.name), "Cardinal call".to_owned()),
+        (true, Some(caller)) => (
+            ringing_line(caller),
+            format!("{} · {}", crate::model::GROUP_CALL, r.name),
+        ),
+        (true, None) => (r.name.clone(), crate::model::GROUP_CALL.to_owned()),
+    }
+}
+
+/// What a group call that rang here and was not answered says.
+pub fn missed_ring_line(r: &Ring) -> String {
+    match (r.group, &r.caller) {
+        (false, _) => missed_call_line(&r.name),
+        (true, Some(caller)) => format!("Missed group call from {caller}"),
+        (true, None) => format!("Missed group call in {}", r.name),
+    }
+}
+
 /// A call, as the service says it, as far as ringing goes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ring {
@@ -229,6 +253,9 @@ pub struct Ring {
     /// The conversation it is in: a person's id, or a group's.
     pub conversation: String,
     pub name: String,
+    /// A call in a group, and who rang, where the service says.
+    pub group: bool,
+    pub caller: Option<String>,
 }
 
 impl Ring {
@@ -241,11 +268,18 @@ impl Ring {
         };
         let name = call["name"].as_str().unwrap_or("Someone").to_owned();
         let id = call["id"].as_str().unwrap_or_default().to_owned();
+        let group = call["group"].as_str().is_some();
+        let caller = call["caller"]["name"]
+            .as_str()
+            .filter(|n| !n.is_empty() && call["caller"]["you"] != true)
+            .map(str::to_owned);
         Some((
             Ring {
                 id,
                 conversation,
                 name,
+                group,
+                caller,
             },
             state,
         ))
@@ -554,6 +588,30 @@ mod tests {
         assert_eq!(state, "ringing");
         assert_eq!(r.conversation, "g:ff");
         assert!(Ring::of(&crate::api::Value::Null).is_none());
+    }
+
+    #[test]
+    fn a_group_ring_says_it_is_a_group_call_and_who_is_calling() {
+        let (r, _) = Ring::of(&named!({
+            "id": "c", "who": "abc", "name": "Bo, Cy", "state": "ringing", "group": "ff",
+            "caller": {"id": "01", "name": "Ana"},
+        }))
+        .unwrap();
+        assert_eq!(
+            ring_says(&r),
+            ("Ana is calling".to_owned(), "Group call · Bo, Cy".to_owned())
+        );
+        assert_eq!(missed_ring_line(&r), "Missed group call from Ana");
+        let (r, _) = Ring::of(
+            &named!({"id": "c", "who": "abc", "name": "Walk", "state": "ringing", "group": "ff"}),
+        )
+        .unwrap();
+        assert_eq!(ring_says(&r), ("Walk".to_owned(), "Group call".to_owned()));
+        assert_eq!(missed_ring_line(&r), "Missed group call in Walk");
+        let (r, _) =
+            Ring::of(&named!({"id": "c", "who": "abc", "name": "Ana", "state": "ringing"})).unwrap();
+        assert_eq!(ring_says(&r), ("Ana is calling".to_owned(), "Cardinal call".to_owned()));
+        assert_eq!(missed_ring_line(&r), "Missed call from Ana");
     }
 
     #[test]
