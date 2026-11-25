@@ -268,6 +268,52 @@ def main():
         until(lambda: "big.bin" in names(ana, "Trip"), "big.bin moved", 10)
         check("Move to… moves a file into the folder chosen", "big.bin" not in names(ana))
 
+        # Files from outside, as Files drags them: dropped on the folder
+        # shown, a file is added as Add files adds it, copied, never taken
+        # from where it was; a folder is said and left out. Dropped on a
+        # folder's row, a file goes into that folder.
+        (root / "outside").mkdir()
+        (root / "outside/Album").mkdir()
+        subprocess.run(["convert", "-size", "300x200", "gradient:#3c9a5f-#e0e0e0",
+                        str(root / "outside/beach.png")], check=True, timeout=20)
+        (root / "outside/todo.txt").write_text("buy milk\n")
+        dropped = root / "dropped.txt"
+
+        def drag_in(paths, to):
+            dropped.unlink(missing_ok=True)
+            env = {**os.environ, "DISPLAY": DISPLAY, "GDK_BACKEND": "x11"}
+            src = subprocess.Popen(["/usr/bin/python3", str(scene.HERE / "scripts/drag_files.py"),
+                                    str(dropped), *map(str, paths)], env=env,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                find = lambda: xdo("search", "--onlyvisible", "--name", "^Drag files$")
+                until(find, "the window to drag from", 10)
+                win = find().split()[0]
+                xdo("windowmove", win, 40, 600)
+                time.sleep(0.8)
+                drag((110, 635), to)
+                until(dropped.exists, "the drag ended", 10)
+                return dropped.read_text().strip()
+            finally:
+                src.terminate()
+                src.wait(5)
+
+        drawn_before = len(files_drawn())
+        how = drag_in([root / "outside/beach.png", root / "outside/Album"], place("map.pdf"))
+        until(lambda: "beach.png" in names(ana), "beach.png dropped in", 15)
+        check(f"a picture dropped from outside is added to the folder shown ({how})", how == "copied")
+        check("and copied: it is still where it came from", (root / "outside/beach.png").exists())
+        time.sleep(1.5)
+        check("a folder dropped with it is left out", "Album" not in names(ana))
+        until(lambda: len(files_drawn()) > drawn_before, "the dropped picture drawn small", 20)
+        time.sleep(1)
+        shot("polish-gtk-7b-dropped.png")
+        check("the picture dropped is drawn small", True)
+        how = drag_in([root / "outside/todo.txt"], place("Trip"))
+        until(lambda: "todo.txt" in names(ana, "Trip"), "todo.txt dropped into Trip", 15)
+        check(f"a file dropped on a folder's row goes into that folder ({how})",
+              how == "copied" and "todo.txt" not in names(ana))
+
         # Who added a file, where someone else did.
         click(place("People"))
         time.sleep(0.8)

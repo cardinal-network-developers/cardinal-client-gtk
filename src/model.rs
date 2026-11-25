@@ -2126,6 +2126,12 @@ pub fn size(bytes: u64) -> String {
     format!("{v:.1} {}", UNITS[unit])
 }
 
+/// What is said of a folder dropped on Files: Add files adds files, so a
+/// folder is left out, and the person can add what is in it.
+pub fn folder_not_added(name: &str) -> String {
+    format!("{name} is a folder: open it and add the files in it")
+}
+
 /// The line under a name during a call.
 pub fn call_line(state: &str, seconds: u64) -> String {
     match state {
@@ -2133,16 +2139,6 @@ pub fn call_line(state: &str, seconds: u64) -> String {
         "ringing" => "Is calling you".to_owned(),
         _ => format!("{}:{:02}", seconds / 60, seconds % 60),
     }
-}
-
-/// Whether a ring between two offers video (`call`'s `offered`): it rings
-/// as a video call, answered with voice alone until Show video.
-pub fn offers_video(call: &crate::api::Value) -> bool {
-    let video = crate::call::draft_format(crate::call::VIDEO_FORMAT);
-    call["group"].is_null()
-        && call["offered"]
-            .as_array()
-            .is_some_and(|o| o.iter().any(|f| f.as_str() == Some(video.as_str())))
 }
 
 /// Whether the other side of a call between two takes video (`call`'s
@@ -4396,18 +4392,18 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_dropped_is_said_and_left_out() {
+        assert_eq!(
+            folder_not_added("Trip"),
+            "Trip is a folder: open it and add the files in it"
+        );
+    }
+
+    #[test]
     fn a_call_says_where_it_stands() {
         assert_eq!(call_line("calling", 0), "Ringing");
         assert_eq!(call_line("ringing", 0), "Is calling you");
         assert_eq!(call_line("live", 75), "1:15");
-        let video = crate::call::draft_format(crate::call::VIDEO_FORMAT);
-        let voice = crate::call::draft_format(crate::call::VOICE_FORMAT);
-        assert!(offers_video(&crate::named!({"offered": [voice, video]})));
-        assert!(!offers_video(&crate::named!({"offered": [voice]})));
-        assert!(!offers_video(&crate::named!({})));
-        assert!(!offers_video(
-            &crate::named!({"offered": [video], "group": "ab"})
-        ));
     }
 
     /// Between two, this person's camera goes out only while the other side

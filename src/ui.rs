@@ -393,6 +393,9 @@ struct Files {
     by_size: gtk::Button,
     list: gtk::ListBox,
     two: gtk::Label,
+    /// The whole page: files from this computer dropped anywhere on it go
+    /// into the folder shown.
+    page: gtk::ScrolledWindow,
 }
 
 struct Devices {
@@ -2773,6 +2776,7 @@ fn build_files() -> (gtk::ScrolledWindow, Files) {
     list.set_selection_mode(gtk::SelectionMode::None);
     list.add_css_class("boxed-list");
     inner.append(&list);
+    let page = s.clone();
     (
         s,
         Files {
@@ -2791,6 +2795,7 @@ fn build_files() -> (gtk::ScrolledWindow, Files) {
             by_size,
             list,
             two,
+            page,
         },
     )
 }
@@ -5648,11 +5653,10 @@ fn draw_call(ui: &Rc<Ui>, call: &Value, view: &View) {
         c.shows.set(false);
         c.hid.set(false);
     }
-    let video_ring = model::offers_video(call);
+    // A ring between two that can do video always offers it, so that either
+    // side can turn a camera on later; it is not asked for, so the line is
+    // the same as any ring's.
     let mut line = model::call_line(state, seconds);
-    if state == "ringing" && video_ring {
-        line = "Is calling you with video".to_owned();
-    }
     if let (Some(people), "live") = (call["people"].as_u64(), state) {
         line = format!("{line} · {people} on the call");
     }
@@ -8838,11 +8842,62 @@ fn draw_crumbs(ui: &Rc<Ui>, path: &str) {
 }
 
 /// Lets something of the folder be dragged onto `on` to move it into the
-/// folder at `folder`.
+/// folder at `folder`, and files from this computer (the desktop, Files)
+/// be dropped there to be added, as Add files does.
 fn drop_into(ui: &Rc<Ui>, on: &impl IsA<gtk::Widget>, folder: &str) {
-    let target = gtk::DropTarget::new(String::static_type(), gdk::DragAction::MOVE);
-    let (u, f) = (ui.clone(), folder.to_owned());
+    let f = folder.to_owned();
+    take_drops(ui, on, move |_| Some(f.clone()));
+}
+
+/// Lets files from this computer be dropped anywhere on the folder shown,
+/// to be added to it, as Add files does; a folder of people takes none.
+fn drop_here(ui: &Rc<Ui>, on: &impl IsA<gtk::Widget>) {
+    take_drops(ui, on, |u| {
+        let st = u.state.borrow();
+        (!st.place.category()).then(|| st.path.clone())
+    });
+}
+
+/// A drop target for both: a path of the Cardinal folder, dragged from a
+/// row and moved, or a list of files from outside, copied in. Files from
+/// outside are only ever copied, so the program they came from never takes
+/// them away as it would after a move.
+fn take_drops(
+    ui: &Rc<Ui>,
+    on: &impl IsA<gtk::Widget>,
+    folder: impl Fn(&Rc<Ui>) -> Option<String> + 'static,
+) {
+    let target = gtk::DropTarget::new(
+        glib::Type::INVALID,
+        gdk::DragAction::MOVE | gdk::DragAction::COPY,
+    );
+    // Files first: a file manager may offer its files as words too.
+    target.set_types(&[gdk::FileList::static_type(), String::static_type()]);
+    let outside = |t: &gtk::DropTarget| {
+        t.current_drop()
+            .is_some_and(|d| d.formats().contains_type(gdk::FileList::static_type()))
+    };
+    let pick = move |t: &gtk::DropTarget| {
+        if outside(t) {
+            gdk::DragAction::COPY
+        } else {
+            gdk::DragAction::MOVE
+        }
+    };
+    target.connect_enter(move |t, _, _| pick(t));
+    target.connect_motion(move |t, _, _| pick(t));
+    let u = ui.clone();
     target.connect_drop(move |_, value, _, _| {
+        let Some(f) = folder(&u) else { return false };
+        if let Ok(files) = value.get::<gdk::FileList>() {
+            let paths: Vec<std::path::PathBuf> =
+                files.files().iter().filter_map(|f| f.path()).collect();
+            if paths.is_empty() {
+                return false;
+            }
+            put_files(&u, f, paths);
+            return true;
+        }
         let Ok(from) = value.get::<String>() else {
             return false;
         };
@@ -10009,28 +10064,7 @@ fn delete_file(ui: &Rc<Ui>, path: &str, name: &str, shared_with: Option<&str>) {
 fn add_files(ui: &Rc<Ui>) {
     let folder = ui.state.borrow().path.clone();
     let u = ui.clone();
-    let put = move |paths: Vec<std::path::PathBuf>| {
-        let (u, folder) = (u.clone(), folder.clone());
-        glib::spawn_future_local(async move {
-            let mut added = Vec::new();
-            for p in paths {
-                match ask(named!({"cmd": "put", "from": p, "to": folder})).await {
-                    Ok(_) => added.push(
-                        p.file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_default(),
-                    ),
-                    Err(e) => say(&u, &e, None),
-                }
-            }
-            match added.len() {
-                0 => {}
-                1 => say(&u, &format!("Added {}", added[0]), None),
-                n => say(&u, &format!("Added {n} files"), None),
-            }
-            refresh(&u);
-        });
-    };
+    let put = move |paths: Vec<std::path::PathBuf>| put_files(&u, folder.clone(), paths);
     if let Some(path) = std::env::var_os("CARDINAL_UI_PICK") {
         return put(vec![std::path::PathBuf::from(path)]);
     }
@@ -10041,6 +10075,36 @@ fn add_files(ui: &Rc<Ui>) {
             .filter_map(|f| f.path())
             .collect();
         put(paths);
+    });
+}
+
+/// Copies files from this computer's disk into `folder` of the Cardinal
+/// folder, saying what was added. A folder is not a file Add files can
+/// pick, so one dropped is said and left out.
+fn put_files(ui: &Rc<Ui>, folder: String, paths: Vec<std::path::PathBuf>) {
+    let u = ui.clone();
+    glib::spawn_future_local(async move {
+        let mut added = Vec::new();
+        for p in paths {
+            let name = p
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            if p.is_dir() {
+                say(&u, &model::folder_not_added(&name), None);
+                continue;
+            }
+            match ask(named!({"cmd": "put", "from": p, "to": folder})).await {
+                Ok(_) => added.push(name),
+                Err(e) => say(&u, &e, None),
+            }
+        }
+        match added.len() {
+            0 => {}
+            1 => say(&u, &format!("Added {}", added[0]), None),
+            n => say(&u, &format!("Added {n} files"), None),
+        }
+        refresh(&u);
     });
 }
 
@@ -13170,6 +13234,7 @@ fn connect(ui: &Rc<Ui>) {
         .connect_search_changed(move |_| draw_files(&u));
     let u = ui.clone();
     ui.files.add.connect_clicked(move |_| add_files(&u));
+    drop_here(ui, &ui.files.page);
     let u = ui.clone();
     ui.files.new_folder.connect_clicked(move |_| new_folder(&u));
     let u = ui.clone();

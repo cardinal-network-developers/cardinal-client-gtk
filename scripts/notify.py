@@ -334,16 +334,20 @@ def main():
         key("Escape")
         time.sleep(0.6)
 
-        # A ring.
+        # A ring, offering video as every ring from a client that can do
+        # video does: offered is not asked for, so it says nothing of video.
         click(CLOSE)
         until(lambda: not shown(), "hidden for the call", 5)
         mark = server.mark()
-        sam.ask({"cmd": "call-start", "who": sam.ask({"cmd": "conversations"})["conversations"][0]["id"]})
+        sam.ask({"cmd": "call-start", "who": sam.ask({"cmd": "conversations"})["conversations"][0]["id"],
+                 "format_names": ["voice 1", "video vp8 1"]})
         until(lambda: server.notes(mark), "the ring", 10)
         ring = server.notes(mark)[0]
         print("ring:", json.dumps(ring))
         check("a call rings as a notification: Sam is calling",
               ring["summary"] == "Sam is calling")
+        check("a ring offering video says nothing of video: 'Cardinal call'",
+              ring["body"] == "Cardinal call" and "video" not in ring["summary"])
         check("urgent, with Answer and Decline", int(ring["hints"].get("urgency", 0)) == 2 and
               set(ring["actions"].values()) >= {"Answer", "Decline"})
         until(lambda: "phone-incoming-call" in sounds.read_text(), "the ring sound", 5)

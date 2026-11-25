@@ -425,7 +425,9 @@ above it.
                            # read from the notification, withdrawn when read elsewhere, none
                            # for the conversation in front; started again it shows itself;
                            # Open at login; a ring with Answer and Decline, and a missed call
-    scripts/polish.py      # Files sorted, searched, dragged and moved; small pictures of
+    scripts/polish.py      # Files sorted, searched, dragged and moved; files dropped from
+                           # outside (scripts/drag_files.py stands in for Files), copied in,
+                           # a folder left out; small pictures of
                            # pictures and PDFs; who added a file; renaming devices; a picture
                            # in a conversation; a photo taken (GStreamer's test source) and
                            # one picked; a conversation and its shared folder, both ways,

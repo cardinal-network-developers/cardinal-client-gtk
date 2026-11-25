@@ -210,13 +210,11 @@ pub fn clip_is_news(
     (clip["here"] == false && told != Some(&now)).then_some(now)
 }
 
-/// What a ringing call says.
-pub fn ringing_line(name: &str, video: bool) -> String {
-    if video {
-        format!("{name} is calling with video")
-    } else {
-        format!("{name} is calling")
-    }
+/// What a ringing call says. A ring that offers video says nothing more:
+/// a client that can do video always offers it, so that either side can
+/// turn a camera on later, and offering is not asking.
+pub fn ringing_line(name: &str) -> String {
+    format!("{name} is calling")
 }
 
 /// What a call that rang here and was not answered says.
@@ -319,9 +317,8 @@ mod tests {
     use crate::named;
 
     #[test]
-    fn a_ring_with_video_says_so() {
-        assert_eq!(ringing_line("Ana", false), "Ana is calling");
-        assert_eq!(ringing_line("Ana", true), "Ana is calling with video");
+    fn a_ring_says_who_is_calling_and_nothing_of_video() {
+        assert_eq!(ringing_line("Ana"), "Ana is calling");
     }
 
     fn said(id: &str, mine: bool, time: u64) -> Said {
