@@ -153,7 +153,12 @@ def run(part, logs, release):
             timer.cancel()
         text = log.read_text(errors="replace")
         sums = SUMMARY.findall(text)
-        passed, failed = (int(sums[-1][0]), int(sums[-1][1])) if sums else (0, 0)
+        if sums:
+            passed, failed = int(sums[-1][0]), int(sums[-1][1])
+        else:
+            # Stopped before its summary: the checks it printed.
+            passed = len(re.findall(r"^PASS\b", text, re.MULTILINE))
+            failed = len(re.findall(r"^FAIL\b", text, re.MULTILINE))
         skips = SKIP.findall(text)
         r = {"name": name, "secs": time.monotonic() - began, "passed": passed, "failed": failed}
         if timer_hit:

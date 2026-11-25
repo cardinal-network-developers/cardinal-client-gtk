@@ -143,12 +143,18 @@ class Screen:
         camera, hide, show, end, call, video_call) where the window draws it,
         once it does."""
         end = time.time() + secs
+        last = None
         while time.time() < end:
             b = self.buttons().get(name)
-            if b:
-                self.tap((round(b[0] + b[2] / 2), round(b[1] + b[3] / 2)))
+            at = b and (round(b[0] + b[2] / 2), round(b[1] + b[3] / 2))
+            # Clicked once two reports agree on where it is: the first is
+            # written as the page is laid out, and a tap there can land
+            # where the button was (an Answer lost, under load).
+            if at and at == last:
+                self.tap(at)
                 return
-            time.sleep(0.2)
+            last = at
+            time.sleep(0.3)
         self.shot(f"press-{name}-failed.png")
         raise SystemExit(f"{self.display}: no {name} button: {self.buttons()}")
 
