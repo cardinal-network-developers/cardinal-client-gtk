@@ -220,6 +220,9 @@ struct CallPage {
     /// On a group call, who is in the group: on the call, or Ring.
     people: gtk::Box,
     people_drawn: RefCell<String>,
+    /// The ring shown joins a group only offered (`joins`): answering says
+    /// so, with `join`.
+    joins: Cell<bool>,
 }
 
 /// One face of a group call: their newest picture, cut to fill it, or
@@ -2566,6 +2569,7 @@ fn build_call() -> (gtk::Overlay, CallPage) {
         add_why,
         people,
         people_drawn: RefCell::default(),
+        joins: Cell::new(false),
     };
     let over = gtk::Overlay::new();
     over.set_child(Some(&page));
@@ -2668,8 +2672,9 @@ fn place_controls(c: &CallPage, compact: bool, portrait: bool) {
             c.buttons.set_spacing(12);
             c.buttons.set_valign(gtk::Align::Fill);
             c.buttons.set_margin_bottom(0);
-            // Back below the name and how the call stands.
-            c.page.insert_child_after(&c.buttons, Some(&c.standing));
+            // Back below the name, how the call stands, and what a group's
+            // ring says.
+            c.page.insert_child_after(&c.buttons, Some(&c.reach_answers));
             fade_controls(&c.buttons, &c.faded, false);
         }
     }
@@ -4460,7 +4465,11 @@ fn app_actions(ui: &Rc<Ui>) {
                 // device, the window asks; the notification only opens it.
                 let asks = cmd == "call-answer" && model::ring_asks(&now["call"]);
                 if now["call"]["id"].as_str() == Some(call.as_str()) && !asks {
-                    if let Err(e) = ask(with_formats(named!({"cmd": cmd}))).await {
+                    let mut req = with_formats(named!({"cmd": cmd}));
+                    if cmd == "call-answer" && now["call"]["joins"] == true {
+                        req["join"] = named!(true);
+                    }
+                    if let Err(e) = ask(req).await {
                         say(&u, &e, None);
                     }
                 }
@@ -5748,6 +5757,7 @@ fn draw_call(ui: &Rc<Ui>, call: &Value, view: &View) {
         c.hid.set(false);
         c.ask_line.set_visible(false);
         c.hide.set_visible(false);
+        c.joins.set(false);
         c.group_lines.set_visible(false);
         c.reach_answers.set_visible(false);
         c.add.set_visible(false);
@@ -6681,9 +6691,13 @@ fn report_buttons(ui: &Rc<Ui>, file: std::path::PathBuf) {
 }
 
 fn call_command(ui: &Rc<Ui>, cmd: &'static str) {
+    let mut req = with_formats(named!({"cmd": cmd}));
+    if cmd == "call-answer" && ui.calling.joins.get() {
+        req["join"] = named!(true);
+    }
     let ui = ui.clone();
     glib::spawn_future_local(async move {
-        if let Err(e) = ask(with_formats(named!({"cmd": cmd}))).await {
+        if let Err(e) = ask(req).await {
             say(&ui, &e, None);
         }
         refresh(&ui);
@@ -7138,6 +7152,10 @@ fn ring_into_call(ui: &Rc<Ui>, group: &str, who: &str) {
 fn answer_with_reach(ui: &Rc<Ui>, share: bool) {
     let mut req = with_formats(named!({"cmd": "call-answer"}));
     req["reach"] = named!(share);
+    // Answering is joining the group, and says so (`join`).
+    if ui.calling.joins.get() {
+        req["join"] = named!(true);
+    }
     let u = ui.clone();
     glib::spawn_future_local(async move {
         if let Err(e) = ask(req).await {
@@ -7185,6 +7203,7 @@ fn draw_group_call(ui: &Rc<Ui>, call: &Value, name: &str, state: &str) {
         set_widget_key(c.group_lines.upcast_ref(), key);
     }
     c.group_lines.set_visible(ringing);
+    c.joins.set(ringing && call["joins"] == true);
     let asks = ringing && model::ring_asks(call);
     c.reach_answers.set_visible(asks);
     c.answer.set_visible(state == "ringing" && !asks);
@@ -7270,7 +7289,7 @@ fn keep_group(ui: &Rc<Ui>) {
         model::KEEP_TITLE,
         model::KEEP_SAYS,
         Some(entry.upcast_ref()),
-        model::KEEP_GROUP,
+        model::KEEP,
         false,
         move || {
             let typed = e.text().trim().to_owned();

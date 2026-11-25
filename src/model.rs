@@ -3653,6 +3653,8 @@ pub const ADD_AND_RING: &str = "Add and ring";
 
 /// Keep this group, asked first: it is for everyone, for good.
 pub const KEEP_TITLE: &str = "Keep this group?";
+/// Its answer.
+pub const KEEP: &str = "Keep";
 pub const KEEP_SAYS: &str = "It is listed with groups from now on, for everyone in it, and is no \
     longer a call's. This cannot be undone.";
 

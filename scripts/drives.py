@@ -63,6 +63,8 @@ PARTS = [
     ("call", ("calls",), 240, ("gst",)),
     ("video", ("calls",), 600, ("gst",)),
     ("group_video", ("calls", "groups"), 400, ("gst",)),
+    ("call_groups", ("calls", "groups"), 400, ("gst",)),
+    ("call_add", ("calls", "groups"), 400, ("gst",)),
     ("polish", ("files", "calls"), 400, ("gst",)),
 ]
 BY_NAME = {p[0]: p for p in PARTS}

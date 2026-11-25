@@ -373,6 +373,29 @@ picture taller than wide, it fades after four seconds with nothing moving
 and comes back when the pointer moves; a face's name it would cover sits
 above it.
 
+A call with more than two people is a call in a group (D92 to D94),
+offered only where the service says `api` 3. New group call (in New
+chat) picks two or more contacts and calls the group made for a call
+that holds just them and the person, or makes one, named by the names
+they suggest for themselves, the person's first, never by what the
+person calls them. Such a group is shown everywhere by its other people
+as the person names them ("Bo, Cy", "Bo, Cy and 2 others"), and listed
+under Calls below the chats, not among them: the most recent call on this
+device first, each with how it ended, Call and Remove from calls (the
+leaving any group has, saying that its messages and files go with it);
+one offered with Join and No thanks, "Missed group call from Ana" where
+its call was missed. Nothing leaves one by itself. A group ring says it
+is a group call, who is calling where the service says, who else is in
+it, who looks after it, and that answering adds the person to it, asking
+there about the always-on device where the service says to, with Answer
+and share it and Answer without sharing it. Add people, on a call's page:
+between two, one sheet says what happens, then the call ends and everyone
+is rung in the call group; in a group, for its owner and admins (others
+are told who can), whoever is added is told to read what it holds, added
+and rung alone, and Ring beside a contact not on the call rings them.
+Details of a call group has Keep this group, for its owner and admins;
+every group's members show Owner, Admin or Reader, with Make admin.
+
 ## Tests
 
     cargo test             # the words a person sees
@@ -391,6 +414,9 @@ above it.
                            # nor sent before Show or one's own camera; a camera off hides its
                            # face's picture; faces laid out by who speaks, a ball round in its face,
                            # names clear of the compact row
+    scripts/call_groups.py # New group call; a ring that joins, with the always-on question;
+                           # Calls and its order; Keep this group; Make admin; Remove from calls
+    scripts/call_add.py    # Add people on a call between two and on a group call; Ring
     scripts/messages.py    # react, reply, edit, take back and send files, by real clicks
     scripts/files.py       # a shared folder, open, keep, add, share, rename, delete, pictures
     scripts/share_from_files.py  # Files' right-click Share with Cardinal…, with and without a message
