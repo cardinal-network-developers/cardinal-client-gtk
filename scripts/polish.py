@@ -9,8 +9,8 @@ Same isolation as scene.py; nothing is opened in another application.
 
     scripts/polish.py [shots-directory]
 
-The window that finds no camera runs in a user namespace (`unshare`) where
-this computer's video devices are hidden and PipeWire cannot be reached.
+The window that finds no camera runs with a GStreamer of no plugins, so
+that nothing can list a camera, and with PipeWire out of reach.
 """
 import os
 import shutil
@@ -450,7 +450,12 @@ def main():
         time.sleep(1.5)
         shot("polish-gtk-17-call.png")
         tap("Shared files")
-        time.sleep(1.5)
+        # The folder, in the call: its line says so. Until then the places
+        # reported are the call's page, and a click on list.txt where the
+        # folder was before the call went to nothing.
+        until(lambda: any(l.startswith("On a call with Bo") for l in guardians.lines(W, "Cardinal")),
+              "the folder shown in the call", 20)
+        time.sleep(0.5)
         shot("polish-gtk-18-shared-from-call.png")
         opened.write_text("")
         click(place("list.txt"))
@@ -471,14 +476,20 @@ def main():
         stop(client)
         client = None
 
-        # The same window where no camera can be found: video devices hidden,
-        # and PipeWire out of reach.
+        # The same window where no camera can be found. GStreamer is given
+        # no plugins at all, so no device provider (v4l2, PipeWire,
+        # libcamera) is there to list or probe one, and PipeWire is out of
+        # reach too. Nothing of the computer's is opened or looked at, and
+        # it needs no user namespace, which Saint Joseph does not allow.
         run = root / "run"
         run.mkdir()
-        hide = ("for d in /dev/video* /dev/media*; do [ -e $d ] && mount --bind /dev/null $d; done; "
-                "mount -t tmpfs none /sys/class/video4linux; mount -t tmpfs none /run/udev; exec \"$0\"")
-        client = window(root, ana.sock, {"XDG_RUNTIME_DIR": str(run)},
-                        wrap=("unshare", "-Urm", "sh", "-c", hide))
+        none = root / "no-plugins"
+        none.mkdir()
+        client = window(root, ana.sock, {"XDG_RUNTIME_DIR": str(run),
+                                         "GST_PLUGIN_SYSTEM_PATH_1_0": str(none),
+                                         "GST_PLUGIN_PATH_1_0": str(none),
+                                         "GST_REGISTRY_1_0": str(root / "no-plugins.bin"),
+                                         "GST_REGISTRY_FORK": "no"})
         tap("Bo")
         tap("Add a photo or file")
         time.sleep(2.5)

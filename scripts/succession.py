@@ -49,7 +49,9 @@ OUT = Path(out_arg or scene.HERE / "shots")
 PROBE = os.environ.get("SUCCESSION_PROBE")
 # The role chosen, and the answer to a note of who moved a group.
 READER_CHOICE = "Reader: Can read, and cannot write"
-OK_WORDS = ("OK", "Seen")
+# The note's button says OK, whatever it does: its accessible name says
+# "OK: …" where it confirms a move and "Seen: …" where it is only seen.
+NOTE_OK = "OK"
 FIRST_ROW = (150, 140)
 SECOND_ROW = (150, 194)
 # Post again, beside what waits under a group's name.
@@ -146,11 +148,16 @@ class Window:
                "CARDINAL_UI_ALWAYS_ACTIVE": "1", "XDG_CACHE_HOME": str(Path(root) / "cache"),
                "CARDINAL_UI_SAID": str(said_log),
                "CARDINAL_UI_PLACES": str(Path(root) / f"places-{p.name}.json")}
-        drive.W = Win(drive.DISPLAY, Path(root) / f"places-{p.name}.json", xdo, OUT)
+        places = Path(root) / f"places-{p.name}.json"
+        # A report left by this person's window before is not this one's.
+        places.unlink(missing_ok=True)
+        drive.W = Win(drive.DISPLAY, places, xdo, OUT)
         guardians.call.OUT = OUT
         env.pop("WAYLAND_DISPLAY", None)
         self.proc = subprocess.Popen([CLIENT], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        time.sleep(2)
+        # Up once it says where its first things are, not after a guess.
+        until(lambda: guardians.found(drive.W, "New chat", "Cardinal") or self.proc.poll() is not None,
+              f"{p.name}'s window draws", 30)
         win = xdo("search", "--name", "^Cardinal$").split()
         if win:
             xdo("windowfocus", win[0])
@@ -164,6 +171,14 @@ class Window:
             self.proc.kill()
         time.sleep(0.5)
         return alive
+
+
+def tap_note():
+    """OK beside the note of who moved the group, once the note is drawn:
+    chosen before it is, the tap went to nothing, or to a button about to
+    be drawn again."""
+    until(lambda: guardians.found(drive.W, NOTE_OK, "Cardinal"), "the note's OK is drawn", 20)
+    tap(NOTE_OK)
 
 
 def restart(p):
@@ -377,7 +392,7 @@ def main():
         shot(OUT / "succession-8-followed.png")
         if PROBE == "ok":
             return 0
-        tap(OK_WORDS[0] if guardians.found(drive.W, OK_WORDS[0], "Cardinal") else OK_WORDS[1])
+        tap_note()
         until(lambda: choir(cy).get("moved") is None, "the note is cleared", 15)
         check("OK clears the note", True)
         time.sleep(1.5)
@@ -405,7 +420,7 @@ def main():
         shot(OUT / "succession-8c-confirm.png")
         if PROBE == "confirm":
             return 0
-        tap(OK_WORDS[0] if guardians.found(drive.W, OK_WORDS[0], "Cardinal") else OK_WORDS[1])
+        tap_note()
         until(lambda: not (choir(laptop) or {}).get("confirm"), "the move is confirmed", 15)
         check("OK confirms the move: nothing is left to confirm", True)
         until(lambda: (choir(laptop) or {}).get("moved") is None, "the note is cleared", 15)

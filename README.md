@@ -476,6 +476,16 @@ words, not places: `CARDINAL_UI_PLACES` names a file where the window
 writes, twice a second, where each button, tick, box and drop-down is, by
 its words, and each line that can be selected, marked `label`, so that a
 script reads what it says. `CARDINAL_UI_CAMERA=test` stands
-GStreamer's `videotestsrc` in for a camera. `polish.py` hides this
-computer's cameras from one window, in a user namespace (`unshare`), to see
-it offer no camera.
+GStreamer's `videotestsrc` in for a camera. `polish.py` gives one window a
+GStreamer with no plugins, so no device provider can list a camera, to see
+it offer none.
+
+`scripts/drives.py` runs the drives above as parts, one after another:
+`--list` prints each part with its area words (the node's: basics, files,
+groups, recovery, contacts, reach, calls, settings, apps);
+`DRIVE_ONLY=drive,files` runs those parts and `DRIVE_AREA=groups` the parts
+of an area. Each part prints `TIME <part> <seconds>` and the run ends with a
+table. A part that runs past its time is stopped and counted as failed, and
+the run goes on. With neither set it is the release run, where a part that
+cannot run here, or skips something, fails; otherwise a skip is said as one.
+The smoke is `DRIVE_ONLY=drive`.
