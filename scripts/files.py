@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Files, by real clicks: the folder shared with someone, opening a file,
 keeping a copy, adding from this computer, sharing with a message, renaming,
-deleting, a new folder, and a picture in a conversation. Judged by what the
+deleting, a new folder, and a picture in a conversation. Versions of a
+file, in Ana's own files and in folders shared with Bo and with a group,
+says who wrote each and opens an earlier one without bringing it back;
+Recently deleted brings back what was deleted, two of one name too. Judged by what the
 services hold. Files and Your devices say their names once, on the page;
 Files has its search on that line, and fills a window made larger. Same isolation as scene.py; nothing is opened in another
 application (`CARDINAL_UI_OPENED`).
@@ -82,6 +85,42 @@ def main():
                        check=True, timeout=20)
         photo = (root / "photo.jpg").read_bytes()
         opened = root / "opened.txt"
+        said_log = root / "said.txt"
+        notes = lambda: said_log.read_text().splitlines() if said_log.exists() else []
+        last_opened = lambda: (Path(opened.read_text().split("\n")[-2]) if opened.exists()
+                               and opened.read_text().count("\n") else None)
+
+        def saved(p, path, version=None):
+            req = {"cmd": "save", "path": path, "to": str(root / "saved.txt")}
+            if version:
+                req["version"] = version
+            try:
+                p.ask(req)
+                return (root / "saved.txt").read_text()
+            except OSError:
+                return None
+            finally:
+                (root / "saved.txt").unlink(missing_ok=True)
+
+        def versions_of(file, title, by, earlier):
+            """Versions of `file` says who wrote each, by name, and opens
+            the earlier, without bringing it back."""
+            tap(f"What to do with {file}")
+            tap("Versions…")
+            until(lambda: guardians.found(drive.W, "Restore", title), f"{title} lists the earlier one", 10)
+            time.sleep(0.8)
+            lines = guardians.lines(drive.W, title)
+            check(f"{title} says who wrote each, by name, never an id ({lines})",
+                  any(l.startswith(by) for l in lines)
+                  and not any(len(w) >= 8 and all(c in "0123456789abcdef" for c in w)
+                              for l in lines for w in l.replace("·", " ").split()))
+            before = opened.read_text() if opened.exists() else ""
+            tap("Open", title, nth=1)
+            until(lambda: opened.exists() and opened.read_text() != before, "the earlier version opened", 10)
+            got = last_opened()
+            check(f"an earlier version opens under its own name, as it was ({got})",
+                  got.name == file and got.read_text() == earlier)
+            return got
 
         xvfb = subprocess.Popen(["Xvfb", drive.DISPLAY, "-screen", "0", "1120x720x24", "-nolisten", "tcp"],
                                 stderr=subprocess.DEVNULL)
@@ -90,7 +129,7 @@ def main():
                "CARDINAL_SOCKET": str(ana.sock), "NO_AT_BRIDGE": "1", "XDG_DATA_HOME": str(Path(root) / "data"),
                "CARDINAL_UI_ALWAYS_ACTIVE": "1", "XDG_CACHE_HOME": str(root / "cache"),
                "CARDINAL_UI_OPENED": str(opened), "CARDINAL_UI_PICK": str(root / "photo.jpg"),
-               "CARDINAL_UI_PLACES": str(root / "places.json")}
+               "CARDINAL_UI_PLACES": str(root / "places.json"), "CARDINAL_UI_SAID": str(said_log)}
         drive.W = Win(drive.DISPLAY, root / "places.json", xdo, OUT)
         guardians.call.OUT = OUT
         env.pop("WAYLAND_DISPLAY", None)
@@ -120,6 +159,22 @@ def main():
         tap("Add files")
         until(lambda: "photo.jpg" in names(bo, "People/Ana"), "added for Bo", 15)
         check("Add files puts a file where Bo sees it", True)
+
+        # Versions in a folder shared with Bo: Bo writes a second.
+        (root / "bo.txt").write_text("Bo's plan\n")
+        bo.ask({"cmd": "write", "from": str(root / "bo.txt"), "path": "People/Ana/plan.txt"})
+        until(lambda: saved(ana, "People/Bo/plan.txt") == "Bo's plan\n", "Bo's version arrives", 20)
+        title = "Versions of plan.txt"
+        got = versions_of("plan.txt", title, "By Bo", "the plan\n")
+        shot(OUT / "files-1b-shared-versions.png")
+        check("an earlier version is opened from the conversation's folder",
+              "/cardinal-gtk/conversations/" in str(got))
+        check("and opening it brings nothing back", saved(ana, "People/Bo/plan.txt") == "Bo's plan\n")
+        tap("Restore", title)
+        until(lambda: saved(bo, "People/Ana/plan.txt") == "the plan\n", "restored for Bo too", 20)
+        check("Restore in a shared folder brings it back for both", True)
+        tap("Close", title)
+        time.sleep(0.5)
 
         click(place("Files", label=False))
         time.sleep(0.5)
@@ -201,6 +256,14 @@ def main():
         until(lambda: opened.read_text().split()[-1:] and opened.read_text().split()[-1].endswith("plan-2.txt"),
               "the version there now opened", 10)
         check("the version there now opens", True)
+        before = opened.read_text()
+        tap("Open", title, nth=1)
+        until(lambda: opened.read_text() != before, "the earlier version opened", 10)
+        got = last_opened()
+        check(f"an earlier version of one's own opens under its own name, as it was ({got})",
+              got.name == "plan-2.txt" and got.read_text() == "the plan\n"
+              and "/cardinal-gtk/open/" in str(got))
+        check("and opening it brings nothing back", content() == "a changed plan\n")
         tap("Restore", title)
         until(lambda: content() == "the plan\n", "the earlier version restored", 15)
         versions = ana.ask({"cmd": "history", "path": "plan-2.txt"})["versions"]
@@ -220,6 +283,61 @@ def main():
         until(lambda: "plan-2.txt" not in names(ana), "deleted", 10)
         check("and then deletes", True)
 
+        # Recently deleted brings it back.
+        deleted = "Recently deleted"
+        tap("More")
+        tap(deleted)
+        until(lambda: guardians.found(drive.W, "Restore", deleted), "Recently deleted lists it", 10)
+        time.sleep(0.8)
+        shot(OUT / "files-4b-deleted.png")
+        lines = guardians.lines(drive.W, deleted)
+        check(f"Recently deleted names it, when and by whom ({lines})",
+              "plan-2.txt" in lines and any(l.startswith("Deleted ") and "by you" in l for l in lines))
+        tap("Restore", deleted)
+        until(lambda: "plan-2.txt" in names(ana), "undeleted", 10)
+        check("its Restore brings it back, as it was", content() == "the plan\n")
+        until(lambda: "Restored plan-2.txt" in notes(), "the note", 5)
+        check("and says so", True)
+        tap("Close", deleted)
+        time.sleep(0.5)
+
+        # Two deleted of one name, beside a third: each Restore says which,
+        # and where it now shows.
+        def put_a(words):
+            (root / "a.txt").write_text(words)
+            ana.ask({"cmd": "put", "from": str(root / "a.txt"), "to": ""})
+        put_a("first\n")
+        ana.ask({"cmd": "move", "from": "a.txt", "to": "keep.txt"})
+        for words in ["second\n", "third\n"]:
+            put_a(words)
+            ana.ask({"cmd": "remove", "path": "a.txt"})
+        ana.ask({"cmd": "move", "from": "keep.txt", "to": "a.txt"})
+        gone = ana.ask({"cmd": "deleted", "path": ""})["files"]
+        rows = [g["name"] for g in gone]
+        check(f"two of one name are deleted ({rows})", rows.count("a.txt") == 2)
+        tap("More")
+        tap(deleted)
+        until(lambda: guardians.lines(drive.W, deleted).count("a.txt") == 2, "both listed", 10)
+        time.sleep(0.8)
+        shot(OUT / "files-4c-two-deleted.png")
+        check("Recently deleted lists both", True)
+        tap("Restore", deleted, nth=rows.index("a.txt"))
+        until(lambda: len([n for n in names(ana) if n.startswith("a")]) == 2, "one of the two back", 10)
+        back = [n for n in names(ana) if n.startswith("a") and n != "a.txt"]
+        check(f"the most recent comes back beside the other ({names(ana)})",
+              len(back) == 1 and saved(ana, back[0]) == "third\n")
+        until(lambda: any(n.startswith("Restored as ") for n in notes()), "the note", 5)
+        check(f"and a note says where it shows ({notes()[-1:]})", f"Restored as {back[0]}" in notes())
+        until(lambda: guardians.lines(drive.W, deleted).count("a.txt") == 1, "one left", 10)
+        rows = [g["name"] for g in ana.ask({"cmd": "deleted", "path": ""})["files"]]
+        time.sleep(0.8)
+        tap("Restore", deleted, nth=rows.index("a.txt"))
+        until(lambda: len([n for n in names(ana) if n.startswith("a")]) == 3, "the other back", 10)
+        check("the other comes back too, with no id asked for",
+              sorted(saved(ana, n) for n in names(ana) if n.startswith("a")) == ["first\n", "second\n", "third\n"])
+        tap("Close", deleted)
+        time.sleep(0.5)
+
         tap("More")
         tap("New folder")
         time.sleep(0.6)
@@ -238,7 +356,11 @@ def main():
         check("a picture in a conversation is shown", kept()[0].read_bytes() == photo)
 
         # A group's folder is in Groups (D88), and opens its conversation.
-        ana.ask({"cmd": "group-create", "name": "Family", "people": ["Bo"]})
+        g = ana.ask({"cmd": "group-create", "name": "Family", "people": ["Bo"]})["group"]
+        until(lambda: any(o["name"] == "Family" for o in bo.ask({"cmd": "groups"}).get("offers", [])),
+              "Bo is offered Family", 30)
+        bo.ask({"cmd": "group-join", "group": g})
+        until(lambda: "Family" in names(bo, "Groups"), "Bo's Family folder", 30)
         until(lambda: "Groups" in names(ana), "Groups in the one folder", 20)
         tap("Files")  # at the top, where New folder left it
         click(place("Groups"))
@@ -262,6 +384,20 @@ def main():
         until(lambda: said("Shared with everyone in Family"), "Family's folder from Details", 10)
         shot(OUT / "files-8-group-shared.png")
         check("a group's Details opens its shared folder", True)
+
+        # Versions in a group's folder: Ana writes it, Bo a second.
+        (root / "list.txt").write_text("eggs\n")
+        ana.ask({"cmd": "put", "from": str(root / "list.txt"), "to": "Groups/Family"})
+        until(lambda: "list.txt" in names(bo, "Groups/Family"), "Bo has the list", 30)
+        (root / "list.txt").write_text("eggs, milk\n")
+        bo.ask({"cmd": "write", "from": str(root / "list.txt"), "path": "Groups/Family/list.txt"})
+        until(lambda: saved(ana, "Groups/Family/list.txt") == "eggs, milk\n", "Bo's list arrives", 30)
+        place("list.txt")
+        got = versions_of("list.txt", "Versions of list.txt", "By Bo", "eggs\n")
+        shot(OUT / "files-9-group-versions.png")
+        check("an earlier version in a group's folder is opened from its conversation's folder",
+              "/cardinal-gtk/conversations/g_" in str(got))
+        tap("Close", "Versions of list.txt")
     finally:
         if client:
             client.terminate()

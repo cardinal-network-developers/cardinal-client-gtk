@@ -378,6 +378,8 @@ struct Files {
     add: gtk::Button,
     new_folder: gtk::Button,
     open: gtk::Button,
+    /// What was deleted from the folder shown, to bring back.
+    deleted: gtk::Button,
     /// In a folder shared with someone: the conversation with them.
     talk: gtk::Button,
     /// Where the folder is, each step a place to go and to drop on.
@@ -2673,6 +2675,8 @@ fn build_files() -> (gtk::ScrolledWindow, Files) {
     new_folder.set_valign(gtk::Align::Center);
     let open = gtk::Button::with_label("Open folder");
     open.set_valign(gtk::Align::Center);
+    let deleted = gtk::Button::with_label("Recently deleted");
+    deleted.set_valign(gtk::Align::Center);
     let talk = gtk::Button::with_label("Open conversation");
     talk.set_valign(gtk::Align::Center);
     talk.set_visible(false);
@@ -2687,7 +2691,7 @@ fn build_files() -> (gtk::ScrolledWindow, Files) {
     // Add files, New folder and Open folder in a menu of their own, so the
     // title is not crushed (draft 2, §3).
     let more = column(0);
-    for b in [&add, &new_folder, &open] {
+    for b in [&add, &new_folder, &open, &deleted] {
         b.add_css_class("flat");
         if let Some(l) = b.child().and_downcast::<gtk::Label>() {
             l.set_xalign(0.0);
@@ -2696,7 +2700,7 @@ fn build_files() -> (gtk::ScrolledWindow, Files) {
     }
     let pop = gtk::Popover::new();
     pop.set_child(Some(&more));
-    for b in [&add, &new_folder, &open] {
+    for b in [&add, &new_folder, &open, &deleted] {
         let p = pop.clone();
         b.connect_clicked(move |_| p.popdown());
     }
@@ -2777,6 +2781,7 @@ fn build_files() -> (gtk::ScrolledWindow, Files) {
             add,
             new_folder,
             open,
+            deleted,
             talk,
             crumbs,
             crumbs_line,
@@ -8763,6 +8768,7 @@ async fn load_files(ui: &Rc<Ui>, status: &Value) {
     // A folder of people holds nothing else.
     ui.files.add.set_visible(!place.category());
     ui.files.new_folder.set_visible(!place.category());
+    ui.files.deleted.set_visible(!place.category());
     let entries: Vec<FileEntry> = api::from_value(v["files"].clone()).unwrap_or_default();
     {
         let mut st = ui.state.borrow_mut();
@@ -9425,7 +9431,11 @@ fn file_popover(
     }
     if model::offers_versions(e, place) {
         let (p, n) = (path.clone(), e.name.clone());
-        add("Versions…", Box::new(move |u| versions_dialog(u, &p, &n)));
+        let chat = place.chat().filter(|_| place.shared());
+        add(
+            "Versions…",
+            Box::new(move |u| versions_dialog(u, &p, &n, chat.clone())),
+        );
     }
     let (p, n) = (path.clone(), e.name.clone());
     add(
@@ -9582,10 +9592,29 @@ fn save_to_mine(ui: &Rc<Ui>, path: &str) {
 /// What loads a list again.
 type Loader = Rc<dyn Fn()>;
 
-/// The versions of a file, newest first, each with when and on which
-/// device: the one there now opens, an earlier one is restored. Restoring
-/// keeps what is there now as an earlier version.
-fn versions_dialog(ui: &Rc<Ui>, path: &str, name: &str) {
+/// Opens an earlier version of a file without bringing it back: a copy of
+/// it, under the file's own name, kept with the files of the conversation
+/// of those it is shared with (`chat`), or else with the person's own.
+fn open_version(ui: &Rc<Ui>, path: &str, name: &str, version: u64, chat: Option<&str>) {
+    let to = model::version_file(&cache(""), chat, path, version, name);
+    let (ui, path) = (ui.clone(), path.to_owned());
+    glib::spawn_future_local(async move {
+        if let Some(dir) = to.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let req = named!({"cmd": "save", "path": path, "to": to, "version": version});
+        match ask(req).await {
+            Ok(_) => launch(&ui, &to),
+            Err(e) => say(&ui, &e, None),
+        }
+    });
+}
+
+/// The versions of a file, newest first, each with when and who wrote it,
+/// or on which device: the one there now opens; an earlier one opens as a
+/// copy, or is restored. Restoring keeps what is there now as an earlier
+/// version.
+fn versions_dialog(ui: &Rc<Ui>, path: &str, name: &str, chat: Option<String>) {
     let title = format!("Versions of {name}");
     let win = gtk::Window::builder()
         .title(&title)
@@ -9626,6 +9655,7 @@ fn versions_dialog(ui: &Rc<Ui>, path: &str, name: &str) {
     );
     let fill: Loader = Rc::new(move || {
         let (u, list, p, n, again) = (u.clone(), l.clone(), p.clone(), n.clone(), again.clone());
+        let chat = chat.clone();
         glib::spawn_future_local(async move {
             let got = ask(named!({"cmd": "history", "path": p})).await;
             clear_list(&list);
@@ -9661,6 +9691,20 @@ fn versions_dialog(ui: &Rc<Ui>, path: &str, name: &str) {
                     open.connect_clicked(move |_| open_file(&u, &p, &n));
                     r.add_suffix(&open);
                 } else {
+                    let open = gtk::Button::with_label("Open");
+                    open.add_css_class("flat");
+                    open.set_valign(gtk::Align::Center);
+                    open.update_property(&[Property::Label(&format!(
+                        "Open the version of {when}"
+                    ))]);
+                    {
+                        let (u, p, n, c, number) =
+                            (u.clone(), p.clone(), n.clone(), chat.clone(), v.version);
+                        open.connect_clicked(move |_| {
+                            open_version(&u, &p, &n, number, c.as_deref())
+                        });
+                    }
+                    r.add_suffix(&open);
                     let restore = gtk::Button::with_label("Restore");
                     restore.add_css_class("flat");
                     restore.set_valign(gtk::Align::Center);
@@ -9691,6 +9735,153 @@ fn versions_dialog(ui: &Rc<Ui>, path: &str, name: &str) {
     });
     *load.borrow_mut() = Some(fill.clone());
     // Closed, the loop between the list and its loader is let go.
+    win.connect_close_request(move |_| {
+        load.borrow_mut().take();
+        glib::Propagation::Proceed
+    });
+    fill();
+    win.present();
+}
+
+/// Every page of a paged request, `limit` at a time, after `after`.
+async fn every_page(req: Value, key: &str) -> Result<Vec<Value>, String> {
+    let mut all = Vec::new();
+    let mut req = req;
+    // A folder deleted from without end is still listed in a few pages.
+    for _ in 0..50 {
+        let got = ask(req.clone()).await?;
+        if let Some(items) = got[key].as_array() {
+            all.extend(items.iter().cloned());
+        }
+        match (got["more"].as_bool(), got["next"].as_u64()) {
+            (Some(true), Some(next)) => {
+                if let Some(m) = req.as_object_mut() {
+                    m.insert("after".into(), Value::Uint(next));
+                }
+            }
+            _ => break,
+        }
+    }
+    Ok(all)
+}
+
+/// What was deleted from the folder shown, the most recent first, each
+/// with when, by whom and how large, and Restore. Where two of one name
+/// were deleted, Restore says which by its id; and where what comes back
+/// is shown under another name, beside another of its name, a note says
+/// so.
+fn deleted_dialog(ui: &Rc<Ui>) {
+    let folder = ui.state.borrow().path.clone();
+    let title = "Recently deleted";
+    let win = gtk::Window::builder()
+        .title(title)
+        .transient_for(&ui.window)
+        .modal(true)
+        .default_width(440)
+        .default_height(440)
+        .build();
+    let col = column(10);
+    margins(&col, 16, 16);
+    col.append(&label(title, &["heading"]));
+    let shown = folder.rsplit('/').next().filter(|l| !l.is_empty());
+    col.append(&label(
+        &match shown {
+            Some(f) => format!("What was deleted from {f}"),
+            None => "What was deleted from your files".to_owned(),
+        },
+        &["dim-label", "small"],
+    ));
+    let list = gtk::ListBox::new();
+    list.add_css_class("boxed-list");
+    list.set_selection_mode(gtk::SelectionMode::None);
+    let scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vexpand(true)
+        .child(&list)
+        .build();
+    col.append(&scroll);
+    let close = gtk::Button::with_label("Close");
+    close.set_halign(gtk::Align::End);
+    col.append(&close);
+    win.set_child(Some(&col));
+    let w = win.clone();
+    close.connect_clicked(move |_| w.close());
+    let load: Rc<RefCell<Option<Loader>>> = Rc::new(RefCell::new(None));
+    let (u, l, again) = (ui.clone(), list.clone(), load.clone());
+    let fill: Loader = Rc::new(move || {
+        let (u, list, folder, again) = (u.clone(), l.clone(), folder.clone(), again.clone());
+        glib::spawn_future_local(async move {
+            let got = every_page(named!({"cmd": "deleted", "path": folder}), "files").await;
+            clear_list(&list);
+            let line = |words: &str| {
+                let r = gtk::ListBoxRow::new();
+                let l = label(words, &["dim-label"]);
+                margins(&l, 10, 10);
+                r.set_child(Some(&l));
+                r.set_activatable(false);
+                r
+            };
+            let listed: Vec<model::DeletedFile> = match got {
+                Ok(v) => v
+                    .into_iter()
+                    .filter_map(|d| api::from_value(d).ok())
+                    .collect(),
+                Err(e) => return list.append(&line(&e)),
+            };
+            if listed.is_empty() {
+                list.append(&line("Nothing was deleted here"));
+            }
+            let now = glib::DateTime::now_local().ok();
+            for d in &listed {
+                let r = adw::ActionRow::builder()
+                    .title(&d.name)
+                    .subtitle(
+                        now.as_ref()
+                            .map(|now| model::deleted_line(d, now))
+                            .unwrap_or_default(),
+                    )
+                    .build();
+                r.set_title_lines(1);
+                let restore = gtk::Button::with_label("Restore");
+                restore.add_css_class("flat");
+                restore.set_valign(gtk::Align::Center);
+                restore.update_property(&[Property::Label(&format!("Restore {}", d.name))]);
+                let id = model::undelete_needs_id(&listed, &d.name).then(|| d.id.clone());
+                let (u, again, name) = (u.clone(), again.clone(), d.name.clone());
+                let path = model::joined(&folder, &d.name);
+                restore.connect_clicked(move |b| {
+                    b.set_sensitive(false);
+                    let (u, again, name, path, id) = (
+                        u.clone(),
+                        again.clone(),
+                        name.clone(),
+                        path.clone(),
+                        id.clone(),
+                    );
+                    glib::spawn_future_local(async move {
+                        let mut req = named!({"cmd": "undelete", "path": path});
+                        if let (Some(id), Some(m)) = (id, req.as_object_mut()) {
+                            m.insert("id".into(), api::id(&id));
+                        }
+                        match ask(req).await {
+                            Ok(v) => {
+                                let at = v["path"].as_str().unwrap_or(&path);
+                                say(&u, &model::undeleted_note(&name, at), None)
+                            }
+                            Err(e) => say(&u, &e, None),
+                        }
+                        if let Some(f) = again.borrow().clone() {
+                            f();
+                        }
+                        refresh(&u);
+                    });
+                });
+                r.add_suffix(&restore);
+                list.append(&r);
+            }
+        });
+    });
+    *load.borrow_mut() = Some(fill.clone());
     win.connect_close_request(move |_| {
         load.borrow_mut().take();
         glib::Propagation::Proceed
@@ -12981,6 +13172,10 @@ fn connect(ui: &Rc<Ui>) {
     ui.files.add.connect_clicked(move |_| add_files(&u));
     let u = ui.clone();
     ui.files.new_folder.connect_clicked(move |_| new_folder(&u));
+    let u = ui.clone();
+    ui.files
+        .deleted
+        .connect_clicked(move |_| deleted_dialog(&u));
     let u = ui.clone();
     ui.files.open.connect_clicked(move |_| {
         let u = u.clone();

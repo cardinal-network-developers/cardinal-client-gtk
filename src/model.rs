@@ -3170,20 +3170,51 @@ pub fn attachment_file(
     index: usize,
     name: &str,
 ) -> std::path::PathBuf {
-    let safe = |s: &str| -> String {
-        s.chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || c == '-' {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect()
-    };
     cache
         .join(safe(who))
         .join(format!("{}-{index}", safe(message)))
+        .join(attachment_name(name))
+}
+
+/// A part of a path in this window's cache made of an id or a name: its
+/// letters, digits and dashes, and `_` for anything else.
+fn safe(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// Where an earlier version of a file is kept to be opened, without
+/// bringing it back: under its own name, in this window's cache (`cache`),
+/// in the folder of the conversation of those it is shared with (`chat`)
+/// as its messages' files are, or else with the person's own files opened,
+/// one folder for each version of each file, so that it is never another
+/// file, nor another version of this one.
+pub fn version_file(
+    cache: &std::path::Path,
+    chat: Option<&str>,
+    path: &str,
+    version: u64,
+    name: &str,
+) -> std::path::PathBuf {
+    // The path's hash names its folder: a path can be longer than a name
+    // may be.
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in path.bytes() {
+        h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+    }
+    let folder = match chat {
+        Some(c) => cache.join("conversations").join(safe(c)),
+        None => cache.join("open"),
+    };
+    folder
+        .join(format!("version-{h:016x}-{version}"))
         .join(attachment_name(name))
 }
 
@@ -3203,6 +3234,10 @@ pub struct FileVersion {
     /// Whether its content is on this device.
     #[serde(default = "yes")]
     pub here: bool,
+    /// Who wrote it, where that was someone else: this person's name for
+    /// them, or the group's.
+    #[serde(default)]
+    pub by: Option<String>,
 }
 
 fn yes() -> bool {
@@ -3220,12 +3255,17 @@ pub fn version_title(v: &FileVersion, now: &glib::DateTime) -> String {
     }
 }
 
-/// Under it: on which device, and how large. A device known only by its
-/// id is one of the person's devices, never the id.
+/// Under it: who wrote it, where that was someone else, or else on which
+/// of the person's devices, and how large. Someone, or a device, known
+/// only by an id is never shown by it.
 pub fn version_line(v: &FileVersion) -> String {
-    let by = match device_name(&v.device) {
-        Some(n) => format!("From {n}"),
-        None => "From one of your devices".to_owned(),
+    let by = match (v.by.as_deref(), device_name(&v.device)) {
+        (Some(who), _) => match device_name(who) {
+            Some(who) => format!("By {who}"),
+            None => "By someone else".to_owned(),
+        },
+        (None, Some(n)) => format!("From {n}"),
+        (None, None) => "From one of your devices".to_owned(),
     };
     let mut parts = vec![by];
     if let Some(n) = v.size {
@@ -3243,11 +3283,69 @@ pub fn versions_shown(mut v: Vec<FileVersion>) -> Vec<FileVersion> {
     v
 }
 
-/// Whether Versions is offered for something in Files: a file of the
-/// person's own files. The service keeps no list of a shared folder's
-/// versions to ask for yet.
+/// Whether Versions is offered for something in Files: a file, in the
+/// person's own files or in a folder shared with someone or a group.
 pub fn offers_versions(e: &FileEntry, place: &Place) -> bool {
-    !e.folder && !e.category && !place.shared() && !place.category()
+    !e.folder && !e.category && !place.category()
+}
+
+/// Something deleted from a folder, as `deleted` lists it.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct DeletedFile {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub folder: bool,
+    /// When it was deleted.
+    #[serde(default)]
+    pub time: Option<u64>,
+    /// The device it was deleted on, where it was this person, and else
+    /// who deleted it.
+    #[serde(default)]
+    pub by: Option<String>,
+    #[serde(default)]
+    pub mine: bool,
+    #[serde(default)]
+    pub size: Option<u64>,
+}
+
+/// Under its name in Recently deleted: when, by whom, and how large. A
+/// device or someone known only by an id is never shown by it.
+pub fn deleted_line(d: &DeletedFile, now: &glib::DateTime) -> String {
+    let when = d.time.map(|t| when(t, now)).filter(|w| !w.is_empty());
+    let by = match (d.mine, d.by.as_deref().and_then(device_name)) {
+        (true, Some(device)) => format!("by you, on {device}"),
+        (true, None) => "by you".to_owned(),
+        (false, Some(who)) => format!("by {who}"),
+        (false, None) => "by someone else".to_owned(),
+    };
+    let mut parts = vec![match when {
+        Some(w) => format!("Deleted {w} {by}"),
+        None => format!("Deleted {by}"),
+    }];
+    if d.folder {
+        parts.push("Folder".to_owned());
+    } else if let Some(n) = d.size {
+        parts.push(size(n));
+    }
+    parts.join(" · ")
+}
+
+/// Whether `undelete` must be told which of `name` to bring back: more than
+/// one of that name was deleted from the folder.
+pub fn undelete_needs_id(listed: &[DeletedFile], name: &str) -> bool {
+    listed.iter().filter(|d| d.name == name).count() > 1
+}
+
+/// What a restore of something deleted says: where it is now, where that
+/// is not the name it had, because another of its name is there.
+pub fn undeleted_note(name: &str, now_at: &str) -> String {
+    let shown = now_at.rsplit('/').next().unwrap_or(now_at);
+    if shown.is_empty() || shown == name {
+        format!("Restored {name}")
+    } else {
+        format!("Restored as {shown}")
+    }
 }
 
 #[cfg(test)]
@@ -3324,7 +3422,7 @@ mod tests {
     }
 
     #[test]
-    fn versions_are_offered_for_own_files_only() {
+    fn versions_are_offered_for_files_not_people() {
         let file = FileEntry {
             name: "a.txt".into(),
             ..FileEntry::default()
@@ -3340,7 +3438,127 @@ mod tests {
             kind: "shared".into(),
             ..Place::default()
         };
-        assert!(!offers_versions(&file, &shared));
+        assert!(offers_versions(&file, &shared));
+        let people = Place {
+            kind: "category".into(),
+            ..Place::default()
+        };
+        assert!(!offers_versions(&file, &people));
+    }
+
+    #[test]
+    fn versions_by_someone_else_name_them() {
+        let v = FileVersion {
+            version: 2,
+            device: "9f3c2a1b".into(),
+            by: Some("Bo".into()),
+            size: Some(10),
+            here: true,
+            ..FileVersion::default()
+        };
+        assert_eq!(version_line(&v), "By Bo · 10 bytes");
+        let unknown = FileVersion {
+            by: Some("9f3c2a1b".into()),
+            ..v.clone()
+        };
+        assert_eq!(version_line(&unknown), "By someone else · 10 bytes");
+        let v: FileVersion = serde_json::from_value(serde_json::json!(
+            {"version": 1, "device": "Laptop", "by": "Bo", "current": true}))
+        .unwrap();
+        assert_eq!(v.by.as_deref(), Some("Bo"));
+    }
+
+    #[test]
+    fn an_earlier_version_opens_under_its_own_name() {
+        let cache = std::path::Path::new("/c");
+        let a = version_file(cache, None, "plan.txt", 1, "plan.txt");
+        assert_eq!(a.file_name().unwrap(), "plan.txt");
+        assert!(a.starts_with("/c/open"));
+        // another version, or another file of that name, is another file
+        assert!(a != version_file(cache, None, "plan.txt", 2, "plan.txt"));
+        assert!(a != version_file(cache, None, "trip/plan.txt", 1, "plan.txt"));
+        // in a shared folder, in its conversation's folder
+        let g = version_file(cache, Some("g:ab"), "Groups/Family/plan.txt", 1, "plan.txt");
+        assert!(g.starts_with("/c/conversations/g_ab"));
+        assert_eq!(
+            version_file(cache, None, "x", 1, "../../x")
+                .file_name()
+                .unwrap(),
+            "x"
+        );
+    }
+
+    #[test]
+    fn recently_deleted_says_when_by_whom_and_how_large() {
+        let now = glib::DateTime::now_local().unwrap();
+        let mine = DeletedFile {
+            id: "ab".into(),
+            name: "a.txt".into(),
+            by: Some("Laptop".into()),
+            mine: true,
+            size: Some(2048),
+            ..DeletedFile::default()
+        };
+        assert_eq!(
+            deleted_line(&mine, &now),
+            format!("Deleted by you, on Laptop · {}", size(2048))
+        );
+        let theirs = DeletedFile {
+            by: Some("Bo".into()),
+            mine: false,
+            folder: true,
+            size: None,
+            ..mine.clone()
+        };
+        assert_eq!(deleted_line(&theirs, &now), "Deleted by Bo · Folder");
+        let unknown = DeletedFile {
+            by: Some("0123abcd".into()),
+            ..theirs.clone()
+        };
+        assert_eq!(
+            deleted_line(&unknown, &now),
+            "Deleted by someone else · Folder"
+        );
+        let t = (now.to_unix() as u64) * 1000;
+        let timed = DeletedFile {
+            time: Some(t),
+            ..theirs.clone()
+        };
+        assert!(deleted_line(&timed, &now).starts_with("Deleted "));
+        assert!(deleted_line(&timed, &now).contains(" by Bo"));
+    }
+
+    #[test]
+    fn two_deleted_of_one_name_need_an_id() {
+        let one = DeletedFile {
+            id: "aa".into(),
+            name: "a.txt".into(),
+            ..DeletedFile::default()
+        };
+        let other = DeletedFile {
+            id: "bb".into(),
+            name: "b.txt".into(),
+            ..one.clone()
+        };
+        assert!(!undelete_needs_id(&[one.clone(), other.clone()], "a.txt"));
+        let again = DeletedFile {
+            id: "cc".into(),
+            ..one.clone()
+        };
+        assert!(undelete_needs_id(&[one, other, again], "a.txt"));
+    }
+
+    #[test]
+    fn a_restore_beside_another_of_its_name_says_where() {
+        assert_eq!(undeleted_note("a.txt", "trip/a.txt"), "Restored a.txt");
+        assert_eq!(
+            undeleted_note("a.txt", "a (2).txt"),
+            "Restored as a (2).txt"
+        );
+        assert_eq!(
+            undeleted_note("a.txt", "People/Bo/a (2).txt"),
+            "Restored as a (2).txt"
+        );
     }
 
     #[test]
