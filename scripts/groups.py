@@ -363,7 +363,13 @@ def owner_leaves(ana, kids, claude, window):
     window(ana)
     time.sleep(2)
     tap("Rejoin")
-    until(lambda: member(kids, g, "Ana").get("left") is False, "kids sees ana back", 30)
+    mine = lambda: any(x["group"] == g for x in ana.ask({"cmd": "groups"})["groups"])
+    if not guardians.until_true(mine, 20):
+        said_file = Path(os.environ["CARDINAL_UI_SAID"])
+        print("said:", said_file.read_text() if said_file.exists() else "nothing", flush=True)
+        print("rejoin:", ana.ask({"cmd": "groups"}).get("rejoin"), flush=True)
+    check("Rejoin takes Ana back into Test Group", mine())
+    until(lambda: member(kids, g, "Ana").get("left") is False, "kids sees ana back", 60)
     check("Rejoin takes Ana back into Test Group, still its owner",
           member(kids, g, "Ana").get("role") == "owner")
     check("and Groups you left is empty again",
@@ -396,6 +402,7 @@ def main():
         drive.W = Win(drive.DISPLAY, root / "places.json", xdo, OUT)
         guardians.call.OUT = OUT
         env.pop("WAYLAND_DISPLAY", None)
+        os.environ["CARDINAL_UI_SAID"] = env["CARDINAL_UI_SAID"] = str(root / "said.txt")
 
         def window(p):
             """The window, on `p`'s service: the one open before closes."""

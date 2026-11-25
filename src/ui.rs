@@ -8722,7 +8722,10 @@ fn leave_group(ui: &Rc<Ui>, id: &str, admins: Vec<Value>, anyway: bool) {
 /// Back in a group this person left, which they owned or looked after
 /// (D89), from Groups you left.
 fn rejoin_group(ui: &Rc<Ui>, r: &model::Rejoin) {
-    let req = named!({"cmd": "group-rejoin", "group": api::id(&r.group)});
+    // As text, the hex `groups` gave: node d89 (b77fa96) finds the group
+    // to rejoin by name or by the start of its id typed in, and not by
+    // its id as bytes ("there is no group …").
+    let req = named!({"cmd": "group-rejoin", "group": r.group.clone()});
     let (u, name) = (ui.clone(), r.name.clone());
     glib::spawn_future_local(async move {
         match ask(req).await {
