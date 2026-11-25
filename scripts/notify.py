@@ -29,7 +29,7 @@ from words import Win
 
 TOOLS = scene.HERE.parent / ".tools/root"
 OUT = Path(out_arg or scene.HERE / "shots")
-DISPLAY = ":92"
+DISPLAY = scene.xdisplay(":92")
 results = []
 
 # Where things are in a 1120x720 window with Yaru, no window manager.

@@ -22,6 +22,8 @@ xdotool, no GStreamer, a script that says SKIP) is counted as failed, with
 the reason. Otherwise a skip is said as one, and is not a pass.
 
 CARDINAL_BIN, CARDINAL_TMP and the scripts' other settings pass through.
+Each part uses fixed X display numbers; DRIVE_DISPLAY_OFFSET (default 0)
+adds to every one, so that two runs on one machine can each have their own.
 """
 import os
 import re
