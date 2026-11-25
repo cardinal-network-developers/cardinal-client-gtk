@@ -198,11 +198,11 @@ def main():
         rc = the_call(cy)
         check("Cy is asked about her always-on device", (rc.get("reach") or {}).get("ask") is True)
         said = lambda: lines(c, "Cardinal")
-        want = ["Group call", "Ana is calling", "In the group: Bo", "Looked after by Ana",
-                f"Answering adds you to {shown_as(cy, gid)}."]
-        check("the ringing screen says it is a group call, who calls, who else is in it, who looks "
-              "after it, and that answering adds her",
-              until_true(lambda: all(w in said() for w in want), 15))
+        want = ["Ana", "Group call with Bo", "Looked after by Ana", "Answering adds you to this group."]
+        check("the ringing screen is headed by Ana, says it is a group call with Bo, who looks after "
+              "it, and that answering adds her; nothing says twice who calls",
+              until_true(lambda: all(w in said() for w in want)
+                         and "Is calling you" not in said() and "Ana is calling" not in said(), 15))
         if not all(w in said() for w in want):
             print("  shown:", said())
         check("and asks the always-on device's question there",

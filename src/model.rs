@@ -3532,14 +3532,14 @@ pub fn offered_call_line(o: &Offer, shown: &str) -> String {
     }
 }
 
-/// What a ring in a group says beneath the group's name: who is calling,
-/// where the service says; who else is in the group; who looks after it;
-/// that answering joins it, where it does; and the question about the
-/// always-on device, where the person must be asked.
+/// What a ring in a group says under its heading, the same on every
+/// client: "Group call with Bo and Cy" (the others, leaving out this
+/// person and whoever calls), or "Group call" with nobody else; who looks
+/// after it, always; that answering adds this person to it, where it does;
+/// and the always-on device's question, where it must be asked.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct GroupRing {
-    pub caller: Option<String>,
-    pub others: Option<String>,
+    pub with: String,
     pub admins: Option<String>,
     pub joins: Option<String>,
     pub ask: Option<String>,
@@ -3548,8 +3548,8 @@ pub struct GroupRing {
 impl GroupRing {
     /// Its lines, in the order shown.
     pub fn lines(&self) -> Vec<String> {
-        [&self.caller, &self.others, &self.admins, &self.joins, &self.ask]
-            .into_iter()
+        std::iter::once(&Some(self.with.clone()))
+            .chain([&self.admins, &self.joins, &self.ask])
             .flatten()
             .cloned()
             .collect()
@@ -3564,22 +3564,32 @@ fn member_named(m: &api::Value) -> Option<String> {
     m["name"].as_str().filter(|n| !n.is_empty()).map(str::to_owned)
 }
 
-/// The lines of a ring in the group `group` (as this person is shown it),
-/// from `call`, and who is in the group, as `group-members` says.
-pub fn group_ring(call: &api::Value, group: &str, members: &[Member]) -> GroupRing {
-    let caller_id = call["caller"]["id"].as_str().unwrap_or_default();
-    let caller = call["caller"]
-        .as_object()
-        .and_then(|_| member_named(&call["caller"]))
-        .filter(|_| call["caller"]["you"] != true)
-        .map(|n| format!("{n} is calling"));
+/// Who is calling, as the service says it (`caller`): only where a ring
+/// came from one of their own devices, and never this person. None means
+/// the heading is the group, not a guess.
+pub fn ring_caller(call: &api::Value) -> Option<String> {
+    let c = &call["caller"];
+    if !c.is_object() || c["you"] == true {
+        return None;
+    }
+    member_named(c)
+}
+
+/// The lines of a ring in a group, from `call` and who is in the group, as
+/// `group-members` says.
+pub fn group_ring(call: &api::Value, members: &[Member]) -> GroupRing {
+    let caller_id = ring_caller(call).and(call["caller"]["id"].as_str());
     let others: Vec<String> = members
         .iter()
         .filter(|m| !m.you && !m.left && !m.taken_out)
-        .filter(|m| caller.is_none() || m.id != caller_id)
+        .filter(|m| Some(m.id.as_str()) != caller_id)
         .map(|m| m.name.clone())
         .collect();
-    let others = (!others.is_empty()).then(|| format!("In the group: {}", and_list(&others)));
+    let with = if others.is_empty() {
+        GROUP_CALL.to_owned()
+    } else {
+        format!("{GROUP_CALL} with {}", and_list(&others))
+    };
     let admins: Vec<String> = call["admins"]
         .as_array()
         .into_iter()
@@ -3590,10 +3600,9 @@ pub fn group_ring(call: &api::Value, group: &str, members: &[Member]) -> GroupRi
     let joins = call["joins"] == true;
     let reach: Reach = api::from_value(call["reach"].clone()).unwrap_or_default();
     GroupRing {
-        caller,
-        others,
+        with,
         admins,
-        joins: joins.then(|| format!("Answering adds you to {group}.")),
+        joins: joins.then(|| "Answering adds you to this group.".to_owned()),
         ask: (joins && reach.ask).then(|| reach.question()),
     }
 }
@@ -6056,33 +6065,36 @@ mod tests {
             "admins": [{"id": "01", "name": "Ana"}, {"id": "02", "name": "Bo"}],
             "for_call": true,
         });
-        let r = group_ring(&call, "Ana, Bo, Cy", &ms);
-        assert_eq!(r.caller.as_deref(), Some("Ana is calling"));
-        assert_eq!(r.others.as_deref(), Some("In the group: Bo and Cy"));
+        assert_eq!(ring_caller(&call).as_deref(), Some("Ana"));
+        let r = group_ring(&call, &ms);
+        assert_eq!(r.with, "Group call with Bo and Cy");
+        // Who looks after it is said even where that is the caller.
         assert_eq!(r.admins.as_deref(), Some("Looked after by Ana and Bo"));
         assert_eq!(r.joins, None);
         assert_eq!(r.ask, None);
         assert!(!ring_asks(&call));
-        // A ring whose caller the service does not give says the group,
-        // not a guess: nobody is named as calling, and everyone else is in it.
+        // No caller given: the heading is the group, and everyone else is
+        // in the line.
         let passed_on = named!({"state": "ringing", "group": "ff", "admins": [{"id": "01", "name": "Ana"}]});
-        let r = group_ring(&passed_on, "Ana, Bo, Cy", &ms);
-        assert_eq!(r.caller, None);
-        assert_eq!(r.others.as_deref(), Some("In the group: Ana, Bo and Cy"));
-        // Only offered: answering joins, and where the always-on device is
-        // asked about, the question is asked there.
+        assert_eq!(ring_caller(&passed_on), None);
+        let r = group_ring(&passed_on, &ms);
+        assert_eq!(r.with, "Group call with Ana, Bo and Cy");
+        // Nobody but the caller and this person: just "Group call".
+        let two = vec![me(), member("01", "Ana", "owner")];
+        assert_eq!(group_ring(&call, &two).with, "Group call");
+        // Only offered: answering joins, and the question is asked there.
         let offered = named!({
             "state": "ringing", "group": "ff", "caller": {"id": "01", "name": "Ana"},
             "admins": [{"id": "01", "name": "Ana"}, {"id": "00", "name": "You", "you": true}],
             "joins": true,
             "reach": {"ask": true, "who": ["Cy"], "what": ["203.0.113.5:7000"]},
         });
-        let r = group_ring(&offered, "Bo, Cy", &ms);
-        assert_eq!(r.joins.as_deref(), Some("Answering adds you to Bo, Cy."));
+        let r = group_ring(&offered, &ms);
+        assert_eq!(r.joins.as_deref(), Some("Answering adds you to this group."));
         assert_eq!(r.admins.as_deref(), Some("Looked after by Ana and you"));
         assert!(r.ask.as_deref().unwrap().starts_with("You have not connected with Cy."));
         assert!(ring_asks(&offered));
-        assert_eq!(r.lines().len(), 5);
+        assert_eq!(r.lines().len(), 4);
     }
 
     #[test]

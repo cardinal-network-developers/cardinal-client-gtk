@@ -5775,18 +5775,27 @@ fn draw_call(ui: &Rc<Ui>, call: &Value, view: &View) {
         .or_else(|| call["who"].as_str())
         .unwrap_or_default();
     let in_group = !call["group"].is_null();
+    // A group's ring is headed by who is calling, where the service says,
+    // with their picture; otherwise by the group (one layout everywhere).
+    let ringing_group = in_group && call["state"] == "ringing";
+    let caller = model::ring_caller(call).filter(|_| ringing_group);
+    let (title, face_id, picture, group_face) = match &caller {
+        Some(who) => (
+            who.as_str(),
+            call["caller"]["id"].as_str().unwrap_or(face_id),
+            call["caller"]["picture"].as_str(),
+            false,
+        ),
+        None => (name, face_id, call["picture"].as_str(), in_group),
+    };
     for slot in [&c.picture, &c.stage_face] {
         clear(slot);
-        slot.append(&face_of(
-            face_id,
-            &initial_of(name),
-            call["picture"].as_str(),
-            112,
-            in_group,
-        ));
+        slot.append(&face_of(face_id, &initial_of(title), picture, 112, group_face));
     }
-    c.name.set_text(name);
-    c.row_name.set_text(name);
+    c.name.set_text(title);
+    c.row_name.set_text(title);
+    // Its own lines say it is a group call: "Is calling you" is not said too.
+    c.standing.set_visible(!ringing_group && !c.compact.get());
     let state = call["state"].as_str().unwrap_or_default();
     let seconds = call["seconds"].as_u64().unwrap_or(0);
     // Each call asks again before showing anyone's video, a video call
@@ -5827,7 +5836,7 @@ fn draw_call(ui: &Rc<Ui>, call: &Value, view: &View) {
     c.mute.set_visible(state == "live");
     // In a group: who is calling and who looks after it, Add people, and
     // who is on it; between two, Add people. Answer is shown there too.
-    draw_group_call(ui, call, name, state);
+    draw_group_call(ui, call, state);
     // Whose folder its files are: the person's, or the group's.
     *c.with.borrow_mut() = if group {
         call["group"]
@@ -7166,7 +7175,7 @@ fn answer_with_reach(ui: &Rc<Ui>, share: bool) {
 /// in it, who looks after it and whether answering joins it, while it
 /// rings; Add people while it is live, for whoever may; and who is in the
 /// group, each on the call or with Ring.
-fn draw_group_call(ui: &Rc<Ui>, call: &Value, name: &str, state: &str) {
+fn draw_group_call(ui: &Rc<Ui>, call: &Value, state: &str) {
     let c = &ui.calling;
     let group = call["group"].as_str().map(str::to_owned);
     let calls_here = ui.state.borrow().api >= service::API_CALL_GROUPS;
@@ -7181,9 +7190,7 @@ fn draw_group_call(ui: &Rc<Ui>, call: &Value, name: &str, state: &str) {
     // While it rings.
     let ringing = group.is_some() && state == "ringing";
     let lines = if ringing {
-        let mut l = vec![model::GROUP_CALL.to_owned()];
-        l.extend(model::group_ring(call, name, &members).lines());
-        l
+        model::group_ring(call, &members).lines()
     } else {
         Vec::new()
     };
@@ -7191,7 +7198,7 @@ fn draw_group_call(ui: &Rc<Ui>, call: &Value, name: &str, state: &str) {
     if widget_key(c.group_lines.upcast_ref()) != key {
         clear(&c.group_lines);
         for (i, l) in lines.iter().enumerate() {
-            let w = label(l, if i == 0 { &["heading"] } else { &["dim-label"] });
+            let w = label(l, if i == 0 { &[] } else { &["dim-label"] });
             w.set_justify(gtk::Justification::Center);
             w.set_halign(gtk::Align::Center);
             w.set_max_width_chars(56);
