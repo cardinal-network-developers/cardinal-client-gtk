@@ -28,7 +28,7 @@ from words import Win
 
 TOOLS = scene.HERE.parent / ".tools/root"
 OUT = Path(out_arg or scene.HERE / "shots")
-DISPLAY = ":93"
+DISPLAY = scene.xdisplay(":93")
 results = []
 
 # The window says where its buttons and lines are, by their words

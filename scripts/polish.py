@@ -31,7 +31,7 @@ from words import Win
 
 TOOLS = scene.HERE.parent / ".tools/root"
 OUT = Path(out_arg or scene.HERE / "shots")
-DISPLAY = ":91"
+DISPLAY = scene.xdisplay(":91")
 HOLD = os.environ.get("POLISH_HOLD")
 results = []
 

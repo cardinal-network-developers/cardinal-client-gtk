@@ -21,7 +21,7 @@ import guardians
 from words import Win
 
 TOOLS = scene.HERE.parent / ".tools/root"
-DISPLAY = ":98"
+DISPLAY = scene.xdisplay(":98")
 # The window says where its buttons are, by their words (scripts/words.py).
 W = None
 

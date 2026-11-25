@@ -27,7 +27,7 @@ from scene import CLIENT, Person, until
 
 TOOLS = scene.HERE.parent / ".tools/root"
 OUT = Path(out_arg or scene.HERE / "shots")
-DISPLAY = ":95"
+DISPLAY = scene.xdisplay(":95")
 FIELD = (700, 688)     # the box written in, in a 1120x720 window
 MESSAGES = (700, 350)  # the conversation
 results = []

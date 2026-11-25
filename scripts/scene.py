@@ -67,6 +67,13 @@ def private_bus():
 private_bus()
 
 
+def xdisplay(name):
+    """The X display `name` (":98"), moved by DRIVE_DISPLAY_OFFSET (default
+    0): two runs on one machine, each with an offset of its own, then use
+    displays of their own."""
+    return f":{int(name[1:]) + int(os.environ.get('DRIVE_DISPLAY_OFFSET') or 0)}"
+
+
 def free_port():
     s = socket.socket()
     s.bind(("127.0.0.1", 0))
@@ -176,7 +183,7 @@ def main():
         (ana.mount / "Notes.txt").write_text("Call the plumber.\n")
         ana.cli("flush")
 
-        display = ":97"
+        display = xdisplay(":97")
         xvfb = subprocess.Popen(["Xvfb", display, "-screen", "0", f"{SIZE}x24", "-nolisten", "tcp"],
                                 stderr=subprocess.DEVNULL)
         time.sleep(0.6)

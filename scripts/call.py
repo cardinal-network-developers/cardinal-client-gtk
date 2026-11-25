@@ -82,6 +82,7 @@ class Screen:
         `size` is the screen's; the window starts at its usual size. `client`
         is another build of the window, and `env` more of its environment.
         The window says where its call's buttons are (`press`)."""
+        display = scene.xdisplay(display)
         self.display = display
         self.buttons_file = person.home / f"buttons{display.strip(':')}.json"
         self.buttons_file.unlink(missing_ok=True)
