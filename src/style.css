@@ -132,27 +132,26 @@ row:drop(active), button:drop(active) {
   color: white;
   transition: opacity 400ms ease-out;
 }
-.call-controls.compact label { color: white; }
-.call-controls.compact button {
+/* Only the row's own buttons: the list Who is in it opens from one of
+   them is a popover drawn as any other. */
+.call-controls.compact > button {
   min-height: 26px;
   padding: 2px 12px;
   font-size: 0.9em;
   color: white;
 }
-.call-controls.compact button:not(.destructive-action):not(.call-answer) {
+.call-controls.compact > button:not(.destructive-action):not(.call-answer) {
   background-color: alpha(white, 0.1);
 }
-.call-controls.compact button:not(.destructive-action):not(.call-answer):hover {
+.call-controls.compact > button:not(.destructive-action):not(.call-answer):hover {
   background-color: alpha(white, 0.18);
 }
-.call-controls.compact button:not(.destructive-action):not(.call-answer):active,
-.call-controls.compact button:not(.destructive-action):not(.call-answer):checked {
+.call-controls.compact > button:not(.destructive-action):not(.call-answer):active,
+.call-controls.compact > button:not(.destructive-action):not(.call-answer):checked {
   background-color: alpha(white, 0.28);
 }
-.call-controls.compact button:disabled,
-.call-controls.compact button:disabled label { color: alpha(white, 0.5); }
 .call-controls.compact.slim { padding: 4px 6px; }
-.call-controls.compact.slim button {
+.call-controls.compact.slim > button {
   min-height: 22px;
   padding: 1px 7px;
   font-size: 0.82em;

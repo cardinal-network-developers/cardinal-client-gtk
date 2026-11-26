@@ -275,7 +275,7 @@ def row_contrast(png, d, buttons):
     (x, y) = [round(v) for v in d["at"]]
     bx, by, bw, bh = [round(v) for v in band]
     end = buttons.get("end")
-    right = (end[0] - 2) if end else x + bx + bw
+    right = round(end[0] - 2) if end else x + bx + bw
     box = (x + bx + bh // 2, y + by + 3, max(1, right - (x + bx + bh // 2)), max(1, bh - 6))
     ls = sorted(luminance(p) for row in pixels(png, box) for p in row)
     if not ls:
