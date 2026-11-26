@@ -155,6 +155,12 @@ def run(part, logs, release):
                 sys.stdout.flush()
             code = p.wait()
             timer.cancel()
+            # Whatever the part left running in its process group (a service
+            # started before it stopped, that it never came to stop) ends with it.
+            try:
+                os.killpg(p.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
         text = log.read_text(errors="replace")
         sums = SUMMARY.findall(text)
         if sums:
