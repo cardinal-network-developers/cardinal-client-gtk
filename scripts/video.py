@@ -23,7 +23,11 @@ to what the other keeps; but sends its whole picture, so that the other,
 clicking, sees all of it. The buttons are one compact row over the bottom
 of the picture, with who and how long, Shared files and Add people in
 it, and nothing stacked below the picture; slimmer in Sam's tall window,
-it fades with nothing moving and comes back when the pointer moves.
+it fades with nothing moving and comes back when the pointer moves. Its
+words are light on a dark backdrop, 4.5:1 or more, measured in screenshots
+over the test picture, and in two more calls over a plain black and a
+plain white picture, in the light and the dark theme
+(ADW_DEBUG_COLOR_SCHEME).
 
 A call started with Call asks nothing at the start, cameras off; Ana's
 camera on asks Sam; his own on, he is asked nothing and sees her, and she
@@ -250,6 +254,36 @@ def report_box(report):
     return box_of
 
 
+def luminance(p):
+    """The relative luminance of an sRGB pixel (WCAG 2)."""
+    def lin(v):
+        v /= 255
+        return v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4
+    r, g, b = (lin(v) for v in p)
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def row_contrast(png, d, buttons):
+    """How the compact row's words and icons stand out from its backdrop in
+    a screenshot: the luminance of its brightest few pixels (the words, if
+    they are light) and of its middling ones (the backdrop), and their
+    contrast ratio. Leave call, red, is left out, as are the row's rounded
+    ends."""
+    band = (d.get("controls") or {}).get("band")
+    if not band or not d.get("at"):
+        return None
+    (x, y) = [round(v) for v in d["at"]]
+    bx, by, bw, bh = [round(v) for v in band]
+    end = buttons.get("end")
+    right = (end[0] - 2) if end else x + bx + bw
+    box = (x + bx + bh // 2, y + by + 3, max(1, right - (x + bx + bh // 2)), max(1, bh - 6))
+    ls = sorted(luminance(p) for row in pixels(png, box) for p in row)
+    if not ls:
+        return None
+    words, backdrop = ls[int(len(ls) * 0.98)], ls[len(ls) // 2]
+    return words, backdrop, (max(words, backdrop) + 0.05) / (min(words, backdrop) + 0.05)
+
+
 def stir(screen, report):
     """The pointer moved over the picture, as a person's would: the compact
     row comes back."""
@@ -395,6 +429,11 @@ def main():
         a.shot("video-6-controls-wide-ana.png")
         s.shot("video-7-controls-tall-sam.png", TALL_SHOT)
         da, ds = drawn(heard_a), drawn(heard_s)
+        busy = [row_contrast(OUT / "video-6-controls-wide-ana.png", da, a.buttons()),
+                row_contrast(OUT / "video-7-controls-tall-sam.png", ds, s.buttons())]
+        print("the row over the test picture (words, backdrop, ratio):", busy)
+        check(f"over a busy picture the row's words are light on a dark backdrop, 4.5:1 or more ({busy})",
+              all(r and r[0] > 0.6 and r[0] > r[1] and r[2] >= 4.5 for r in busy))
         print("controls: ana", da.get("controls"), "sam", ds.get("controls"))
         check("moved over, each row is back: compact, over the bottom of the picture",
               da["controls"]["compact"] and not da["controls"]["faded"]
@@ -606,6 +645,10 @@ def main():
             x.close()
         screens = []
 
+        # The row over a black and over a white picture, in the light and
+        # the dark theme.
+        contrast(ana, sam, name, root)
+
         # The shape of a picture: Ana sends 208 by 360 of a ball.
         ratios = shapes(ana, sam, name, root)
         olds = [x.split("=", 1) for x in os.environ.get("OLD_CLIENTS", "").split(",") if "=" in x]
@@ -620,6 +663,54 @@ def main():
     failed = [w for w, ok in results if not ok]
     print(f"\n{len(results) - len(failed)} passed, {len(failed)} failed")
     sys.exit(1 if failed else 0)
+
+
+# videotestsrc's plain black and plain white.
+BLACK, WHITE = "2", "3"
+
+
+def contrast(ana, sam, name, root):
+    """The compact row is readable over any picture: two calls, in which
+    each window sees the other's plain black or plain white picture, one
+    window in the light theme and the other in the dark, then the other
+    way about. The row's words must be light on a dark backdrop, at 4.5:1
+    or more, over each."""
+    for n, (ana_theme, ana_sends, sam_theme, sam_sends) in enumerate((
+            ("prefer-light", WHITE, "prefer-dark", BLACK),
+            ("prefer-dark", BLACK, "prefer-light", WHITE))):
+        heard_a, heard_s = Path(root) / f"ana-c{n}.json", Path(root) / f"sam-c{n}.json"
+        a = Screen(":171", ana, 440, heard_a, f"person:{name}",
+                   env={"CARDINAL_UI_CAMERA_PATTERN": ana_sends, "ADW_DEBUG_COLOR_SCHEME": ana_theme})
+        s = Screen(":172", sam, 660, heard_s, "person:Ana",
+                   env={"CARDINAL_UI_CAMERA_PATTERN": sam_sends, "ADW_DEBUG_COLOR_SCHEME": sam_theme})
+        try:
+            a.press("video_call")
+            until(lambda: state(sam) == "ringing", "the contrast call rings", 10)
+            s.press("answer")
+            until(lambda: state(ana) == "live", "the contrast call is live", 10)
+            s.press("show")
+            s.press("camera")
+            until(lambda: drawn(heard_s).get("their_picture") and drawn(heard_a).get("their_picture"),
+                  "each sees the other's picture", 20)
+            time.sleep(2)
+            for x, heard, me, theirs, theme in ((a, heard_a, "ana", sam_sends, ana_theme),
+                                                (s, heard_s, "sam", ana_sends, sam_theme)):
+                stir(x, heard)
+                over = "dark" if theirs == BLACK else "light"
+                shot = f"video-row-over-{over}-{theme.split('-')[1]}-theme-{me}.png"
+                x.shot(shot, WIDE)
+                d = drawn(heard)
+                r = row_contrast(OUT / shot, d, x.buttons())
+                print(f"{shot}: words, backdrop, ratio = {r}; controls {d.get('controls')}")
+                check(f"over a {over} picture, {theme.split('-')[1]} theme, the row's words are light "
+                      f"on a dark backdrop, 4.5:1 or more ({r and [round(v, 3) for v in r]})",
+                      r is not None and not d["controls"]["faded"]
+                      and r[0] > 0.6 and r[0] > r[1] and r[2] >= 4.5)
+            a.press("end")
+            until(lambda: sam.ask({"cmd": "call"})["call"] is None, "the contrast call ends", 10)
+        finally:
+            a.close()
+            s.close()
 
 
 def shapes(ana, sam, name, root):

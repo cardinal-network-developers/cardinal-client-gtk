@@ -95,7 +95,7 @@ row:drop(active), button:drop(active) {
 .pin-badge {
   padding: 2px 8px;
   border-radius: 10px;
-  background-color: alpha(black, 0.55);
+  background-color: alpha(black, 0.65);
   color: white;
   font-size: smaller;
 }
@@ -111,27 +111,46 @@ row:drop(active), button:drop(active) {
 }
 .writing:focus-within { box-shadow: 0 0 0 2px @accent_color; }
 .writing textview, .writing textview text { background-color: transparent; }
-/* Who a face on a group call is, along its bottom. */
+/* Who a face on a group call is, along its bottom: light words on a dark
+   backdrop, readable over a black, a white or a busy picture (white on
+   alpha(black, 0.65) over white is 7:1), in either theme. */
 .face-name {
   padding: 2px 8px;
   border-radius: 10px;
-  background-color: alpha(black, 0.55);
+  background-color: alpha(black, 0.65);
   color: white;
   font-size: smaller;
 }
 /* A call's buttons over its video: one compact row that fades when nothing
-   moves, slimmer in a picture taller than wide. */
+   moves, slimmer in a picture taller than wide. Light words and icons on a
+   dark backdrop whatever the picture or the theme; Leave call keeps its red,
+   Answer its green. */
 .call-controls.compact {
   padding: 6px 8px;
   border-radius: 22px;
-  background-color: alpha(black, 0.45);
+  background-color: alpha(black, 0.65);
+  color: white;
   transition: opacity 400ms ease-out;
 }
+.call-controls.compact label { color: white; }
 .call-controls.compact button {
   min-height: 26px;
   padding: 2px 12px;
   font-size: 0.9em;
+  color: white;
 }
+.call-controls.compact button:not(.destructive-action):not(.call-answer) {
+  background-color: alpha(white, 0.1);
+}
+.call-controls.compact button:not(.destructive-action):not(.call-answer):hover {
+  background-color: alpha(white, 0.18);
+}
+.call-controls.compact button:not(.destructive-action):not(.call-answer):active,
+.call-controls.compact button:not(.destructive-action):not(.call-answer):checked {
+  background-color: alpha(white, 0.28);
+}
+.call-controls.compact button:disabled,
+.call-controls.compact button:disabled label { color: alpha(white, 0.5); }
 .call-controls.compact.slim { padding: 4px 6px; }
 .call-controls.compact.slim button {
   min-height: 22px;
@@ -143,7 +162,7 @@ row:drop(active), button:drop(active) {
 .video-ask {
   padding: 4px 6px 4px 14px;
   border-radius: 16px;
-  background-color: alpha(black, 0.55);
+  background-color: alpha(black, 0.65);
   color: white;
 }
 .video-ask button { color: white; font-weight: bold; }
