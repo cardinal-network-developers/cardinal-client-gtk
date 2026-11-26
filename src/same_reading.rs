@@ -294,6 +294,9 @@ mod old {
     }
 }
 
+/// The old way's folder entry, for the benchmark.
+pub use old::FileEntry as OldFileEntry;
+
 /// A captured reply's bytes.
 fn reply(name: &str) -> Vec<u8> {
     let at = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/replies").join(format!("{name}.bin"));

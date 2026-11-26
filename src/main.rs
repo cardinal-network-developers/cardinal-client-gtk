@@ -10,6 +10,7 @@
 #![recursion_limit = "512"]
 
 mod api;
+mod bench;
 mod call;
 mod camera;
 mod faces;

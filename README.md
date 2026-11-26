@@ -7,9 +7,11 @@ record in the base encoding to a message, over a Unix socket of type
 only the base encoding of Cardinal (`cardinal-encoding`, from the node checked
 out beside this one, `../node`), so a client in any language can do the same.
 
-The window names every field as the tables do, from its own copy of them,
-`src/api/table.rs` (the service's `crates/cardinald/src/api/table.rs`,
-copied as it is), and holds ids, keys and hashes as hex, which go as bytes.
+The window asks and reads typed records from the node's shared
+`cardinal-interface` crate (`../node/crates/interface`), ids as bytes, for
+the requests moved so far (TYPED.md says which, and how the rest follow);
+the rest it still names by its own copy of the tables, `src/api/table.rs`,
+holding ids, keys and hashes as hex, which go as bytes.
 Bytes name an id and nothing else, so an id goes as bytes only as a reply
 gave it, whole or in the short form the service hands out; what a person
 typed goes as text. A reply that comes in pages is asked for page by page

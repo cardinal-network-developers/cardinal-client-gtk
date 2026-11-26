@@ -205,7 +205,7 @@ fn past(r: &api::Refused, before: bool) -> Option<Value> {
 /// A request's whole answer on a connection, page by page where it comes
 /// in pages. An item too large for a message on its own is left out, and
 /// the rest is shown.
-fn pages(s: &Socket, req: &Value) -> Result<Value, api::Refused> {
+pub(crate) fn pages(s: &Socket, req: &Value) -> Result<Value, api::Refused> {
     let paged = api::request(req["cmd"].as_str().unwrap_or(""))
         .filter(|spec| spec.page != api::Page::Whole && req.get("limit").is_none());
     let Some(spec) = paged else {
@@ -651,20 +651,34 @@ fn opened() -> Result<Socket, api::Refused> {
 
 /// Sends a typed request on a connection and reads its reply, typed.
 pub fn exchange_typed<A: Ask>(s: &Socket, args: &A) -> Result<A::Reply, api::Refused> {
-    let gone = |e: io::Error| api::Refused::new(api::MALFORMED, e.to_string());
     let msg = args
         .encode()
         .map_err(|e| api::Refused::new(api::MALFORMED, e.0))?;
-    send(s, &msg).map_err(gone)?;
-    let reply = recv(s)
+    read_reply::<A>(&exchange_bytes(s, &msg)?)
+}
+
+/// One message out and its reply back: written once, not for each request.
+#[inline(never)]
+fn exchange_bytes(s: &Socket, msg: &[u8]) -> Result<Vec<u8>, api::Refused> {
+    let gone = |e: io::Error| api::Refused::new(api::MALFORMED, e.to_string());
+    send(s, msg).map_err(gone)?;
+    recv(s)
         .map_err(gone)?
-        .ok_or_else(|| api::Refused::new(api::MALFORMED, "the service closed the connection"))?;
-    read_reply::<A>(&reply)
+        .ok_or_else(|| api::Refused::new(api::MALFORMED, "the service closed the connection"))
 }
 
 /// A reply off the wire, read as the request's own reply type; an error
 /// as the window has always read one ([`api::refusal`]).
 pub fn read_reply<A: Ask>(msg: &[u8]) -> Result<A::Reply, api::Refused> {
+    let r = reply_fields(A::REQUEST.name, msg)?;
+    // Keys 0 and 1 are no field of a reply's, and are passed over.
+    A::Reply::take_fields(r, &At::Top(A::REQUEST.name))
+        .map_err(|why| api::Refused::new(api::MALFORMED, why))
+}
+
+/// A reply's record, once it says it was done: written once.
+#[inline(never)]
+fn reply_fields(name: &str, msg: &[u8]) -> Result<Record, api::Refused> {
     let malformed = |why: String| api::Refused::new(api::MALFORMED, why);
     let r = Record::decode(msg).map_err(|e| malformed(format!("not one record: {e}")))?;
     let status = r
@@ -672,10 +686,9 @@ pub fn read_reply<A: Ask>(msg: &[u8]) -> Result<A::Reply, api::Refused> {
         .and_then(Wire::as_uint)
         .ok_or_else(|| malformed("a reply's key 0 is its status".to_owned()))?;
     if status != api::OK {
-        return Err(api::refusal(A::REQUEST.name, status, &r));
+        return Err(api::refusal(name, status, &r));
     }
-    // Keys 0 and 1 are no field of a reply's, and are passed over.
-    A::Reply::take_fields(r, &At::Top(A::REQUEST.name)).map_err(malformed)
+    Ok(r)
 }
 
 /// Where to ask from to go on past an item too large for a message on its
@@ -702,7 +715,7 @@ pub(crate) fn past_typed<A: Ask>(asked: &A, r: &api::Refused) -> Option<A> {
 /// A typed request's whole answer on a connection, page by page where it
 /// comes in pages, unless its arguments ask for one page themselves. An item
 /// too large for a message on its own is left out, and the rest is shown.
-fn typed_pages<A: Ask>(s: &Socket, args: &A) -> Result<A::Reply, api::Refused> {
+pub(crate) fn typed_pages<A: Ask>(s: &Socket, args: &A) -> Result<A::Reply, api::Refused> {
     if A::REQUEST.page == Page::Whole || args.one_page() {
         return exchange_typed(s, args);
     }
