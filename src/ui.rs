@@ -6686,10 +6686,19 @@ fn start_call(ui: &Rc<Ui>) {
 /// offered, named always, so that a window with no video says so; a group's
 /// call names none, and may ring some of its people (D94).
 fn call_start(chat: ChatId, ring: Option<Vec<iface::typed::Reference>>) -> iface::CallStartArgs {
+    call_start_with(chat, ring, video_here())
+}
+
+/// The same, where this computer can do video or cannot.
+pub(crate) fn call_start_with(
+    chat: ChatId,
+    ring: Option<Vec<iface::typed::Reference>>,
+    video: bool,
+) -> iface::CallStartArgs {
     let names = |n: &[&str]| n.iter().map(|&n| n.to_owned()).collect();
     let format_names = match chat {
         ChatId::Group(_) => None,
-        _ if video_here() => Some(names(&[crate::call::VOICE_FORMAT, crate::call::VIDEO_FORMAT])),
+        _ if video => Some(names(&[crate::call::VOICE_FORMAT, crate::call::VIDEO_FORMAT])),
         _ => Some(names(&[crate::call::VOICE_FORMAT])),
     };
     iface::CallStartArgs {
@@ -6703,7 +6712,7 @@ fn call_start(chat: ChatId, ring: Option<Vec<iface::typed::Reference>>) -> iface
 
 /// What a call is answered with: voice alone, since seeing anyone's video
 /// waits for the person's Show video (`basics/video.md`, Turning it off).
-fn call_answer() -> iface::CallAnswerArgs {
+pub(crate) fn call_answer() -> iface::CallAnswerArgs {
     iface::CallAnswerArgs {
         format_names: Some(model::taking(false).into_iter().map(str::to_owned).collect()),
         ..iface::CallAnswerArgs::new()
@@ -6711,15 +6720,16 @@ fn call_answer() -> iface::CallAnswerArgs {
 }
 
 /// The window's old way of asking for a call, by name, kept to show that
-/// the typed one says the same (`tests::calls_say_what_they_said_by_name`).
+/// the typed one says the same (`same_bytes`); whether this computer can do
+/// video is given, where the old way asked.
 #[cfg(test)]
-fn with_formats(mut v: Value) -> Value {
+pub(crate) fn with_formats(mut v: Value, video_here: bool) -> Value {
     if v.get("group").is_some() || v.get("format_names").is_some() {
         return v;
     }
     // Named always, so a window with no video says so: voice only.
     match v["cmd"].as_str() {
-        Some("call-start") if video_here() => {
+        Some("call-start") if video_here => {
             v["format_names"] = named!([crate::call::VOICE_FORMAT, crate::call::VIDEO_FORMAT]);
         }
         Some("call-start" | "call-answer") => {
@@ -11242,7 +11252,14 @@ async fn share_from_disk(
             .iter()
             .map(|f| f.to_string_lossy().into_owned())
             .collect();
-        ask(named!({"cmd": "say", "who": who, "text": text, "attach": attach})).await?;
+        // `who` is the start of their id in hex, sent as text (as it was).
+        let said = iface::SayArgs {
+            who: Some(iface::typed::Reference::Typed(who.to_owned())),
+            text: Some(text.to_owned()),
+            attach: Some(attach),
+            ..iface::SayArgs::new()
+        };
+        service::asked(said).await?;
     }
     if !inside.is_empty() {
         ask(named!({"cmd": "share", "who": who, "paths": inside})).await?;
@@ -11362,31 +11379,17 @@ fn share_dialog(ui: &Rc<Ui>, what: Sharing) {
 
     let l = list.clone();
     glib::spawn_future_local(async move {
-        let Ok(v) = ask(named!({"cmd": "contacts"})).await else {
+        let Ok(v) = service::asked(iface::ContactsArgs::new()).await else {
             return;
         };
-        let empty = Vec::new();
-        let people: Vec<&Value> = v["contacts"]
-            .as_array()
-            .unwrap_or(&empty)
-            .iter()
-            .filter(|c| c["refused"] != true)
-            .collect();
-        let mut categories: Vec<&str> = people
-            .iter()
-            .filter_map(|c| c["category"].as_str())
-            .collect();
+        let people: Vec<&iface::Contact> = v.contacts.iter().filter(|c| !c.refused).collect();
+        let mut categories: Vec<&str> = people.iter().map(|c| c.category.as_str()).collect();
         categories.sort();
         categories.dedup();
         let mut people = people;
-        people.sort_by_key(|c| {
-            (
-                c["category"].as_str().unwrap_or(""),
-                c["name"].as_str().unwrap_or("").to_lowercase(),
-            )
-        });
+        people.sort_by_key(|c| (c.category.as_str(), c.name.to_lowercase()));
         for c in people {
-            let name = c["name"].as_str().unwrap_or("?");
+            let name = c.name.as_str();
             let line = row(10);
             margins(&line, 8, 10);
             line.append(&gtk::Image::from_icon_name("avatar-default-symbolic"));
@@ -11396,13 +11399,15 @@ fn share_dialog(ui: &Rc<Ui>, what: Sharing) {
             // With more than one category, each person says where they are.
             if categories.len() > 1 {
                 line.append(&one_line(
-                    c["category"].as_str().unwrap_or(""),
+                    &c.category,
                     &["dim-label", "small"],
                 ));
             }
             let r = gtk::ListBoxRow::new();
             r.set_child(Some(&line));
-            r.set_widget_name(c["identity"].as_str().unwrap_or(""));
+            // Their id, the start of it as the service gives it, as text:
+            // `share` and `say` still take it so, as a person would type it.
+            r.set_widget_name(&hex(&c.identity));
             r.set_tooltip_text(Some(name));
             l.append(&r);
         }
@@ -12196,15 +12201,13 @@ fn show_invitation(ui: &Rc<Ui>, title: &str, heading: &str, says: &str, code: &s
 
 /// Trusted contacts this person could ask to be a guardian.
 async fn trusted_contacts() -> Vec<String> {
-    let Ok(v) = ask(named!({"cmd": "contacts"})).await else {
+    let Ok(v) = service::asked(iface::ContactsArgs::new()).await else {
         return Vec::new();
     };
-    v["contacts"]
-        .as_array()
+    v.contacts
         .into_iter()
-        .flatten()
-        .filter(|c| c["trusted"] == true && c["refused"] != true)
-        .filter_map(|c| c["name"].as_str().map(str::to_owned))
+        .filter(|c| c.trusted && !c.refused)
+        .map(|c| c.name)
         .collect()
 }
 
@@ -14463,18 +14466,18 @@ mod tests {
     /// taken later, on Show video, by a new answer.
     #[test]
     fn answering_takes_voice_alone() {
-        let answer = with_formats(crate::named!({"cmd": "call-answer"}));
+        let answer = with_formats(crate::named!({"cmd": "call-answer"}), false);
         assert_eq!(
             answer["format_names"],
             crate::named!([crate::call::VOICE_FORMAT])
         );
         // What is named already, and a group's, are left as they are.
         let named = crate::named!({"cmd": "call-answer", "format_names": ["x"]});
-        assert_eq!(with_formats(named.clone()), named);
+        assert_eq!(with_formats(named.clone(), true), named);
         let group = crate::named!({"cmd": "call-start", "group": "ab"});
-        assert_eq!(with_formats(group.clone()), group);
+        assert_eq!(with_formats(group.clone(), true), group);
         let other = crate::named!({"cmd": "call-end"});
-        assert_eq!(with_formats(other.clone()), other);
+        assert_eq!(with_formats(other.clone(), true), other);
     }
 
     /// A face's name, or the self-view, that the compact row would cover

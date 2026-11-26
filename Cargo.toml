@@ -17,8 +17,8 @@ gio = { version = "0.22", features = ["v2_70"] }
 # checked out beside this one.
 cardinal-encoding = { path = "../node/crates/encoding" }
 # The interface's requests, replies and records, typed, declared once for
-# the service and every Rust client (node branch `interface-crate`, a6b2c18
-# or later): asked and read with no tree of names between.
+# the service and every Rust client (node main 4ded0c3 or later, where
+# `crates/interface` came in): asked and read with no tree of names between.
 cardinal-interface = { path = "../node/crates/interface" }
 # What the interface's fields of bytes of any length are.
 bytes = "1"

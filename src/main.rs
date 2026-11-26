@@ -20,6 +20,8 @@ mod notices;
 mod notify;
 mod qr;
 mod records;
+mod same_bytes;
+mod same_reading;
 mod service;
 mod thumbs;
 mod ui;

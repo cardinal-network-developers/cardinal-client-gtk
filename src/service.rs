@@ -682,7 +682,7 @@ pub fn read_reply<A: Ask>(msg: &[u8]) -> Result<A::Reply, api::Refused> {
 /// own, which error 4 names (`apps.md`, Pages): the same arguments with
 /// `after` one more than its place, or `before` its id. Nothing, where the
 /// error does not say, or the request is not paged.
-fn past_typed<A: Ask>(asked: &A, r: &api::Refused) -> Option<A> {
+pub(crate) fn past_typed<A: Ask>(asked: &A, r: &api::Refused) -> Option<A> {
     if r.status != api::TOO_LARGE {
         return None;
     }

@@ -172,7 +172,7 @@ pub struct Moved {
 }
 
 /// "Bo", "Bo and Cy", "Bo, Cy and Dee".
-fn and_list(items: &[String]) -> String {
+pub(crate) fn and_list(items: &[String]) -> String {
     match items {
         [] => String::new(),
         [one] => one.clone(),
