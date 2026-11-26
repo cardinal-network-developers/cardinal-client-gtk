@@ -5,6 +5,8 @@ use gtk::glib;
 use serde::Deserialize;
 
 use crate::api;
+use crate::records::ChatId;
+use cardinal_interface as iface;
 
 /// The last message in a conversation.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
@@ -117,6 +119,10 @@ pub struct Conversation {
     /// service says it: `name` is then what this person calls its people.
     #[serde(skip)]
     pub stored: Option<String>,
+    /// Whose it is, by the id the service gave, as bytes: what a request
+    /// about it names. `id` is the window's key for it, made from this.
+    #[serde(skip)]
+    pub chat: ChatId,
 }
 
 /// A call that ended on this device, as the service says it (*call
@@ -824,7 +830,12 @@ pub fn recovered_line(
 /// Cardinal this one cannot read (`unreadable`), which clears once they
 /// sync.
 pub fn said(v: &api::Value) -> Option<String> {
-    let t = v.as_str()?.trim();
+    said_text(v.as_str())
+}
+
+/// The same, of a typed record's field.
+pub fn said_text(v: Option<&str>) -> Option<String> {
+    let t = v?.trim();
     (!t.is_empty()).then(|| t.to_owned())
 }
 
@@ -1303,9 +1314,12 @@ pub fn unread_words(n: u64) -> String {
 
 impl Conversation {
     /// A group, as the list of people shows it.
+    /// A group read by name: the old way, kept for the tests.
+    #[cfg(test)]
     pub fn of_group(mut g: Conversation) -> Conversation {
         let id = g.group.clone().unwrap_or_default();
         g.id = format!("{GROUP_ID}{id}");
+        g.chat = ChatId::of_key(&g.id);
         g.trusted = true;
         g
     }
@@ -1662,44 +1676,11 @@ impl Met {
     }
 }
 
-/// One message.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-pub struct Message {
-    pub id: String,
-    pub mine: bool,
-    pub text: String,
-    pub time: Option<u64>,
-    pub state: Option<String>,
-    #[serde(default)]
-    pub reply_to: Option<String>,
-    #[serde(default)]
-    pub edited: bool,
-    #[serde(default)]
-    pub reactions: Vec<Reactions>,
-    #[serde(default)]
-    pub attachments: Vec<Attached>,
-    /// Who wrote it, in a group.
-    #[serde(default)]
-    pub from: Option<String>,
-}
-
-/// A file that came with a message.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-pub struct Attached {
-    pub name: String,
-    pub size: Option<u64>,
-    /// Its media type, such as `image/jpeg`.
-    #[serde(rename = "type", default)]
-    pub kind: String,
-}
-
+/// One message, as the service says it: the interface's own record, its
+/// id and the id it replies to as bytes.
+pub use iface::Message;
 /// One reaction to a message, with how many gave it.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-pub struct Reactions {
-    pub text: String,
-    pub count: u64,
-    pub mine: bool,
-}
+pub use iface::Reaction as Reactions;
 
 /// The reactions a window offers.
 pub const REACTIONS: [&str; 6] = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
@@ -1719,26 +1700,9 @@ pub fn replying_to(original: Option<&Message>, name: &str) -> String {
     }
 }
 
-/// One name in a folder.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-pub struct FileEntry {
-    pub name: String,
-    pub folder: bool,
-    pub size: Option<u64>,
-    pub time: Option<u64>,
-    /// A folder of people, such as People.
-    #[serde(default)]
-    pub category: bool,
-    /// Whose folder this is, for one shared with someone.
-    #[serde(default)]
-    pub who: Option<String>,
-    /// The group's id, for a group's folder.
-    #[serde(default)]
-    pub group: Option<String>,
-    /// Who added it, where it was someone other than this person.
-    #[serde(default)]
-    pub added_by: Option<String>,
-}
+/// One name in a folder, as the service says it: the interface's own
+/// record (`category`, whose folder it is, `who` or `group`, as bytes).
+pub use iface::File as FileEntry;
 
 /// What a folder is sorted by. Folders come first whatever it is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1801,11 +1765,13 @@ pub fn can_move(from: &str, to_folder: &str) -> bool {
 pub struct Place {
     #[serde(default)]
     pub kind: String,
-    #[serde(default)]
-    pub who: Option<String>,
+    /// Whose folder it is, for one shared with someone: the start of
+    /// their id, as the service gives it.
+    #[serde(skip)]
+    pub who: Option<[u8; 8]>,
     /// The group's id, for a group's folder or something in one.
-    #[serde(default)]
-    pub group: Option<String>,
+    #[serde(skip)]
+    pub group: Option<[u8; 32]>,
     #[serde(default)]
     pub name: Option<String>,
 }
@@ -1819,9 +1785,9 @@ impl Place {
     /// The conversation of those it is shared with: the person's, or the
     /// group's.
     pub fn chat(&self) -> Option<String> {
-        match (&self.group, &self.who) {
-            (Some(g), _) => Some(format!("{GROUP_ID}{g}")),
-            (None, who) => who.clone(),
+        match (self.group, self.who) {
+            (Some(g), _) => Some(ChatId::Group(g).key()),
+            (None, who) => who.map(|w| ChatId::Person(w).key()),
         }
     }
 
@@ -2173,15 +2139,10 @@ pub fn call_line(state: &str, seconds: u64) -> String {
 /// Whether the other side of a call between two takes video (`call`'s
 /// `they_take`), and so is sent this person's camera. A service from before
 /// `they_take` sends what the answer took (`taken`).
-pub fn they_take_video(call: &crate::api::Value) -> bool {
-    let video = crate::call::draft_format(crate::call::VIDEO_FORMAT);
-    let list = if call["they_take"].as_array().is_some() {
-        &call["they_take"]
-    } else {
-        &call["taken"]
-    };
-    list.as_array()
-        .is_some_and(|l| l.iter().any(|f| f.as_str() == Some(video.as_str())))
+pub fn they_take_video(call: &iface::Call) -> bool {
+    let video = crate::call::draft_format_bytes(crate::call::VIDEO_FORMAT);
+    let list = call.they_take.as_ref().or(call.taken.as_ref());
+    list.is_some_and(|l| l.iter().any(|f| f[..] == video[..]))
 }
 
 /// What an answer takes on a call between two: voice alone, or with Show
@@ -2211,28 +2172,20 @@ pub type Camera = (Vec<u8>, String, bool);
 /// service from before cameras, which says no `camera`: then the window
 /// asks from the start of a call, as before. In a group with nobody heard
 /// yet, none is on.
-pub fn call_cameras(call: &crate::api::Value, name: &str) -> Option<Vec<Camera>> {
-    if call["group"].is_null() {
-        return call["camera"]
-            .as_bool()
-            .map(|on| vec![(Vec::new(), name.to_owned(), on)]);
+pub fn call_cameras(call: &iface::Call, name: &str) -> Option<Vec<Camera>> {
+    if call.group.is_none() {
+        return call.camera.map(|on| vec![(Vec::new(), name.to_owned(), on)]);
     }
-    let voices = call["voices"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    voices
-        .iter()
-        .map(|v| {
-            let voice = hex::decode(v["voice"].as_str()?).ok()?;
-            let name = v["name"]
-                .as_str()
-                .filter(|n| !n.is_empty())
-                .unwrap_or("Someone")
-                .to_owned();
-            Some((voice, name, v["camera"].as_bool()?))
-        })
-        .collect()
+    // A service from before `voices` says nobody's.
+    let voices = call.voices.as_deref().unwrap_or_default();
+    let camera = |v: &iface::Voice| {
+        let name = Some(v.name.as_str())
+            .filter(|n| !n.is_empty())
+            .unwrap_or("Someone")
+            .to_owned();
+        (v.voice.to_vec(), name, v.camera)
+    };
+    Some(voices.iter().map(camera).collect())
 }
 
 /// What the quiet line over a call's video asks, if anything, and its
@@ -2287,20 +2240,19 @@ pub struct CallVoice {
 /// The voices `call` names on a group call (its `voices`), by the bytes a
 /// frame's `from` gives. A voice the service cannot name is not there, and
 /// a service before `voices` names none.
-pub fn call_voices(call: &crate::api::Value) -> std::collections::HashMap<Vec<u8>, CallVoice> {
-    call["voices"]
-        .as_array()
-        .into_iter()
+pub fn call_voices(call: &iface::Call) -> std::collections::HashMap<Vec<u8>, CallVoice> {
+    call.voices
+        .iter()
         .flatten()
-        .filter_map(|v| {
-            let voice = hex::decode(v["voice"].as_str()?).ok()?;
-            let name = v["name"].as_str().filter(|n| !n.is_empty())?.to_owned();
-            let picture = v["picture"]
-                .as_str()
-                .filter(|p| !p.is_empty())
-                .map(str::to_owned);
-            let you = v["you"] == true;
-            Some((voice, CallVoice { name, picture, you }))
+        .filter(|v| !v.name.is_empty())
+        .map(|v| {
+            let picture = v.picture.clone().filter(|p| !p.is_empty());
+            let voice = CallVoice {
+                name: v.name.clone(),
+                picture,
+                you: v.you,
+            };
+            (v.voice.to_vec(), voice)
         })
         .collect()
 }
@@ -2941,7 +2893,9 @@ pub fn card_place_of(said: &[Message], card: &HostCard) -> usize {
         Some(id) => said
             .iter()
             .position(|m| {
-                !m.id.is_empty() && (m.id.starts_with(id.as_str()) || id.starts_with(&m.id))
+                // `hosting` still gives the id as hex.
+                let m = crate::records::hex(&m.id);
+                !m.is_empty() && (m.starts_with(id.as_str()) || id.starts_with(&m))
             })
             .map_or_else(|| card_place(said, card.at), |i| i + 1),
     }
@@ -3311,7 +3265,7 @@ pub fn versions_shown(mut v: Vec<FileVersion>) -> Vec<FileVersion> {
 /// Whether Versions is offered for something in Files: a file, in the
 /// person's own files or in a folder shared with someone or a group.
 pub fn offers_versions(e: &FileEntry, place: &Place) -> bool {
-    !e.folder && !e.category && !place.category()
+    !e.folder && e.category != Some(true) && !place.category()
 }
 
 /// Something deleted from a folder, as `deleted` lists it.
@@ -3562,19 +3516,19 @@ impl GroupRing {
 }
 
 /// A name in a sentence: "you" for this person.
-fn member_named(m: &api::Value) -> Option<String> {
-    if m["you"] == true {
+fn member_named(m: &iface::Member) -> Option<String> {
+    if m.you {
         return Some("you".to_owned());
     }
-    m["name"].as_str().filter(|n| !n.is_empty()).map(str::to_owned)
+    Some(m.name.clone()).filter(|n| !n.is_empty())
 }
 
 /// Who is calling, as the service says it (`caller`): only where a ring
 /// came from one of their own devices, and never this person. None means
 /// the heading is the group, not a guess.
-pub fn ring_caller(call: &api::Value) -> Option<String> {
-    let c = &call["caller"];
-    if !c.is_object() || c["you"] == true {
+pub fn ring_caller(call: &iface::Call) -> Option<String> {
+    let c = call.caller.as_ref()?;
+    if c.you {
         return None;
     }
     member_named(c)
@@ -3582,12 +3536,12 @@ pub fn ring_caller(call: &api::Value) -> Option<String> {
 
 /// The lines of a ring in a group, from `call` and who is in the group, as
 /// `group-members` says.
-pub fn group_ring(call: &api::Value, members: &[Member]) -> GroupRing {
-    let caller_id = ring_caller(call).and(call["caller"]["id"].as_str());
+pub fn group_ring(call: &iface::Call, members: &[Member]) -> GroupRing {
+    let caller_id = ring_caller(call).and(call.caller.as_ref().map(|c| crate::records::hex(&c.id)));
     let others: Vec<String> = members
         .iter()
         .filter(|m| !m.you && !m.left && !m.taken_out)
-        .filter(|m| Some(m.id.as_str()) != caller_id)
+        .filter(|m| Some(&m.id) != caller_id.as_ref())
         .map(|m| m.name.clone())
         .collect();
     let with = if others.is_empty() {
@@ -3595,15 +3549,15 @@ pub fn group_ring(call: &api::Value, members: &[Member]) -> GroupRing {
     } else {
         format!("{GROUP_CALL} with {}", and_list(&others))
     };
-    let admins: Vec<String> = call["admins"]
-        .as_array()
-        .into_iter()
+    let admins: Vec<String> = call
+        .admins
+        .iter()
         .flatten()
         .filter_map(member_named)
         .collect();
     let admins = (!admins.is_empty()).then(|| format!("Looked after by {}", and_list(&admins)));
-    let joins = call["joins"] == true;
-    let reach: Reach = api::from_value(call["reach"].clone()).unwrap_or_default();
+    let joins = call.joins == Some(true);
+    let reach: Reach = call.reach.as_ref().map(Into::into).unwrap_or_default();
     GroupRing {
         with,
         admins,
@@ -3614,8 +3568,8 @@ pub fn group_ring(call: &api::Value, members: &[Member]) -> GroupRing {
 
 /// Whether answering a ring must say whether to share the always-on
 /// device: the window asks, and sends neither answer unasked.
-pub fn ring_asks(call: &api::Value) -> bool {
-    call["joins"] == true && call["reach"]["ask"] == true
+pub fn ring_asks(call: &iface::Call) -> bool {
+    call.joins == Some(true) && call.reach.as_ref().is_some_and(|r| r.ask)
 }
 
 /// Whether this person may add people to a group, and so to its call:
@@ -3849,7 +3803,7 @@ mod tests {
     fn versions_are_offered_for_files_not_people() {
         let file = FileEntry {
             name: "a.txt".into(),
-            ..FileEntry::default()
+            ..crate::records::test::file(crate::named!({}))
         };
         let mine = Place::default();
         assert!(offers_versions(&file, &mine));
@@ -4045,7 +3999,7 @@ mod tests {
             folder,
             size: (!folder).then_some(size),
             time: (!folder).then_some(time),
-            ..Default::default()
+            ..crate::records::test::file(crate::named!({}))
         }
     }
 
@@ -4095,7 +4049,13 @@ mod tests {
     #[test]
     fn a_groups_folder_is_shared_with_everyone_in_it_and_opens_its_conversation() {
         use super::Place;
-        let place = |v: crate::api::Value| -> Place { crate::api::from_value(v).unwrap() };
+        let place = |v: crate::api::Value| -> Place {
+            use crate::records::test::record;
+            let p: iface::Place = record(&crate::api::table::PLACE, crate::named!({}), v);
+            Place::from(&p)
+        };
+        let ab = crate::records::test::id(0xab, 32);
+        let ana_id = crate::records::test::id(0x01, 8);
         let groups = place(crate::named!({"kind": "category", "name": "Groups"}));
         assert_eq!(
             groups.heading("Groups"),
@@ -4106,7 +4066,7 @@ mod tests {
             people.heading("People").1,
             "A folder for each person you know, shared with them"
         );
-        let family = place(crate::named!({"kind": "shared", "group": "ab12", "name": "Family"}));
+        let family = place(crate::named!({"kind": "shared", "group": ab, "name": "Family"}));
         assert_eq!(
             family.heading("Groups/Family"),
             ("Family".into(), "Shared with everyone in Family".into())
@@ -4115,13 +4075,13 @@ mod tests {
             family.heading("Groups/Family/Trip").1,
             "Shared with everyone in Family"
         );
-        assert_eq!(family.chat().as_deref(), Some("g:ab12"));
-        let ana = place(crate::named!({"kind": "shared", "who": "01ff", "name": "Ana"}));
+        assert_eq!(family.chat(), Some(format!("g:{ab}")));
+        let ana = place(crate::named!({"kind": "shared", "who": ana_id, "name": "Ana"}));
         assert_eq!(
             ana.heading("People/Ana").1,
             "Shared with Ana: you both see what is here"
         );
-        assert_eq!(ana.chat().as_deref(), Some("01ff"));
+        assert_eq!(ana.chat(), Some(ana_id));
     }
 
     use super::*;
@@ -4306,7 +4266,7 @@ mod tests {
     fn a_reply_says_what_it_answers() {
         let long = Message {
             text: "x".repeat(70),
-            ..Message::default()
+            ..crate::records::test::message(crate::named!({}))
         };
         assert_eq!(
             replying_to(Some(&long), "Ben"),
@@ -4315,7 +4275,7 @@ mod tests {
         let mine = Message {
             mine: true,
             text: "lunch?".into(),
-            ..Message::default()
+            ..crate::records::test::message(crate::named!({}))
         };
         assert_eq!(replying_to(Some(&mine), "Ben"), "Replying to you: lunch?");
         assert_eq!(
@@ -4339,7 +4299,7 @@ mod tests {
         let mut m = Message {
             mine: true,
             state: Some("read".into()),
-            ..Default::default()
+            ..crate::records::test::message(crate::named!({}))
         };
         assert_eq!(status_mark(&m, "Sam"), (Some("✓✓".into()), "Read".into()));
         m.state = Some("waiting".into());
@@ -4842,16 +4802,17 @@ mod tests {
         let voice = crate::call::draft_format(crate::call::VOICE_FORMAT);
         let both = [voice.clone(), video.clone()];
         let alone = [voice.clone()];
-        assert!(they_take_video(
-            &crate::named!({"they_take": both, "taken": alone})
-        ));
-        assert!(!they_take_video(
-            &crate::named!({"they_take": alone, "taken": both})
-        ));
+        let call = crate::records::test::call;
+        assert!(they_take_video(&call(
+            crate::named!({"they_take": both, "taken": alone})
+        )));
+        assert!(!they_take_video(&call(
+            crate::named!({"they_take": alone, "taken": both})
+        )));
         // A service from before they_take: what the answer took.
-        assert!(they_take_video(&crate::named!({"taken": both})));
-        assert!(!they_take_video(&crate::named!({"taken": alone})));
-        assert!(!they_take_video(&crate::named!({})));
+        assert!(they_take_video(&call(crate::named!({"taken": both}))));
+        assert!(!they_take_video(&call(crate::named!({"taken": alone}))));
+        assert!(!they_take_video(&call(crate::named!({}))));
         assert_eq!(taking(false), [crate::call::VOICE_FORMAT]);
         assert_eq!(
             taking(true),
@@ -4864,8 +4825,9 @@ mod tests {
     #[test]
     fn nobody_is_asked_until_a_camera_is_on() {
         // Between two: the other side's camera, as `camera` says.
-        let off = call_cameras(&crate::named!({"camera": false}), "Ana");
-        let on = call_cameras(&crate::named!({"camera": true}), "Ana");
+        let call = crate::records::test::call;
+        let off = call_cameras(&call(crate::named!({"camera": false})), "Ana");
+        let on = call_cameras(&call(crate::named!({"camera": true})), "Ana");
         assert_eq!(off, Some(vec![(Vec::new(), "Ana".to_owned(), false)]));
         assert_eq!(on, Some(vec![(Vec::new(), "Ana".to_owned(), true)]));
         // At the start, cameras off: nothing asked.
@@ -4885,7 +4847,7 @@ mod tests {
         // Shown: nothing to ask.
         assert_eq!(video_ask(true, false, on.as_deref(), false, "Ana"), None);
         // A service from before cameras: asked from the start, as before.
-        let old = call_cameras(&crate::named!({}), "Ana");
+        let old = call_cameras(&call(crate::named!({})), "Ana");
         assert_eq!(old, None);
         assert_eq!(
             video_ask(false, false, None, false, "Ana"),
@@ -4898,10 +4860,16 @@ mod tests {
         assert!(!shows_unasked(true, false, None));
 
         // In a group, each voice's camera.
-        let group = crate::named!({"group": "ab", "voices": [
-            {"voice": "0101010101010101", "name": "Bo", "camera": false},
-            {"voice": "0202020202020202", "name": "Cy", "camera": true},
-        ]});
+        let voice = |v: u8, name: &str, camera: bool| {
+            crate::named!({"voice": crate::records::test::id(v, 8), "name": name,
+                           "camera": camera, "contact": false,
+                           "identity": crate::records::test::id(v, 8), "you": false})
+        };
+        let g = crate::records::test::id(0xab, 32);
+        let group = call(crate::named!({"group": g, "voices": [
+            voice(1, "Bo", false),
+            voice(2, "Cy", true),
+        ]}));
         let cams = call_cameras(&group, "Family").unwrap();
         assert_eq!(cams.len(), 2);
         assert!(!cams[0].2 && cams[1].2 && cams[1].0 == vec![2; 8]);
@@ -4912,16 +4880,15 @@ mod tests {
             "Cy is sharing video. Show?"
         );
         // Nobody heard yet: none on, nothing asked.
-        let empty = call_cameras(&crate::named!({"group": "ab"}), "Family");
+        let empty = call_cameras(&call(crate::named!({"group": g})), "Family");
         assert_eq!(empty, Some(Vec::new()));
         assert_eq!(
             video_ask(false, false, empty.as_deref(), true, "Family"),
             None
         );
-        // A service from before cameras names voices without one.
-        let old =
-            crate::named!({"group": "ab", "voices": [{"voice": "0101010101010101", "name": "Bo"}]});
-        assert_eq!(call_cameras(&old, "Family"), None);
+        // A service from before cameras, which named voices without one, is
+        // older than any the typed records read (v0.1.27 has them); with no
+        // cameras said, others' video is asked for from the start.
         assert_eq!(
             video_ask(false, false, None, true, "Family").unwrap().0,
             "Video from others is hidden."
@@ -4930,15 +4897,18 @@ mod tests {
 
     #[test]
     fn voices_on_a_group_call_are_named_as_call_names_them() {
-        let call = crate::named!({"voices": [
-            {"voice": "0102030405060708", "identity": "aa", "name": "Ana",
-             "contact": true, "picture": "/p/ana.png", "you": false},
-            {"voice": "1112131415161718", "identity": "bb", "name": "Bo",
-             "contact": false, "you": false},
-            {"voice": "2122232425262728", "identity": "cc", "name": "You", "you": true},
-            {"voice": "not hex", "name": "Nobody"},
-            {"voice": "3132333435363738"}
-        ]});
+        let id = crate::records::test::id;
+        let call = crate::records::test::call(crate::named!({"voices": [
+            {"voice": "0102030405060708", "identity": id(0xaa, 8), "name": "Ana",
+             "contact": true, "picture": "/p/ana.png", "you": false, "camera": false},
+            {"voice": "1112131415161718", "identity": id(0xbb, 8), "name": "Bo",
+             "contact": false, "you": false, "camera": false},
+            {"voice": "2122232425262728", "identity": id(0xcc, 8), "name": "You", "you": true,
+             "contact": false, "camera": false},
+            // A voice the service cannot name is not there.
+            {"voice": "3132333435363738", "identity": id(0xdd, 8), "name": "",
+             "contact": false, "you": false, "camera": false}
+        ]}));
         let v = super::call_voices(&call);
         assert_eq!(v.len(), 3);
         let ana = &v[&vec![1, 2, 3, 4, 5, 6, 7, 8]];
@@ -4949,7 +4919,8 @@ mod tests {
         assert_eq!((bo.name.as_str(), bo.picture.as_deref()), ("Bo", None));
         assert!(v[&vec![0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28]].you);
         // A service before voices, or a call between two, names nobody.
-        assert!(super::call_voices(&crate::named!({"id": "ab"})).is_empty());
+        let between_two = crate::records::test::call(crate::named!({}));
+        assert!(super::call_voices(&between_two).is_empty());
     }
 
     #[test]
@@ -5842,9 +5813,9 @@ mod tests {
         };
         let mut list = HostingList {
             hosting: vec![
-                h(true, true, false, Some("m1")),
+                h(true, true, false, Some(&crate::records::test::id(1, 16))),
                 h(false, true, true, None),
-                h(false, false, false, Some("m2")),
+                h(false, false, false, Some(&crate::records::test::id(2, 16))),
             ],
             ..Default::default()
         };
@@ -5860,12 +5831,12 @@ mod tests {
         assert!(cards[2].asks());
         let of: Vec<&HostCard> = cards.iter().collect();
         assert!(!card_live(&of, 0) && !card_live(&of, 1) && card_live(&of, 2));
-        let said: Vec<Message> = ["m0", "m1", "m2"]
+        let said: Vec<Message> = [0u8, 1, 2]
             .iter()
             .map(|i| Message {
-                id: i.to_string(),
+                id: [*i; 16],
                 time: Some(5),
-                ..Default::default()
+                ..crate::records::test::message(crate::named!({}))
             })
             .collect();
         assert_eq!(card_place_of(&said, &cards[0]), 2);
@@ -5880,9 +5851,9 @@ mod tests {
         let said: Vec<Message> = [10u64, 20, 30]
             .iter()
             .map(|t| Message {
-                id: t.to_string(),
+                id: [*t as u8; 16],
                 time: Some(*t),
-                ..Default::default()
+                ..crate::records::test::message(crate::named!({}))
             })
             .collect();
         assert_eq!(card_place(&said, 5), 0);
@@ -6095,18 +6066,26 @@ mod tests {
 
     #[test]
     fn a_ring_in_a_group_says_who_calls_who_else_is_in_it_and_who_looks_after_it() {
+        let id = |b: u8| crate::records::test::id(b, 8);
         let ms = vec![
             me(),
-            member("01", "Ana", "owner"),
-            member("02", "Bo", "admin"),
-            member("03", "Cy", "member"),
+            member(&id(1), "Ana", "owner"),
+            member(&id(2), "Bo", "admin"),
+            member(&id(3), "Cy", "member"),
         ];
-        let call = named!({
-            "state": "ringing", "group": "ff", "name": "Ana, Bo, Cy, You",
-            "caller": {"id": "01", "name": "Ana"},
-            "admins": [{"id": "01", "name": "Ana"}, {"id": "02", "name": "Bo"}],
+        // A member as `call` names one.
+        let named = |b: u8, name: &str, you: bool| {
+            named!({"id": id(b), "name": name, "you": you, "contact": !you,
+                    "introduce": false, "left": false, "role": "member"})
+        };
+        let group = crate::records::test::id(0xff, 32);
+        let typed = crate::records::test::call;
+        let call = typed(named!({
+            "state": "ringing", "group": group, "name": "Ana, Bo, Cy, You",
+            "caller": named(1, "Ana", false),
+            "admins": [named(1, "Ana", false), named(2, "Bo", false)],
             "for_call": true,
-        });
+        }));
         assert_eq!(ring_caller(&call).as_deref(), Some("Ana"));
         let r = group_ring(&call, &ms);
         assert_eq!(r.with, "Group call with Bo and Cy");
@@ -6117,20 +6096,23 @@ mod tests {
         assert!(!ring_asks(&call));
         // No caller given: the heading is the group, and everyone else is
         // in the line.
-        let passed_on = named!({"state": "ringing", "group": "ff", "admins": [{"id": "01", "name": "Ana"}]});
+        let passed_on = typed(named!({"state": "ringing", "group": group,
+                                      "admins": [named(1, "Ana", false)]}));
         assert_eq!(ring_caller(&passed_on), None);
         let r = group_ring(&passed_on, &ms);
         assert_eq!(r.with, "Group call with Ana, Bo and Cy");
         // Nobody but the caller and this person: just "Group call".
-        let two = vec![me(), member("01", "Ana", "owner")];
+        let two = vec![me(), member(&id(1), "Ana", "owner")];
         assert_eq!(group_ring(&call, &two).with, "Group call");
         // Only offered: answering joins, and the question is asked there.
-        let offered = named!({
-            "state": "ringing", "group": "ff", "caller": {"id": "01", "name": "Ana"},
-            "admins": [{"id": "01", "name": "Ana"}, {"id": "00", "name": "You", "you": true}],
+        let offered = typed(named!({
+            "state": "ringing", "group": group, "caller": named(1, "Ana", false),
+            "admins": [named(1, "Ana", false), named(0, "You", true)],
             "joins": true,
-            "reach": {"ask": true, "who": ["Cy"], "what": ["203.0.113.5:7000"]},
-        });
+            "reach": {"ask": true, "who": ["Cy"], "what": ["203.0.113.5:7000"], "added": [],
+                      "public": false, "said_no": false, "set": false, "shared": false,
+                      "waiting": false},
+        }));
         let r = group_ring(&offered, &ms);
         assert_eq!(r.joins.as_deref(), Some("Answering adds you to this group."));
         assert_eq!(r.admins.as_deref(), Some("Looked after by Ana and you"));

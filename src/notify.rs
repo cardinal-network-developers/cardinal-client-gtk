@@ -9,6 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::model::{Conversation, Message};
+use crate::records::{hex, ChatId};
+use cardinal_interface as iface;
 
 /// One message, as a notification shows it.
 #[derive(Clone, Debug, PartialEq)]
@@ -26,7 +28,7 @@ pub fn said_from(m: &Message) -> Said {
     let mut text = m.text.clone();
     if text.trim().is_empty() {
         if let Some(first) = m.attachments.first() {
-            text = if first.kind.starts_with("image/") {
+            text = if first.r#type.starts_with("image/") {
                 "Sent a picture".to_owned()
             } else {
                 first.name.clone()
@@ -37,7 +39,8 @@ pub fn said_from(m: &Message) -> Said {
         }
     }
     Said {
-        id: m.id.clone(),
+        // Kept among what was told of, on this computer's disk, as text.
+        id: hex(&m.id),
         mine: m.mine,
         text,
         time: m.time,
@@ -51,6 +54,8 @@ pub fn said_from(m: &Message) -> Said {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Talk {
     pub id: String,
+    /// Whose it is, as a request about it names it.
+    pub chat: ChatId,
     pub name: String,
     pub group: bool,
     pub unread: u64,
@@ -61,6 +66,7 @@ impl Talk {
     pub fn of(c: &Conversation) -> Talk {
         Talk {
             id: c.id.clone(),
+            chat: c.chat,
             name: c.name.clone(),
             group: c.is_group(),
             unread: c.unread,
@@ -259,29 +265,29 @@ pub struct Ring {
 }
 
 impl Ring {
-    /// From the service's `call`; nothing where there is no call.
-    pub fn of(call: &crate::api::Value) -> Option<(Ring, String)> {
-        let state = call["state"].as_str()?.to_owned();
-        let conversation = match call["group"].as_str() {
-            Some(g) => format!("{}{g}", crate::model::GROUP_ID),
-            None => call["who"].as_str()?.to_owned(),
+    /// From the service's `call`; nothing where there is no call. Its id
+    /// and its conversation are the window's text, for a notification's
+    /// buttons to carry.
+    pub fn of(call: Option<&iface::Call>) -> Option<(Ring, String)> {
+        let call = call?;
+        let conversation = match call.group {
+            Some(g) => ChatId::Group(g).key(),
+            None => ChatId::Person(call.who).key(),
         };
-        let name = call["name"].as_str().unwrap_or("Someone").to_owned();
-        let id = call["id"].as_str().unwrap_or_default().to_owned();
-        let group = call["group"].as_str().is_some();
-        let caller = call["caller"]["name"]
-            .as_str()
-            .filter(|n| !n.is_empty() && call["caller"]["you"] != true)
-            .map(str::to_owned);
+        let caller = call
+            .caller
+            .as_ref()
+            .filter(|c| !c.name.is_empty() && !c.you)
+            .map(|c| c.name.clone());
         Some((
             Ring {
-                id,
+                id: hex(&call.id),
                 conversation,
-                name,
-                group,
+                name: call.name.clone(),
+                group: call.group.is_some(),
                 caller,
             },
-            state,
+            call.state.to_string(),
         ))
     }
 }
@@ -297,7 +303,7 @@ pub fn missed_or_not(
     rang: Option<Ring>,
     now: Option<(Ring, String)>,
     declined: Option<&str>,
-    ended: &crate::api::Value,
+    ended: Option<&iface::CallEnded>,
 ) -> (Option<Ring>, Option<Ring>) {
     if let Some((ring, state)) = &now {
         if state == "ringing" {
@@ -310,9 +316,7 @@ pub fn missed_or_not(
     let answered = now
         .as_ref()
         .is_some_and(|(r, state)| state == "live" && r.id == was.id);
-    let said = (ended["id"].as_str() == Some(was.id.as_str()))
-        .then(|| ended["how"].as_str())
-        .flatten();
+    let said = ended.filter(|e| hex(&e.id) == was.id).map(|e| &*e.how);
     let not_missed = said.is_some_and(|how| how != "missed");
     if answered || not_missed || declined == Some(was.id.as_str()) {
         return (None, None);
@@ -347,7 +351,6 @@ impl Told {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::{self, Value};
     use crate::named;
 
     #[test]
@@ -368,6 +371,7 @@ mod tests {
     fn talk(unread: u64) -> Talk {
         Talk {
             id: "abc".into(),
+            chat: ChatId::None,
             name: "Sam".into(),
             group: false,
             unread,
@@ -495,67 +499,80 @@ mod tests {
 
     #[test]
     fn a_message_of_files_says_what_came() {
-        let m: Message = api::from_value(named!({
-            "id": "1", "mine": false, "text": "", "time": 1, "state": null,
+        let m: Message = crate::records::test::message(named!({
+            "mine": false, "text": "", "time": 1u64,
             "attachments": [{"name": "a.jpg", "type": "image/jpeg"}]
-        }))
-        .unwrap();
+        }));
         assert_eq!(said_from(&m).text, "Sent a picture");
-        let m: Message = api::from_value(named!({
-            "id": "1", "mine": false, "text": "", "time": 1, "state": null,
-            "attachments": [{"name": "plan.pdf", "type": "application/pdf"}, {"name": "b"}]
-        }))
-        .unwrap();
+        let m: Message = crate::records::test::message(named!({
+            "mine": false, "text": "", "time": 1u64,
+            "attachments": [{"name": "plan.pdf", "type": "application/pdf"},
+                            {"name": "b", "type": ""}]
+        }));
         assert_eq!(said_from(&m).text, "plan.pdf and 1 more");
     }
 
-    fn call(id: &str, state: &str) -> Option<(Ring, String)> {
-        Ring::of(&named!({"id": id, "who": "abc", "name": "Sam", "state": state, "group": null}))
+    /// A call, by one byte of its id; between two, with Sam.
+    fn call(id: u8, state: &str) -> Option<(Ring, String)> {
+        let c = crate::records::test::call(named!({"id": c(id), "who": SAM, "name": "Sam",
+                                                   "state": state}));
+        Ring::of(Some(&c))
+    }
+
+    /// The id of call `n`, as the window holds it.
+    fn c(n: u8) -> String {
+        crate::records::test::id(n, 16)
+    }
+
+    const SAM: &str = "abcdef0123456789";
+
+    fn ended(id: u8, how: &str) -> iface::CallEnded {
+        crate::records::test::ended(named!({"id": c(id), "how": how}))
     }
 
     #[test]
     fn a_call_unanswered_is_missed() {
-        let (rang, missed) = missed_or_not(None, call("c1", "ringing"), None, &Value::Null);
+        let (rang, missed) = missed_or_not(None, call(1, "ringing"), None, None);
         assert_eq!(missed, None);
         let rang = rang.unwrap();
-        assert_eq!(rang.conversation, "abc");
-        let (now, missed) = missed_or_not(Some(rang), None, None, &Value::Null);
+        assert_eq!(rang.conversation, SAM);
+        let (now, missed) = missed_or_not(Some(rang), None, None, None);
         assert_eq!(now, None);
         assert_eq!(missed.unwrap().name, "Sam");
     }
 
     #[test]
     fn a_call_answered_or_declined_here_is_not_missed() {
-        let rang = missed_or_not(None, call("c1", "ringing"), None, &Value::Null).0;
+        let rang = missed_or_not(None, call(1, "ringing"), None, None).0;
         assert_eq!(
-            missed_or_not(rang.clone(), call("c1", "live"), None, &Value::Null),
+            missed_or_not(rang.clone(), call(1, "live"), None, None),
             (None, None)
         );
         assert_eq!(
-            missed_or_not(rang.clone(), None, Some("c1"), &Value::Null),
+            missed_or_not(rang.clone(), None, Some(&c(1)), None),
             (None, None)
         );
         // Another call going live is not this one answered.
-        assert!(missed_or_not(rang, call("c2", "live"), None, &Value::Null)
+        assert!(missed_or_not(rang, call(2, "live"), None, None)
             .1
             .is_some());
     }
 
     #[test]
     fn a_call_taken_on_another_device_is_not_missed() {
-        let rang = missed_or_not(None, call("c1", "ringing"), None, &Value::Null).0;
+        let rang = missed_or_not(None, call(1, "ringing"), None, None).0;
         for how in ["answered_elsewhere", "declined_elsewhere"] {
-            let ended = named!({"id": "c1", "how": how});
+            let ended = ended(1, how);
             assert_eq!(
-                missed_or_not(rang.clone(), None, None, &ended),
+                missed_or_not(rang.clone(), None, None, Some(&ended)),
                 (None, None)
             );
         }
-        let ended = named!({"id": "c1", "how": "missed"});
-        assert!(missed_or_not(rang.clone(), None, None, &ended).1.is_some());
+        let missed = ended(1, "missed");
+        assert!(missed_or_not(rang.clone(), None, None, Some(&missed)).1.is_some());
         // How another call ended says nothing of this one.
-        let ended = named!({"id": "c0", "how": "answered_elsewhere"});
-        assert!(missed_or_not(rang, None, None, &ended).1.is_some());
+        let other = ended(0, "answered_elsewhere");
+        assert!(missed_or_not(rang, None, None, Some(&other)).1.is_some());
     }
 
     #[test]
@@ -581,35 +598,34 @@ mod tests {
 
     #[test]
     fn a_group_call_is_in_the_group() {
-        let (r, state) = Ring::of(
-            &named!({"id": "c", "who": "abc", "name": "Walk", "state": "ringing", "group": "ff"}),
-        )
-        .unwrap();
+        let ff = crate::records::test::id(0xff, 32);
+        let walk = crate::records::test::call(
+            named!({"who": SAM, "name": "Walk", "state": "ringing", "group": ff}),
+        );
+        let (r, state) = Ring::of(Some(&walk)).unwrap();
         assert_eq!(state, "ringing");
-        assert_eq!(r.conversation, "g:ff");
-        assert!(Ring::of(&crate::api::Value::Null).is_none());
+        assert_eq!(r.conversation, format!("g:{ff}"));
+        assert!(Ring::of(None).is_none());
     }
 
     #[test]
     fn a_group_ring_says_it_is_a_group_call_and_who_is_calling() {
-        let (r, _) = Ring::of(&named!({
-            "id": "c", "who": "abc", "name": "Bo, Cy", "state": "ringing", "group": "ff",
-            "caller": {"id": "01", "name": "Ana"},
-        }))
-        .unwrap();
+        let ff = crate::records::test::id(0xff, 32);
+        let ring = |v| Ring::of(Some(&crate::records::test::call(v))).unwrap();
+        let ana = named!({"id": "0101010101010101", "name": "Ana", "you": false, "contact": true,
+                          "introduce": false, "left": false, "role": "member"});
+        let (r, _) = ring(named!({
+            "who": SAM, "name": "Bo, Cy", "state": "ringing", "group": ff, "caller": ana,
+        }));
         assert_eq!(
             ring_says(&r),
             ("Ana is calling".to_owned(), "Group call · Bo, Cy".to_owned())
         );
         assert_eq!(missed_ring_line(&r), "Missed group call from Ana");
-        let (r, _) = Ring::of(
-            &named!({"id": "c", "who": "abc", "name": "Walk", "state": "ringing", "group": "ff"}),
-        )
-        .unwrap();
+        let (r, _) = ring(named!({"who": SAM, "name": "Walk", "state": "ringing", "group": ff}));
         assert_eq!(ring_says(&r), ("Walk".to_owned(), "Group call".to_owned()));
         assert_eq!(missed_ring_line(&r), "Missed group call in Walk");
-        let (r, _) =
-            Ring::of(&named!({"id": "c", "who": "abc", "name": "Ana", "state": "ringing"})).unwrap();
+        let (r, _) = ring(named!({"who": SAM, "name": "Ana", "state": "ringing"}));
         assert_eq!(ring_says(&r), ("Ana is calling".to_owned(), "Cardinal call".to_owned()));
         assert_eq!(missed_ring_line(&r), "Missed call from Ana");
     }

@@ -19,7 +19,9 @@ use serde::de::value::{MapDeserializer, SeqDeserializer};
 use serde::de::{self, IntoDeserializer, Visitor};
 
 pub use table::{Field, Page, Request, Ty};
-use table::{ERROR_FIELDS, EVENTS, FRAMES, PROGRAM, REQUESTS};
+use table::{ERROR_FIELDS, PROGRAM, REQUESTS};
+#[cfg(test)]
+use table::{EVENTS, FRAMES};
 
 /// The largest message either side sends.
 pub const MAX_MESSAGE: usize = 256 * 1024;
@@ -434,8 +436,8 @@ pub struct Refused {
     /// Of error 4 to a page: the item too large for a message on its own,
     /// by its place as `after` counts.
     pub at: Option<u64>,
-    /// And by its id, in hex, where its records have one.
-    pub id: Option<String>,
+    /// And by its id, where its records have one.
+    pub id: Option<Vec<u8>>,
 }
 
 impl Refused {
@@ -536,7 +538,7 @@ fn to_wire(ty: &Ty, v: &Value, at: &str) -> Result<Wire, String> {
     })
 }
 
-fn record_to_wire(
+pub(crate) fn record_to_wire(
     fields: &[Field],
     m: &BTreeMap<String, Value>,
     at: &str,
@@ -631,6 +633,28 @@ pub fn encode_request(req: &Value) -> Result<(&'static Request, Vec<u8>), Refuse
     Ok((spec, r.encode()))
 }
 
+/// An error reply to the request `name`, whose status is `status`: why, and
+/// which item, of error 4 to a page. Read so by name and typed alike.
+pub fn refusal(name: &str, status: u64, r: &Record) -> Refused {
+    let why = r.get(WHY).and_then(Wire::as_text).unwrap_or("");
+    let why = if why.is_empty() {
+        format!("the service refused {name} ({status})")
+    } else {
+        why.to_owned()
+    };
+    // What an error says besides why: which item, of error 4 to a page.
+    let said = record_from_wire(ERROR_FIELDS, r, "error", 2).unwrap_or_default();
+    Refused {
+        status,
+        why,
+        at: said.get("at").and_then(Value::as_u64),
+        id: said
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|h| hex::decode(h).ok()),
+    }
+}
+
 /// A reply off the wire: its fields by name, or its error and why.
 pub fn decode_reply(spec: &Request, msg: &[u8]) -> Result<Value, Refused> {
     let r = Record::decode(msg).map_err(|e| malformed(format!("not one record: {e}")))?;
@@ -639,20 +663,7 @@ pub fn decode_reply(spec: &Request, msg: &[u8]) -> Result<Value, Refused> {
         .and_then(Wire::as_uint)
         .ok_or_else(|| malformed("a reply's key 0 is its status"))?;
     if status != OK {
-        let why = r.get(WHY).and_then(Wire::as_text).unwrap_or("");
-        let why = if why.is_empty() {
-            format!("the service refused {} ({status})", spec.name)
-        } else {
-            why.to_owned()
-        };
-        // What an error says besides why: which item, of error 4 to a page.
-        let said = record_from_wire(ERROR_FIELDS, &r, "error", 2).unwrap_or_default();
-        return Err(Refused {
-            status,
-            why,
-            at: said.get("at").and_then(Value::as_u64),
-            id: said.get("id").and_then(Value::as_str).map(str::to_owned),
-        });
+        return Err(refusal(spec.name, status, &r));
     }
     record_from_wire(spec.reply, &r, spec.name, 2)
         .map(Value::Rec)
@@ -672,6 +683,7 @@ pub fn decode_program(option: &str, msg: &[u8]) -> Result<Value, Refused> {
 
 /// A `watch` event off the wire: the count of changes, for an event that
 /// something changed; `None` for one this window does not know.
+#[cfg(test)]
 pub fn decode_event(msg: &[u8]) -> Result<Option<u64>, Refused> {
     let r = Record::decode(msg).map_err(|e| malformed(format!("not one record: {e}")))?;
     let changed = &EVENTS[0];
@@ -682,7 +694,11 @@ pub fn decode_event(msg: &[u8]) -> Result<Option<u64>, Refused> {
     Ok(Some(seq.and_then(Wire::as_uint).unwrap_or(0)))
 }
 
-/// A frame of a call's media, either way.
+/// A frame of a call's media, either way, by name: the window's old way,
+/// kept where the tests show the typed frames say the same
+/// (`records::tests`). The window reads and writes the interface's own
+/// frame records (`records::read_frame`, `Streamed::message`).
+#[cfg(test)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Frame {
     /// Audio, in the codec this window chose; in a group call, `from`
@@ -721,6 +737,7 @@ pub enum Frame {
     Camera { on: bool },
 }
 
+#[cfg(test)]
 fn frame_kind(name: &str) -> &'static Request {
     FRAMES
         .iter()
@@ -728,11 +745,13 @@ fn frame_kind(name: &str) -> &'static Request {
         .expect("the table has it")
 }
 
+#[cfg(test)]
 fn frame_field(kind: &Request, name: &str) -> u64 {
     field(kind.args, name).expect("the table has it").n
 }
 
 /// A frame as a message.
+#[cfg(test)]
 pub fn frame_message(f: &Frame) -> Vec<u8> {
     let (kind, fields): (_, Vec<(&str, &[u8])>) = match f {
         Frame::Audio { audio, from } => {
@@ -817,6 +836,7 @@ pub fn frame_message(f: &Frame) -> Vec<u8> {
 
 /// A frame off the wire; `None` for one this window does not know, or
 /// that is not one.
+#[cfg(test)]
 pub fn read_frame(msg: &[u8]) -> Option<Frame> {
     let r = Record::decode(msg).ok()?;
     let n = r.get(0)?.as_uint()?;
@@ -1030,7 +1050,7 @@ mod tests {
         let r = decode_reply(request("messages").unwrap(), &msg).unwrap_err();
         assert_eq!(r.status, TOO_LARGE);
         assert_eq!(r.at, Some(7));
-        assert_eq!(r.id.as_deref(), Some("09".repeat(16).as_str()));
+        assert_eq!(r.id.as_deref(), Some(&[9u8; 16][..]));
         // Any other error says nothing of an item.
         let msg = Record::new().with(0, 1u64).with(1, "no").encode();
         let r = decode_reply(request("messages").unwrap(), &msg).unwrap_err();

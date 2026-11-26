@@ -12,7 +12,12 @@ use std::time::Duration;
 use gtk::gio;
 use socket2::{Domain, SockAddr, Socket, Type};
 
+use cardinal_encoding::{Record, Value as Wire};
+use cardinal_interface::typed::{Ask, At, Fields};
+use cardinal_interface::{MessagesArgs, MessagesReply, Page};
+
 use crate::api::{self, Value};
+#[cfg(test)]
 use crate::named;
 
 /// The interface this client was written for.
@@ -193,7 +198,7 @@ fn past(r: &api::Refused, before: bool) -> Option<Value> {
     }
     match before {
         false => r.at.map(|at| Value::Uint(at + 1)),
-        true => r.id.as_deref().map(api::id),
+        true => r.id.as_deref().map(|id| api::id(&hex::encode(id))),
     }
 }
 
@@ -559,28 +564,9 @@ pub async fn refused(req: Value) -> Result<Value, api::Refused> {
     }
 }
 
-/// The newest of a list that pages back from the newest (`messages`), a
-/// page of `limit` at a time, until `enough` says so of what has come or
-/// nothing is older: one reply with them all, oldest first, and whether
-/// anything older is left.
-pub async fn newest(
-    req: Value,
-    limit: u64,
-    enough: impl Fn(&[Value]) -> bool + Send + 'static,
-) -> Result<(Value, bool), String> {
-    let back = move || -> Result<(Value, bool), api::Refused> {
-        let gone = |e: io::Error| api::Refused::new(api::MALFORMED, e.to_string());
-        let s = connect(&socket()).map_err(gone)?;
-        s.set_read_timeout(Some(ANSWER_WITHIN)).map_err(gone)?;
-        back_from_newest(&s, &req, limit, &enough)
-    };
-    match gio::spawn_blocking(back).await {
-        Ok(r) => r.map_err(|r| said(&r)),
-        Err(_) => Err("the request failed".to_owned()),
-    }
-}
-
-/// [`newest`], on a connection.
+/// The window's old way of reading a conversation back from the newest,
+/// by name, kept for the tests that show [`newest_typed`] reads the same.
+#[cfg(test)]
 fn back_from_newest(
     s: &Socket,
     req: &Value,
@@ -628,6 +614,191 @@ fn back_from_newest(
     }
 }
 
+// ---- Asked typed (`cardinal-interface`): no tree of names, bytes as bytes ----
+
+/// Asks the service with a request's own typed arguments, without holding
+/// up the window, and gives its whole reply, every page joined; or why
+/// not, in words for a person, as [`ask`] does.
+pub async fn asked<A: Ask>(args: A) -> Result<A::Reply, String>
+where
+    A::Reply: 'static,
+{
+    refused_typed(args).await.map_err(|r| r.why)
+}
+
+/// The same, with the error's number for a window that tells errors apart.
+pub async fn refused_typed<A: Ask>(args: A) -> Result<A::Reply, api::Refused>
+where
+    A::Reply: 'static,
+{
+    let call = move || {
+        let s = opened()?;
+        typed_pages(&s, &args).map_err(|r| api::Refused { why: said(&r), ..r })
+    };
+    match gio::spawn_blocking(call).await {
+        Ok(reply) => reply,
+        Err(_) => Err(api::Refused::new(1, "the request failed")),
+    }
+}
+
+/// A connection to the service, for one request and its pages.
+fn opened() -> Result<Socket, api::Refused> {
+    let gone = |e: io::Error| api::Refused::new(api::MALFORMED, e.to_string());
+    let s = connect(&socket()).map_err(gone)?;
+    s.set_read_timeout(Some(ANSWER_WITHIN)).map_err(gone)?;
+    Ok(s)
+}
+
+/// Sends a typed request on a connection and reads its reply, typed.
+pub fn exchange_typed<A: Ask>(s: &Socket, args: &A) -> Result<A::Reply, api::Refused> {
+    let gone = |e: io::Error| api::Refused::new(api::MALFORMED, e.to_string());
+    let msg = args
+        .encode()
+        .map_err(|e| api::Refused::new(api::MALFORMED, e.0))?;
+    send(s, &msg).map_err(gone)?;
+    let reply = recv(s)
+        .map_err(gone)?
+        .ok_or_else(|| api::Refused::new(api::MALFORMED, "the service closed the connection"))?;
+    read_reply::<A>(&reply)
+}
+
+/// A reply off the wire, read as the request's own reply type; an error
+/// as the window has always read one ([`api::refusal`]).
+pub fn read_reply<A: Ask>(msg: &[u8]) -> Result<A::Reply, api::Refused> {
+    let malformed = |why: String| api::Refused::new(api::MALFORMED, why);
+    let r = Record::decode(msg).map_err(|e| malformed(format!("not one record: {e}")))?;
+    let status = r
+        .get(0)
+        .and_then(Wire::as_uint)
+        .ok_or_else(|| malformed("a reply's key 0 is its status".to_owned()))?;
+    if status != api::OK {
+        return Err(api::refusal(A::REQUEST.name, status, &r));
+    }
+    // Keys 0 and 1 are no field of a reply's, and are passed over.
+    A::Reply::take_fields(r, &At::Top(A::REQUEST.name)).map_err(malformed)
+}
+
+/// Where to ask from to go on past an item too large for a message on its
+/// own, which error 4 names (`apps.md`, Pages): the same arguments with
+/// `after` one more than its place, or `before` its id. Nothing, where the
+/// error does not say, or the request is not paged.
+fn past_typed<A: Ask>(asked: &A, r: &api::Refused) -> Option<A> {
+    if r.status != api::TOO_LARGE {
+        return None;
+    }
+    let (name, at) = match A::REQUEST.page {
+        Page::Whole => return None,
+        Page::After => ("after", Wire::from(r.at? + 1)),
+        Page::Before { .. } => ("before", Wire::Bytes(r.id.clone()?)),
+    };
+    let n = A::FIELDS.iter().find(|f| f.name == name)?.n;
+    // The arguments' own record, with the cursor moved: rare enough to be
+    // made through the encoding rather than by a setter for each request.
+    let mut rec = Record::decode(&asked.encode().ok()?).ok()?;
+    rec.insert(n, at);
+    A::from_request(rec).ok()
+}
+
+/// A typed request's whole answer on a connection, page by page where it
+/// comes in pages, unless its arguments ask for one page themselves. An item
+/// too large for a message on its own is left out, and the rest is shown.
+fn typed_pages<A: Ask>(s: &Socket, args: &A) -> Result<A::Reply, api::Refused> {
+    if A::REQUEST.page == Page::Whole || args.one_page() {
+        return exchange_typed(s, args);
+    }
+    let mut asked = args.clone();
+    let mut whole: Option<A::Reply> = None;
+    let mut left_out = 0;
+    for _ in 0..MOST_PAGES {
+        let page = match exchange_typed(s, &asked) {
+            Ok(page) => page,
+            Err(r) => {
+                asked = past_typed(&asked, &r).ok_or(r)?;
+                left_out += 1;
+                continue;
+            }
+        };
+        let next = asked.next_page(&page);
+        match whole.as_mut() {
+            None => whole = Some(page),
+            Some(w) => {
+                A::join(w, page);
+            }
+        }
+        match next {
+            Some(n) => asked = n,
+            None => break,
+        }
+    }
+    if left_out > 0 {
+        let cmd = A::REQUEST.name;
+        eprintln!("cardinal-gtk: {left_out} of {cmd}'s items too large for a message left out");
+    }
+    let mut whole = whole.ok_or_else(|| {
+        api::Refused::new(api::TOO_LARGE, "every item is too large for a message")
+    })?;
+    A::whole(&mut whole);
+    Ok(whole)
+}
+
+/// The newest of a conversation's messages, typed, a page of `limit` at a
+/// time, until `enough` says so of what has come or nothing is older: one
+/// reply with them all, oldest first, and whether anything older is left.
+pub async fn newest_typed(
+    args: MessagesArgs,
+    limit: u64,
+    enough: impl Fn(&[cardinal_interface::Message]) -> bool + Send + 'static,
+) -> Result<(MessagesReply, bool), String> {
+    let back = move || back_from_newest_typed(&opened()?, &args, limit, &enough);
+    match gio::spawn_blocking(back).await {
+        Ok(r) => r.map_err(|r| said(&r)),
+        Err(_) => Err("the request failed".to_owned()),
+    }
+}
+
+/// [`newest_typed`], on a connection.
+fn back_from_newest_typed(
+    s: &Socket,
+    args: &MessagesArgs,
+    limit: u64,
+    enough: &dyn Fn(&[cardinal_interface::Message]) -> bool,
+) -> Result<(MessagesReply, bool), api::Refused> {
+    let mut asked = MessagesArgs {
+        limit: Some(limit.max(1)),
+        ..args.clone()
+    };
+    let mut whole: Option<MessagesReply> = None;
+    let mut pages = 0;
+    loop {
+        pages += 1;
+        let page = match exchange_typed(s, &asked) {
+            Ok(page) => page,
+            // A message too large for a message on its own is left out,
+            // and the conversation goes on before it.
+            Err(r) if pages < MOST_PAGES => {
+                asked = past_typed(&asked, &r).ok_or(r)?;
+                continue;
+            }
+            Err(r) => return Err(r),
+        };
+        let more = page.more && page.next.is_some();
+        let next = page.next;
+        let w = match whole.as_mut() {
+            None => whole.insert(page),
+            Some(w) => {
+                <MessagesArgs as Ask>::join(w, page);
+                w
+            }
+        };
+        if !more || enough(&w.messages) || pages >= MOST_PAGES {
+            let mut w = whole.take().expect("a page came");
+            <MessagesArgs as Ask>::whole(&mut w);
+            return Ok((w, more));
+        }
+        asked.before = next.map(|id| cardinal_interface::typed::Reference::Id(id.to_vec()));
+    }
+}
+
 /// News from the service.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum News {
@@ -660,12 +831,17 @@ impl Watching {
 }
 
 /// What the watch connection asks: with `window` while the window is shown.
-fn watch_request(window: bool) -> Value {
-    if window {
-        named!({"cmd": "watch", "window": true})
-    } else {
-        named!({"cmd": "watch"})
+fn watch_request(window: bool) -> cardinal_interface::WatchArgs {
+    cardinal_interface::WatchArgs {
+        window: window.then_some(true),
     }
+}
+
+/// Whether a `watch` event says something changed: the one event there is,
+/// whatever its count.
+fn changed(msg: &[u8]) -> bool {
+    let n = cardinal_interface::EVENT_CHANGED.n;
+    Record::decode(msg).is_ok_and(|r| r.get(0).and_then(Wire::as_uint) == Some(n))
 }
 
 /// Listens for news until the window is gone, saying whether it is shown.
@@ -686,10 +862,10 @@ fn watch_at(path: &Path, w: &Watching, tx: &async_channel::Sender<News>) {
             // Shown or hidden while connecting: what is asked would be stale.
             // The reply comes first; then each event says something changed.
             if w.shown.load(Ordering::SeqCst) == window
-                && exchange(&s, &watch_request(window)).is_ok()
+                && exchange_typed(&s, &watch_request(window)).is_ok()
             {
                 while let Ok(Some(msg)) = recv(&s) {
-                    if !matches!(api::decode_event(&msg), Ok(Some(_))) {
+                    if !changed(&msg) {
                         continue;
                     }
                     if tx.send_blocking(News::Changed).is_err() {

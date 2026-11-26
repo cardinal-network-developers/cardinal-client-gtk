@@ -11,8 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 
-use crate::api::{self, Value};
-use crate::named;
+use crate::api::Value;
 use gtk::prelude::*;
 use gtk::{gio, glib};
 
@@ -155,7 +154,12 @@ impl Notices {
         self.clip = Some(new);
     }
 
-    pub fn call(&mut self, call: &Value, ended: &Value, open: Option<&str>) {
+    pub fn call(
+        &mut self,
+        call: Option<&cardinal_interface::Call>,
+        ended: Option<&cardinal_interface::CallEnded>,
+        open: Option<&str>,
+    ) {
         let now = Ring::of(call);
         let declined = self.declined.as_deref();
         let (rang, missed) = notify::missed_or_not(self.rang.take(), now, declined, ended);
@@ -249,15 +253,18 @@ pub async fn look(
             Vec::new()
         } else {
             // Back from the newest, as far as their unread messages go.
-            let req = crate::ui::about("messages", &t.id, named!({}));
+            let req = cardinal_interface::MessagesArgs {
+                who: t.chat.who(),
+                group: t.chat.group(),
+                ..cardinal_interface::MessagesArgs::new()
+            };
             let unread = t.unread as usize;
-            let theirs =
-                move |m: &[Value]| m.iter().filter(|m| m["mine"] != true).count() >= unread;
-            let Ok((v, _)) = crate::service::newest(req, t.unread + 10, theirs).await else {
+            let theirs = move |m: &[Message]| m.iter().filter(|m| !m.mine).count() >= unread;
+            let Ok((v, _)) = crate::service::newest_typed(req, t.unread + 10, theirs).await
+            else {
                 continue;
             };
-            let all: Vec<Message> = api::from_value(v["messages"].clone()).unwrap_or_default();
-            all.iter().map(notify::said_from).collect()
+            v.messages.iter().map(notify::said_from).collect()
         };
         let mut n = notices.borrow_mut();
         let key = Told::key(me, &t.id);

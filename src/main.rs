@@ -19,6 +19,7 @@ mod model;
 mod notices;
 mod notify;
 mod qr;
+mod records;
 mod service;
 mod thumbs;
 mod ui;

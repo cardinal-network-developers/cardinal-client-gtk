@@ -19,8 +19,13 @@ use cpal::{FromSample, SampleFormat, SizedSample};
 use serde_json::json;
 use socket2::Socket;
 
-use crate::api::{self, Frame};
-use crate::{named, service};
+use cardinal_interface::typed::Streamed;
+use cardinal_interface::{
+    AudioFrame, CallMediaArgs, CameraFrame, KeyFrame, LevelFrame, OtherFrame, ViewportFrame,
+};
+
+use crate::records::{self, FrameIn};
+use crate::service;
 
 const RATE: u32 = 48_000;
 const FRAME: usize = 960;
@@ -223,8 +228,14 @@ pub struct CallAudio {
 
 /// The name a draft format goes by until its document is published
 /// (core `proposals/video.md`).
+#[cfg(test)]
 pub fn draft_format(short: &str) -> String {
     hex::encode(draft_format_bytes(short))
+}
+
+/// The video format's name as a frame carries it.
+fn video_format() -> [u8; 32] {
+    *blake3::hash(format!("cardinal draft format: {VIDEO_FORMAT}").as_bytes()).as_bytes()
 }
 
 /// The same, as the bytes it is.
@@ -531,7 +542,7 @@ fn send_video(stop: &AtomicBool, video: &CallVideo, link: &Socket) {
     if video.group {
         return send_group_video(stop, video, link);
     }
-    let format = draft_format_bytes(VIDEO_FORMAT);
+    let format = video_format();
     let forced = sent_size_for_tests();
     let mut camera: Option<CallCamera> = None;
     let mut encoder: Option<Encoder> = None;
@@ -594,13 +605,13 @@ fn send_video(stop: &AtomicBool, video: &CallVideo, link: &Socket) {
         }
         let Some(e) = &encoder else { continue };
         while let Some(packet) = e.packet() {
-            let frame = Frame::Other {
-                frame: packet,
-                format: format.clone(),
+            let frame = OtherFrame {
+                frame: packet.into(),
+                format,
                 from: None,
                 size: None,
             };
-            if service::send(link, &api::frame_message(&frame)).is_err() {
+            if service::send(link, &frame.message()).is_err() {
                 return;
             }
             video.sent.fetch_add(1, Ordering::Relaxed);
@@ -654,7 +665,7 @@ fn tell_camera(video: &CallVideo, link: &Socket) -> std::io::Result<()> {
     let on = video.camera.load(Ordering::Relaxed);
     let mut said = hold(&video.camera_said);
     if *said != Some(on) {
-        service::send(link, &api::frame_message(&Frame::Camera { on }))?;
+        service::send(link, &CameraFrame { camera: on }.message())?;
         *said = Some(on);
         video.cameras_said.fetch_add(1, Ordering::Relaxed);
     }
@@ -675,12 +686,12 @@ fn tell_view(
     }
     let view = *hold(&video.view);
     if let Some((width, height)) = view.filter(|v| *told != Some(*v)) {
-        let frame = Frame::Viewport {
+        let frame = ViewportFrame {
             width: width.into(),
             height: height.into(),
             from: None,
         };
-        service::send(link, &api::frame_message(&frame))?;
+        service::send(link, &frame.message())?;
         *told = view;
         video.views_sent.fetch_add(1, Ordering::Relaxed);
     }
@@ -693,13 +704,13 @@ fn tell_view(
 /// it changes. Each receiver cuts what it shows (`sent_cut`).
 fn send_group_video(stop: &AtomicBool, video: &CallVideo, link: &Socket) {
     use crate::camera::{CallCamera, Encoder, GROUP_HEIGHT, GROUP_WIDTH};
-    let format = draft_format_bytes(VIDEO_FORMAT);
+    let format = video_format();
     let mut camera: Option<CallCamera> = None;
     let mut zeroed: Vec<Voice> = Vec::new();
     let mut encoders: [Option<Encoder>; 2] = [None, None];
     let mut told: Option<(u16, u16)> = None;
     let mut said: Vec<(Voice, u8)> = Vec::new();
-    let send = |f: &Frame| service::send(link, &api::frame_message(f));
+    let send = |f: &dyn Fn() -> Vec<u8>| service::send(link, &f());
     while !stop.load(Ordering::Relaxed) {
         if tell_view(video, link, &mut told).is_err() || tell_camera(video, link).is_err() {
             return;
@@ -716,11 +727,11 @@ fn send_group_video(stop: &AtomicBool, video: &CallVideo, link: &Socket) {
         asks.extend(crate::faces::zeros_to_say(&mut zeroed, &said, &levels));
         for (voice, level) in asks {
             hold(&video.levels_said).push((hex::encode(&voice), level));
-            let frame = Frame::Level {
+            let frame = LevelFrame {
                 level: level.into(),
-                from: voice,
+                from: records::voice(&voice),
             };
-            if send(&frame).is_err() {
+            if send(&|| frame.message()).is_err() {
                 return;
             }
         }
@@ -792,13 +803,13 @@ fn send_group_video(stop: &AtomicBool, video: &CallVideo, link: &Socket) {
         for (i, e) in encoders.iter().enumerate() {
             let Some(e) = e else { continue };
             while let Some(packet) = e.packet() {
-                let frame = Frame::Other {
-                    frame: packet,
-                    format: format.clone(),
+                let frame = OtherFrame {
+                    frame: packet.into(),
+                    format,
                     from: None,
                     size: Some(i as u64 + 1),
                 };
-                if send(&frame).is_err() {
+                if send(&|| frame.message()).is_err() {
                     return;
                 }
                 video.sent.fetch_add(1, Ordering::Relaxed);
@@ -897,11 +908,11 @@ fn group_picture(
         .is_none_or(|at| now.saturating_duration_since(at) >= KEY_EVERY);
     if lost && due {
         stream.key_asked = Some(now);
-        let ask = Frame::Key {
-            from: Some(from.to_vec()),
+        let ask = KeyFrame {
+            from: records::voice(from),
             size: size.into(),
         };
-        if service::send(link, &api::frame_message(&ask)).is_ok() {
+        if service::send(link, &ask.message()).is_ok() {
             video.keys_asked.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -978,14 +989,15 @@ fn run(
     let link = service::connect(&service::socket()).map_err(gone)?;
     // The service answers first, an error when no call is under way; then
     // the connection carries the call's frames both ways, one to a message.
-    let (spec, asked) = api::encode_request(&named!({"cmd": "call-media"})).map_err(|e| e.why)?;
     link.set_read_timeout(Some(Duration::from_secs(10)))
         .map_err(gone)?;
-    service::send(&link, &asked).map_err(gone)?;
-    let reply = service::recv(&link)
-        .map_err(gone)?
-        .ok_or("the service closed the call's connection")?;
-    api::decode_reply(spec, &reply).map_err(|e| e.why)?;
+    match service::exchange_typed(&link, &CallMediaArgs::new()) {
+        Ok(_) => {}
+        Err(e) if e.why == "the service closed the connection" => {
+            return Err("the service closed the call's connection".to_owned());
+        }
+        Err(e) => return Err(e.why),
+    }
     let incoming = link.try_clone().map_err(gone)?;
     // Sound and video both send on the link, a whole frame to a message.
     let shared = Arc::new(link.try_clone().map_err(gone)?);
@@ -1032,7 +1044,7 @@ fn run(
         );
         let testing = test.is_some();
         let video = video.clone();
-        let video_format = draft_format_bytes(VIDEO_FORMAT);
+        let video_format = video_format();
         let asks = shared.clone();
         std::thread::spawn(move || {
             let mut pictures = Incoming::default();
@@ -1049,33 +1061,34 @@ fn run(
                     Ok(Some(msg)) => msg,
                     Err(_) => continue,
                 };
-                let Some(f) = api::read_frame(&msg) else {
+                let Some(f) = records::read_frame(&msg) else {
                     continue;
                 };
                 let (frame, from) = match f {
-                    Frame::Audio { audio, from } => (audio, from),
-                    Frame::Viewport {
+                    FrameIn::Audio(AudioFrame { audio, from }) => (audio, from),
+                    FrameIn::Viewport(ViewportFrame {
                         width,
                         height,
                         from,
-                    } => {
+                    }) => {
                         if let (Some(video), Ok(w), Ok(h)) =
                             (video.as_ref(), u16::try_from(width), u16::try_from(height))
                         {
-                            hold(&video.viewports).set(from.as_deref(), (w, h), Instant::now());
+                            let from = from.as_ref().map(|f| &f[..]);
+                            hold(&video.viewports).set(from, (w, h), Instant::now());
                             video.views_heard.fetch_add(1, Ordering::Relaxed);
-                            if let Some(from) = from.as_deref().filter(|_| video.group) {
+                            if let Some(from) = from.filter(|_| video.group) {
                                 hold(&video.faces).heard(from, Instant::now());
                             }
                         }
                         continue;
                     }
-                    Frame::Other {
+                    FrameIn::Other(OtherFrame {
                         frame,
                         format,
                         from,
                         size,
-                    } => {
+                    }) => {
                         let Some(video) = video.as_ref().filter(|_| format == video_format) else {
                             continue;
                         };
@@ -1086,19 +1099,19 @@ fn run(
                         }
                         continue;
                     }
-                    Frame::Asked { small, large } => {
+                    FrameIn::Asked(cardinal_interface::AskedFrame { small, large }) => {
                         if let Some(video) = video.as_ref() {
                             *hold(&video.asked) = (small, large);
                         }
                         continue;
                     }
-                    Frame::Key { from: None, size } => {
+                    FrameIn::Key(KeyFrame { from: None, size }) => {
                         if let (Some(video), 1..=2) = (video.as_ref(), size) {
                             video.key_wanted[size as usize - 1].store(true, Ordering::Relaxed);
                         }
                         continue;
                     }
-                    Frame::Key { .. } | Frame::Level { .. } | Frame::Camera { .. } => continue,
+                    FrameIn::Key(_) | FrameIn::Ignored => continue,
                 };
 
                 if frame.len() < 4 {
@@ -1106,7 +1119,7 @@ fn run(
                 }
                 // In a group, sound comes only while someone speaks: each
                 // frame is twenty milliseconds of it.
-                if let (Some(video), Some(from)) = (video.as_ref(), from.as_deref()) {
+                if let (Some(video), Some(from)) = (video.as_ref(), from.as_ref()) {
                     if video.group {
                         hold(&video.faces).spoke(from, 0.02, Instant::now());
                     }
@@ -1219,11 +1232,11 @@ fn run(
             .map_err(|e| e.to_string())?;
         let mut frame = (seq - 1).to_be_bytes().to_vec();
         frame.extend_from_slice(&out[..n]);
-        let frame = Frame::Audio {
-            audio: frame,
+        let frame = AudioFrame {
+            audio: frame.into(),
             from: None,
         };
-        if service::send(&shared, &api::frame_message(&frame)).is_err() {
+        if service::send(&shared, &frame.message()).is_err() {
             break;
         }
     }
