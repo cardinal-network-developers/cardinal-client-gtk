@@ -177,12 +177,17 @@ struct CallPage {
     row_name: gtk::Label,
     row_line: gtk::Label,
     row_shared: gtk::Button,
-    /// Over video, Add people in the compact row, in place of the one
-    /// below the picture.
+    /// Over video, the call's button to its people in the compact row, in
+    /// place of the one below the picture: on a group call Who is in it,
+    /// between two Add people.
     row_add: gtk::Button,
-    /// Whether Add people is offered on this call now, and may be used
-    /// (`draw_group_call`); where it shows follows the row (`show_add`).
+    /// Whether that button is offered on this call now, and whether this
+    /// person may add people (`draw_group_call`); where it shows follows
+    /// the row (`show_add`).
     add_offered: Cell<(bool, bool)>,
+    /// The call is in a group: the button is Who is in it, and opens
+    /// `people_pop`.
+    in_group: Cell<bool>,
     /// Whom a call with one person is with, by id.
     with: RefCell<Option<String>>,
     /// The sound, while the call is live.
@@ -219,13 +224,19 @@ struct CallPage {
     reach_answers: gtk::Box,
     answer_share: gtk::Button,
     answer_no_share: gtk::Button,
-    /// Add people: between two, the call becomes a group call; in a group,
-    /// they are added and rung. Under it, who may, where this person may not.
+    /// The call's button to its people below the call, while there is no
+    /// video: on a group call Who is in it, between two Add people.
     add: gtk::Button,
-    add_why: gtk::Label,
-    /// On a group call, who is in the group: on the call, or Ring.
+    /// On a group call, the list Who is in it opens, over the call: the
+    /// group as it is shown; who is in it, each with their role mark, on
+    /// the call or with Ring; Add people, and under it who may, where this
+    /// person may not.
+    people_pop: gtk::Popover,
+    people_title: gtk::Label,
     people: gtk::Box,
     people_drawn: RefCell<String>,
+    people_add: gtk::Button,
+    add_why: gtk::Label,
     /// The ring shown joins a group only offered (`joins`): answering says
     /// so, with `join`.
     joins: Cell<bool>,
@@ -2510,21 +2521,35 @@ fn build_call() -> (gtk::Overlay, CallPage) {
     let shared = gtk::Button::with_label("Shared files");
     shared.set_halign(gtk::Align::Center);
     page.append(&shared);
-    // Add people, and under it who may where this person may not.
+    // The button to the call's people: Add people between two, Who is in
+    // it on a group call.
     let add = gtk::Button::with_label(model::ADD_PEOPLE);
     add.set_halign(gtk::Align::Center);
     add.add_css_class("pill");
     add.set_visible(false);
     page.append(&add);
-    let add_why = label("", &["dim-label", "caption"]);
-    add_why.set_halign(gtk::Align::Center);
-    add_why.set_visible(false);
-    page.append(&add_why);
-    // On a group call, who is in the group: on the call, or Ring.
+    // On a group call, what it opens over the call, with or without video:
+    // who is in the group, each on the call or with Ring, and Add people,
+    // and under it who may where this person may not. Nothing of it is laid
+    // out under the call.
+    let people_box = column(10);
+    margins(&people_box, 6, 6);
+    people_box.set_width_request(300);
+    let people_title = one_line("", &["heading"]);
+    people_title.set_halign(gtk::Align::Start);
+    people_box.append(&people_title);
     let people = column(4);
-    people.set_halign(gtk::Align::Center);
-    people.set_visible(false);
-    page.append(&people);
+    people_box.append(&people);
+    let people_add = gtk::Button::with_label(model::ADD_PEOPLE);
+    people_add.add_css_class("pill");
+    people_box.append(&people_add);
+    let add_why = label("", &["dim-label", "caption"]);
+    add_why.set_halign(gtk::Align::Start);
+    add_why.set_visible(false);
+    people_box.append(&add_why);
+    let people_pop = gtk::Popover::new();
+    people_pop.set_child(Some(&people_box));
+    people_pop.set_parent(&add);
     page.append(&trouble);
     let call = CallPage {
         picture,
@@ -2560,6 +2585,7 @@ fn build_call() -> (gtk::Overlay, CallPage) {
         row_shared,
         row_add,
         add_offered: Cell::new((false, false)),
+        in_group: Cell::new(false),
         with: RefCell::new(None),
         sound: RefCell::new(None),
         theirs,
@@ -2580,9 +2606,12 @@ fn build_call() -> (gtk::Overlay, CallPage) {
         answer_share,
         answer_no_share,
         add,
-        add_why,
+        people_pop,
+        people_title,
         people,
         people_drawn: RefCell::default(),
+        people_add,
+        add_why,
         joins: Cell::new(false),
     };
     let over = gtk::Overlay::new();
@@ -2710,12 +2739,23 @@ fn place_controls(c: &CallPage, compact: bool, portrait: bool) {
     }
 }
 
-/// Add people where the call's buttons are: below them, with who may add
-/// under it and on a group call who is in it; over video, in the compact
-/// row, which keeps everything else off the picture.
+/// The button to the call's people where the call's buttons are: below
+/// them, or over video in the compact row, which keeps everything else off
+/// the picture. On a group call it is Who is in it, and opens the list of
+/// who is in the group over the call; between two, Add people.
 fn show_add(c: &CallPage) {
     let (offered, may) = c.add_offered.get();
+    let group = c.in_group.get();
     let compact = c.compact.get();
+    let (full, short, icon) = model::call_people_button(group);
+    if c.add.label().as_deref() != Some(full) {
+        c.add.set_label(full);
+        c.row_add.update_property(&[Property::Label(full)]);
+        set_call_words(&c.row_add, icon, short);
+    }
+    // In a group the list is always open to look at; Add people in it is
+    // for whoever may.
+    let usable = group || may;
     for (b, shown) in [
         (&c.add, offered && !compact),
         (&c.row_add, offered && compact),
@@ -2723,28 +2763,50 @@ fn show_add(c: &CallPage) {
         if b.is_visible() != shown {
             b.set_visible(shown);
         }
-        if b.is_sensitive() != may {
-            b.set_sensitive(may);
+        if b.is_sensitive() != usable {
+            b.set_sensitive(usable);
         }
     }
-    // In the row, who may add is its tooltip.
-    let why = c.add_why.text();
-    let tip = if may || why.is_empty() {
-        model::ADD_PEOPLE.to_owned()
-    } else {
-        why.to_string()
-    };
-    if c.row_add.tooltip_text().as_deref() != Some(tip.as_str()) {
-        c.row_add.set_tooltip_text(Some(&tip));
+    // In the row, its name is its tooltip.
+    if c.row_add.tooltip_text().as_deref() != Some(full) {
+        c.row_add.set_tooltip_text(Some(full));
     }
-    let why_shown = offered && !may && !compact && !why.is_empty();
+    if c.people_add.is_sensitive() != may {
+        c.people_add.set_sensitive(may);
+    }
+    let why_shown = !may && !c.add_why.text().is_empty();
     if c.add_why.is_visible() != why_shown {
         c.add_why.set_visible(why_shown);
     }
-    let people = !compact && c.people.first_child().is_some();
-    if c.people.is_visible() != people {
-        c.people.set_visible(people);
+    // Not offered, or no longer a group call: the list closes.
+    if (!offered || !group) && c.people_pop.is_visible() {
+        c.people_pop.popdown();
     }
+}
+
+/// The button to the call's people, clicked: on a group call the list of
+/// who is in it opens over the call, from where the button is; between
+/// two, Add people.
+fn call_people(ui: &Rc<Ui>, from: &gtk::Button) {
+    let c = &ui.calling;
+    if !c.in_group.get() {
+        add_to_call(ui);
+        return;
+    }
+    let pop = &c.people_pop;
+    if pop.parent().as_ref() != Some(from.upcast_ref()) {
+        pop.popdown();
+        pop.unparent();
+        pop.set_parent(from);
+    }
+    // Over video the row stays while the list is open.
+    c.stirred.set(std::time::Instant::now());
+    pop.set_position(if from == &c.row_add {
+        gtk::PositionType::Top
+    } else {
+        gtk::PositionType::Bottom
+    });
+    pop.popup();
 }
 
 /// A call's button: its icon, with its words under it, named by them.
@@ -5811,9 +5873,9 @@ fn draw_call(ui: &Rc<Ui>, call: &Value, view: &View) {
         c.group_lines.set_visible(false);
         c.reach_answers.set_visible(false);
         c.add_offered.set((false, false));
+        c.in_group.set(false);
         c.add.set_visible(false);
-        c.add_why.set_visible(false);
-        c.people.set_visible(false);
+        c.people_pop.popdown();
         place_controls(c, false, false);
         fill_with_video(c, false);
         c.picture.set_visible(true);
@@ -5888,8 +5950,8 @@ fn draw_call(ui: &Rc<Ui>, call: &Value, view: &View) {
         },
     );
     c.mute.set_visible(state == "live");
-    // In a group: who is calling and who looks after it, Add people, and
-    // who is on it; between two, Add people. Answer is shown there too.
+    // In a group: who is calling and who looks after it, and Who is in it;
+    // between two, Add people. Answer is shown there too.
     draw_group_call(ui, call, state);
     // Whose folder its files are: the person's, or the group's.
     *c.with.borrow_mut() = if group {
@@ -6385,7 +6447,14 @@ fn show_video(ui: &Rc<Ui>) {
         // after a while with nothing moving, unless the pointer is on it.
         place_controls(c, pictured, vh > vw);
         let on_row = c.row_hover.contains_pointer();
-        if pictured && !c.faded.get() && !on_row && c.stirred.get().elapsed() >= CONTROLS_STAY {
+        // Not while the list of who is in the call is open from it.
+        let open = c.people_pop.is_visible();
+        if pictured
+            && !c.faded.get()
+            && !on_row
+            && !open
+            && c.stirred.get().elapsed() >= CONTROLS_STAY
+        {
             fade_controls(&c.buttons, &c.faded, true);
         }
         // What the row covers of the bottom of the picture, while it shows.
@@ -6551,9 +6620,10 @@ fn show_video(ui: &Rc<Ui>) {
                 "titled": c.row_title.is_drawable(),
                 "stacked": c.name.is_drawable()
                     || c.shared.is_drawable()
-                    || c.add.is_drawable()
-                    || c.add_why.is_drawable()
-                    || c.people.is_drawable(),
+                    || c.add.is_drawable(),
+                // The call's button to its people, and the list it opens.
+                "people_button": c.add.label().map(|l| l.to_string()),
+                "people_open": c.people_pop.is_visible(),
             });
             if let Some((w, h)) = shown {
                 drawn["theirs"] = serde_json::json!([w, h]);
@@ -6711,9 +6781,15 @@ fn report_buttons(ui: &Rc<Ui>, file: std::path::PathBuf) {
         let c = &ui.calling;
         let (sx, sy) = ui.window.surface_transform();
         let mut out = serde_json::Map::new();
+        // The button to the call's people by what it is now.
+        let people = if c.in_group.get() {
+            "who_is_in_it"
+        } else {
+            "add_people"
+        };
         let named: [(&str, &gtk::Widget); 14] = [
-            ("add_people", c.add.upcast_ref()),
-            ("add_people", c.row_add.upcast_ref()),
+            (people, c.add.upcast_ref()),
+            (people, c.row_add.upcast_ref()),
             ("answer_share", c.answer_share.upcast_ref()),
             ("answer_no_share", c.answer_no_share.upcast_ref()),
             ("answer", c.answer.upcast_ref()),
@@ -7232,8 +7308,9 @@ fn answer_with_reach(ui: &Rc<Ui>, share: bool) {
 
 /// On a group call's page: that it is one and who is calling, who else is
 /// in it, who looks after it and whether answering joins it, while it
-/// rings; Add people while it is live, for whoever may; and who is in the
-/// group, each on the call or with Ring.
+/// rings; while it is live, Who is in it, whose list has who is in the
+/// group, each on the call or with Ring, and Add people, for whoever may;
+/// between two, Add people.
 fn draw_group_call(ui: &Rc<Ui>, call: &Value, state: &str) {
     let c = &ui.calling;
     let group = call["group"].as_str().map(str::to_owned);
@@ -7279,6 +7356,7 @@ fn draw_group_call(ui: &Rc<Ui>, call: &Value, state: &str) {
         .unwrap_or_default();
     let may = group.is_none() || model::may_add_people(&mine);
     c.add_offered.set((calls_here && live, may));
+    c.in_group.set(group.is_some());
     let admins: Vec<String> = call["admins"]
         .as_array()
         .into_iter()
@@ -7287,18 +7365,31 @@ fn draw_group_call(ui: &Rc<Ui>, call: &Value, state: &str) {
         .collect();
     let why = (calls_here && live && !may).then(|| model::who_adds_line(&admins));
     c.add_why.set_text(why.as_deref().unwrap_or(""));
-    // Who is in the group: on the call, or Ring for a contact who is not.
+    // The list Who is in it opens: the group as it is shown, then each
+    // member with their role mark, on the call, or Ring for a contact who
+    // is not.
+    c.people_title.set_text(&c.name.text());
     let on_call: std::collections::HashSet<String> = call["voices"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|v| v["identity"].as_str().map(str::to_owned))
         .collect();
-    let shown: Vec<(String, String, bool, bool)> = if calls_here && live && group.is_some() {
+    type Shown = (String, String, String, Option<String>, bool, bool);
+    let shown: Vec<Shown> = if calls_here && live && group.is_some() {
         members
             .iter()
             .filter(|m| !m.you && !m.left && !m.taken_out)
-            .map(|m| (m.id.clone(), m.name.clone(), on_call.contains(&m.id), m.contact))
+            .map(|m| {
+                (
+                    m.id.clone(),
+                    m.name.clone(),
+                    m.role.clone(),
+                    m.picture.clone(),
+                    on_call.contains(&m.id),
+                    m.contact,
+                )
+            })
             .collect()
     } else {
         Vec::new()
@@ -7306,24 +7397,27 @@ fn draw_group_call(ui: &Rc<Ui>, call: &Value, state: &str) {
     let key = format!("{shown:?}");
     if *c.people_drawn.borrow() != key {
         clear(&c.people);
-        for (id, who, on, contact) in &shown {
-            let line = row(8);
-            let n = one_line(who, &[]);
+        for (id, who, role, picture, on, contact) in &shown {
+            let line = row(10);
+            line.append(&face(&initial_of(who), picture.as_deref(), 28));
+            let n = one_line(&model::member_line(who, role), &[]);
             n.set_hexpand(true);
             line.append(&n);
-            if *on {
-                line.append(&one_line("On the call", &["dim-label", "caption"]));
-            } else if *contact {
-                let ring = gtk::Button::with_label(model::RING);
-                ring.add_css_class("flat");
-                let says = format!("Ring {who}");
-                ring.update_property(&[Property::Label(&says)]);
-                note_words(&ring, &says);
-                let (u, g, id) = (ui.clone(), group.clone().unwrap_or_default(), id.clone());
-                ring.connect_clicked(move |_| ring_into_call(&u, &g, &id));
-                line.append(&ring);
-            } else {
-                line.append(&one_line("Not on the call", &["dim-label", "caption"]));
+            match model::on_call(*on, *contact) {
+                model::OnCall::On => {
+                    line.append(&one_line(model::ON_THE_CALL, &["dim-label", "caption"]));
+                }
+                model::OnCall::Ring => {
+                    let ring = gtk::Button::with_label(model::RING);
+                    ring.add_css_class("flat");
+                    let says = format!("Ring {who}");
+                    ring.update_property(&[Property::Label(&says)]);
+                    note_words(&ring, &says);
+                    let (u, g, id) = (ui.clone(), group.clone().unwrap_or_default(), id.clone());
+                    ring.connect_clicked(move |_| ring_into_call(&u, &g, &id));
+                    line.append(&ring);
+                }
+                model::OnCall::Nothing => {}
             }
             c.people.append(&line);
         }
@@ -13492,9 +13586,16 @@ fn connect(ui: &Rc<Ui>) {
         show(&u, View::Chat(r.widget_name().to_string()));
     });
     let u = ui.clone();
-    ui.calling.add.connect_clicked(move |_| add_to_call(&u));
+    ui.calling.add.connect_clicked(move |b| call_people(&u, b));
     let u = ui.clone();
-    ui.calling.row_add.connect_clicked(move |_| add_to_call(&u));
+    ui.calling
+        .row_add
+        .connect_clicked(move |b| call_people(&u, b));
+    let u = ui.clone();
+    ui.calling.people_add.connect_clicked(move |_| {
+        u.calling.people_pop.popdown();
+        add_to_call(&u);
+    });
     let u = ui.clone();
     ui.calling
         .answer_share

@@ -9,9 +9,14 @@ Bo included, is rung and joins by answering. On yes the call between two
 ends, a group made for the call holds Ana, Bo and Cy, and both are rung in
 it; each answers. Add people again, Dee: Ana is told that Dee can read what
 the group holds; on yes Dee is added and rung into the call under way, and
-Bo and Cy are not rung again. Cy leaves the call: beside her, Ring rings
-her alone into it. In Bo's window, Bo being no admin, Add people cannot be
-clicked and says who can add people.
+Bo and Cy are not rung again. On the group call there is one button to its
+people, Who is in it, and no Add people beside it: it opens, over the
+call, who is in the group, each on the call or with Ring, and Add people.
+Cy leaves the call: beside her, Ring rings her alone into it. Ana's camera
+on, the same button is in the compact row over the picture, and its list
+opens over the picture, nothing stacked below it: Cy leaves again, and Ring
+rings her in again. In Bo's window, Bo being no admin, Add people in the
+list cannot be clicked and says who can add people.
 
     scripts/call_add.py [shots-directory]
 """
@@ -33,10 +38,21 @@ import guardians
 from guardians import found, lines, tap, until_true
 import call_groups
 from call_groups import answer, tap_last, meet, group, offer, the_call, shown_as, keep_shot
+from video import drawn, stir
 
 OUT = Path(out_arg or scene.HERE / "shots")
 call.OUT = OUT
 guardians.OUT = OUT
+
+
+def close_list(screen):
+    """Closes the list of who is in the call, as Escape does."""
+    for _ in range(3):
+        if not found(screen, "On the call", "Cardinal", sensitive=None, label=True):
+            return
+        screen.xdo("key", "Escape")
+        time.sleep(0.8)
+    check("the list of who is in the call closes", False)
 
 
 def main():
@@ -97,8 +113,21 @@ def main():
         time.sleep(3)
         a.shot("call-add-group-live.png")
 
-        # Add Dee during the group call.
-        a.press("add_people")
+        # One button to the call's people: Who is in it, which opens who
+        # is in the group over the call, with Add people in it.
+        check("a group call has one button to its people, Who is in it, and no Add people beside it",
+              until_true(lambda: "who_is_in_it" in a.buttons() and "add_people" not in a.buttons(), 10)
+              and found(a, "Who is in it", "Cardinal"))
+        check("nothing of the group's people is laid out under the call",
+              not found(a, "On the call", "Cardinal", sensitive=None, label=True)
+              and not found(a, "Add people", "Cardinal", sensitive=None))
+        a.press("who_is_in_it")
+        check("it opens who is in the group: Bo and Cy, each on the call, and Add people for Ana",
+              until_true(lambda: lines(a, "Cardinal").count("On the call") == 2
+                         and found(a, "Add people", "Cardinal"), 10))
+        keep_shot(a, "call-groups-who-is-in-it.png")
+        # Add Dee during the group call, from there.
+        tap(a, "Add people", "Cardinal")
         time.sleep(0.8)
         title = f"Add people to {shown_as(ana, gid)}"
         tap_last(a, "Dee", title)
@@ -124,6 +153,7 @@ def main():
         # Cy leaves the call: Ring rings her alone.
         cy.ask({"cmd": "call-end"})
         until(lambda: not the_call(cy), "cy left the call", 15)
+        a.press("who_is_in_it")
         check("Ring is beside Cy once she is off the call",
               until_true(lambda: found(a, "Ring Cy", "Cardinal"), 30))
         a.shot("call-add-ring.png")
@@ -135,10 +165,44 @@ def main():
         answer(cy)
         until(lambda: the_call(cy).get("state") == "live", "cy is back", 20)
 
-        # Bo looks after nothing: his Add people cannot be clicked, and
-        # says who can add people.
+        # With video: Ana's camera on, the same button is in the compact
+        # row over the picture, and Ring works from the list it opens.
+        close_list(a)
+        a.press("camera")
+        until(lambda: (drawn(a.report).get("controls") or {}).get("compact"), "ana's row over video", 20)
+        cy.ask({"cmd": "call-end"})
+        until(lambda: not the_call(cy), "cy left the call again", 15)
+        stir(a, a.report)
+        d = drawn(a.report)
+        band, (x0, y0) = d["controls"]["band"], [round(v) for v in d["at"]]
+        wi = a.buttons().get("who_is_in_it")
+        check(f"over video, Who is in it is in the compact row ({wi}, {band})",
+              wi is not None and band is not None
+              and abs((wi[1] + wi[3] / 2) - (y0 + band[1] + band[3] / 2)) < 12
+              and "add_people" not in a.buttons())
+        a.press("who_is_in_it")
+        check("its list opens over the picture, and nothing is stacked below it",
+              until_true(lambda: found(a, "Ring Cy", "Cardinal")
+                         and (drawn(a.report).get("controls") or {}).get("people_open") is True, 30)
+              and drawn(a.report)["controls"].get("stacked") is False
+              and drawn(a.report)["controls"].get("compact") is True)
+        time.sleep(1)
+        keep_shot(a, "call-groups-who-is-in-it-video.png")
+        tap(a, "Ring Cy", "Cardinal")
+        until(lambda: the_call(cy).get("state") == "ringing", "cy is rung over video", 30)
+        check("Ring, while video is on, rings her into the call under way",
+              the_call(cy).get("id") == call_id and the_call(cy).get("group") == gid)
+        answer(cy)
+        until(lambda: the_call(cy).get("state") == "live", "cy is back again", 20)
+        close_list(a)
+
+        # Bo looks after nothing: Add people in his list cannot be clicked,
+        # and says who can add people.
         b = guardians.window(":184", bo, root, "")
         screens.append(b)
+        b.press("who_is_in_it", 30)
+        check("Bo's list marks Ana as the owner",
+              until_true(lambda: "Ana · Owner" in lines(b, "Cardinal"), 15))
         check("Bo, who is no admin, cannot click Add people, and is told who can",
               until_true(lambda: found(b, "Add people", "Cardinal", sensitive=False)
                          and "Only Ana can add people." in lines(b, "Cardinal"), 20))

@@ -39,6 +39,7 @@ from scene import Person, until
 import call
 from call import Screen, check, results
 from video import pixels, measure
+import guardians
 
 OUT = Path(out_arg or scene.HERE / "shots")
 call.OUT = OUT
@@ -141,7 +142,12 @@ def main():
             if p is dee:
                 # Dee's window shows no faces: it asks nobody for anything.
                 os.environ["CARDINAL_UI_FACES"] = "0"
-            screen_of[p.name] = Screen(display, p, hz, reports[p.name], "files", size=SCREEN)
+            # Ana's window also says where its words are, for her list of
+            # who is in the call.
+            places = Path(root) / f"places-{p.name.lower()}.json"
+            screen_of[p.name] = Screen(display, p, hz, reports[p.name], "files", size=SCREEN,
+                                       env={"CARDINAL_UI_PLACES": str(places)} if p is ana else None)
+            screen_of[p.name].places = places
             os.environ.pop("CARDINAL_UI_FACES", None)
         os.environ.pop("CARDINAL_UI_CAMERA_PATTERN", None)
         a, b, c, d = (screen_of[n] for n in ("Ana", "Bo", "Cy", "Dee"))
@@ -276,12 +282,27 @@ def main():
         check("the compact row shows over the bottom of the faces",
               da["controls"]["compact"] and not da["controls"]["faded"] and band and band[1] > vh * 0.75)
         check("and no face's name is under it", names and band and not any(meets(n, band) for n in names))
-        ad = a.buttons().get("add_people")
-        check(f"Add people is in the row, and nothing is stacked below the faces ({ad})",
-              ad is not None and band is not None
-              and abs((ad[1] + ad[3] / 2) - (y0 + band[1] + band[3] / 2)) < 12
+        wi = a.buttons().get("who_is_in_it")
+        check(f"Who is in it is in the row, no separate Add, and nothing is stacked below the faces ({wi})",
+              wi is not None and band is not None and "add_people" not in a.buttons()
+              and abs((wi[1] + wi[3] / 2) - (y0 + band[1] + band[3] / 2)) < 12
               and band[0] >= 0 and band[0] + band[2] <= vw
               and da["controls"].get("stacked") is False)
+        # Its list opens over the faces: who is in the group, on the call
+        # or with Ring, and Add people, Ana being the owner.
+        a.press("who_is_in_it")
+        until(lambda: (drawn(reports["Ana"]).get("controls") or {}).get("people_open"),
+              "the list of who is in it opens", 10)
+        time.sleep(0.8)
+        listed = guardians.lines(a, "Cardinal")
+        check(f"over video, the list says Bo and Cy are on the call, rings Dee, and has Add people ({listed})",
+              listed.count("On the call") == 2 and guardians.found(a, "Ring Dee", "Cardinal")
+              and guardians.found(a, "Add people", "Cardinal")
+              and drawn(reports["Ana"])["controls"].get("stacked") is False)
+        a.shot("gv-8b-who-is-in-it-ana.png", WIDE)
+        a.xdo("key", "Escape")
+        until(lambda: not (drawn(reports["Ana"]).get("controls") or {}).get("people_open"),
+              "the list closes", 10)
         a.xdo("mousemove", 5, 5)
         da = drawn(reports["Ana"])
         print("ana, three speaking:", json.dumps(da.get("faces")), da.get("mode"))

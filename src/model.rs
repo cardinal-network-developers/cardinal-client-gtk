@@ -3385,6 +3385,11 @@ pub const NEW_GROUP_CALL: &str = "New group call";
 pub const ADD_PEOPLE: &str = "Add people";
 /// Beside someone in a group who is not on its call.
 pub const RING: &str = "Ring";
+/// Beside someone in a group who is on its call.
+pub const ON_THE_CALL: &str = "On the call";
+/// On a group call, the one button to who is in the group: Ring and Add
+/// people are in the list it opens (Daniel, 2026-11-25, as on Android).
+pub const WHO_IS_IN_IT: &str = "Who is in it";
 /// In Details of a group made for a call.
 pub const KEEP_GROUP: &str = "Keep this group";
 /// On a call group's row under Calls.
@@ -3617,6 +3622,43 @@ pub fn ring_asks(call: &api::Value) -> bool {
 /// its owner and its admins.
 pub fn may_add_people(role: &str) -> bool {
     matches!(role, "owner" | "admin")
+}
+
+/// The call's button to its people: on a group call "Who is in it", which
+/// opens the list of who is in the group; between two, "Add people". Its
+/// full name, the short word the compact row over video shows, and its icon.
+pub fn call_people_button(in_group: bool) -> (&'static str, &'static str, &'static str) {
+    if in_group {
+        (WHO_IS_IN_IT, "Who", "system-users-symbolic")
+    } else {
+        (ADD_PEOPLE, "Add", "list-add-symbolic")
+    }
+}
+
+/// What stands beside a member in the list of who is in a group call:
+/// "On the call"; for a contact who is not, Ring; for anyone else, nothing.
+#[derive(Debug, PartialEq, Eq)]
+pub enum OnCall {
+    On,
+    Ring,
+    Nothing,
+}
+
+pub fn on_call(on: bool, contact: bool) -> OnCall {
+    match (on, contact) {
+        (true, _) => OnCall::On,
+        (false, true) => OnCall::Ring,
+        (false, false) => OnCall::Nothing,
+    }
+}
+
+/// A member's name with their role mark, as the group's details show it:
+/// "Bo · Owner"; a member who writes, just the name.
+pub fn member_line(name: &str, role: &str) -> String {
+    match role_label(role) {
+        Some(r) => format!("{name} · {r}"),
+        None => name.to_owned(),
+    }
 }
 
 /// Under Add people, where this person may not: who may.
@@ -6117,6 +6159,27 @@ mod tests {
         assert_eq!(role_label("owner"), Some("Owner"));
         assert_eq!(role_label("admin"), Some("Admin"));
         assert_eq!(role_label("member"), None);
+    }
+
+    #[test]
+    fn a_group_call_has_one_button_to_its_people_and_a_call_between_two_add_people() {
+        assert_eq!(
+            call_people_button(true),
+            ("Who is in it", "Who", "system-users-symbolic")
+        );
+        assert_eq!(
+            call_people_button(false),
+            ("Add people", "Add", "list-add-symbolic")
+        );
+        assert_eq!(on_call(true, true), OnCall::On);
+        assert_eq!(on_call(true, false), OnCall::On);
+        assert_eq!(on_call(false, true), OnCall::Ring);
+        assert_eq!(on_call(false, false), OnCall::Nothing);
+        assert_eq!(member_line("Bo", "owner"), "Bo · Owner");
+        assert_eq!(member_line("Cy", "admin"), "Cy · Admin");
+        assert_eq!(member_line("Dee", "reader"), "Dee · Reader");
+        assert_eq!(member_line("Eve", "member"), "Eve");
+        assert_eq!(who_adds_line(&["Ana".to_owned()]), "Only Ana can add people.");
     }
 
     #[test]

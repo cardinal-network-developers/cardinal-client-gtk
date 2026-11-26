@@ -371,7 +371,9 @@ picture, with who the call is with, how long it has gone, and Shared
 files in it, so that nothing is stacked below the picture; slimmer in a
 picture taller than wide, it fades after four seconds with nothing moving
 and comes back when the pointer moves; a face's name it would cover sits
-above it.
+above it. The row, and the names on faces, are light words on a dark
+backdrop, readable over a black, a white or a busy picture in either
+theme; Leave call keeps its red.
 
 A call with more than two people is a call in a group (D92 to D94),
 offered only where the service says `api` 3. New group call (in New
@@ -388,11 +390,15 @@ its call was missed. Nothing leaves one by itself. A group ring says it
 is a group call, who is calling where the service says, who else is in
 it, who looks after it, and that answering adds the person to it, asking
 there about the always-on device where the service says to, with Answer
-and share it and Answer without sharing it. Add people, on a call's page:
-between two, one sheet says what happens, then the call ends and everyone
-is rung in the call group; in a group, for its owner and admins (others
-are told who can), whoever is added is told to read what it holds, added
-and rung alone, and Ring beside a contact not on the call rings them.
+and share it and Answer without sharing it. Add people, on the page of a
+call between two: one sheet says what happens, then the call ends and
+everyone is rung in the call group. On a group call one button, Who is
+in it ("Who" in the compact row over video), opens over the call, with
+or without video, who is in the group: each with their role mark, On the
+call, or Ring for a contact who is not, which rings them alone; and Add
+people, for its owner and admins (others see it greyed and are told who
+can), where whoever is added is told they can read what it holds, then
+added and rung alone. Nothing of it is laid out under the call.
 Details of a call group has Keep this group, for its owner and admins;
 every group's members show Owner, Admin or Reader, with Make admin.
 
@@ -407,16 +413,18 @@ every group's members show Owner, Admin or Reader, with Make admin.
     scripts/video.py       # a video call: nobody asked until a camera is on, none while one's
                            # own is on; no video bytes reach a side, by its service's count,
                            # until Show, nor after Hide; a camera off hides; viewports, the
-                           # compact row fading and back; a sender of
+                           # compact row fading and back, its words light on a dark backdrop
+                           # over a busy, a black and a white picture, in both themes; a sender of
                            # 208 by 360 (CARDINAL_UI_SEND_SIZE) whose ball stays round in
                            # wide and tall windows, filling and whole; OLD_CLIENTS for before
     scripts/group_video.py # a group video call of four: nothing asked before a camera is on,
                            # nor sent before Show or one's own camera; a camera off hides its
                            # face's picture; faces laid out by who speaks, a ball round in its face,
-                           # names clear of the compact row
+                           # names clear of the compact row, Who is in it in it, its list over the faces
     scripts/call_groups.py # New group call; a ring that joins, with the always-on question;
                            # Calls and its order; Keep this group; Make admin; Remove from calls
-    scripts/call_add.py    # Add people on a call between two and on a group call; Ring
+    scripts/call_add.py    # Add people on a call between two; Who is in it on a group call, its
+                           # Add people and Ring, without video and over it
     scripts/messages.py    # react, reply, edit, take back and send files, by real clicks
     scripts/files.py       # a shared folder, open, keep, add, share, rename, delete, pictures
     scripts/share_from_files.py  # Files' right-click Share with Cardinal…, with and without a message

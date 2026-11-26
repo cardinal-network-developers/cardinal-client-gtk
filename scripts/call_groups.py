@@ -26,9 +26,10 @@ role is beside their name. Remove from calls leaves the group, asked first.
 
     scripts/call_groups.py [shots-directory]
 
-CALL_GROUPS_SHOTS names a folder that the four screenshots the review asks
-for are copied to: the ringing screen, the Calls list, the member roles,
-and (call_add.py) the add-people sheet.
+CALL_GROUPS_SHOTS names a folder that the screenshots the review asks for
+are copied to: the ringing screen, the Calls list, the member roles, and
+(call_add.py) the add-people sheet and the list Who is in it opens, without
+video and over it.
 """
 import os
 import shutil
@@ -224,6 +225,20 @@ def main():
         check("Ana's window shows the group by her names for its people, not the name it has",
               sorted(shown.split(", ")) == ["Bobby", "Cy"] and until_true(lambda: shown in lines(a, "Cardinal"), 10))
         a.shot("call-groups-live.png")
+        # One button to its people, Who is in it, and nothing of them laid
+        # out under the call; it opens the list over the call.
+        check("the group call has Who is in it, and no Add people beside it",
+              until_true(lambda: "who_is_in_it" in a.buttons() and "add_people" not in a.buttons(), 10))
+        check("no list of people is laid out under the call",
+              not found(a, "On the call", "Cardinal", sensitive=None, label=True))
+        a.press("who_is_in_it")
+        check("Who is in it opens the list: Bobby and Cy on the call, Add people for Ana, the owner",
+              until_true(lambda: lines(a, "Cardinal").count("On the call") == 2
+                         and found(a, "Add people", "Cardinal"), 10))
+        a.shot("call-groups-who-is-in-it.png")
+        a.xdo("key", "Escape")
+        until(lambda: not found(a, "On the call", "Cardinal", sensitive=None, label=True),
+              "the list closes", 10)
         time.sleep(2)
         for p in (bo, cy):
             p.ask({"cmd": "call-end"})
