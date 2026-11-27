@@ -270,6 +270,74 @@ pub mod old {
         api::from_value(reply["reach"].clone()).unwrap_or_default()
     }
 
+    /// One version of a file, as `history` was read by name.
+    #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+    pub struct FileVersion {
+        pub version: u64,
+        #[serde(default)]
+        pub time: Option<u64>,
+        #[serde(default)]
+        pub device: String,
+        #[serde(default)]
+        pub size: Option<u64>,
+        #[serde(default)]
+        pub current: bool,
+        #[serde(default = "yes")]
+        pub here: bool,
+        #[serde(default)]
+        pub by: Option<String>,
+    }
+
+    fn yes() -> bool {
+        true
+    }
+
+    impl FileVersion {
+        /// As the window's own type holds it now: the same fields.
+        pub fn now(&self) -> model::FileVersion {
+            model::FileVersion {
+                version: self.version,
+                time: self.time,
+                device: self.device.clone(),
+                size: self.size,
+                current: self.current,
+                here: self.here,
+                by: self.by.clone(),
+            }
+        }
+    }
+
+    /// Something deleted, as `deleted` was read by name.
+    #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+    pub struct DeletedFile {
+        pub id: String,
+        pub name: String,
+        #[serde(default)]
+        pub folder: bool,
+        #[serde(default)]
+        pub time: Option<u64>,
+        #[serde(default)]
+        pub by: Option<String>,
+        #[serde(default)]
+        pub mine: bool,
+        #[serde(default)]
+        pub size: Option<u64>,
+    }
+
+    impl DeletedFile {
+        pub fn now(&self) -> model::DeletedFile {
+            model::DeletedFile {
+                id: hex::decode(&self.id).unwrap().try_into().unwrap(),
+                name: self.name.clone(),
+                folder: self.folder,
+                time: self.time,
+                by: self.by.clone(),
+                mine: self.mine,
+                size: self.size,
+            }
+        }
+    }
+
     /// An introduction waiting for this person, as read by name.
     #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
     pub struct Introduction {
@@ -1575,6 +1643,93 @@ fn group_and_contact_changes_read_the_same() {
     assert!(done == 0 && no > 0, "{done} {no}");
 }
 
+/// The versions of a file, as Versions lists them, each with what is said
+/// of it; and how many files have two versions.
+#[test]
+fn versions_and_conflicts_show_the_same() {
+    let now = gtk::glib::DateTime::now_local().unwrap();
+    let mut seen = [0; 3];
+    both_ways::<iface::HistoryArgs>(|c, v, r| {
+        let old: Vec<model::FileVersion> = api::from_value::<Vec<old::FileVersion>>(v["versions"].clone())
+            .unwrap_or_default()
+            .iter()
+            .map(old::FileVersion::now)
+            .collect();
+        let new = model::versions_of(&r.versions);
+        assert_eq!(old, new, "{}", c.at);
+        let said = |l: Vec<model::FileVersion>| -> Vec<(String, String)> {
+            model::versions_shown(l)
+                .iter()
+                .map(|v| (model::version_title(v, &now), model::version_line(v)))
+                .collect()
+        };
+        assert_eq!(said(old), said(new.clone()), "{}", c.at);
+        assert_eq!(v["next"].as_u64(), r.next, "{}", c.at);
+        seen[0] += new.len();
+        seen[1] += usize::from(new.iter().any(|v| v.by.is_some()));
+    });
+    both_ways::<iface::ConflictsArgs>(|c, v, r| {
+        assert_eq!(v["conflicts"].as_array().map_or(0, Vec::len), r.conflicts.len(), "{}", c.at);
+        seen[2] += 1;
+    });
+    assert!(seen.iter().all(|n| *n > 0), "{seen:?}");
+}
+
+/// What was deleted from a folder, as Recently deleted lists it: each
+/// with what is said of it, and whether its Restore names it by its id.
+#[test]
+fn deleted_shows_the_same() {
+    let now = gtk::glib::DateTime::now_local().unwrap();
+    let mut seen = [0; 2];
+    both_ways::<iface::DeletedArgs>(|c, v, r| {
+        let old: Vec<model::DeletedFile> = v["files"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|d| api::from_value::<old::DeletedFile>(d.clone()).ok())
+            .map(|d| d.now())
+            .collect();
+        let new: Vec<model::DeletedFile> = r.files.iter().map(Into::into).collect();
+        assert_eq!(old, new, "{}", c.at);
+        for d in &new {
+            assert_eq!(
+                model::deleted_line(d, &now),
+                model::deleted_line(&old[new.iter().position(|x| x == d).unwrap()], &now)
+            );
+            let id = model::undelete_needs_id(&new, &d.name);
+            assert_eq!(id, model::undelete_needs_id(&old, &d.name), "{}", c.at);
+            seen[1] += usize::from(id);
+        }
+        assert_eq!(v["next"].as_u64(), r.next, "{}", c.at);
+        seen[0] += new.len();
+    });
+    assert!(seen.iter().all(|n| *n > 0), "{seen:?}");
+}
+
+/// What the window asks of the Cardinal folder: done, or the same
+/// refusal; where something deleted came back, both ways.
+#[test]
+fn files_changes_read_the_same() {
+    for (done, refused) in [
+        refused_the_same::<iface::MoveArgs>(),
+        refused_the_same::<iface::PutArgs>(),
+        refused_the_same::<iface::RemoveArgs>(),
+        refused_the_same::<iface::CopyArgs>(),
+        refused_the_same::<iface::SaveArgs>(),
+        refused_the_same::<iface::RestoreArgs>(),
+        refused_the_same::<iface::ShareArgs>(),
+    ] {
+        assert!(done > 0 && refused > 0, "{done} {refused}");
+    }
+    let (done, _) = refused_the_same::<iface::MkdirArgs>();
+    assert!(done > 0);
+    let (_, refused) = both_ways::<iface::UndeleteArgs>(|c, v, r| {
+        let at = v["path"].as_str().unwrap_or("Trip/list.txt");
+        assert_eq!(model::undeleted_note("list.txt", at), model::undeleted_note("list.txt", &r.path), "{}", c.at);
+    });
+    assert!(refused > 0);
+}
+
 /// About a person: whether they can be reached now, and whether this
 /// device keeps in touch with theirs, the same both ways.
 #[test]
@@ -1671,6 +1826,8 @@ const READ_TYPED: &[&str] = &[
     "group-moved-seen", "group-post-again", "group-confirm-move", "group-leave", "group-rejoin",
     "introduce", "contact", "react", "edit-message", "delete-message", "save-attachment",
     "contact-status", "introductions", "introduction-accept", "introduction-decline",
+    "history", "conflicts", "deleted", "move", "mkdir", "remove", "put", "copy", "save",
+    "restore", "undelete", "share",
 ];
 
 /// Optional fields no real service sends in what [`READ_TYPED`] asks, with
@@ -1698,6 +1855,11 @@ const NEVER_SENT: &[(&str, &str)] = &[
 /// this list.
 const NOT_CAPTURED: &[(&str, &str)] = &[
     ("bluetooth.error", "what stopped a radio; no capture opens a radio"),
+    (
+        "conflicts reply.next",
+        "files with two versions, more than a page of them; no capture writes one file on two \
+         devices at once",
+    ),
     (
         "contact's device.through",
         "a contact's device reached through a host's relay; the captures' meet directly",

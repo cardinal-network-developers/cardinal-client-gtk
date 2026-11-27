@@ -135,6 +135,60 @@ fn files_by_their_folder() {
     }
 }
 
+/// What the window asks of the Cardinal folder beyond listing a folder:
+/// each as the old way built it, and the next page of each listing.
+#[test]
+fn files_requests_say_what_they_said_by_name() {
+    let (from, to) = ("Trip/plan.txt", "Trip/old/the plan.txt");
+    same(named!({"cmd": "move", "from": from, "to": to}), ui::move_to(from, to));
+    same(named!({"cmd": "mkdir", "path": "Trip/new"}), ui::mkdir("Trip/new"));
+    same(named!({"cmd": "remove", "path": from}), ui::remove(from));
+    let disk = std::path::PathBuf::from("/home/a/Pictures/a beach.jpg");
+    same(named!({"cmd": "put", "from": disk.clone(), "to": "Trip"}), ui::put(&disk.to_string_lossy(), "Trip"));
+    same(named!({"cmd": "put", "from": "/home/a/x.txt", "to": "People/Ana"}), ui::put("/home/a/x.txt", "People/Ana"));
+    same(named!({"cmd": "copy", "from": "People/Ana/x.txt", "to": ""}), ui::copy_to_mine("People/Ana/x.txt"));
+    let out = std::path::PathBuf::from("/home/a/.cache/cardinal-gtk/open/17/plan.txt");
+    same(named!({"cmd": "save", "path": from, "to": out.clone()}), ui::save_out(from, &out, None));
+    let version = 3u64;
+    same(
+        named!({"cmd": "save", "path": from, "to": out.clone(), "version": version}),
+        ui::save_out(from, &out, Some(version)),
+    );
+    same(named!({"cmd": "history", "path": from}), ui::history_of(from));
+    let page = iface::HistoryReply {
+        next: Some(2),
+        ..new!(iface::HistoryReply { path: from.into(), versions: Vec::new(), more: true })
+    };
+    same(named!({"cmd": "history", "path": from, "after": 2u64}), ui::history_of(from).next_page(&page).unwrap());
+    same(named!({"cmd": "restore", "path": from, "version": version}), ui::restore_version(from, version));
+    same(named!({"cmd": "deleted", "path": "Trip"}), ui::deleted_in("Trip"));
+    let page = iface::DeletedReply {
+        next: Some(1),
+        ..new!(iface::DeletedReply { files: Vec::new(), path: "Trip".into(), more: true })
+    };
+    same(named!({"cmd": "deleted", "path": "Trip", "after": 1u64}), ui::deleted_in("Trip").next_page(&page).unwrap());
+    let mut old = named!({"cmd": "undelete", "path": "Trip/list.txt"});
+    same(old.clone(), ui::undelete("Trip/list.txt", None));
+    old["id"] = api::id(M);
+    same(old, ui::undelete("Trip/list.txt", Some(&m())));
+    same(named!({"cmd": "conflicts"}), iface::ConflictsArgs::new());
+    let page = iface::ConflictsReply {
+        next: Some(4),
+        ..new!(iface::ConflictsReply { conflicts: Vec::new(), more: true })
+    };
+    same(named!({"cmd": "conflicts", "after": 4u64}), iface::ConflictsArgs::new().next_page(&page).unwrap());
+    // Shared from Files, with words or none; and from the disk, the files
+    // within the folder (the row's name: the start of their id, as text).
+    let inside = vec!["Trip/plan.txt".to_owned(), "Trip".to_owned()];
+    same(named!({"cmd": "share", "who": P, "paths": inside.clone()}), ui::share_paths(P, inside, None));
+    for text in ["for the trip", ""] {
+        same(
+            named!({"cmd": "share", "who": P, "paths": ["Trip"], "text": text}),
+            ui::share_paths(P, vec!["Trip".to_owned()], Some(text)),
+        );
+    }
+}
+
 /// A conversation's messages, back from the newest, a person's and a
 /// group's: the first page, and the one before the oldest had.
 #[test]

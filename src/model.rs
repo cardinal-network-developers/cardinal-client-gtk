@@ -3153,29 +3153,54 @@ pub fn version_file(
 }
 
 /// One earlier or current version of a file, as `history` lists it.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(test, derive(Deserialize))]
 pub struct FileVersion {
     pub version: u64,
-    #[serde(default)]
+    #[cfg_attr(test, serde(default))]
     pub time: Option<u64>,
     /// The name of the device it was written on.
-    #[serde(default)]
+    #[cfg_attr(test, serde(default))]
     pub device: String,
-    #[serde(default)]
+    #[cfg_attr(test, serde(default))]
     pub size: Option<u64>,
-    #[serde(default)]
+    #[cfg_attr(test, serde(default))]
     pub current: bool,
     /// Whether its content is on this device.
-    #[serde(default = "yes")]
+    #[cfg_attr(test, serde(default = "yes"))]
     pub here: bool,
     /// Who wrote it, where that was someone else: this person's name for
     /// them, or the group's.
-    #[serde(default)]
+    #[cfg_attr(test, serde(default))]
     pub by: Option<String>,
 }
 
+#[cfg(test)]
 fn yes() -> bool {
     true
+}
+
+impl FileVersion {
+    /// A version as `history` lists it (`iface::Version`): one current only
+    /// where it says so, its content here unless it says otherwise. None
+    /// where it has no number, which no version Versions shows lacks.
+    pub fn of(v: &iface::Version) -> Option<FileVersion> {
+        Some(FileVersion {
+            version: v.version?,
+            time: v.time,
+            device: v.device.clone(),
+            size: v.size,
+            current: v.current == Some(true),
+            here: v.here.unwrap_or(true),
+            by: v.by.clone(),
+        })
+    }
+}
+
+/// The versions of a file as Versions lists them: none, where one of them
+/// has no number (as the way by name read them).
+pub fn versions_of(versions: &[iface::Version]) -> Vec<FileVersion> {
+    versions.iter().map(FileVersion::of).collect::<Option<_>>().unwrap_or_default()
 }
 
 /// A version's line in Versions: when, newest first in the list.
@@ -3224,23 +3249,33 @@ pub fn offers_versions(e: &FileEntry, place: &Place) -> bool {
 }
 
 /// Something deleted from a folder, as `deleted` lists it.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct DeletedFile {
-    pub id: String,
+    /// Its id, by which `undelete` names one of two of a name.
+    pub id: [u8; 16],
     pub name: String,
-    #[serde(default)]
     pub folder: bool,
     /// When it was deleted.
-    #[serde(default)]
     pub time: Option<u64>,
     /// The device it was deleted on, where it was this person, and else
     /// who deleted it.
-    #[serde(default)]
     pub by: Option<String>,
-    #[serde(default)]
     pub mine: bool,
-    #[serde(default)]
     pub size: Option<u64>,
+}
+
+impl From<&iface::DeletedFile> for DeletedFile {
+    fn from(d: &iface::DeletedFile) -> Self {
+        DeletedFile {
+            id: d.id,
+            name: d.name.clone(),
+            folder: d.folder,
+            time: d.time,
+            by: d.by.clone(),
+            mine: d.mine == Some(true),
+            size: d.size,
+        }
+    }
 }
 
 /// Under its name in Recently deleted: when, by whom, and how large. A
@@ -3828,7 +3863,7 @@ mod tests {
     fn recently_deleted_says_when_by_whom_and_how_large() {
         let now = glib::DateTime::now_local().unwrap();
         let mine = DeletedFile {
-            id: "ab".into(),
+            id: [0xab; 16],
             name: "a.txt".into(),
             by: Some("Laptop".into()),
             mine: true,
@@ -3867,18 +3902,18 @@ mod tests {
     #[test]
     fn two_deleted_of_one_name_need_an_id() {
         let one = DeletedFile {
-            id: "aa".into(),
+            id: [0xaa; 16],
             name: "a.txt".into(),
             ..DeletedFile::default()
         };
         let other = DeletedFile {
-            id: "bb".into(),
+            id: [0xbb; 16],
             name: "b.txt".into(),
             ..one.clone()
         };
         assert!(!undelete_needs_id(&[one.clone(), other.clone()], "a.txt"));
         let again = DeletedFile {
-            id: "cc".into(),
+            id: [0xcc; 16],
             ..one.clone()
         };
         assert!(undelete_needs_id(&[one, other, again], "a.txt"));

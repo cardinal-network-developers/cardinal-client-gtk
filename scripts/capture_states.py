@@ -37,7 +37,12 @@ CARDINAL_OLD_BIN (v0.1.18, a release the later ones cannot read):
   words, Bo saves the file, reacts and takes his reaction back; Ana
   changes her words and takes the message back; the same in Duo, a group
   of the two; and Ana introduces Cy and Bo to Dee by name, which Dee
-  declines.
+  declines;
+- what the window does with files: Ana makes a folder, adds a file to it
+  twice, renames it, saves it out as it is and as its first version was,
+  brings that version back, keeps a copy of a file Bo shared, shares the
+  folder with Bo (with words and without), deletes a file of one name
+  twice and brings back each, by its id, and what cannot be done of each.
 
 After each step every request the window makes that only reads is asked
 of each, as it is and with pages small enough to need `next` (`limit`);
@@ -613,6 +618,61 @@ def main():
                     kept.ask(p, {"cmd": "introduction-decline", "id": bytes.fromhex(i["id"])})
             look()
         step("messages as the window changes them", messages_changed)
+
+        def files_changed():
+            src = root / "src"
+            src.mkdir(exist_ok=True)
+            plan = src / "plan.txt"
+            kept.ask(ana, {"cmd": "mkdir", "path": "Trip"})
+            kept.ask(ana, {"cmd": "mkdir", "path": "Trip"})
+            for words in ("the plan\n", "the plan, again\n"):
+                plan.write_text(words)
+                kept.ask(ana, {"cmd": "put", "from": str(plan), "to": "Trip"})
+                time.sleep(1.2)
+            kept.ask(ana, {"cmd": "put", "from": str(src / "none.txt"), "to": "Trip"})
+            kept.ask(ana, {"cmd": "move", "from": "Trip/plan.txt", "to": "Trip/the plan.txt"})
+            kept.ask(ana, {"cmd": "move", "from": "Trip/gone.txt", "to": "Trip/x.txt"})
+            out = root / "out"
+            out.mkdir(exist_ok=True)
+            kept.ask(ana, {"cmd": "save", "path": "Trip/the plan.txt", "to": str(out / "plan.txt")})
+            kept.ask(ana, {"cmd": "save", "path": "Trip/the plan.txt", "to": str(out / "plan-1.txt"),
+                           "version": 1})
+            kept.ask(ana, {"cmd": "save", "path": "Trip/none.txt", "to": str(out / "none.txt")})
+            kept.ask(ana, {"cmd": "history", "path": "Trip/the plan.txt"})
+            kept.ask(ana, {"cmd": "restore", "path": "Trip/the plan.txt", "version": 1})
+            kept.ask(ana, {"cmd": "restore", "path": "Trip/the plan.txt", "version": 99})
+            kept.ask(ana, {"cmd": "history", "path": "Trip/the plan.txt"})
+            kept.ask(ana, {"cmd": "history", "path": "Trip/the plan.txt", "limit": 1})
+            # Bo shares a file with Ana; she keeps a copy of it in her own.
+            shared = src / "notes.txt"
+            shared.write_text("notes\n")
+            kept.ask(bo, {"cmd": "put", "from": str(shared), "to": "People/Ana"})
+            until(lambda: any(f["name"] == "notes.txt" for f in
+                              ana.ask({"cmd": "files", "path": "People/Bo"}).get("files") or []),
+                  "Bo's notes reach Ana", 60)
+            kept.ask(ana, {"cmd": "copy", "from": "People/Bo/notes.txt", "to": ""})
+            kept.ask(ana, {"cmd": "copy", "from": "People/Bo/nothing.txt", "to": ""})
+            # Shared with Bo, by the start of his id as text, as the window does.
+            who = contact(ana, bo)["identity"][:16]
+            kept.ask(ana, {"cmd": "share", "who": who, "paths": ["Trip"]})
+            kept.ask(ana, {"cmd": "share", "who": who, "paths": ["Trip/the plan.txt"],
+                           "text": "the plan"})
+            kept.ask(ana, {"cmd": "share", "who": who, "paths": ["Nowhere"], "text": ""})
+            # One name deleted twice; each brought back, by its id.
+            for words in ("first\n", "second\n"):
+                (src / "list.txt").write_text(words)
+                kept.ask(ana, {"cmd": "put", "from": str(src / "list.txt"), "to": "Trip"})
+                kept.ask(ana, {"cmd": "remove", "path": "Trip/list.txt"})
+            kept.ask(ana, {"cmd": "remove", "path": "Trip/list.txt"})
+            gone = ana.ask({"cmd": "deleted", "path": "Trip"}).get("files") or []
+            kept.ask(ana, {"cmd": "deleted", "path": "Trip"})
+            kept.ask(ana, {"cmd": "deleted", "path": "Trip", "limit": 1})
+            for g in [g for g in gone if g["name"] == "list.txt"]:
+                kept.ask(ana, {"cmd": "undelete", "path": "Trip/list.txt", "id": bytes.fromhex(g["id"])})
+            kept.ask(ana, {"cmd": "undelete", "path": "Trip/never.txt"})
+            kept.ask(ana, {"cmd": "conflicts"})
+            look()
+        step("files as the window changes them", files_changed)
     finally:
         for p in people:
             p.stop()

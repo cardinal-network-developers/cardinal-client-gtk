@@ -9780,11 +9780,8 @@ async fn load_files(ui: &Rc<Ui>, status: &iface::StatusReply) {
     }
     draw_crumbs(ui, &path);
     draw_files(ui);
-    let conflicts = ask(named!({"cmd": "conflicts"})).await;
-    let many = conflicts
-        .ok()
-        .and_then(|c| c["conflicts"].as_array().map(Vec::len))
-        .unwrap_or(0);
+    let conflicts = service::asked(iface::ConflictsArgs::new()).await;
+    let many = conflicts.map_or(0, |c| c.conflicts.len());
     ui.files.two.set_visible(many > 0);
     ui.files.two.set_text(&match many {
         1 => "One file has two versions. Both are in the folder, under two names.".to_owned(),
@@ -9917,9 +9914,9 @@ fn move_into(ui: &Rc<Ui>, from: &str, folder: &str) {
         .filter(|l| !l.is_empty())
         .unwrap_or("your files")
         .to_owned();
-    let (u, from) = (ui.clone(), from.to_owned());
+    let (u, req) = (ui.clone(), move_to(from, &to));
     glib::spawn_future_local(async move {
-        match ask(named!({"cmd": "move", "from": from, "to": to})).await {
+        match service::asked(req).await {
             Ok(_) => say(&u, &format!("Moved {name} to {place}"), None),
             Err(e) => say(&u, &e, None),
         }
@@ -10229,10 +10226,7 @@ fn make_thumbs(ui: &Rc<Ui>) {
             }
             let copy = cache("thumbs").join("from").join(&job.name);
             let _ = std::fs::create_dir_all(cache("thumbs").join("from"));
-            if ask(named!({"cmd": "save", "path": job.path, "to": copy}))
-                .await
-                .is_err()
-            {
+            if service::asked(save_out(&job.path, &copy, None)).await.is_err() {
                 continue;
             }
             let (to, name) = (job.to.clone(), job.name.clone());
@@ -10572,7 +10566,7 @@ fn open_file(ui: &Rc<Ui>, path: &str, name: &str) {
                 if let Some(dir) = to.parent() {
                     let _ = std::fs::create_dir_all(dir);
                 }
-                if let Err(e) = ask(named!({"cmd": "save", "path": path, "to": to})).await {
+                if let Err(e) = service::asked(save_out(&path, &to, None)).await {
                     return say(&ui, &e, None);
                 }
                 to
@@ -10620,9 +10614,9 @@ fn show_in_folder(ui: &Rc<Ui>, path: &str) {
 fn save_as(ui: &Rc<Ui>, path: &str, name: &str) {
     let (u, path) = (ui.clone(), path.to_owned());
     let save = move |to: std::path::PathBuf| {
-        let (u, path) = (u.clone(), path.clone());
+        let (u, req) = (u.clone(), save_out(&path, &to, None));
         glib::spawn_future_local(async move {
-            match ask(named!({"cmd": "save", "path": path, "to": to})).await {
+            match service::asked(req).await {
                 Ok(_) => {
                     let name = to.file_name().map(|n| n.to_string_lossy().into_owned());
                     say(&u, &format!("Saved {}", name.unwrap_or_default()), None);
@@ -10645,9 +10639,9 @@ fn save_as(ui: &Rc<Ui>, path: &str, name: &str) {
 
 /// Keeps a copy of something shared in the person's own files.
 fn save_to_mine(ui: &Rc<Ui>, path: &str) {
-    let (ui, path) = (ui.clone(), path.to_owned());
+    let (ui, req) = (ui.clone(), copy_to_mine(path));
     glib::spawn_future_local(async move {
-        match ask(named!({"cmd": "copy", "from": path, "to": ""})).await {
+        match service::asked(req).await {
             Ok(_) => say(&ui, "Saved to your files", None),
             Err(e) => say(&ui, &e, None),
         }
@@ -10662,13 +10656,12 @@ type Loader = Rc<dyn Fn()>;
 /// of those it is shared with (`chat`), or else with the person's own.
 fn open_version(ui: &Rc<Ui>, path: &str, name: &str, version: u64, chat: Option<&str>) {
     let to = model::version_file(&cache(""), chat, path, version, name);
-    let (ui, path) = (ui.clone(), path.to_owned());
+    let (ui, req) = (ui.clone(), save_out(path, &to, Some(version)));
     glib::spawn_future_local(async move {
         if let Some(dir) = to.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let req = named!({"cmd": "save", "path": path, "to": to, "version": version});
-        match ask(req).await {
+        match service::asked(req).await {
             Ok(_) => launch(&ui, &to),
             Err(e) => say(&ui, &e, None),
         }
@@ -10722,11 +10715,10 @@ fn versions_dialog(ui: &Rc<Ui>, path: &str, name: &str, chat: Option<String>) {
         let (u, list, p, n, again) = (u.clone(), l.clone(), p.clone(), n.clone(), again.clone());
         let chat = chat.clone();
         glib::spawn_future_local(async move {
-            let got = ask(named!({"cmd": "history", "path": p})).await;
+            let got = service::asked(history_of(&p)).await;
             clear_list(&list);
             let versions = match got {
-                Ok(v) => api::from_value::<Vec<model::FileVersion>>(v["versions"].clone())
-                    .unwrap_or_default(),
+                Ok(v) => model::versions_of(&v.versions),
                 Err(e) => {
                     let r = gtk::ListBoxRow::new();
                     let l = label(&e, &["dim-label"]);
@@ -10781,8 +10773,7 @@ fn versions_dialog(ui: &Rc<Ui>, path: &str, name: &str, chat: Option<String>) {
                         b.set_sensitive(false);
                         let (u, p, again) = (u.clone(), p.clone(), again.clone());
                         glib::spawn_future_local(async move {
-                            let req = named!({"cmd": "restore", "path": p, "version": number});
-                            match ask(req).await {
+                            match service::asked(restore_version(&p, number)).await {
                                 Ok(_) => say(&u, "Restored", None),
                                 Err(e) => say(&u, &e, None),
                             }
@@ -10806,28 +10797,6 @@ fn versions_dialog(ui: &Rc<Ui>, path: &str, name: &str, chat: Option<String>) {
     });
     fill();
     win.present();
-}
-
-/// Every page of a paged request, `limit` at a time, after `after`.
-async fn every_page(req: Value, key: &str) -> Result<Vec<Value>, String> {
-    let mut all = Vec::new();
-    let mut req = req;
-    // A folder deleted from without end is still listed in a few pages.
-    for _ in 0..50 {
-        let got = ask(req.clone()).await?;
-        if let Some(items) = got[key].as_array() {
-            all.extend(items.iter().cloned());
-        }
-        match (got["more"].as_bool(), got["next"].as_u64()) {
-            (Some(true), Some(next)) => {
-                if let Some(m) = req.as_object_mut() {
-                    m.insert("after".into(), Value::Uint(next));
-                }
-            }
-            _ => break,
-        }
-    }
-    Ok(all)
 }
 
 /// What was deleted from the folder shown, the most recent first, each
@@ -10876,7 +10845,7 @@ fn deleted_dialog(ui: &Rc<Ui>) {
     let fill: Loader = Rc::new(move || {
         let (u, list, folder, again) = (u.clone(), l.clone(), folder.clone(), again.clone());
         glib::spawn_future_local(async move {
-            let got = every_page(named!({"cmd": "deleted", "path": folder}), "files").await;
+            let got = service::asked(deleted_in(&folder)).await;
             clear_list(&list);
             let line = |words: &str| {
                 let r = gtk::ListBoxRow::new();
@@ -10887,10 +10856,7 @@ fn deleted_dialog(ui: &Rc<Ui>) {
                 r
             };
             let listed: Vec<model::DeletedFile> = match got {
-                Ok(v) => v
-                    .into_iter()
-                    .filter_map(|d| api::from_value(d).ok())
-                    .collect(),
+                Ok(v) => v.files.iter().map(Into::into).collect(),
                 Err(e) => return list.append(&line(&e)),
             };
             if listed.is_empty() {
@@ -10911,28 +10877,16 @@ fn deleted_dialog(ui: &Rc<Ui>) {
                 restore.add_css_class("flat");
                 restore.set_valign(gtk::Align::Center);
                 restore.update_property(&[Property::Label(&format!("Restore {}", d.name))]);
-                let id = model::undelete_needs_id(&listed, &d.name).then(|| d.id.clone());
+                let id = model::undelete_needs_id(&listed, &d.name).then_some(d.id);
                 let (u, again, name) = (u.clone(), again.clone(), d.name.clone());
                 let path = model::joined(&folder, &d.name);
                 restore.connect_clicked(move |b| {
                     b.set_sensitive(false);
-                    let (u, again, name, path, id) = (
-                        u.clone(),
-                        again.clone(),
-                        name.clone(),
-                        path.clone(),
-                        id.clone(),
-                    );
+                    let (u, again, name, req) =
+                        (u.clone(), again.clone(), name.clone(), undelete(&path, id.as_ref()));
                     glib::spawn_future_local(async move {
-                        let mut req = named!({"cmd": "undelete", "path": path});
-                        if let (Some(id), Some(m)) = (id, req.as_object_mut()) {
-                            m.insert("id".into(), api::id(&id));
-                        }
-                        match ask(req).await {
-                            Ok(v) => {
-                                let at = v["path"].as_str().unwrap_or(&path);
-                                say(&u, &model::undeleted_note(&name, at), None)
-                            }
+                        match service::asked(req).await {
+                            Ok(v) => say(&u, &model::undeleted_note(&name, &v.path), None),
                             Err(e) => say(&u, &e, None),
                         }
                         if let Some(f) = again.borrow().clone() {
@@ -11014,9 +10968,9 @@ fn new_folder(ui: &Rc<Ui>) {
     let folder = ui.state.borrow().path.clone();
     let u = ui.clone();
     ask_name(ui, "New folder", "", "Make", move |name| {
-        let (u, path) = (u.clone(), model::joined(&folder, &name));
+        let (u, req) = (u.clone(), mkdir(&model::joined(&folder, &name)));
         glib::spawn_future_local(async move {
-            if let Err(e) = ask(named!({"cmd": "mkdir", "path": path})).await {
+            if let Err(e) = service::asked(req).await {
                 say(&u, &e, None);
             }
             refresh(&u);
@@ -11030,11 +10984,10 @@ fn rename_file(ui: &Rc<Ui>, folder: &str, name: &str) {
         if new == old {
             return;
         }
-        let from = model::joined(&folder, &old);
-        let to = model::joined(&folder, &new);
+        let req = move_to(&model::joined(&folder, &old), &model::joined(&folder, &new));
         let u = u.clone();
         glib::spawn_future_local(async move {
-            if let Err(e) = ask(named!({"cmd": "move", "from": from, "to": to})).await {
+            if let Err(e) = service::asked(req).await {
                 say(&u, &e, None);
             }
             refresh(&u);
@@ -11058,9 +11011,9 @@ fn delete_file(ui: &Rc<Ui>, path: &str, name: &str, shared_with: Option<&str>) {
         "Delete",
         true,
         move || {
-            let (u, path) = (u.clone(), path.clone());
+            let (u, req) = (u.clone(), remove(&path));
             glib::spawn_future_local(async move {
-                if let Err(e) = ask(named!({"cmd": "remove", "path": path})).await {
+                if let Err(e) = service::asked(req).await {
                     say(&u, &e, None);
                 }
                 refresh(&u);
@@ -11104,7 +11057,7 @@ fn put_files(ui: &Rc<Ui>, folder: String, paths: Vec<std::path::PathBuf>) {
                 say(&u, &model::folder_not_added(&name), None);
                 continue;
             }
-            match ask(named!({"cmd": "put", "from": p, "to": folder})).await {
+            match service::asked(put(&p.to_string_lossy(), &folder)).await {
                 Ok(_) => added.push(name),
                 Err(e) => say(&u, &e, None),
             }
@@ -11205,14 +11158,14 @@ async fn share_from_disk(
         service::asked(said).await?;
     }
     if !inside.is_empty() {
-        ask(named!({"cmd": "share", "who": who, "paths": inside})).await?;
+        service::asked(share_paths(who, inside, None)).await?;
     }
     if !outside.is_empty() {
         let to = shared_folder(who)
             .await
             .ok_or("There is no folder shared with them yet.")?;
         for f in outside {
-            ask(named!({"cmd": "put", "from": f, "to": to})).await?;
+            service::asked(put(&f, &to)).await?;
         }
     }
     Ok(())
@@ -11305,8 +11258,8 @@ fn share_dialog(ui: &Rc<Ui>, what: Sharing) {
         glib::spawn_future_local(async move {
             let done = match what {
                 Sharing::Folder(path, _) => {
-                    let req = named!({"cmd": "share", "who": who, "paths": [path], "text": text});
-                    ask(req).await.map(|_| ())
+                    let req = share_paths(&who, vec![path], Some(&text));
+                    service::asked(req).await.map(drop)
                 }
                 Sharing::Disk(files) => share_from_disk(&who, &files, &text).await,
             };
@@ -13137,6 +13090,98 @@ pub(crate) fn save_attachment(
         index: Some(index as u64),
         to: Some(to.to_string_lossy().into_owned()),
         group,
+    }
+}
+
+/// A file or folder of the Cardinal folder moved, or renamed, to `to`.
+pub(crate) fn move_to(from: &str, to: &str) -> iface::MoveArgs {
+    iface::MoveArgs {
+        from: Some(from.to_owned()),
+        to: Some(to.to_owned()),
+    }
+}
+
+/// A new folder at `path`.
+pub(crate) fn mkdir(path: &str) -> iface::MkdirArgs {
+    iface::MkdirArgs {
+        path: Some(path.to_owned()),
+    }
+}
+
+/// A file or folder deleted, from every device.
+pub(crate) fn remove(path: &str) -> iface::RemoveArgs {
+    iface::RemoveArgs {
+        path: Some(path.to_owned()),
+    }
+}
+
+/// A file of this computer's disk copied into folder `to`.
+pub(crate) fn put(from: &str, to: &str) -> iface::PutArgs {
+    iface::PutArgs {
+        from: Some(from.to_owned()),
+        to: Some(to.to_owned()),
+    }
+}
+
+/// A copy of something shared, kept in the person's own files.
+pub(crate) fn copy_to_mine(from: &str) -> iface::CopyArgs {
+    iface::CopyArgs {
+        from: Some(from.to_owned()),
+        to: Some(String::new()),
+    }
+}
+
+/// A file of the Cardinal folder saved out to `to` on this computer, as it
+/// is or as one of its versions was.
+pub(crate) fn save_out(path: &str, to: &std::path::Path, version: Option<u64>) -> iface::SaveArgs {
+    iface::SaveArgs {
+        path: Some(path.to_owned()),
+        to: Some(to.to_string_lossy().into_owned()),
+        version,
+    }
+}
+
+/// The versions of a file, every page of them.
+pub(crate) fn history_of(path: &str) -> iface::HistoryArgs {
+    iface::HistoryArgs {
+        path: Some(path.to_owned()),
+        ..iface::HistoryArgs::new()
+    }
+}
+
+/// An earlier version of a file brought back.
+pub(crate) fn restore_version(path: &str, version: u64) -> iface::RestoreArgs {
+    iface::RestoreArgs {
+        path: Some(path.to_owned()),
+        version: Some(version),
+    }
+}
+
+/// What was deleted from a folder, every page of it.
+pub(crate) fn deleted_in(folder: &str) -> iface::DeletedArgs {
+    iface::DeletedArgs {
+        path: Some(folder.to_owned()),
+        ..iface::DeletedArgs::new()
+    }
+}
+
+/// Something deleted brought back: by its id, where two of its name were.
+pub(crate) fn undelete(path: &str, id: Option<&[u8; 16]>) -> iface::UndeleteArgs {
+    iface::UndeleteArgs {
+        path: Some(path.to_owned()),
+        id: id.map(|id| records::id(id)),
+    }
+}
+
+/// Files of the Cardinal folder shared with someone, with a message where
+/// there is one. `who` is the row's name, the start of their id in hex,
+/// and goes as text, as it always has.
+pub(crate) fn share_paths(who: &str, paths: Vec<String>, text: Option<&str>) -> iface::ShareArgs {
+    iface::ShareArgs {
+        who: Some(Reference::Typed(who.to_owned())),
+        paths: Some(paths),
+        text: text.map(str::to_owned),
+        ..iface::ShareArgs::new()
     }
 }
 
