@@ -5434,6 +5434,14 @@ async fn load(ui: &Rc<Ui>) {
     let hello = service::asked(iface::HelloArgs::new()).await;
     let api_said = hello.as_ref().ok().map(|h| h.api);
     let fits = service::fits(api_said);
+    // A service older than the records this window reads: what it says
+    // cannot be read, so nothing is asked of it but to be updated.
+    if let Some(h) = hello.as_ref().ok().filter(|h| fits && !service::new_enough(&h.version)) {
+        eprintln!("cardinal-gtk: the service is {}, older than {}", h.version, iface::MIN_SERVICE);
+        ui.away.set_text(service::UPDATE_THE_SERVICE);
+        ui.whole.set_visible_child_name("away");
+        return;
+    }
     if fits {
         let api = api_said.unwrap_or(service::API);
         ui.state.borrow_mut().api = api;

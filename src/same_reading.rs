@@ -1,14 +1,23 @@
 //! What the window shows from real replies, read the old way, by name, and
-//! the typed way, compared (the second proof of `TYPED.md`): the replies are
-//! a real service's, captured by `scripts/capture_replies.py` into
-//! `tests/replies`, holding optional fields both given and left out. The
-//! old reading is kept here whole: the types the window read by name, and
-//! the functions that read a call by name, as they were on `main` (112fa3a).
+//! the typed way, compared (the second proof of `TYPED.md`). The replies
+//! are real services': in `tests/replies`, the first piece's `*.bin`
+//! (`scripts/capture_replies.py`), and in `*.txt` a line each, a request's
+//! name, its message and the reply in hex: v0.1.27's (`services-0.1.27`),
+//! the Android client's drives and its states rarely reached
+//! (`android-*`), and this window's own (`scripts/capture_states.py`,
+//! `states-*`). Every reply of a request read typed is read both ways, and
+//! every optional field of what it holds is seen present in one of them
+//! ([`every_optional_field_read_typed_is_seen_present`]). The old reading
+//! is kept here whole: the types the window read by name, and the
+//! functions that read a call by name, as they were on `main` (112fa3a).
 
 #![cfg(test)]
 
+use std::collections::BTreeSet;
 use std::path::Path;
+use std::sync::OnceLock;
 
+use cardinal_encoding::{Record, Value as Wire};
 use cardinal_interface as iface;
 use iface::typed::Ask;
 
@@ -16,7 +25,7 @@ use crate::api::{self, Value};
 use crate::model::{self, Conversation, GroupRing, Member, Reach, GROUP_CALL};
 use crate::notify::{self, Ring};
 use crate::records::{hex, ChatId};
-use crate::service::read_reply;
+use crate::service;
 
 /// The old way's own types and functions, as they were.
 #[allow(dead_code)]
@@ -297,39 +306,128 @@ mod old {
 /// The old way's folder entry, for the benchmark.
 pub use old::FileEntry as OldFileEntry;
 
-/// A captured reply's bytes.
-fn reply(name: &str) -> Vec<u8> {
-    let at = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/replies").join(format!("{name}.bin"));
-    std::fs::read(&at).unwrap_or_else(|e| panic!("{}: {e}", at.display()))
+/// One reply captured from a real service: where it was kept, the request
+/// it answers, and its bytes.
+pub struct Captured {
+    pub at: String,
+    pub request: String,
+    pub reply: Vec<u8>,
 }
 
-/// It read the old way, by name.
-fn by_name(request: &str, name: &str) -> Value {
-    api::decode_reply(api::request(request).unwrap(), &reply(name)).unwrap()
+/// The first piece's captures, each the one reply in its file: the files
+/// of each request.
+const BINS: &[(&str, &[&str])] = &[
+    ("hello", &["hello"]),
+    ("conversations", &["conversations"]),
+    ("groups", &["groups", "groups-offered", "groups-after-call"]),
+    ("contacts", &["contacts", "contacts-ben"]),
+    ("messages", &["messages", "messages-page", "messages-group", "messages-none"]),
+    (
+        "call",
+        &[
+            "call-none", "call-calling", "call-ringing", "call-live", "call-live-ben",
+            "call-ended", "call-ended-ben", "call-group-calling", "call-group-ringing",
+            "call-group-live", "call-group-cy", "call-group-ended",
+        ],
+    ),
+    ("files", &["files-top", "files-people", "files-groups", "files-ben"]),
+    ("say", &["say", "say-refused"]),
+    ("mark-read", &["mark-read"]),
+];
+
+/// Every reply captured, of every request.
+pub fn all_captured() -> &'static [Captured] {
+    static ALL: OnceLock<Vec<Captured>> = OnceLock::new();
+    ALL.get_or_init(|| {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/replies");
+        let mut all = Vec::new();
+        for (request, files) in BINS {
+            for f in *files {
+                let at = dir.join(format!("{f}.bin"));
+                let reply = std::fs::read(&at).unwrap_or_else(|e| panic!("{}: {e}", at.display()));
+                all.push(Captured { at: format!("{f}.bin"), request: (*request).into(), reply });
+            }
+        }
+        let mut texts: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|x| x == "txt"))
+            .collect();
+        texts.sort();
+        for t in texts {
+            let name = t.file_name().unwrap().to_string_lossy().into_owned();
+            for (i, line) in std::fs::read_to_string(&t).unwrap().lines().enumerate() {
+                let mut parts = line.split('\t');
+                let (Some(request), Some(_), Some(reply), None) =
+                    (parts.next(), parts.next(), parts.next(), parts.next())
+                else {
+                    panic!("{name}:{}: not a request, its message and the reply", i + 1);
+                };
+                let reply = hex::decode(reply).unwrap_or_else(|e| panic!("{name}:{}: {e}", i + 1));
+                all.push(Captured { at: format!("{name}:{}", i + 1), request: request.into(), reply });
+            }
+        }
+        all
+    })
 }
 
-/// It read typed.
-fn typed<A: Ask>(name: &str) -> A::Reply {
-    read_reply::<A>(&reply(name)).unwrap()
+/// The replies captured of `request`.
+fn captured(request: &str) -> impl Iterator<Item = &'static Captured> + '_ {
+    all_captured().iter().filter(move |c| c.request == request)
+}
+
+/// Every captured reply of `A`'s request, read both ways: a refusal is the
+/// same refusal, as the window says it, both ways; a reply that was done
+/// is given to `each`, read by name and typed, which compares what the
+/// window shows of it. How many of each there were.
+fn both_ways<A: Ask>(mut each: impl FnMut(&Captured, &Value, &A::Reply)) -> (usize, usize) {
+    let name = A::REQUEST.name;
+    let mut n = (0, 0);
+    for c in captured(name) {
+        let old = api::decode_reply(api::request(name).unwrap(), &c.reply);
+        let new = iface::typed::read_reply::<A>(&c.reply);
+        match (old, new) {
+            (Ok(v), Ok(Ok(reply))) => {
+                each(c, &v, &reply);
+                n.0 += 1;
+            }
+            (Err(old), Ok(Err(failed))) => {
+                assert_eq!(old, service::refusal(name, failed), "{}", c.at);
+                n.1 += 1;
+            }
+            (old, new) => panic!(
+                "{}: read one way, not the other: {:?}, {:?}",
+                c.at,
+                old.map(drop),
+                new.map(|r| r.map(drop))
+            ),
+        }
+    }
+    assert!(n.0 > 0, "{name}: no reply captured");
+    n
 }
 
 /// The conversations listed, a person's with a last message and one
 /// without: the window's own type, the same both ways, whole.
 #[test]
 fn conversations_show_the_same() {
-    let v = by_name("conversations", "conversations");
-    let mut old: Vec<Conversation> = api::from_value(v["conversations"].clone()).unwrap();
-    for (c, raw) in old.iter_mut().zip(v["conversations"].as_array().unwrap()) {
-        c.reach_said = raw.get("reach").is_some_and(Value::is_object);
-        // The old way had only the key; the typed way keeps the bytes too.
-        c.chat = ChatId::of_key(&c.id);
-    }
-    let reply = typed::<iface::ConversationsArgs>("conversations");
-    let new: Vec<Conversation> = reply.conversations.iter().map(Into::into).collect();
-    assert_eq!(old, new);
-    assert!(new.iter().any(|c| c.last.is_some()) && new.iter().any(|c| c.last.is_none()));
-    assert!(new.iter().all(|c| matches!(c.chat, ChatId::Person(_))));
-    assert_eq!(v["more"].as_bool(), Some(reply.more));
+    let mut seen = (0, 0);
+    both_ways::<iface::ConversationsArgs>(|c, v, reply| {
+        let mut old: Vec<Conversation> = api::from_value(v["conversations"].clone()).unwrap();
+        for (c, raw) in old.iter_mut().zip(v["conversations"].as_array().unwrap()) {
+            c.reach_said = raw.get("reach").is_some_and(Value::is_object);
+            // The old way had only the key; the typed way keeps the bytes too.
+            c.chat = ChatId::of_key(&c.id);
+        }
+        let new: Vec<Conversation> = reply.conversations.iter().map(Into::into).collect();
+        assert_eq!(old, new, "{}", c.at);
+        assert!(new.iter().all(|c| matches!(c.chat, ChatId::Person(_))));
+        assert_eq!(v["more"].as_bool(), Some(reply.more), "{}", c.at);
+        assert_eq!(v["next"].as_u64(), reply.next, "{}", c.at);
+        seen.0 += new.iter().filter(|c| c.last.is_some()).count();
+        seen.1 += new.iter().filter(|c| c.last.is_none()).count();
+    });
+    assert!(seen.0 > 0 && seen.1 > 0, "{seen:?}");
 }
 
 /// Groups as the list of conversations shows them, offers and those to
@@ -337,27 +435,25 @@ fn conversations_show_the_same() {
 #[test]
 fn groups_show_the_same() {
     let mut seen = (0, 0, 0);
-    for name in ["groups", "groups-offered", "groups-after-call"] {
-        let v = by_name("groups", name);
+    both_ways::<iface::GroupsArgs>(|c, v, reply| {
         let old: Vec<Conversation> = api::from_value::<Vec<Conversation>>(v["groups"].clone())
             .unwrap()
             .into_iter()
             .map(Conversation::of_group)
             .collect();
-        let reply = typed::<iface::GroupsArgs>(name);
         let new: Vec<Conversation> = reply.groups.iter().map(Into::into).collect();
-        assert_eq!(old, new, "{name}");
+        assert_eq!(old, new, "{}", c.at);
         let old: Vec<model::Offer> = api::from_value(v["offers"].clone()).unwrap();
         let new: Vec<model::Offer> = reply.offers.iter().map(Into::into).collect();
-        assert_eq!(old, new, "{name}");
+        assert_eq!(old, new, "{}", c.at);
         let old: Vec<model::Rejoin> = api::from_value(v["rejoin"].clone()).unwrap_or_default();
-        let new: Vec<model::Rejoin> =
-            reply.rejoin.iter().flatten().map(Into::into).collect();
-        assert_eq!(old, new, "{name}");
+        let new: Vec<model::Rejoin> = reply.rejoin.iter().flatten().map(Into::into).collect();
+        assert_eq!(old, new, "{}", c.at);
+        assert_eq!(v["next"].as_u64(), reply.next, "{}", c.at);
         seen.0 += reply.groups.len();
         seen.1 += reply.offers.len();
         seen.2 += reply.groups.iter().filter(|g| g.last_call.is_some()).count();
-    }
+    });
     assert!(seen.0 > 0 && seen.1 > 0 && seen.2 > 0, "{seen:?}");
 }
 
@@ -377,9 +473,9 @@ fn contacts_show_the_same() {
         Option<u64>,
         bool,
         Option<String>,
+        Option<String>,
     );
-    for name in ["contacts", "contacts-ben"] {
-        let v = by_name("contacts", name);
+    both_ways::<iface::ContactsArgs>(|c, v, reply| {
         let old: Vec<Shown> = v["contacts"]
             .as_array()
             .unwrap()
@@ -397,10 +493,11 @@ fn contacts_show_the_same() {
                     x["recovered_delay"].as_u64(),
                     x["recovered_new_guardians"] == true,
                     model::said(&x["unreadable"]),
+                    x["picture"].as_str().map(str::to_owned),
                 )
             })
             .collect();
-        let new: Vec<Shown> = typed::<iface::ContactsArgs>(name)
+        let new: Vec<Shown> = reply
             .contacts
             .iter()
             .map(|x| {
@@ -416,12 +513,13 @@ fn contacts_show_the_same() {
                     x.recovered_delay,
                     x.recovered_new_guardians == Some(true),
                     model::said_text(x.unreadable.as_deref()),
+                    x.picture.clone(),
                 )
             })
             .collect();
-        assert_eq!(old, new, "{name}");
-        assert!(!new.is_empty() && new.iter().all(|c| c.5.is_some()));
-    }
+        assert_eq!(old, new, "{}", c.at);
+        assert_eq!(v["next"].as_u64(), reply.next, "{}", c.at);
+    });
 }
 
 /// Everything the window reads of a message, in the conversation and in
@@ -444,8 +542,7 @@ struct MessageShown {
 #[test]
 fn messages_show_the_same() {
     let mut seen = [0; 6];
-    for name in ["messages", "messages-page", "messages-group", "messages-none"] {
-        let v = by_name("messages", name);
+    both_ways::<iface::MessagesArgs>(|c, v, reply| {
         let old: Vec<old::Message> = api::from_value(v["messages"].clone()).unwrap();
         let old: Vec<MessageShown> = old
             .iter()
@@ -467,7 +564,6 @@ fn messages_show_the_same() {
                 told: old::said_text(m),
             })
             .collect();
-        let reply = typed::<iface::MessagesArgs>(name);
         let new: Vec<MessageShown> = reply
             .messages
             .iter()
@@ -489,10 +585,10 @@ fn messages_show_the_same() {
                 told: notify::said_from(m).text,
             })
             .collect();
-        assert_eq!(old, new, "{name}");
+        assert_eq!(old, new, "{}", c.at);
         // Where the next page begins, back from the newest.
-        assert_eq!(v["more"].as_bool(), Some(reply.more), "{name}");
-        assert_eq!(v["next"].as_str(), reply.next.map(|n| hex(&n)).as_deref(), "{name}");
+        assert_eq!(v["more"].as_bool(), Some(reply.more), "{}", c.at);
+        assert_eq!(v["next"].as_str(), reply.next.map(|n| hex(&n)).as_deref(), "{}", c.at);
         for m in &new {
             seen[0] += usize::from(m.reply_to.is_some());
             seen[1] += usize::from(m.edited);
@@ -501,7 +597,7 @@ fn messages_show_the_same() {
             seen[4] += usize::from(m.from.is_some());
             seen[5] += usize::from(m.state.is_none());
         }
-    }
+    });
     assert!(seen.iter().all(|n| *n > 0), "{seen:?}");
 }
 
@@ -633,15 +729,8 @@ fn call_typed(call: Option<&iface::Call>, members: &[Member]) -> Option<CallShow
 /// call's page, its group lines and its notifications show, both ways.
 #[test]
 fn calls_show_the_same() {
-    let names = [
-        "call-none", "call-calling", "call-ringing", "call-live", "call-live-ben", "call-ended",
-        "call-ended-ben", "call-group-calling", "call-group-ringing", "call-group-live",
-        "call-group-cy", "call-group-ended",
-    ];
     let mut seen = [0; 4];
-    for name in names {
-        let v = by_name("call", name);
-        let reply = typed::<iface::CallArgs>(name);
+    both_ways::<iface::CallArgs>(|c, v, reply| {
         // Who is in the group, as `group-members` (still by name) says: the
         // call's own voices and admins, as members.
         let members: Vec<Member> = v["call"]["admins"]
@@ -652,7 +741,7 @@ fn calls_show_the_same() {
             .collect();
         let old = call_by_name(&v["call"], &members);
         let new = call_typed(reply.call.as_ref(), &members);
-        assert_eq!(old, new, "{name}");
+        assert_eq!(old, new, "{}", c.at);
         // How the last call ended: whether one rung here was missed.
         let ended = (
             v["ended"]["id"].as_str().map(str::to_owned),
@@ -667,7 +756,8 @@ fn calls_show_the_same() {
                 typed_ended.map(|e| e.how.to_string()),
                 typed_ended.map(|e| e.name.clone()),
             ),
-            "{name}"
+            "{}",
+            c.at
         );
         if let Some(id) = &ended.0 {
             let rang = Ring {
@@ -681,7 +771,8 @@ fn calls_show_the_same() {
                 assert_eq!(
                     old::missed_or_not(Some(rang.clone()), None, declined, &v["ended"]),
                     notify::missed_or_not(Some(rang.clone()), None, declined, typed_ended),
-                    "{name}"
+                    "{}",
+                    c.at
                 );
             }
         }
@@ -691,28 +782,22 @@ fn calls_show_the_same() {
             seen[2] += usize::from(!c.voices.is_empty());
         }
         seen[3] += usize::from(typed_ended.is_some());
-    }
+    });
     assert!(seen.iter().all(|n| *n > 0), "{seen:?}");
 }
 
 /// A folder's entries and what the folder is: the top, the folders of
-/// people and of groups, and one shared with someone.
+/// people and of groups, and one shared with someone; and what the window
+/// shows of them, each way of sorting and searched.
 #[test]
 fn files_show_the_same() {
     type Entry = (String, bool, Option<u64>, Option<u64>, bool, Option<String>, Option<String>, Option<String>);
-    for (name, path) in [
-        ("files-top", ""),
-        ("files-people", "People"),
-        ("files-groups", "Groups"),
-        ("files-ben", "People/Ben"),
-    ] {
-        let v = by_name("files", name);
+    both_ways::<iface::FilesArgs>(|c, v, reply| {
         let old: Vec<old::FileEntry> = api::from_value(v["files"].clone()).unwrap();
         let old: Vec<Entry> = old
             .into_iter()
             .map(|e| (e.name, e.folder, e.size, e.time, e.category, e.who, e.group, e.added_by))
             .collect();
-        let reply = typed::<iface::FilesArgs>(name);
         let new: Vec<Entry> = reply
             .files
             .iter()
@@ -729,47 +814,215 @@ fn files_show_the_same() {
                 )
             })
             .collect();
-        assert_eq!(old, new, "{name}");
-        let shown = |e: &[Entry]| {
-            let typed: Vec<model::FileEntry> = reply.files.clone();
-            let _ = e;
-            model::shown_files(&typed, model::Sort::Name, "")
-                .iter()
-                .map(|f| f.name.clone())
-                .collect::<Vec<_>>()
+        assert_eq!(old, new, "{}", c.at);
+        assert_eq!(v["next"].as_u64(), reply.next, "{}", c.at);
+        // The folder as Files shows it, sorted and searched: from what was
+        // read by name, made into entries, and from the typed reply.
+        let from_old: Vec<model::FileEntry> = old
+            .iter()
+            .map(|(name, folder, size, time, ..)| iface::File {
+                size: *size,
+                time: *time,
+                ..iface::new!(iface::File { folder: *folder, name: name.clone() })
+            })
+            .collect();
+        let names = |entries: &[model::FileEntry], sort, search| -> Vec<String> {
+            model::shown_files(entries, sort, search).into_iter().map(|f| f.name).collect()
         };
-        assert_eq!(shown(&new).len(), new.len());
+        for sort in [model::Sort::Name, model::Sort::Modified, model::Sort::Size] {
+            for search in ["", "a", "people"] {
+                assert_eq!(
+                    names(&from_old, sort, search),
+                    names(&reply.files, sort, search),
+                    "{} {sort:?} {search:?}",
+                    c.at
+                );
+            }
+        }
+        let path = reply.path.as_str();
         let old_place: old::Place = api::from_value(v["place"].clone()).unwrap();
         let place = model::Place::from(&reply.place);
-        assert_eq!(old_place.kind, place.kind, "{name}");
-        assert_eq!(old_place.name, place.name, "{name}");
-        assert_eq!(old_place.chat(), place.chat(), "{name}");
-        assert_eq!(old_place.group.is_some(), place.group.is_some(), "{name}");
-        assert_eq!(old_place.who.is_some(), place.who.is_some(), "{name}");
+        assert_eq!(v["path"].as_str(), Some(path), "{}", c.at);
+        assert_eq!(old_place.kind, place.kind, "{}", c.at);
+        assert_eq!(old_place.name, place.name, "{}", c.at);
+        assert_eq!(old_place.chat(), place.chat(), "{}", c.at);
+        assert_eq!(old_place.group.is_some(), place.group.is_some(), "{}", c.at);
+        assert_eq!(old_place.who.is_some(), place.who.is_some(), "{}", c.at);
         let by_old = model::Place {
             kind: old_place.kind.clone(),
             name: old_place.name.clone(),
             group: place.group,
             who: place.who,
         };
-        assert_eq!(by_old.heading(path), place.heading(path), "{name}");
+        assert_eq!(by_old.heading(path), place.heading(path), "{}", c.at);
+    });
+}
+
+/// `hello`'s interface version and the service's, a message said, a
+/// conversation marked read, and a refusal: the same both ways.
+#[test]
+fn the_rest_reads_the_same() {
+    both_ways::<iface::HelloArgs>(|c, v, h| {
+        assert_eq!(v["api"].as_u64(), Some(h.api), "{}", c.at);
+        assert_eq!(v["version"].as_str(), Some(&*h.version), "{}", c.at);
+        assert!(crate::service::fits(Some(h.api)), "{}", c.at);
+        assert!(iface::new_enough(&h.version), "{}: {}", c.at, h.version);
+    });
+    both_ways::<iface::SayArgs>(|c, v, said| {
+        assert_eq!(v["reachable"].as_bool(), said.reachable, "{}", c.at);
+    });
+    both_ways::<iface::MarkReadArgs>(|c, v, m| {
+        assert_eq!((v["kept"].as_bool(), v["marked"].as_bool()), (Some(m.kept), Some(m.marked)));
+        assert_eq!(v["why"].as_str(), m.why.as_deref(), "{}", c.at);
+    });
+    let say = captured("say").find(|c| c.at == "say-refused.bin").unwrap();
+    let new = iface::typed::read_reply::<iface::SayArgs>(&say.reply).unwrap().unwrap_err();
+    assert_eq!(new.why, "no contact called \"Nobody\"");
+}
+
+/// The requests the window reads typed: every optional field of their
+/// replies, and of the records in them, is to be seen present in some
+/// reply captured from a real service (`scripts/capture_states.py` brings
+/// about the states that have them), so that each is read both ways
+/// present as well as absent.
+const READ_TYPED: &[&str] = &[
+    "hello", "conversations", "contacts", "groups", "messages", "say", "mark-read", "call",
+    "call-start", "call-answer", "call-end", "files", "watch", "call-media",
+];
+
+/// Optional fields no real service sends in what [`READ_TYPED`] asks, with
+/// why: each is still checked to be absent from every reply captured, so
+/// that this list says what services do.
+const NEVER_SENT: &[(&str, &str)] = &[
+    (
+        "group reach.named",
+        "declared, but the service never sets it (node 4320b4e, groups.rs `telling_of`)",
+    ),
+    ("member.reach", "a call's members say nothing of how they are reached; group-members does"),
+    ("member.reaches_you", "the same"),
+    ("member.through", "the same"),
+    ("member.taken_out", "a call names no one taken out; group-members does"),
+];
+
+/// The interface's export (`crates/interface/interface.bin`), for the
+/// optional fields of what the window reads.
+struct Export {
+    records: Vec<(String, Vec<ExportField>)>,
+    replies: Vec<(String, Vec<ExportField>)>,
+}
+
+struct ExportField {
+    n: u64,
+    name: String,
+    optional: bool,
+    /// The record it holds, alone or in a list.
+    record: Option<String>,
+}
+
+fn export() -> Export {
+    let at = Path::new(env!("CARGO_MANIFEST_DIR")).join("../node/crates/interface/interface.bin");
+    let ex = Record::decode(&std::fs::read(&at).unwrap()).unwrap();
+    let list = |r: &Record, k| r.get(k).and_then(Wire::as_list).unwrap_or_default().to_vec();
+    let text = |r: &Record, k| r.get(k).and_then(Wire::as_text).unwrap_or_default().to_owned();
+    fn held(t: &Record) -> Option<String> {
+        match t.get(1).and_then(Wire::as_text)? {
+            "record" => t.get(3).and_then(Wire::as_text).map(str::to_owned),
+            "list" => held(t.get(2)?.as_record()?),
+            _ => None,
+        }
+    }
+    let fields = |v: &[Wire]| -> Vec<ExportField> {
+        v.iter()
+            .filter_map(Wire::as_record)
+            .filter(|f| f.get(1).and_then(Wire::as_bool) != Some(true))
+            .map(|f| ExportField {
+                n: f.get(2).and_then(Wire::as_uint).unwrap(),
+                name: text(f, 3),
+                optional: f.get(4).and_then(Wire::as_bool) == Some(true),
+                record: f.get(5).and_then(Wire::as_record).and_then(held),
+            })
+            .collect()
+    };
+    let named = |k| -> Vec<(String, Vec<ExportField>)> {
+        list(&ex, k)
+            .iter()
+            .filter_map(Wire::as_record)
+            .map(|r| {
+                let (name, fs) = if k == 5 { (text(r, 2), list(r, 1)) } else { (text(r, 5), list(r, 8)) };
+                (name, fields(&fs))
+            })
+            .collect()
+    };
+    Export { records: named(5), replies: named(6) }
+}
+
+impl Export {
+    fn record(&self, name: &str) -> &[ExportField] {
+        &self.records.iter().find(|r| r.0 == name).unwrap().1
+    }
+
+    /// Every optional field held in `fields` (of `owner`), and in the
+    /// records they hold, as `owner.field`.
+    fn optional(&self, owner: &str, fields: &[ExportField], out: &mut BTreeSet<String>, held: &mut Vec<String>) {
+        for f in fields {
+            if f.optional {
+                out.insert(format!("{owner}.{}", f.name));
+            }
+            if let Some(r) = &f.record {
+                if !held.contains(r) {
+                    held.push(r.clone());
+                    self.optional(r, self.record(r), out, held);
+                }
+            }
+        }
+    }
+
+    /// The fields of `fields` that `rec` holds, and those of the records
+    /// in them, as `owner.field`.
+    fn present(&self, owner: &str, fields: &[ExportField], rec: &Record, out: &mut BTreeSet<String>) {
+        for f in fields {
+            let Some(v) = rec.get(f.n) else { continue };
+            out.insert(format!("{owner}.{}", f.name));
+            let Some(r) = &f.record else { continue };
+            let items: Vec<&Wire> = match v {
+                Wire::List(items) => items.iter().collect(),
+                v => vec![v],
+            };
+            for item in items {
+                if let Some(inner) = item.as_record() {
+                    self.present(r, self.record(r), inner, out);
+                }
+            }
+        }
     }
 }
 
-/// `hello`'s interface version, a message said, a conversation marked read,
-/// and a refusal: the same both ways.
 #[test]
-fn the_rest_reads_the_same() {
-    let v = by_name("hello", "hello");
-    assert_eq!(v["api"].as_u64(), Some(typed::<iface::HelloArgs>("hello").api));
-    assert!(crate::service::fits(Some(typed::<iface::HelloArgs>("hello").api)));
-    let v = by_name("say", "say");
-    assert_eq!(v["reachable"].as_bool(), typed::<iface::SayArgs>("say").reachable);
-    let v = by_name("mark-read", "mark-read");
-    let m = typed::<iface::MarkReadArgs>("mark-read");
-    assert_eq!((v["kept"].as_bool(), v["marked"].as_bool()), (Some(m.kept), Some(m.marked)));
-    let old = api::decode_reply(api::request("say").unwrap(), &reply("say-refused")).unwrap_err();
-    let new = read_reply::<iface::SayArgs>(&reply("say-refused")).unwrap_err();
-    assert_eq!(old, new);
-    assert_eq!(new.why, "no contact called \"Nobody\"");
+fn every_optional_field_read_typed_is_seen_present() {
+    let ex = export();
+    let (mut optional, mut present) = (BTreeSet::new(), BTreeSet::new());
+    let mut counted = std::collections::BTreeMap::new();
+    for name in READ_TYPED {
+        let reply = &ex.replies.iter().find(|r| r.0 == *name).unwrap().1;
+        let owner = format!("{name} reply");
+        ex.optional(&owner, reply, &mut optional, &mut Vec::new());
+        for c in captured(name) {
+            let rec = Record::decode(&c.reply).unwrap();
+            if rec.get(0).and_then(Wire::as_uint) != Some(iface::status::OK) {
+                continue;
+            }
+            *counted.entry(*name).or_insert(0) += 1;
+            ex.present(&owner, reply, &rec, &mut present);
+        }
+    }
+    println!("replies of each request read typed: {counted:?}");
+    let never: Vec<&String> = optional
+        .iter()
+        .filter(|f| !present.contains(*f) && !NEVER_SENT.iter().any(|n| n.0 == f.as_str()))
+        .collect();
+    assert!(never.is_empty(), "optional fields never seen present: {never:?}");
+    for (f, why) in NEVER_SENT {
+        assert!(optional.contains(*f), "{f} is no optional field of what is read typed");
+        assert!(!present.contains(*f), "{f} is sent after all ({why})");
+    }
 }

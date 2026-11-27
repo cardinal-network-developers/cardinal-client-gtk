@@ -538,7 +538,7 @@ fn to_wire(ty: &Ty, v: &Value, at: &str) -> Result<Wire, String> {
     })
 }
 
-pub(crate) fn record_to_wire(
+fn record_to_wire(
     fields: &[Field],
     m: &BTreeMap<String, Value>,
     at: &str,

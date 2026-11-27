@@ -60,7 +60,7 @@ where
     let mut asked = first;
     loop {
         let msg = asked.reply_bytes(whole.clone());
-        let page = service::read_reply::<A>(&msg).unwrap();
+        let page = iface::typed::read_reply::<A>(&msg).unwrap().unwrap();
         let key = after_of(&asked.encode().unwrap());
         out.insert(key, msg);
         match asked.next_page(&page) {
@@ -125,16 +125,23 @@ fn report(what: &str, old: (Duration, u64, usize), new: (Duration, u64, usize)) 
 fn bench_a_folder_of_5000() {
     let entries: Vec<iface::File> = (0..5000u64)
         .map(|i| {
-            let mut f = iface::File::new(i % 50 == 0, format!("IMG_{i:05} holiday picture.jpg"));
-            f.size = Some(1_000_000 + i);
-            f.time = Some(1_795_000_000_000 + i);
-            f.versions = Some(1);
-            f.mine = Some(true);
-            f
+            let name = format!("IMG_{i:05} holiday picture.jpg");
+            iface::File {
+                size: Some(1_000_000 + i),
+                time: Some(1_795_000_000_000 + i),
+                versions: Some(1),
+                mine: Some(true),
+                ..iface::new!(iface::File { folder: i % 50 == 0, name })
+            }
         })
         .collect();
-    let place = iface::Place::new("mine".into());
-    let whole = iface::FilesReply::new(entries, "Photos".into(), place, false);
+    let place = iface::new!(iface::Place { kind: "mine".into() });
+    let whole = iface::new!(iface::FilesReply {
+        files: entries,
+        path: "Photos".into(),
+        place,
+        more: false
+    });
     let s = serving(pages_of(crate::ui::files_in("Photos"), whole));
     let old = best(20, || {
         let v = service::pages(&s, &named!({"cmd": "files", "path": "Photos"})).unwrap();
@@ -143,7 +150,7 @@ fn bench_a_folder_of_5000() {
         entries.len()
     });
     let new = best(20, || {
-        let v = service::typed_pages(&s, &crate::ui::files_in("Photos")).unwrap();
+        let v = service::whole_on(&s, &crate::ui::files_in("Photos")).unwrap();
         v.files.len()
     });
     report("files, 5,000 entries", old, new);
@@ -154,26 +161,41 @@ fn bench_a_folder_of_5000() {
 fn bench_a_conversation_list_of_300() {
     let list: Vec<iface::Conversation> = (0..300u64)
         .map(|i| {
-            let reach = iface::ContactReach::new(Vec::new(), false, false, false);
-            let mut c = iface::Conversation::new(
-                i % 3 == 0,
-                (i << 8).to_be_bytes(),
-                true,
-                format!("Person {i}"),
-                false,
-                true,
-                reach,
-                false,
-                true,
-                i % 7,
-            );
-            c.last = Some(iface::Last::new(i % 2 == 0, format!("see you at {i} tomorrow")));
-            c.last.as_mut().unwrap().time = Some(1_795_000_000_000 + i);
-            c.suggested = Some(format!("Person {i}"));
-            c
+            let reach = iface::new!(iface::ContactReach {
+                named: Vec::new(),
+                said_no: false,
+                shared: false,
+                waiting: false
+            });
+            let last = iface::Last {
+                time: Some(1_795_000_000_000 + i),
+                ..iface::new!(iface::Last {
+                    mine: i % 2 == 0,
+                    text: format!("see you at {i} tomorrow")
+                })
+            };
+            iface::Conversation {
+                last: Some(last),
+                suggested: Some(format!("Person {i}")),
+                ..iface::new!(iface::Conversation {
+                    connected: i % 3 == 0,
+                    id: (i << 8).to_be_bytes(),
+                    introductions: true,
+                    name: format!("Person {i}"),
+                    nearby: false,
+                    own: true,
+                    reach,
+                    relayed: false,
+                    trusted: true,
+                    unread: i % 7
+                })
+            }
         })
         .collect();
-    let whole = iface::ConversationsReply::new(list, false);
+    let whole = iface::new!(iface::ConversationsReply {
+        conversations: list,
+        more: false
+    });
     let s = serving(pages_of(iface::ConversationsArgs::new(), whole));
     let old = best(20, || {
         let v = service::pages(&s, &named!({"cmd": "conversations"})).unwrap();
@@ -185,7 +207,7 @@ fn bench_a_conversation_list_of_300() {
         list.len()
     });
     let new = best(20, || {
-        let v = service::typed_pages(&s, &iface::ConversationsArgs::new()).unwrap();
+        let v = service::whole_on(&s, &iface::ConversationsArgs::new()).unwrap();
         let list: Vec<Conversation> = v.conversations.iter().map(Into::into).collect();
         list.len()
     });

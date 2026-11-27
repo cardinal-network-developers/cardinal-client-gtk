@@ -12,9 +12,9 @@ use std::time::Duration;
 use gtk::gio;
 use socket2::{Domain, SockAddr, Socket, Type};
 
-use cardinal_encoding::{Record, Value as Wire};
-use cardinal_interface::typed::{Ask, At, Fields};
-use cardinal_interface::{MessagesArgs, MessagesReply, Page};
+use cardinal_interface::client::{self, Pages, Paging, Transport};
+use cardinal_interface::typed::{Ask, Failed, Unencodable, Unreadable};
+use cardinal_interface::{Event, MessagesArgs, MessagesReply};
 
 use crate::api::{self, Value};
 #[cfg(test)]
@@ -32,6 +32,18 @@ pub const API_CALL_GROUPS: u64 = 3;
 pub fn fits(api: Option<u64>) -> bool {
     api.is_some_and(|a| (API..=API_CALL_GROUPS).contains(&a))
 }
+/// What the window says, in place of everything, to a service older than
+/// the records it reads ([`new_enough`]): it cannot read what one says.
+pub const UPDATE_THE_SERVICE: &str = "Cardinal's service on this computer is older than this \
+     window. Update the service with `cardinal update`.";
+
+/// Whether this window can read what a service says, by `hello`'s
+/// `version`: `cardinal_interface::MIN_SERVICE` (0.1.27) or newer, read as
+/// the crate reads a version (a pre-release is older than its release).
+pub fn new_enough(version: &str) -> bool {
+    cardinal_interface::new_enough(version)
+}
+
 /// How long a reply may take. Accepting an invitation is the slowest.
 const ANSWER_WITHIN: Duration = Duration::from_secs(30);
 /// How often to look for a service that went away.
@@ -284,6 +296,19 @@ fn said(r: &api::Refused) -> String {
 mod tests {
     use super::*;
     use cardinal_encoding::Record;
+
+    /// A service older than 0.1.27, or one whose version this window
+    /// cannot read, is told to be updated; 0.1.27 and later are read.
+    #[test]
+    fn a_service_older_than_the_records_is_to_be_updated() {
+        for old in ["0.1.26", "0.1.27-rc1", "0.0.99", "v0.1.27", "stand-in", "", "0.1"] {
+            assert!(!new_enough(old), "{old}");
+        }
+        for new in ["0.1.27", "0.1.28", "0.2.0", "1.0.0"] {
+            assert!(new_enough(new), "{new}");
+        }
+        assert!(UPDATE_THE_SERVICE.contains("Update the service"));
+    }
 
     #[test]
     fn a_request_an_older_service_does_not_know_is_said_plainly() {
@@ -548,6 +573,329 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
+
+    // ---- The typed pager: the crate's client over the window's socket ----
+
+    use cardinal_interface::typed::reply_message;
+    use cardinal_interface::{self as iface, new};
+
+    /// A service of the test's own on a socket of messages, answering each
+    /// request with the next of `replies`, in order: a connection to it,
+    /// and, once that is dropped, what was asked of it, as the text
+    /// rendering shows a record, and "more" for a request asked after the
+    /// last reply.
+    fn scripted(name: &str, replies: Vec<Vec<u8>>) -> (Socket, std::thread::JoinHandle<Vec<String>>) {
+        let (path, listener) = listening(name);
+        let s = connect(&path).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let served = std::thread::spawn(move || {
+            let (s, _) = listener.accept().unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut asked = Vec::new();
+            let mut replies = replies.into_iter();
+            while let Ok(Some(msg)) = recv(&s) {
+                asked.push(Record::decode(&msg).unwrap().to_string());
+                match replies.next() {
+                    Some(reply) => send(&s, &reply).unwrap(),
+                    None => {
+                        asked.push("more".into());
+                        break;
+                    }
+                }
+            }
+            let _ = std::fs::remove_dir_all(path.parent().unwrap());
+            asked
+        });
+        (s, served)
+    }
+
+    /// What was asked of a scripted service, once the window is done.
+    fn asked(s: Socket, served: std::thread::JoinHandle<Vec<String>>) -> Vec<String> {
+        drop(s);
+        served.join().unwrap()
+    }
+
+    fn conversation(name: &str) -> iface::Conversation {
+        let reach = new!(iface::ContactReach {
+            named: Vec::new(),
+            said_no: false,
+            shared: false,
+            waiting: false
+        });
+        new!(iface::Conversation {
+            connected: false,
+            id: [1; 8],
+            introductions: false,
+            name: name.into(),
+            nearby: false,
+            own: false,
+            reach,
+            relayed: false,
+            trusted: true,
+            unread: 0
+        })
+    }
+
+    /// A page of conversations, as the service cuts one.
+    fn conversations(names: &[&str], next: Option<u64>) -> Vec<u8> {
+        let reply = iface::ConversationsReply {
+            next,
+            ..new!(iface::ConversationsReply {
+                conversations: names.iter().map(|n| conversation(n)).collect(),
+                more: next.is_some()
+            })
+        };
+        reply_message("conversations", &reply)
+    }
+
+    fn file(name: &str) -> iface::File {
+        new!(iface::File { folder: false, name: name.into() })
+    }
+
+    /// A page of a folder.
+    fn files(names: &[&str], next: Option<u64>) -> Vec<u8> {
+        let place = new!(iface::Place { kind: "mine".into() });
+        let reply = iface::FilesReply {
+            next,
+            ..new!(iface::FilesReply {
+                files: names.iter().map(|n| file(n)).collect(),
+                path: "Trip".into(),
+                place,
+                more: next.is_some()
+            })
+        };
+        reply_message("files", &reply)
+    }
+
+    fn message(id: u8) -> iface::Message {
+        new!(iface::Message {
+            attachments: Vec::new(),
+            edited: false,
+            id: [id; 16],
+            mine: false,
+            reactions: Vec::new(),
+            text: format!("m{id}")
+        })
+    }
+
+    /// A page of a conversation, back from the newest: `ids` oldest first,
+    /// and, if more are older, the message the next page ends before.
+    fn messages(ids: &[u8], next: Option<u8>) -> Vec<u8> {
+        let reply = iface::MessagesReply {
+            next: next.map(|n| [n; 16]),
+            ..new!(iface::MessagesReply {
+                messages: ids.iter().map(|i| message(*i)).collect(),
+                more: next.is_some()
+            })
+        };
+        reply_message("messages", &reply)
+    }
+
+    /// Error 4: the item at `at` (with its id) too large for a message.
+    fn too_large(at: u64, id: Option<[u8; 16]>) -> Vec<u8> {
+        iface::typed::too_large_message("that item is too large to send", at, id.as_ref().map(|i| &i[..]))
+    }
+
+    fn folder(path: &str) -> iface::FilesArgs {
+        iface::FilesArgs { path: Some(path.into()), ..iface::FilesArgs::new() }
+    }
+
+    fn texts(m: &iface::MessagesReply) -> Vec<String> {
+        m.messages.iter().map(|m| m.text.clone()).collect()
+    }
+
+    /// A list in pages, asked typed: every page, from where the last
+    /// ended, joined in order, with no `more` or `next` left; the same
+    /// requests as the way by name asked, and the same list.
+    #[test]
+    fn typed_pages_are_asked_and_joined_as_by_name() {
+        let script = || {
+            vec![
+                conversations(&["Sam 0"], Some(1)),
+                conversations(&["Sam 1"], Some(2)),
+                conversations(&["Sam 2"], None),
+            ]
+        };
+        let (s, served) = scripted("pages-old", script());
+        let old = pages(&s, &named!({"cmd": "conversations"})).unwrap();
+        let old_names: Vec<&str> = old["conversations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|c| c["name"].as_str())
+            .collect();
+        let by_name = asked(s, served);
+        let (s, served) = scripted("pages-typed", script());
+        let new = whole_on(&s, &iface::ConversationsArgs::new()).unwrap();
+        let names: Vec<&str> = new.conversations.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["Sam 0", "Sam 1", "Sam 2"]);
+        assert_eq!(names, old_names);
+        assert_eq!((new.more, new.next), (false, None));
+        let typed = asked(s, served);
+        assert_eq!(typed, ["{0: 33}", "{0: 33, 1: 1}", "{0: 33, 1: 2}"]);
+        assert_eq!(typed, by_name);
+    }
+
+    /// A conversation back from the newest, typed: a page of two at a
+    /// time, before the oldest had, until there are enough; whether older
+    /// ones are left. As the way by name asked and read it.
+    #[test]
+    fn typed_messages_are_asked_back_from_the_newest_as_by_name() {
+        let script = || vec![messages(&[5, 6], Some(5)), messages(&[3, 4], Some(3))];
+        let who = [0xab; 8];
+        let (s, served) = scripted("back-old", script());
+        let req = named!({"cmd": "messages", "who": api::id(&hex::encode(who))});
+        let (old, old_more) = back_from_newest(&s, &req, 2, &|m| m.len() >= 3).unwrap();
+        let old_texts: Vec<&str> =
+            old["messages"].as_array().unwrap().iter().filter_map(|m| m["text"].as_str()).collect();
+        let by_name = asked(s, served);
+        let (s, served) = scripted("back-typed", script());
+        let args = MessagesArgs {
+            who: Some(cardinal_interface::typed::Reference::Id(who.to_vec())),
+            ..MessagesArgs::new()
+        };
+        let (new, more) = back_from_newest_on(&s, &args, 2, &|m| m.len() >= 3).unwrap();
+        assert_eq!(texts(&new), ["m3", "m4", "m5", "m6"]);
+        assert_eq!(texts(&new), old_texts);
+        assert!(more && old_more, "two are older still");
+        assert_eq!((new.more, new.next), (false, None));
+        let typed = asked(s, served);
+        assert_eq!(
+            typed,
+            [
+                "{0: 34, 1: h'abababababababab', 4: 2}".to_owned(),
+                format!("{{0: 34, 1: h'abababababababab', 3: h'{}', 4: 2}}", "05".repeat(16)),
+            ]
+        );
+        assert_eq!(typed, by_name);
+    }
+
+    /// An item too large for a message on its own is left out and the rest
+    /// asked for past it, typed as by name: after one more than its place,
+    /// or before its id.
+    #[test]
+    fn typed_pages_go_past_an_item_too_large_as_by_name() {
+        let script = || vec![files(&["a", "b"], Some(2)), too_large(2, None), files(&["d"], None)];
+        let (s, served) = scripted("large-old", script());
+        let old = pages(&s, &named!({"cmd": "files", "path": "Trip"})).unwrap();
+        let old_names: Vec<&str> =
+            old["files"].as_array().unwrap().iter().filter_map(|f| f["name"].as_str()).collect();
+        let by_name = asked(s, served);
+        let (s, served) = scripted("large-typed", script());
+        let new = whole_on(&s, &folder("Trip")).unwrap();
+        let names: Vec<&str> = new.files.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["a", "b", "d"]);
+        assert_eq!(names, old_names);
+        let typed = asked(s, served);
+        assert_eq!(typed, ["{0: 120, 1: \"Trip\"}", "{0: 120, 1: \"Trip\", 2: 2}", "{0: 120, 1: \"Trip\", 2: 3}"]);
+        assert_eq!(typed, by_name);
+
+        // Back from the newest: before the one too large.
+        let script = || vec![too_large(9, Some([9; 16])), messages(&[8], None)];
+        let who = [0xab; 8];
+        let (s, served) = scripted("large-back-old", script());
+        let req = named!({"cmd": "messages", "who": api::id(&hex::encode(who))});
+        let (old, old_more) = back_from_newest(&s, &req, 20, &|_| false).unwrap();
+        assert_eq!(old["messages"][0]["text"], "m8");
+        let by_name = asked(s, served);
+        let (s, served) = scripted("large-back-typed", script());
+        let args = MessagesArgs {
+            who: Some(cardinal_interface::typed::Reference::Id(who.to_vec())),
+            ..MessagesArgs::new()
+        };
+        let (new, more) = back_from_newest_on(&s, &args, 20, &|_| false).unwrap();
+        assert_eq!(texts(&new), ["m8"]);
+        assert!(!more && !old_more);
+        let typed = asked(s, served);
+        assert_eq!(
+            typed,
+            [
+                "{0: 34, 1: h'abababababababab', 4: 20}".to_owned(),
+                format!("{{0: 34, 1: h'abababababababab', 3: h'{}', 4: 20}}", "09".repeat(16)),
+            ]
+        );
+        assert_eq!(typed, by_name);
+    }
+
+    /// A folder whose every entry is too large for a message: each is left
+    /// out, and the answer is the empty folder the service gives after the
+    /// last, as the crate answers it (and as the way by name did).
+    #[test]
+    fn every_item_too_large_is_an_empty_answer() {
+        let script = || vec![too_large(0, None), too_large(1, None), too_large(2, None), files(&[], None)];
+        let (s, served) = scripted("all-large-old", script());
+        let old = pages(&s, &named!({"cmd": "files", "path": "Trip"})).unwrap();
+        assert_eq!(old["files"].as_array().map(Vec::len), Some(0));
+        let by_name = asked(s, served);
+        let (s, served) = scripted("all-large-typed", script());
+        let new = whole_on(&s, &folder("Trip")).unwrap();
+        assert!(new.files.is_empty());
+        assert_eq!(new.path, "Trip");
+        let typed = asked(s, served);
+        assert_eq!(typed.len(), 4, "{typed:?}");
+        assert_eq!(typed.last().unwrap(), "{0: 120, 1: \"Trip\", 2: 3}");
+        assert_eq!(typed, by_name);
+    }
+
+    /// A page that adds nothing ends the asking, whatever it says of more:
+    /// the answer is what came before it.
+    #[test]
+    fn a_page_that_adds_nothing_ends_the_asking() {
+        let script = vec![conversations(&["Sam 0"], Some(1)), conversations(&[], Some(2))];
+        let (s, served) = scripted("nothing-added", script);
+        let new = whole_on(&s, &iface::ConversationsArgs::new()).unwrap();
+        let names: Vec<&str> = new.conversations.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["Sam 0"]);
+        assert_eq!(asked(s, served), ["{0: 33}", "{0: 33, 1: 1}"]);
+        // Back from the newest, the same.
+        let script = vec![messages(&[5, 6], Some(5)), messages(&[], Some(4))];
+        let (s, served) = scripted("nothing-older", script);
+        let args = MessagesArgs { who: Some(cardinal_interface::typed::Reference::Id(vec![0xab; 8])), ..MessagesArgs::new() };
+        let (new, _) = back_from_newest_on(&s, &args, 2, &|_| false).unwrap();
+        assert_eq!(texts(&new), ["m5", "m6"]);
+        assert_eq!(asked(s, served).len(), 2);
+    }
+
+    /// Paging moves forward: an error 4 naming an item before where the
+    /// page began, or the very message it asked before, ends the asking
+    /// with that error, which the window says.
+    #[test]
+    fn an_item_too_large_behind_the_page_ends_the_asking() {
+        let script = vec![files(&["a", "b"], Some(2)), too_large(0, None)];
+        let (s, served) = scripted("behind", script);
+        let e = whole_on(&s, &folder("Trip")).unwrap_err();
+        assert_eq!((e.status, e.at), (api::TOO_LARGE, Some(0)));
+        assert_eq!(e.why, "that item is too large to send");
+        assert_eq!(asked(s, served).len(), 2);
+        let script = vec![messages(&[5, 6], Some(5)), too_large(4, Some([5; 16]))];
+        let (s, served) = scripted("behind-back", script);
+        let args = MessagesArgs { who: Some(cardinal_interface::typed::Reference::Id(vec![0xab; 8])), ..MessagesArgs::new() };
+        let e = back_from_newest_on(&s, &args, 2, &|_| false).unwrap_err();
+        assert_eq!(e.status, api::TOO_LARGE);
+        assert_eq!(asked(s, served).len(), 2);
+    }
+
+    /// A refusal is said as the service said it; one that says nothing, in
+    /// the window's own words with its number; one the window cannot read
+    /// is said so, and not as the service's refusal.
+    #[test]
+    fn a_typed_refusal_is_said_in_the_windows_words() {
+        let (s, served) = scripted("refused", vec![cardinal_interface::error_reply(1, "no such folder")]);
+        let e = whole_on(&s, &folder("Trip")).unwrap_err();
+        assert_eq!((e.status, e.why.as_str()), (1, "no such folder"));
+        asked(s, served);
+        let (s, served) = scripted("refused-mute", vec![cardinal_interface::error_reply(7, "")]);
+        let e = whole_on(&s, &folder("Trip")).unwrap_err();
+        assert_eq!((e.status, e.why.as_str()), (7, "the service refused files (7)"));
+        asked(s, served);
+        // An error whose why is not text is not read leniently.
+        let odd = Record::new().with(0, 1u64).with(1, 5u64).encode();
+        let (s, served) = scripted("refused-odd", vec![odd]);
+        let e = whole_on(&s, &folder("Trip")).unwrap_err();
+        assert_eq!(e.status, api::MALFORMED);
+        assert!(e.why.contains("error.why should be text"), "{}", e.why);
+        asked(s, served);
+    }
 }
 
 /// Asks the service something, without holding up the window: its whole
@@ -616,6 +964,48 @@ fn back_from_newest(
 
 // ---- Asked typed (`cardinal-interface`): no tree of names, bytes as bytes ----
 
+/// A connection to the service, as the crate's client carries a request's
+/// message on it and its reply's back (`client::Transport`).
+pub struct Link<'a>(pub &'a Socket);
+
+impl Transport for Link<'_> {
+    type Error = api::Refused;
+    fn exchange(&mut self, request: &[u8]) -> Result<Vec<u8>, api::Refused> {
+        exchange_bytes(self.0, request)
+    }
+}
+
+/// A request the encoding cannot hold, as the window says it.
+impl From<Unencodable> for api::Refused {
+    fn from(e: Unencodable) -> api::Refused {
+        api::Refused::new(api::MALFORMED, e.0)
+    }
+}
+
+/// A reply that is not what was asked, as the window has always said it:
+/// what could not be read, as the crate says it.
+impl From<Unreadable> for api::Refused {
+    fn from(e: Unreadable) -> api::Refused {
+        api::Refused::new(api::MALFORMED, e.0)
+    }
+}
+
+/// The service's refusal of `name`, as the window says it: its why, or,
+/// where the service said none, that it refused, and the error's number.
+pub fn refusal(name: &str, failed: Failed) -> api::Refused {
+    let why = if failed.why.is_empty() {
+        format!("the service refused {name} ({})", failed.status)
+    } else {
+        failed.why
+    };
+    api::Refused {
+        status: failed.status,
+        why,
+        at: failed.at,
+        id: failed.id,
+    }
+}
+
 /// Asks the service with a request's own typed arguments, without holding
 /// up the window, and gives its whole reply, every page joined; or why
 /// not, in words for a person, as [`ask`] does.
@@ -633,7 +1023,7 @@ where
 {
     let call = move || {
         let s = opened()?;
-        typed_pages(&s, &args).map_err(|r| api::Refused { why: said(&r), ..r })
+        whole_on(&s, &args).map_err(|r| api::Refused { why: said(&r), ..r })
     };
     match gio::spawn_blocking(call).await {
         Ok(reply) => reply,
@@ -649,14 +1039,6 @@ fn opened() -> Result<Socket, api::Refused> {
     Ok(s)
 }
 
-/// Sends a typed request on a connection and reads its reply, typed.
-pub fn exchange_typed<A: Ask>(s: &Socket, args: &A) -> Result<A::Reply, api::Refused> {
-    let msg = args
-        .encode()
-        .map_err(|e| api::Refused::new(api::MALFORMED, e.0))?;
-    read_reply::<A>(&exchange_bytes(s, &msg)?)
-}
-
 /// One message out and its reply back: written once, not for each request.
 #[inline(never)]
 fn exchange_bytes(s: &Socket, msg: &[u8]) -> Result<Vec<u8>, api::Refused> {
@@ -667,91 +1049,24 @@ fn exchange_bytes(s: &Socket, msg: &[u8]) -> Result<Vec<u8>, api::Refused> {
         .ok_or_else(|| api::Refused::new(api::MALFORMED, "the service closed the connection"))
 }
 
-/// A reply off the wire, read as the request's own reply type; an error
-/// as the window has always read one ([`api::refusal`]).
-pub fn read_reply<A: Ask>(msg: &[u8]) -> Result<A::Reply, api::Refused> {
-    let r = reply_fields(A::REQUEST.name, msg)?;
-    // Keys 0 and 1 are no field of a reply's, and are passed over.
-    A::Reply::take_fields(r, &At::Top(A::REQUEST.name))
-        .map_err(|why| api::Refused::new(api::MALFORMED, why))
+/// A typed request's whole answer on a connection, as the crate's client
+/// asks it (`client::ask_past`): page after page where it comes in pages,
+/// unless its arguments ask for one page themselves; an item too large for
+/// a message on its own is left out and the rest shown, and how many were
+/// left out is said in the window's log.
+pub(crate) fn whole_on<A: Ask>(s: &Socket, args: &A) -> Result<A::Reply, api::Refused> {
+    let whole = client::ask_past(&mut Link(s), args)?
+        .map_err(|failed| refusal(A::REQUEST.name, failed))?;
+    left_out(A::REQUEST.name, whole.left_out.len());
+    Ok(whole.reply)
 }
 
-/// A reply's record, once it says it was done: written once.
-#[inline(never)]
-fn reply_fields(name: &str, msg: &[u8]) -> Result<Record, api::Refused> {
-    let malformed = |why: String| api::Refused::new(api::MALFORMED, why);
-    let r = Record::decode(msg).map_err(|e| malformed(format!("not one record: {e}")))?;
-    let status = r
-        .get(0)
-        .and_then(Wire::as_uint)
-        .ok_or_else(|| malformed("a reply's key 0 is its status".to_owned()))?;
-    if status != api::OK {
-        return Err(api::refusal(name, status, &r));
+/// Says in the window's log how many of a reply's items were left out,
+/// each too large for a message on its own.
+fn left_out(name: &str, n: usize) {
+    if n > 0 {
+        eprintln!("cardinal-gtk: {n} of {name}'s items too large for a message left out");
     }
-    Ok(r)
-}
-
-/// Where to ask from to go on past an item too large for a message on its
-/// own, which error 4 names (`apps.md`, Pages): the same arguments with
-/// `after` one more than its place, or `before` its id. Nothing, where the
-/// error does not say, or the request is not paged.
-pub(crate) fn past_typed<A: Ask>(asked: &A, r: &api::Refused) -> Option<A> {
-    if r.status != api::TOO_LARGE {
-        return None;
-    }
-    let (name, at) = match A::REQUEST.page {
-        Page::Whole => return None,
-        Page::After => ("after", Wire::from(r.at? + 1)),
-        Page::Before { .. } => ("before", Wire::Bytes(r.id.clone()?)),
-    };
-    let n = A::FIELDS.iter().find(|f| f.name == name)?.n;
-    // The arguments' own record, with the cursor moved: rare enough to be
-    // made through the encoding rather than by a setter for each request.
-    let mut rec = Record::decode(&asked.encode().ok()?).ok()?;
-    rec.insert(n, at);
-    A::from_request(rec).ok()
-}
-
-/// A typed request's whole answer on a connection, page by page where it
-/// comes in pages, unless its arguments ask for one page themselves. An item
-/// too large for a message on its own is left out, and the rest is shown.
-pub(crate) fn typed_pages<A: Ask>(s: &Socket, args: &A) -> Result<A::Reply, api::Refused> {
-    if A::REQUEST.page == Page::Whole || args.one_page() {
-        return exchange_typed(s, args);
-    }
-    let mut asked = args.clone();
-    let mut whole: Option<A::Reply> = None;
-    let mut left_out = 0;
-    for _ in 0..MOST_PAGES {
-        let page = match exchange_typed(s, &asked) {
-            Ok(page) => page,
-            Err(r) => {
-                asked = past_typed(&asked, &r).ok_or(r)?;
-                left_out += 1;
-                continue;
-            }
-        };
-        let next = asked.next_page(&page);
-        match whole.as_mut() {
-            None => whole = Some(page),
-            Some(w) => {
-                A::join(w, page);
-            }
-        }
-        match next {
-            Some(n) => asked = n,
-            None => break,
-        }
-    }
-    if left_out > 0 {
-        let cmd = A::REQUEST.name;
-        eprintln!("cardinal-gtk: {left_out} of {cmd}'s items too large for a message left out");
-    }
-    let mut whole = whole.ok_or_else(|| {
-        api::Refused::new(api::TOO_LARGE, "every item is too large for a message")
-    })?;
-    A::whole(&mut whole);
-    Ok(whole)
 }
 
 /// The newest of a conversation's messages, typed, a page of `limit` at a
@@ -762,54 +1077,40 @@ pub async fn newest_typed(
     limit: u64,
     enough: impl Fn(&[cardinal_interface::Message]) -> bool + Send + 'static,
 ) -> Result<(MessagesReply, bool), String> {
-    let back = move || back_from_newest_typed(&opened()?, &args, limit, &enough);
+    let back = move || back_from_newest_on(&opened()?, &args, limit, &enough);
     match gio::spawn_blocking(back).await {
         Ok(r) => r.map_err(|r| said(&r)),
         Err(_) => Err("the request failed".to_owned()),
     }
 }
 
-/// [`newest_typed`], on a connection.
-fn back_from_newest_typed(
+/// [`newest_typed`], on a connection: the crate's pages, every one asked
+/// for (`limit` is how many each holds), past a message too large for a
+/// message on its own, until there are enough.
+pub(crate) fn back_from_newest_on(
     s: &Socket,
     args: &MessagesArgs,
     limit: u64,
     enough: &dyn Fn(&[cardinal_interface::Message]) -> bool,
 ) -> Result<(MessagesReply, bool), api::Refused> {
-    let mut asked = MessagesArgs {
+    let asked = MessagesArgs {
         limit: Some(limit.max(1)),
         ..args.clone()
     };
-    let mut whole: Option<MessagesReply> = None;
-    let mut pages = 0;
-    loop {
-        pages += 1;
-        let page = match exchange_typed(s, &asked) {
-            Ok(page) => page,
-            // A message too large for a message on its own is left out,
-            // and the conversation goes on before it.
-            Err(r) if pages < MOST_PAGES => {
-                asked = past_typed(&asked, &r).ok_or(r)?;
-                continue;
-            }
-            Err(r) => return Err(r),
-        };
-        let more = page.more && page.next.is_some();
-        let next = page.next;
-        let w = match whole.as_mut() {
-            None => whole.insert(page),
-            Some(w) => {
-                <MessagesArgs as Ask>::join(w, page);
-                w
-            }
-        };
-        if !more || enough(&w.messages) || pages >= MOST_PAGES {
-            let mut w = whole.take().expect("a page came");
-            <MessagesArgs as Ask>::whole(&mut w);
-            return Ok((w, more));
+    let mut pages = Pages::new(&asked).every_page().past_too_large();
+    let mut link = Link(s);
+    while let Some(msg) = pages.next()? {
+        let reply = link.exchange(&msg)?;
+        if !pages.took(&reply)? || pages.so_far().is_some_and(|r| enough(&r.messages)) {
+            break;
         }
-        asked.before = next.map(|id| cardinal_interface::typed::Reference::Id(id.to_vec()));
     }
+    let more = pages.more();
+    let whole = pages
+        .whole()
+        .map_err(|failed| refusal(MessagesArgs::REQUEST.name, failed))?;
+    left_out(MessagesArgs::REQUEST.name, whole.left_out.len());
+    Ok((whole.reply, more))
 }
 
 /// News from the service.
@@ -851,10 +1152,9 @@ fn watch_request(window: bool) -> cardinal_interface::WatchArgs {
 }
 
 /// Whether a `watch` event says something changed: the one event there is,
-/// whatever its count.
+/// whatever its count, read by its key 0.
 fn changed(msg: &[u8]) -> bool {
-    let n = cardinal_interface::EVENT_CHANGED.n;
-    Record::decode(msg).is_ok_and(|r| r.get(0).and_then(Wire::as_uint) == Some(n))
+    matches!(Event::read(msg), Ok(Some(Event::Changed(_))))
 }
 
 /// Listens for news until the window is gone, saying whether it is shown.
@@ -875,7 +1175,7 @@ fn watch_at(path: &Path, w: &Watching, tx: &async_channel::Sender<News>) {
             // Shown or hidden while connecting: what is asked would be stale.
             // The reply comes first; then each event says something changed.
             if w.shown.load(Ordering::SeqCst) == window
-                && exchange_typed(&s, &watch_request(window)).is_ok()
+                && matches!(client::ask(&mut Link(&s), &watch_request(window)), Ok(Ok(_)))
             {
                 while let Ok(Some(msg)) = recv(&s) {
                     if !changed(&msg) {

@@ -285,101 +285,91 @@ impl From<&iface::Group> for Conversation {
     }
 }
 
-/// A frame of a call's media coming in (`call-media`), as the interface's
-/// own record of its kind: key 0 says which. Read straight from the
-/// message, its picture or sound taken without a copy.
-#[derive(Debug, PartialEq)]
-pub enum FrameIn {
-    Audio(iface::AudioFrame),
-    Other(iface::OtherFrame),
-    Viewport(iface::ViewportFrame),
-    Asked(iface::AskedFrame),
-    Key(iface::KeyFrame),
-    /// One this window has nothing to do with when it comes: a level or a
-    /// camera, which only the window sends.
-    Ignored,
-}
-
-/// A frame off the wire; `None` for one this window does not know, or
-/// that is not what its kind says it is. A viewport's sides are each
-/// between 1 and 65,535, or it is no viewport.
-pub fn read_frame(msg: &[u8]) -> Option<FrameIn> {
-    use cardinal_encoding::Record;
-    use iface::typed::{At, Fields};
-    let r = Record::decode(msg).ok()?;
-    let n = r.get(0)?.as_uint()?;
-    fn take<F: Fields>(r: Record, name: &str) -> Option<F> {
-        F::take_fields(r, &At::Top(name)).ok()
-    }
-    Some(match n {
-        iface::frame::AUDIO => FrameIn::Audio(take(r, "audio")?),
-        iface::frame::OTHER => FrameIn::Other(take(r, "frame")?),
-        iface::frame::VIEWPORT => {
-            let v: iface::ViewportFrame = take(r, "viewport")?;
-            let side = 1..=u64::from(u16::MAX);
-            if !side.contains(&v.width) || !side.contains(&v.height) {
-                return None;
-            }
-            FrameIn::Viewport(v)
-        }
-        iface::frame::ASKED => FrameIn::Asked(take(r, "asked")?),
-        iface::frame::KEY => FrameIn::Key(take(r, "key")?),
-        iface::frame::LEVEL | iface::frame::CAMERA => FrameIn::Ignored,
-        _ => return None,
-    })
-}
-
 /// The first eight bytes of a voice, as a frame's `from` names one.
 pub fn voice(v: &[u8]) -> Option<[u8; 8]> {
     v.try_into().ok()
 }
 
-/// For the tests: typed records written as the tests wrote them by name.
+/// For the tests: typed records as a test begins them, made with `new!`
+/// (each field it always has named), the rest set after it by name.
 #[cfg(test)]
 pub mod test {
-    use cardinal_interface as iface;
-    use iface::typed::{At, Fields};
+    use cardinal_interface::{self as iface, new};
 
-    use crate::api::{self, table, Value};
-    use crate::named;
-
-    /// A typed record from one written by name, through the tables by name
-    /// (`api`): `base` gives what the record always has and a test leaves
-    /// out.
-    pub fn record<F: Fields>(rec: &table::Rec, base: Value, v: Value) -> F {
-        let mut m = base.as_object().cloned().unwrap_or_default();
-        m.extend(v.as_object().cloned().unwrap_or_default());
-        let r = api::record_to_wire(rec.fields, &m, rec.name).unwrap();
-        F::take_fields(r, &At::Top(rec.name)).unwrap()
+    /// A call between two, live, of nobody in particular.
+    pub fn call() -> iface::Call {
+        new!(iface::Call {
+            id: [0; 16],
+            name: String::new(),
+            state: "live".into(),
+            who: [0; 8]
+        })
     }
 
-    /// A call, of what a test says of it; between two and live otherwise.
-    pub fn call(v: Value) -> iface::Call {
-        let base = named!({"id": "00".repeat(16), "name": "", "state": "live",
-                           "who": "00".repeat(8)});
-        record(&table::CALL, base, v)
+    /// How call `id` ended.
+    pub fn ended(id: [u8; 16], how: &'static str) -> iface::CallEnded {
+        new!(iface::CallEnded {
+            how: how.into(),
+            id,
+            name: String::new(),
+            who: [0; 8]
+        })
     }
 
-    /// How a call ended.
-    pub fn ended(v: Value) -> iface::CallEnded {
-        let base = named!({"id": "00".repeat(16), "name": "", "how": "missed",
-                           "who": "00".repeat(8)});
-        record(&table::CALL_ENDED, base, v)
+    /// A message with nothing in it, not this person's.
+    pub fn message() -> iface::Message {
+        new!(iface::Message {
+            attachments: Vec::new(),
+            edited: false,
+            id: [0; 16],
+            mine: false,
+            reactions: Vec::new(),
+            text: String::new()
+        })
     }
 
-    /// A message.
-    pub fn message(v: Value) -> iface::Message {
-        let base = named!({"attachments": [], "edited": false, "id": "00".repeat(16),
-                           "mine": false, "reactions": [], "text": ""});
-        record(&table::MESSAGE, base, v)
+    /// A file of a folder, with no name.
+    pub fn file() -> iface::File {
+        new!(iface::File {
+            folder: false,
+            name: String::new()
+        })
     }
 
-    /// An entry of a folder.
-    pub fn file(v: Value) -> iface::File {
-        record(&table::FILE, named!({"folder": false, "name": ""}), v)
+    /// One who is in a group, by what a test says of them.
+    pub fn member(id: [u8; 8], name: &str) -> iface::Member {
+        new!(iface::Member {
+            contact: false,
+            id,
+            introduce: false,
+            left: false,
+            name: name.into(),
+            role: "member".into(),
+            you: false
+        })
     }
 
-    /// An id of `n` bytes, each `b`, in hex, as a test writes one.
+    /// One on a call, by one byte of their voice and identity.
+    pub fn voice(v: u8, name: &str) -> iface::Voice {
+        new!(iface::Voice {
+            contact: false,
+            identity: [v; 8],
+            name: name.into(),
+            voice: [v; 8],
+            you: false,
+            camera: false
+        })
+    }
+
+    /// An attachment, by its name and media type.
+    pub fn attachment(name: &str, kind: &str) -> iface::Attachment {
+        new!(iface::Attachment {
+            name: name.into(),
+            r#type: kind.into()
+        })
+    }
+
+    /// An id of `n` bytes, each `b`, in hex, as the window keys one.
     pub fn id(b: u8, n: usize) -> String {
         hex::encode(vec![b; n])
     }

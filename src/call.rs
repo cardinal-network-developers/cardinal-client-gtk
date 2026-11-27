@@ -19,12 +19,13 @@ use cpal::{FromSample, SampleFormat, SizedSample};
 use serde_json::json;
 use socket2::Socket;
 
-use cardinal_interface::typed::Streamed;
+use cardinal_interface::typed::{Ask, Streamed};
 use cardinal_interface::{
-    AudioFrame, CallMediaArgs, CameraFrame, KeyFrame, LevelFrame, OtherFrame, ViewportFrame,
+    AudioFrame, CallMediaArgs, CameraFrame, Frame, KeyFrame, LevelFrame, OtherFrame,
+    ViewportFrame,
 };
 
-use crate::records::{self, FrameIn};
+use crate::records;
 use crate::service;
 
 const RATE: u32 = 48_000;
@@ -935,6 +936,20 @@ fn group_picture(
     video.shown.fetch_add(1, Ordering::Relaxed);
 }
 
+/// A frame of the call coming in, as the crate reads it by its key 0: none
+/// for one this window does not know, one that is not what its kind says it
+/// is, or a viewport whose sides are not each between 1 and 65,535.
+pub(crate) fn frame_in(msg: &[u8]) -> Option<Frame> {
+    let f = Frame::read(msg).ok().flatten()?;
+    if let Frame::Viewport(v) = &f {
+        let side = 1..=u64::from(u16::MAX);
+        if !side.contains(&v.width) || !side.contains(&v.height) {
+            return None;
+        }
+    }
+    Some(f)
+}
+
 /// Shows a frame of their camera. The decoder is started once: one that
 /// fails is not tried again for every packet.
 fn show_frame(
@@ -991,8 +1006,9 @@ fn run(
     // the connection carries the call's frames both ways, one to a message.
     link.set_read_timeout(Some(Duration::from_secs(10)))
         .map_err(gone)?;
-    match service::exchange_typed(&link, &CallMediaArgs::new()) {
-        Ok(_) => {}
+    match cardinal_interface::client::ask(&mut service::Link(&link), &CallMediaArgs::new()) {
+        Ok(Ok(_)) => {}
+        Ok(Err(failed)) => return Err(service::refusal(CallMediaArgs::REQUEST.name, failed).why),
         Err(e) if e.why == "the service closed the connection" => {
             return Err("the service closed the call's connection".to_owned());
         }
@@ -1061,12 +1077,12 @@ fn run(
                     Ok(Some(msg)) => msg,
                     Err(_) => continue,
                 };
-                let Some(f) = records::read_frame(&msg) else {
+                let Some(f) = frame_in(&msg) else {
                     continue;
                 };
                 let (frame, from) = match f {
-                    FrameIn::Audio(AudioFrame { audio, from }) => (audio, from),
-                    FrameIn::Viewport(ViewportFrame {
+                    Frame::Audio(AudioFrame { audio, from }) => (audio, from),
+                    Frame::Viewport(ViewportFrame {
                         width,
                         height,
                         from,
@@ -1083,7 +1099,7 @@ fn run(
                         }
                         continue;
                     }
-                    FrameIn::Other(OtherFrame {
+                    Frame::Other(OtherFrame {
                         frame,
                         format,
                         from,
@@ -1099,19 +1115,20 @@ fn run(
                         }
                         continue;
                     }
-                    FrameIn::Asked(cardinal_interface::AskedFrame { small, large }) => {
+                    Frame::Asked(cardinal_interface::AskedFrame { small, large }) => {
                         if let Some(video) = video.as_ref() {
                             *hold(&video.asked) = (small, large);
                         }
                         continue;
                     }
-                    FrameIn::Key(KeyFrame { from: None, size }) => {
+                    Frame::Key(KeyFrame { from: None, size }) => {
                         if let (Some(video), 1..=2) = (video.as_ref(), size) {
                             video.key_wanted[size as usize - 1].store(true, Ordering::Relaxed);
                         }
                         continue;
                     }
-                    FrameIn::Key(_) | FrameIn::Ignored => continue,
+                    // A level or a camera only the window sends.
+                    Frame::Key(_) | Frame::Level(_) | Frame::Camera(_) => continue,
                 };
 
                 if frame.len() < 4 {

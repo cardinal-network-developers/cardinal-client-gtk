@@ -18,7 +18,8 @@ typed goes as text. A reply that comes in pages is asked for page by page
 until it is whole, but a conversation's messages: those come a hundred at a
 time back from the newest, and a hundred more each time the person scrolls
 to the top. An item too large for a message on its own (error 4, which says
-which) is left out, and the rest is shown.
+which) is left out, and the rest is shown; how many were left out is said
+in the window's log.
 `cardinal api-trace --listen PATH`, with the window's `CARDINAL_SOCKET` at
 `PATH`, shows what the two say, by those names.
 
@@ -28,7 +29,9 @@ pane on a narrow window, boxed lists, dialogs and toasts that people know.
 
     cargo run
 
-The service must be running, and must be new enough to answer `hello`. When
+The service must be running, and must be 0.1.27 or newer, the oldest whose
+replies the typed records read: to an older one the window says only to
+update the service, and asks it nothing more. When
 nothing answers, the window asks the `cardinal` command what data is there
 (`cardinal store`, which writes the one record `cardinald --store` does),
 and says so where this

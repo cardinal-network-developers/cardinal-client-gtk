@@ -3,9 +3,11 @@
 The window is moving from its own tree of names (`src/api/mod.rs` `Value`,
 bytes as `Hex` text, requests made with `named!`, replies read as
 `v["field"]`) onto the typed records of `cardinal-interface` (the node's
-`crates/interface`, node main 4ded0c3 or later, beside this checkout as
-`../node`). When it is done the window deletes `src/api/table.rs` and
-`Value`, and nothing a person sees, nor anything on the wire, changes.
+`crates/interface`, beside this checkout as `../node`; built and tested
+against node main 4320b4e, which settled the client's paging, its refusals
+and `new!`). When it is done the window deletes `src/api/table.rs` and
+`Value`, and nothing a person sees, nor anything on the wire, changes, but
+for what the crate settled on purpose (below).
 
 ## The pattern
 
@@ -15,22 +17,46 @@ bytes as `Hex` text, requests made with `named!`, replies read as
       service::asked(iface::FilesArgs { path: Some(path.to_owned()), ..iface::FilesArgs::new() })
 
   `service::asked` (and `refused_typed`, which keeps the error's number)
-  runs it on a blocking worker as `ask` does, joins every page with the
-  crate's own paging (`next_page`, `join`, `whole`), and leaves out an item
-  too large for a message as the old way did. Small builders beside their
-  callers (`ui::files_in`, `ui::say_args`, `ui::mark_read`,
-  `ui::call_start_with`, `ui::call_answer`) keep each request's shape in one
-  place, so that the same-bytes test can call the same one.
-- **Reading.** The reply is its own type. A record the window shows as it
-  comes is held as the crate's record (`iface::Message`, `iface::File`,
-  `iface::Call`, `iface::CallEnded`, `iface::Contact`): no copy type. Where
-  the window makes one thing of several records (`model::Conversation`, a
-  person's and a group's in one list; `model::Offer`, `model::Rejoin`,
-  `model::Place`), it keeps its own type, filled in `src/records.rs` by
-  `From`, field by field.
+  runs it on a blocking worker as `ask` does, through the crate's own
+  client: `client::ask_past` over `service::Link`, the window's socket as
+  a `client::Transport`. Small builders beside their callers
+  (`ui::files_in`, `ui::say_args`, `ui::mark_read`, `ui::call_start_with`,
+  `ui::call_answer`) keep each request's shape in one place, so that the
+  same-bytes test can call the same one. A conversation is read back from
+  the newest by `service::newest_typed`: the crate's
+  `Pages::new(&args).every_page().past_too_large()`, driven with `next`
+  and `took` until `so_far()` has enough, then `more()` and `whole()`.
+- **Paging is the crate's.** Arguments that give their cursor or `limit`
+  ask for that page alone; otherwise page after page, joined, with no
+  `more` or `next` left. An item too large for a message on its own
+  (error 4) is left out, the page from past it asked (one more than its
+  place, or before its id: `Ask::past`), and how many were left out is said
+  in the window's log; the place must move forward, so an error 4 naming
+  an item before where its page began, or the very message asked before,
+  is the answer. A page that adds nothing ends the asking. A listing whose
+  every item is too large is answered empty.
+- **Refusals.** The service's refusal is the crate's `Failed`, said in the
+  window's words by `service::refusal`: its `why`, or, where it is empty,
+  "the service refused <request> (<status>)", as the window always said
+  it; a request the service does not know is "older than this window" as
+  before. A reply that is not what the request answers (`Unreadable`), an
+  error reply among them whose fields are not of their types, is said as
+  what could not be read, never as the service's refusal nor as no service.
+- **Reading.** The reply is its own type, read straight from its bytes
+  (`typed::read_reply`, as the crate's client does). A record the window
+  shows as it comes is held as the crate's record (`iface::Message`,
+  `iface::File`, `iface::Call`, `iface::CallEnded`, `iface::Contact`): no
+  copy type. Where the window makes one thing of several records
+  (`model::Conversation`, a person's and a group's in one list;
+  `model::Offer`, `model::Rejoin`, `model::Place`), it keeps its own type,
+  filled in `src/records.rs` by `From`, field by field.
 - **Optional fields** are `Option` and read where they are used:
   `e.category == Some(true)`, `call.seconds.unwrap_or(0)`. No defaults
   layer.
+- **Records made by the window** (its frames) are struct literals naming
+  every field, or `new!(Name { … })`, which names each field always sent,
+  with the rest set after it by name; the tests' records are made so too
+  (`records::test`).
 - **Ids are bytes.** Text is made from an id (`records::hex`) only where
   text is all there is room for: the window's key for a conversation
   (`ChatId::key`: `<hex>` or `g:<hex>`), which goes into widget names the
@@ -41,12 +67,21 @@ bytes as `Hex` text, requests made with `named!`, replies read as
   still comes from a reply read by name, `records::id_ref` turns its hex
   into the typed `ref` exactly as `api::id` would; it goes when that reply
   is typed.
-- **Frames** of `call-media` are the crate's records both ways:
-  `OtherFrame { .. }.message()` out, `records::read_frame` in (by key 0,
-  a viewport outside 1..=65,535 is none, as before).
+- **Streams** are read by key 0: `watch`'s events with `Event::read`, and
+  the frames of `call-media` with `call::frame_in` (`Frame::read`, and a
+  viewport whose sides are not each between 1 and 65,535 is none, as
+  before); frames out are the crate's records, `OtherFrame { .. }.message()`.
 - **Lists after `watch`.** Nothing is kept between refreshes but what was
   kept before: each `Changed` asks again and redraws from the new replies,
   so a list is just the reply's `Vec`, or the window's type made from it.
+- **The oldest service.** The records hold every field a service of
+  `cardinal_interface::MIN_SERVICE` (0.1.27) always sends to be always
+  sent, so an older service's replies cannot be read. `hello`'s `version`
+  is read as the crate reads it (`service::new_enough`); to an older one,
+  or one whose version cannot be read, the window says only
+  `service::UPDATE_THE_SERVICE` ("… Update the service …") and asks it
+  nothing more. One whose `api` the window does not speak is "a different
+  version", as before.
 
 ## Proving nothing changed, for each request converted
 
@@ -54,14 +89,29 @@ bytes as `Hex` text, requests made with `named!`, replies read as
    `ui::with_formats`) and the typed one, for the same intent, encode to
    the same bytes. Every shape the window builds, its next page, and the
    page past an item too large.
-2. `src/same_reading.rs`: replies of a real service captured by
-   `scripts/capture_replies.py` into `tests/replies/*.bin` (run it against
-   the node's debug `cardinal`; it starts its own services), read the old
-   way (kept there whole: the old types and the old functions over
-   `Value`) and typed; everything the window shows from them compared.
-   Add the request's replies to the capture, present and absent optional
-   fields both.
-3. The drives of the touched screens, unchanged.
+2. `src/same_reading.rs`: replies of real services, read the old way (kept
+   there whole: the old types and the old functions over `Value`) and
+   typed, and everything the window shows from them compared: every reply
+   captured of every request read typed (`both_ways`), a refusal the same
+   refusal. The captures are in `tests/replies`: the first piece's
+   `*.bin` (`scripts/capture_replies.py`), and lines of a request's name,
+   its message and the reply in hex: `services-0.1.27.txt`, 57 from three
+   services of v0.1.27 (the review of the first pieces);
+   `android-*.txt`, the Android client's drives and its states rarely
+   reached; `states-*.txt`, this window's own
+   (`scripts/capture_states.py`: an unreadable contact on v0.1.18, read
+   markers off, introductions and connecting through a group, a second
+   device asked to OK a move, a copy, files changed and deleted, hosting).
+   `every_optional_field_read_typed_is_seen_present` fails while an
+   optional field of what is read typed, or of a record in it, is in no
+   captured reply; `NEVER_SENT` names the few no service sends there, and
+   each is held to be absent everywhere.
+3. `service::tests`: the typed pager, against services of the tests' own
+   on a real socket, asks and joins as the way by name did (pages, back
+   from the newest, past an item too large, every item too large), and
+   follows the crate where the two differ (a page that adds nothing, an
+   item behind the page, refusals in the window's words).
+4. The drives of the touched screens, unchanged.
 
 `src/bench.rs` measures a big listing both ways (`cargo test --release
 bench -- --ignored --nocapture --test-threads 1`). On Saint Joseph, release,
@@ -114,10 +164,3 @@ request in it is typed (step 7). The old readers kept for the proofs
 (`same_reading::old`, `api::Frame`, `service::back_from_newest`,
 `ui::with_formats`) live in test builds only, until a release has shipped
 typed; then they go with the proofs that use them.
-
-**What a strict reader changes:** a typed reply missing a field the crate
-says is always sent is unreadable, where the old reading showed what it
-had. The crate holds every field added since the last release (v0.1.27) to
-`Option`, so every service from 0.1.27 on is read; one older than that
-which lacks such a field (voices without `camera`, say) would show nothing
-for that request. The window still says it fits interface versions 2 and 3.

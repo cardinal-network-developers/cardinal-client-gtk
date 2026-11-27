@@ -499,23 +499,30 @@ mod tests {
 
     #[test]
     fn a_message_of_files_says_what_came() {
-        let m: Message = crate::records::test::message(named!({
-            "mine": false, "text": "", "time": 1u64,
-            "attachments": [{"name": "a.jpg", "type": "image/jpeg"}]
-        }));
+        use crate::records::test::attachment;
+        let m = Message {
+            time: Some(1),
+            attachments: vec![attachment("a.jpg", "image/jpeg")],
+            ..crate::records::test::message()
+        };
         assert_eq!(said_from(&m).text, "Sent a picture");
-        let m: Message = crate::records::test::message(named!({
-            "mine": false, "text": "", "time": 1u64,
-            "attachments": [{"name": "plan.pdf", "type": "application/pdf"},
-                            {"name": "b", "type": ""}]
-        }));
+        let m = Message {
+            time: Some(1),
+            attachments: vec![attachment("plan.pdf", "application/pdf"), attachment("b", "")],
+            ..crate::records::test::message()
+        };
         assert_eq!(said_from(&m).text, "plan.pdf and 1 more");
     }
 
     /// A call, by one byte of its id; between two, with Sam.
-    fn call(id: u8, state: &str) -> Option<(Ring, String)> {
-        let c = crate::records::test::call(named!({"id": c(id), "who": SAM, "name": "Sam",
-                                                   "state": state}));
+    fn call(id: u8, state: &'static str) -> Option<(Ring, String)> {
+        let c = iface::Call {
+            id: [id; 16],
+            who: SAM,
+            name: "Sam".into(),
+            state: state.into(),
+            ..crate::records::test::call()
+        };
         Ring::of(Some(&c))
     }
 
@@ -524,10 +531,10 @@ mod tests {
         crate::records::test::id(n, 16)
     }
 
-    const SAM: &str = "abcdef0123456789";
+    const SAM: [u8; 8] = [0xab, 0xcd, 0xef, 0x01, 0x23, 0x45, 0x67, 0x89];
 
-    fn ended(id: u8, how: &str) -> iface::CallEnded {
-        crate::records::test::ended(named!({"id": c(id), "how": how}))
+    fn ended(id: u8, how: &'static str) -> iface::CallEnded {
+        crate::records::test::ended([id; 16], how)
     }
 
     #[test]
@@ -535,7 +542,7 @@ mod tests {
         let (rang, missed) = missed_or_not(None, call(1, "ringing"), None, None);
         assert_eq!(missed, None);
         let rang = rang.unwrap();
-        assert_eq!(rang.conversation, SAM);
+        assert_eq!(rang.conversation, crate::records::hex(&SAM));
         let (now, missed) = missed_or_not(Some(rang), None, None, None);
         assert_eq!(now, None);
         assert_eq!(missed.unwrap().name, "Sam");
@@ -599,9 +606,13 @@ mod tests {
     #[test]
     fn a_group_call_is_in_the_group() {
         let ff = crate::records::test::id(0xff, 32);
-        let walk = crate::records::test::call(
-            named!({"who": SAM, "name": "Walk", "state": "ringing", "group": ff}),
-        );
+        let walk = iface::Call {
+            who: SAM,
+            name: "Walk".into(),
+            state: "ringing".into(),
+            group: Some([0xff; 32]),
+            ..crate::records::test::call()
+        };
         let (r, state) = Ring::of(Some(&walk)).unwrap();
         assert_eq!(state, "ringing");
         assert_eq!(r.conversation, format!("g:{ff}"));
@@ -610,22 +621,31 @@ mod tests {
 
     #[test]
     fn a_group_ring_says_it_is_a_group_call_and_who_is_calling() {
-        let ff = crate::records::test::id(0xff, 32);
-        let ring = |v| Ring::of(Some(&crate::records::test::call(v))).unwrap();
-        let ana = named!({"id": "0101010101010101", "name": "Ana", "you": false, "contact": true,
-                          "introduce": false, "left": false, "role": "member"});
-        let (r, _) = ring(named!({
-            "who": SAM, "name": "Bo, Cy", "state": "ringing", "group": ff, "caller": ana,
-        }));
+        let ring = |name: &str, group: Option<[u8; 32]>, caller| {
+            let call = iface::Call {
+                who: SAM,
+                name: name.into(),
+                state: "ringing".into(),
+                group,
+                caller,
+                ..crate::records::test::call()
+            };
+            Ring::of(Some(&call)).unwrap()
+        };
+        let ana = iface::Member {
+            contact: true,
+            ..crate::records::test::member([1; 8], "Ana")
+        };
+        let (r, _) = ring("Bo, Cy", Some([0xff; 32]), Some(ana));
         assert_eq!(
             ring_says(&r),
             ("Ana is calling".to_owned(), "Group call · Bo, Cy".to_owned())
         );
         assert_eq!(missed_ring_line(&r), "Missed group call from Ana");
-        let (r, _) = ring(named!({"who": SAM, "name": "Walk", "state": "ringing", "group": ff}));
+        let (r, _) = ring("Walk", Some([0xff; 32]), None);
         assert_eq!(ring_says(&r), ("Walk".to_owned(), "Group call".to_owned()));
         assert_eq!(missed_ring_line(&r), "Missed group call in Walk");
-        let (r, _) = ring(named!({"who": SAM, "name": "Ana", "state": "ringing"}));
+        let (r, _) = ring("Ana", None, None);
         assert_eq!(ring_says(&r), ("Ana is calling".to_owned(), "Cardinal call".to_owned()));
         assert_eq!(missed_ring_line(&r), "Missed call from Ana");
     }

@@ -3803,7 +3803,7 @@ mod tests {
     fn versions_are_offered_for_files_not_people() {
         let file = FileEntry {
             name: "a.txt".into(),
-            ..crate::records::test::file(crate::named!({}))
+            ..crate::records::test::file()
         };
         let mine = Place::default();
         assert!(offers_versions(&file, &mine));
@@ -3999,7 +3999,7 @@ mod tests {
             folder,
             size: (!folder).then_some(size),
             time: (!folder).then_some(time),
-            ..crate::records::test::file(crate::named!({}))
+            ..crate::records::test::file()
         }
     }
 
@@ -4049,24 +4049,28 @@ mod tests {
     #[test]
     fn a_groups_folder_is_shared_with_everyone_in_it_and_opens_its_conversation() {
         use super::Place;
-        let place = |v: crate::api::Value| -> Place {
-            use crate::records::test::record;
-            let p: iface::Place = record(&crate::api::table::PLACE, crate::named!({}), v);
+        let place = |kind: &'static str, name: &str, who, group| -> Place {
+            let p = iface::Place {
+                name: Some(name.into()),
+                who,
+                group,
+                ..iface::new!(iface::Place { kind: kind.into() })
+            };
             Place::from(&p)
         };
         let ab = crate::records::test::id(0xab, 32);
         let ana_id = crate::records::test::id(0x01, 8);
-        let groups = place(crate::named!({"kind": "category", "name": "Groups"}));
+        let groups = place("category", "Groups", None, None);
         assert_eq!(
             groups.heading("Groups"),
             ("Groups".into(), "A folder for each group you're in".into())
         );
-        let people = place(crate::named!({"kind": "category", "name": "People"}));
+        let people = place("category", "People", None, None);
         assert_eq!(
             people.heading("People").1,
             "A folder for each person you know, shared with them"
         );
-        let family = place(crate::named!({"kind": "shared", "group": ab, "name": "Family"}));
+        let family = place("shared", "Family", None, Some([0xab; 32]));
         assert_eq!(
             family.heading("Groups/Family"),
             ("Family".into(), "Shared with everyone in Family".into())
@@ -4076,7 +4080,7 @@ mod tests {
             "Shared with everyone in Family"
         );
         assert_eq!(family.chat(), Some(format!("g:{ab}")));
-        let ana = place(crate::named!({"kind": "shared", "who": ana_id, "name": "Ana"}));
+        let ana = place("shared", "Ana", Some([0x01; 8]), None);
         assert_eq!(
             ana.heading("People/Ana").1,
             "Shared with Ana: you both see what is here"
@@ -4266,7 +4270,7 @@ mod tests {
     fn a_reply_says_what_it_answers() {
         let long = Message {
             text: "x".repeat(70),
-            ..crate::records::test::message(crate::named!({}))
+            ..crate::records::test::message()
         };
         assert_eq!(
             replying_to(Some(&long), "Ben"),
@@ -4275,7 +4279,7 @@ mod tests {
         let mine = Message {
             mine: true,
             text: "lunch?".into(),
-            ..crate::records::test::message(crate::named!({}))
+            ..crate::records::test::message()
         };
         assert_eq!(replying_to(Some(&mine), "Ben"), "Replying to you: lunch?");
         assert_eq!(
@@ -4299,7 +4303,7 @@ mod tests {
         let mut m = Message {
             mine: true,
             state: Some("read".into()),
-            ..crate::records::test::message(crate::named!({}))
+            ..crate::records::test::message()
         };
         assert_eq!(status_mark(&m, "Sam"), (Some("✓✓".into()), "Read".into()));
         m.state = Some("waiting".into());
@@ -4800,19 +4804,20 @@ mod tests {
     fn the_camera_is_sent_only_to_one_taking_video() {
         let video = crate::call::draft_format(crate::call::VIDEO_FORMAT);
         let voice = crate::call::draft_format(crate::call::VOICE_FORMAT);
-        let both = [voice.clone(), video.clone()];
-        let alone = [voice.clone()];
-        let call = crate::records::test::call;
-        assert!(they_take_video(&call(
-            crate::named!({"they_take": both, "taken": alone})
-        )));
-        assert!(!they_take_video(&call(
-            crate::named!({"they_take": alone, "taken": both})
-        )));
+        let format = |f: &str| -> [u8; 32] { hex::decode(f).unwrap().try_into().unwrap() };
+        let both = Some(vec![format(&voice), format(&video)]);
+        let alone = Some(vec![format(&voice)]);
+        let call = |they_take: Option<Vec<[u8; 32]>>, taken: Option<Vec<[u8; 32]>>| iface::Call {
+            they_take,
+            taken,
+            ..crate::records::test::call()
+        };
+        assert!(they_take_video(&call(both.clone(), alone.clone())));
+        assert!(!they_take_video(&call(alone.clone(), both.clone())));
         // A service from before they_take: what the answer took.
-        assert!(they_take_video(&call(crate::named!({"taken": both}))));
-        assert!(!they_take_video(&call(crate::named!({"taken": alone}))));
-        assert!(!they_take_video(&call(crate::named!({}))));
+        assert!(they_take_video(&call(None, both)));
+        assert!(!they_take_video(&call(None, alone)));
+        assert!(!they_take_video(&call(None, None)));
         assert_eq!(taking(false), [crate::call::VOICE_FORMAT]);
         assert_eq!(
             taking(true),
@@ -4825,9 +4830,12 @@ mod tests {
     #[test]
     fn nobody_is_asked_until_a_camera_is_on() {
         // Between two: the other side's camera, as `camera` says.
-        let call = crate::records::test::call;
-        let off = call_cameras(&call(crate::named!({"camera": false})), "Ana");
-        let on = call_cameras(&call(crate::named!({"camera": true})), "Ana");
+        let call = |camera| iface::Call {
+            camera,
+            ..crate::records::test::call()
+        };
+        let off = call_cameras(&call(Some(false)), "Ana");
+        let on = call_cameras(&call(Some(true)), "Ana");
         assert_eq!(off, Some(vec![(Vec::new(), "Ana".to_owned(), false)]));
         assert_eq!(on, Some(vec![(Vec::new(), "Ana".to_owned(), true)]));
         // At the start, cameras off: nothing asked.
@@ -4847,7 +4855,7 @@ mod tests {
         // Shown: nothing to ask.
         assert_eq!(video_ask(true, false, on.as_deref(), false, "Ana"), None);
         // A service from before cameras: asked from the start, as before.
-        let old = call_cameras(&call(crate::named!({})), "Ana");
+        let old = call_cameras(&call(None), "Ana");
         assert_eq!(old, None);
         assert_eq!(
             video_ask(false, false, None, false, "Ana"),
@@ -4860,16 +4868,16 @@ mod tests {
         assert!(!shows_unasked(true, false, None));
 
         // In a group, each voice's camera.
-        let voice = |v: u8, name: &str, camera: bool| {
-            crate::named!({"voice": crate::records::test::id(v, 8), "name": name,
-                           "camera": camera, "contact": false,
-                           "identity": crate::records::test::id(v, 8), "you": false})
+        let voice = |v: u8, name: &str, camera: bool| iface::Voice {
+            camera,
+            ..crate::records::test::voice(v, name)
         };
-        let g = crate::records::test::id(0xab, 32);
-        let group = call(crate::named!({"group": g, "voices": [
-            voice(1, "Bo", false),
-            voice(2, "Cy", true),
-        ]}));
+        let in_group = |voices| iface::Call {
+            group: Some([0xab; 32]),
+            voices,
+            ..crate::records::test::call()
+        };
+        let group = in_group(Some(vec![voice(1, "Bo", false), voice(2, "Cy", true)]));
         let cams = call_cameras(&group, "Family").unwrap();
         assert_eq!(cams.len(), 2);
         assert!(!cams[0].2 && cams[1].2 && cams[1].0 == vec![2; 8]);
@@ -4880,7 +4888,7 @@ mod tests {
             "Cy is sharing video. Show?"
         );
         // Nobody heard yet: none on, nothing asked.
-        let empty = call_cameras(&call(crate::named!({"group": g})), "Family");
+        let empty = call_cameras(&in_group(None), "Family");
         assert_eq!(empty, Some(Vec::new()));
         assert_eq!(
             video_ask(false, false, empty.as_deref(), true, "Family"),
@@ -4897,18 +4905,27 @@ mod tests {
 
     #[test]
     fn voices_on_a_group_call_are_named_as_call_names_them() {
-        let id = crate::records::test::id;
-        let call = crate::records::test::call(crate::named!({"voices": [
-            {"voice": "0102030405060708", "identity": id(0xaa, 8), "name": "Ana",
-             "contact": true, "picture": "/p/ana.png", "you": false, "camera": false},
-            {"voice": "1112131415161718", "identity": id(0xbb, 8), "name": "Bo",
-             "contact": false, "you": false, "camera": false},
-            {"voice": "2122232425262728", "identity": id(0xcc, 8), "name": "You", "you": true,
-             "contact": false, "camera": false},
-            // A voice the service cannot name is not there.
-            {"voice": "3132333435363738", "identity": id(0xdd, 8), "name": "",
-             "contact": false, "you": false, "camera": false}
-        ]}));
+        let voice = |v: [u8; 8], identity: u8, name: &str| iface::Voice {
+            voice: v,
+            ..crate::records::test::voice(identity, name)
+        };
+        let call = iface::Call {
+            voices: Some(vec![
+                iface::Voice {
+                    contact: true,
+                    picture: Some("/p/ana.png".into()),
+                    ..voice([1, 2, 3, 4, 5, 6, 7, 8], 0xaa, "Ana")
+                },
+                voice([0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18], 0xbb, "Bo"),
+                iface::Voice {
+                    you: true,
+                    ..voice([0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28], 0xcc, "You")
+                },
+                // A voice the service cannot name is not there.
+                voice([0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38], 0xdd, ""),
+            ]),
+            ..crate::records::test::call()
+        };
         let v = super::call_voices(&call);
         assert_eq!(v.len(), 3);
         let ana = &v[&vec![1, 2, 3, 4, 5, 6, 7, 8]];
@@ -4919,7 +4936,7 @@ mod tests {
         assert_eq!((bo.name.as_str(), bo.picture.as_deref()), ("Bo", None));
         assert!(v[&vec![0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28]].you);
         // A service before voices, or a call between two, names nobody.
-        let between_two = crate::records::test::call(crate::named!({}));
+        let between_two = crate::records::test::call();
         assert!(super::call_voices(&between_two).is_empty());
     }
 
@@ -5836,7 +5853,7 @@ mod tests {
             .map(|i| Message {
                 id: [*i; 16],
                 time: Some(5),
-                ..crate::records::test::message(crate::named!({}))
+                ..crate::records::test::message()
             })
             .collect();
         assert_eq!(card_place_of(&said, &cards[0]), 2);
@@ -5853,7 +5870,7 @@ mod tests {
             .map(|t| Message {
                 id: [*t as u8; 16],
                 time: Some(*t),
-                ..crate::records::test::message(crate::named!({}))
+                ..crate::records::test::message()
             })
             .collect();
         assert_eq!(card_place(&said, 5), 0);
@@ -6074,18 +6091,26 @@ mod tests {
             member(&id(3), "Cy", "member"),
         ];
         // A member as `call` names one.
-        let named = |b: u8, name: &str, you: bool| {
-            named!({"id": id(b), "name": name, "you": you, "contact": !you,
-                    "introduce": false, "left": false, "role": "member"})
+        let named = |b: u8, name: &str, you: bool| iface::Member {
+            you,
+            contact: !you,
+            ..crate::records::test::member([b; 8], name)
         };
-        let group = crate::records::test::id(0xff, 32);
-        let typed = crate::records::test::call;
-        let call = typed(named!({
-            "state": "ringing", "group": group, "name": "Ana, Bo, Cy, You",
-            "caller": named(1, "Ana", false),
-            "admins": [named(1, "Ana", false), named(2, "Bo", false)],
-            "for_call": true,
-        }));
+        let ringing = |caller, admins| iface::Call {
+            state: "ringing".into(),
+            group: Some([0xff; 32]),
+            caller,
+            admins: Some(admins),
+            ..crate::records::test::call()
+        };
+        let call = iface::Call {
+            name: "Ana, Bo, Cy, You".into(),
+            for_call: Some(true),
+            ..ringing(
+                Some(named(1, "Ana", false)),
+                vec![named(1, "Ana", false), named(2, "Bo", false)],
+            )
+        };
         assert_eq!(ring_caller(&call).as_deref(), Some("Ana"));
         let r = group_ring(&call, &ms);
         assert_eq!(r.with, "Group call with Bo and Cy");
@@ -6096,8 +6121,7 @@ mod tests {
         assert!(!ring_asks(&call));
         // No caller given: the heading is the group, and everyone else is
         // in the line.
-        let passed_on = typed(named!({"state": "ringing", "group": group,
-                                      "admins": [named(1, "Ana", false)]}));
+        let passed_on = ringing(None, vec![named(1, "Ana", false)]);
         assert_eq!(ring_caller(&passed_on), None);
         let r = group_ring(&passed_on, &ms);
         assert_eq!(r.with, "Group call with Ana, Bo and Cy");
@@ -6105,14 +6129,25 @@ mod tests {
         let two = vec![me(), member(&id(1), "Ana", "owner")];
         assert_eq!(group_ring(&call, &two).with, "Group call");
         // Only offered: answering joins, and the question is asked there.
-        let offered = typed(named!({
-            "state": "ringing", "group": group, "caller": named(1, "Ana", false),
-            "admins": [named(1, "Ana", false), named(0, "You", true)],
-            "joins": true,
-            "reach": {"ask": true, "who": ["Cy"], "what": ["203.0.113.5:7000"], "added": [],
-                      "public": false, "said_no": false, "set": false, "shared": false,
-                      "waiting": false},
-        }));
+        let reach = iface::new!(iface::GroupReach {
+            added: Vec::new(),
+            ask: true,
+            public: false,
+            said_no: false,
+            set: false,
+            shared: false,
+            waiting: false,
+            what: vec!["203.0.113.5:7000".into()],
+            who: vec!["Cy".into()]
+        });
+        let offered = iface::Call {
+            joins: Some(true),
+            reach: Some(reach),
+            ..ringing(
+                Some(named(1, "Ana", false)),
+                vec![named(1, "Ana", false), named(0, "You", true)],
+            )
+        };
         let r = group_ring(&offered, &ms);
         assert_eq!(r.joins.as_deref(), Some("Answering adds you to this group."));
         assert_eq!(r.admins.as_deref(), Some("Looked after by Ana and you"));

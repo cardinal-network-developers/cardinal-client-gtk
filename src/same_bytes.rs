@@ -7,12 +7,12 @@
 
 #![cfg(test)]
 
-use cardinal_interface as iface;
-use iface::typed::{Ask, Reference, Streamed};
+use cardinal_interface::{self as iface, new};
+use iface::typed::{Ask, Failed, Reference, Streamed};
 
 use crate::api::{self, Frame, Value};
 use crate::named;
-use crate::records::{self, id_ref, ChatId, FrameIn};
+use crate::records::{self, id_ref, ChatId};
 use crate::ui;
 
 /// A person's id as the service gives it, a group's, a message's.
@@ -67,37 +67,46 @@ fn requests_with_nothing_to_say() {
 #[test]
 fn pages_after_the_first() {
     let first = iface::ConversationsArgs::new();
-    let mut page = iface::ConversationsReply::new(Vec::new(), true);
-    page.next = Some(3);
+    let page = iface::ConversationsReply {
+        next: Some(3),
+        ..new!(iface::ConversationsReply { conversations: Vec::new(), more: true })
+    };
     same(named!({"cmd": "conversations", "after": 3u64}), first.next_page(&page).unwrap());
-    let mut page = iface::ContactsReply::new(Vec::new(), true);
-    page.next = Some(40);
+    let page = iface::ContactsReply {
+        next: Some(40),
+        ..new!(iface::ContactsReply { contacts: Vec::new(), more: true })
+    };
     let next = iface::ContactsArgs::new().next_page(&page).unwrap();
     same(named!({"cmd": "contacts", "after": 40u64}), next);
-    let mut page = iface::GroupsReply::new(Vec::new(), Vec::new(), true);
-    page.next = Some(2);
+    let page = iface::GroupsReply {
+        next: Some(2),
+        ..new!(iface::GroupsReply { groups: Vec::new(), offers: Vec::new(), more: true })
+    };
     let next = iface::GroupsArgs::new().next_page(&page).unwrap();
     same(named!({"cmd": "groups", "after": 2u64}), next);
-    let place = iface::Place::new("mine".into());
-    let mut page = iface::FilesReply::new(Vec::new(), "Trip".into(), place, true);
-    page.next = Some(5000);
+    let place = new!(iface::Place { kind: "mine".into() });
+    let page = iface::FilesReply {
+        next: Some(5000),
+        ..new!(iface::FilesReply { files: Vec::new(), path: "Trip".into(), place, more: true })
+    };
     let next = ui::files_in("Trip").next_page(&page).unwrap();
     same(named!({"cmd": "files", "path": "Trip", "after": 5000u64}), next);
-    // Past an item too large: after one more than its place, or before it.
-    let too_large = api::Refused {
-        status: api::TOO_LARGE,
+    // Past an item too large, as the crate asks past it: after one more
+    // than its place, or before its id.
+    let too_large = Failed {
+        status: iface::status::TOO_LARGE,
         why: "too large".into(),
         at: Some(7),
         id: Some(m().to_vec()),
     };
-    let past = crate::service::past_typed(&ui::files_in("Trip"), &too_large).unwrap();
+    let past = ui::files_in("Trip").past(&too_large).unwrap();
     same(named!({"cmd": "files", "path": "Trip", "after": 8u64}), past);
     let asked = iface::MessagesArgs {
         who: ChatId::of_key(P).who(),
         limit: Some(100),
         ..iface::MessagesArgs::new()
     };
-    let past = crate::service::past_typed(&asked, &too_large).unwrap();
+    let past = asked.past(&too_large).unwrap();
     same(
         named!({"cmd": "messages", "who": api::id(P), "limit": 100u64, "before": api::id(M)}),
         past,
@@ -126,8 +135,10 @@ fn messages_back_from_the_newest() {
             ..iface::MessagesArgs::new()
         };
         same(old.clone(), asked.clone());
-        let mut page = iface::MessagesReply::new(Vec::new(), true);
-        page.next = Some(m());
+        let page = iface::MessagesReply {
+            next: Some(m()),
+            ..new!(iface::MessagesReply { messages: Vec::new(), more: true })
+        };
         old["before"] = api::id(M);
         same(old, asked.next_page(&page).unwrap());
     }
@@ -282,7 +293,7 @@ fn frames_both_ways() {
     ];
     for msg in &came {
         let old = api::read_frame(msg);
-        let new = records::read_frame(msg);
+        let new = crate::call::frame_in(msg);
         // What the window does with each: the same.
         let acted = |f: Option<&Frame>| match f {
             Some(Frame::Audio { audio, from }) => format!("audio {audio:?} {from:?}"),
@@ -297,22 +308,23 @@ fn frames_both_ways() {
             }
         };
         let acted_typed = match &new {
-            Some(FrameIn::Audio(a)) => {
+            Some(iface::Frame::Audio(a)) => {
                 format!("audio {:?} {:?}", a.audio.to_vec(), a.from.map(|f| f.to_vec()))
             }
-            Some(FrameIn::Other(o)) => format!(
+            Some(iface::Frame::Other(o)) => format!(
                 "picture {:?} {:?} {:?} {:?}",
                 o.frame.to_vec(),
                 o.format.to_vec(),
                 o.from.map(|f| f.to_vec()),
                 o.size
             ),
-            Some(FrameIn::Viewport(v)) => {
+            Some(iface::Frame::Viewport(v)) => {
                 format!("view {} {} {:?}", v.width, v.height, v.from.map(|f| f.to_vec()))
             }
-            Some(FrameIn::Asked(a)) => format!("asked {} {}", a.small, a.large),
-            Some(FrameIn::Key(k)) if k.from.is_none() => format!("key {}", k.size),
-            Some(FrameIn::Key(_) | FrameIn::Ignored) | None => "nothing".into(),
+            Some(iface::Frame::Asked(a)) => format!("asked {} {}", a.small, a.large),
+            Some(iface::Frame::Key(k)) if k.from.is_none() => format!("key {}", k.size),
+            Some(iface::Frame::Key(_) | iface::Frame::Level(_) | iface::Frame::Camera(_))
+            | None => "nothing".into(),
         };
         assert_eq!(acted(old.as_ref()), acted_typed, "{msg:?}");
     }
