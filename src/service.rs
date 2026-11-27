@@ -16,7 +16,9 @@ use cardinal_interface::client::{self, Pages, Paging, Transport};
 use cardinal_interface::typed::{Ask, Failed, Unencodable, Unreadable};
 use cardinal_interface::{Event, MessagesArgs, MessagesReply};
 
-use crate::api::{self, Value};
+use crate::api;
+#[cfg(test)]
+use crate::api::Value;
 #[cfg(test)]
 use crate::named;
 
@@ -191,7 +193,11 @@ fn run(what: &str) -> Option<(bool, Vec<u8>, String)> {
     Some((out.status.success(), out.stdout, err))
 }
 
+// ---- The old way by name, kept for the tests that show the typed way
+// ---- asks and joins as it did (TYPED.md, the proofs) ----
+
 /// Sends a request on a connection and reads its reply.
+#[cfg(test)]
 fn exchange(s: &Socket, req: &Value) -> Result<Value, api::Refused> {
     let gone = |e: io::Error| api::Refused::new(api::MALFORMED, e.to_string());
     let (spec, msg) = api::encode_request(req)?;
@@ -202,20 +208,10 @@ fn exchange(s: &Socket, req: &Value) -> Result<Value, api::Refused> {
     api::decode_reply(spec, &reply)
 }
 
-/// Asks the service, and gives its whole answer. A request whose answer
-/// comes in pages (`apps.md`, Pages) is asked again for each, on the same
-/// connection, unless it names its own `limit`: then the one page is the
-/// answer, with `more` and `next`. What is refused says why for a person.
-fn call(req: &Value) -> Result<Value, api::Refused> {
-    let gone = |e: io::Error| api::Refused::new(api::MALFORMED, e.to_string());
-    let s = connect(&socket()).map_err(gone)?;
-    s.set_read_timeout(Some(ANSWER_WITHIN)).map_err(gone)?;
-    pages(&s, req).map_err(|r| api::Refused { why: said(&r), ..r })
-}
-
 /// Where to ask from to go on past an item too large for a message on its
 /// own, which error 4 names (`apps.md`, Pages): `after` one more than its
 /// place, or `before` its id. Nothing, where the error does not say.
+#[cfg(test)]
 fn past(r: &api::Refused, before: bool) -> Option<Value> {
     if r.status != api::TOO_LARGE {
         return None;
@@ -229,6 +225,7 @@ fn past(r: &api::Refused, before: bool) -> Option<Value> {
 /// A request's whole answer on a connection, page by page where it comes
 /// in pages. An item too large for a message on its own is left out, and
 /// the rest is shown.
+#[cfg(test)]
 pub(crate) fn pages(s: &Socket, req: &Value) -> Result<Value, api::Refused> {
     let paged = api::request(req["cmd"].as_str().unwrap_or(""))
         .filter(|spec| spec.page != api::Page::Whole && req.get("limit").is_none());
@@ -290,6 +287,7 @@ pub(crate) fn pages(s: &Socket, req: &Value) -> Result<Value, api::Refused> {
 }
 
 /// The most pages one answer is asked in, against a cursor that never ends.
+#[cfg(test)]
 const MOST_PAGES: usize = 10_000;
 
 /// What the service said, for a person: a request the service does not know
@@ -907,20 +905,6 @@ mod tests {
         assert_eq!(e.status, api::MALFORMED);
         assert!(e.why.contains("error.why should be text"), "{}", e.why);
         asked(s, served);
-    }
-}
-
-/// Asks the service something, without holding up the window: its whole
-/// answer, or why not in words for a person.
-pub async fn ask(req: Value) -> Result<Value, String> {
-    refused(req).await.map_err(|r| r.why)
-}
-
-/// The same, with the error's number for a window that tells errors apart.
-pub async fn refused(req: Value) -> Result<Value, api::Refused> {
-    match gio::spawn_blocking(move || call(&req)).await {
-        Ok(reply) => reply,
-        Err(_) => Err(api::Refused::new(1, "the request failed")),
     }
 }
 

@@ -5,14 +5,16 @@ encoding per message, over a Unix socket of type SOCK_SEQPACKET
 A test names a request and its fields as the tables do, in a dict with the
 request in "cmd", and reads the reply the same way, with "ok", and on an
 error "error" (why) and "status". Bytes (a key, an id, a hash) are hex text
-here. The tables are read from the window's own copy, src/api/table.rs, so
-that the tests and the window name every field alike.
+here. The tables are read from the interface crate's export, its text
+rendering (`crates/interface/interface.txt` of the node checked out beside
+this one), the declarations the window itself is built from, so that the
+tests and the window name every field alike.
 """
 import re
 import socket
 from pathlib import Path
 
-TABLE = Path(__file__).resolve().parent.parent / "src/api/table.rs"
+TABLE = Path(__file__).resolve().parent.parent.parent / "node/crates/interface/interface.txt"
 MAX_MESSAGE = 256 * 1024
 
 # ---- The base encoding (encoding.md) ----
@@ -110,149 +112,81 @@ def decode(b):
     return v
 
 
-# ---- The tables, read from the window's copy ----
+# ---- The tables, read from the crate's export ----
 
-SCALARS = {"T", "B", "U", "I", "BOOL", "REF", "KIND", "SCALAR"}
+SCALARS = {"text": "T", "bytes": "B", "uint": "U", "int": "I", "bool": "BOOL", "ref": "REF",
+           "kind": "KIND", "int or text": "SCALAR"}
 
 
 def _tokens(text):
-    text = re.sub(r"//[^\n]*", "", text)
-    return re.findall(r'"[^"]*"|->|[A-Za-z_][A-Za-z0-9_]*|\d+|[()\[\]{},:!$]', text)
+    return re.findall(r'"(?:[^"\\]|\\.)*"|-?\d+|[A-Za-z_][A-Za-z0-9_]*|[{}\[\]:,]', text)
 
 
-class _Parser:
-    def __init__(self, toks):
-        self.t, self.i = toks, 0
+def _rendered(toks):
+    """The text rendering read back: records as dicts by their names,
+    lists, text and numbers."""
+    i = 0
 
-    def peek(self, k=0):
-        return self.t[self.i + k] if self.i + k < len(self.t) else None
-
-    def take(self, want=None):
-        tok = self.t[self.i]
-        if want is not None and tok != want:
-            raise ValueError(f"table.rs: {want} expected, {tok} found at token {self.i}")
-        self.i += 1
-        return tok
-
-    def ty(self):
-        tok = self.take()
-        if tok in SCALARS:
-            return tok
-        if tok == "[":
-            inner = self.ty()
-            self.take("]")
-            return ("list", inner)
+    def value():
+        nonlocal i
+        tok = toks[i]
+        i += 1
         if tok == "{":
-            name = self.take()
-            self.take("}")
-            return ("rec", name)
-        if tok == "(":
-            self.take("gone")
-            inner = self.ty()
-            self.take(")")
-            return ("gone", inner)
-        # A record's name, in a list: [REC]
-        return ("recname", tok)
+            out = {}
+            while toks[i] != "}":
+                key = toks[i]
+                i += 2  # the key and its ':'
+                out[key] = value()
+                if toks[i] == ",":
+                    i += 1
+            i += 1
+            return out
+        if tok == "[":
+            out = []
+            while toks[i] != "]":
+                out.append(value())
+                if toks[i] == ",":
+                    i += 1
+            i += 1
+            return out
+        if tok.startswith('"'):
+            return bytes(tok[1:-1], "utf-8").decode("unicode_escape")
+        return int(tok)
 
-    def fields(self, close):
-        out = []
-        while self.peek() != close:
-            n = int(self.take())
-            name = self.take().strip('"')
-            out.append((n, name, self.ty()))
-            if self.peek() == ",":
-                self.take()
-        return out
-
-    def request(self):
-        """n "name" (args) -> (reply)"""
-        n = int(self.take())
-        name = self.take().strip('"')
-        self.take("(")
-        args = self.fields(")")
-        self.take(")")
-        self.take("->")
-        self.take("(")
-        reply = self.fields(")")
-        self.take(")")
-        return {"n": n, "name": name, "args": args, "reply": reply, "page": None, "gone": False}
+    return value()
 
 
-def _resolve(ty):
-    """A list of a record's name, read as `[X]`, is a list of records."""
-    if isinstance(ty, tuple):
-        if ty[0] == "list" and isinstance(ty[1], tuple) and ty[1][0] == "recname":
-            return ("recs", ty[1][1])
-        if ty[0] in ("list", "gone"):
-            return (ty[0], _resolve(ty[1]))
-    return ty
+def _ty(t):
+    """A field's type in the export, as the codec here holds one."""
+    if t["is"] == "record":
+        return ("rec", t["record"])
+    if t["is"] == "list":
+        item = t["item"]
+        if item["is"] == "record":
+            return ("recs", item["record"])
+        return ("list", _ty(item))
+    return SCALARS[t["is"]]
+
+
+def _fields(fs):
+    return [(f["n"], f["name"], ("gone", _ty(f["type"])) if f["gone"] else _ty(f["type"])) for f in fs]
 
 
 def _load():
-    toks = _tokens(TABLE.read_text())
-    p = _Parser(toks)
-    recs, requests, events, frames, program = {}, [], [], [], []
-    guarding = None
-    table = None
-    while p.peek() is not None:
-        tok = p.take()
-        if tok == "macro_rules" and p.peek() == "!" and p.peek(1) == "guarding_reply":
-            # Its reply's fields: what follows `->` in its body.
-            while p.take() != "->":
-                pass
-            p.take("(")
-            guarding = p.fields(")")
-            continue
-        if tok in ("REQUESTS", "EVENTS", "FRAMES", "PROGRAM"):
-            table = {"REQUESTS": requests, "EVENTS": events, "FRAMES": frames,
-                     "PROGRAM": program}[tok]
-            continue
-        if p.peek() != "!" or tok not in ("rec", "req", "paged", "gone", "guarding_reply"):
-            continue
-        if p.peek(1) != "(" or (p.peek(2) or "").startswith("$"):
-            continue
-        p.take("!")
-        p.take("(")
-        if tok == "rec":
-            ident = p.take()
-            name = p.take().strip('"')
-            p.take(":")
-            recs[ident] = {"name": name, "fields": p.fields(")")}
-        elif tok == "req":
-            table.append(p.request())
-        elif tok == "paged":
-            how = p.take()
-            r = None
-            if how == "after":
-                r = p.request()
-                r["page"] = "after"
-            else:
-                listed = p.take().strip('"')
-                r = p.request()
-                r["page"] = ("before", listed)
-            table.append(r)
-        elif tok == "gone":
-            r = p.request()
-            r["gone"] = True
-            table.append(r)
-        elif tok == "guarding_reply":
-            name = p.take().strip('"')
-            n = int(p.take())
-            p.take("(")
-            args = p.fields(")")
-            p.take(")")
-            table.append({"n": n, "name": name, "args": args, "reply": guarding,
-                          "page": None, "gone": False})
-        p.take(")")
+    ex = _rendered(_tokens(TABLE.read_text()))
+    recs = {r["name"]: {"name": r["name"], "fields": _fields(r["fields"])} for r in ex["records"]}
 
-    def fix(fields):
-        return [(n, name, _resolve(ty)) for n, name, ty in fields]
+    def row(r, args="args", reply="reply"):
+        page = {"whole": None, "after": "after"}.get(r.get("page", "whole"))
+        if r.get("page") == "before":
+            page = ("before", r["lists"][0]["name"])
+        return {"n": r["n"], "name": r["name"], "args": _fields(r.get(args, [])),
+                "reply": _fields(r.get(reply, [])), "page": page, "gone": bool(r.get("gone"))}
 
-    for r in recs.values():
-        r["fields"] = fix(r["fields"])
-    for t in (requests, events, frames, program):
-        for r in t:
-            r["args"], r["reply"] = fix(r["args"]), fix(r["reply"])
+    requests = [row(r) for r in ex["requests"]]
+    events = [row(r, "fields") for r in ex["events"]]
+    frames = [row(r, "fields") for r in ex["frames"]]
+    program = [row(r) for r in ex["program"]]
     return recs, requests, events, frames, program
 
 

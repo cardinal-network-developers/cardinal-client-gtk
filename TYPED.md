@@ -1,13 +1,14 @@
 # Typed records: how the window leaves the tree of names
 
-The window is moving from its own tree of names (`src/api/mod.rs` `Value`,
+The window moved from its own tree of names (`src/api/mod.rs` `Value`,
 bytes as `Hex` text, requests made with `named!`, replies read as
 `v["field"]`) onto the typed records of `cardinal-interface` (the node's
 `crates/interface`, beside this checkout as `../node`; built and tested
 against node main 4320b4e, which settled the client's paging, its refusals
-and `new!`). When it is done the window deletes `src/api/table.rs` and
-`Value`, and nothing a person sees, nor anything on the wire, changes, but
-for what the crate settled on purpose (below).
+and `new!`). Every request is typed now, `src/api/table.rs` is deleted
+and `Value` lives on in the tests alone (step 7); nothing a person sees,
+nor anything on the wire, changed, but for what the crate settled on
+purpose (below).
 
 ## The pattern
 
@@ -227,11 +228,16 @@ this order, each a commit with its proofs:
    want of them is said as the service says it, as before.
 6. ~~Hosting, network, bluetooth, clip, me, read-markers, space-usage~~ (done)
    (with history-empty and keep-old), and invite, accept, device-rename.
-7. Then delete `src/api/table.rs`, `Value`, `named!`, `api::from_value`;
-   move the kept old readers into the tests only, or delete them once a
-   release has run typed. `scripts/api.py` reads the tables from
-   `src/api/table.rs`: point it at the crate's export
-   (`crates/interface/interface.txt`) before deleting it.
+7. ~~Delete the old tree~~ (done): `src/api/table.rs` is gone;
+   `scripts/api.py` reads the tables from the crate's export
+   (`../node/crates/interface/interface.txt`, its text rendering), and
+   reads and writes every captured message as it did from the old copy
+   (4,260 of them, the same but for `not_heard`, which the old copy
+   lacked). `Value`, `named!`, `from_value` and the old encoding by name
+   are `src/api/by_name.rs`, compiled for tests alone, over the crate's
+   tables; the old pager (`service::pages`) likewise; the old `call`,
+   `ask` and `refused` are deleted. In normal builds `api` is `Refused`
+   and the errors' numbers.
 
 **Found on the way, for the crate or the service:** `GroupReach.named` is
 declared, and the window reads it, but no service sets it (node 4320b4e,
@@ -254,8 +260,9 @@ recovery); the window reads only its devices and whether it is looking,
 but reads the whole record strictly. No capture has files of two versions
 (a conflict), so `conflicts`' next page is in `NOT_CAPTURED`.
 
-**How long the old tree lives beside:** in normal code, until the last
-request in it is typed (step 7). The old readers kept for the proofs
-(`same_reading::old`, `api::Frame`, `service::back_from_newest`,
-`ui::with_formats`) live in test builds only, until a release has shipped
-typed; then they go with the proofs that use them.
+**How long the old tree lives beside:** not in normal code (step 7). The
+old way and the readers kept for the proofs (`api::by_name`,
+`same_reading::old`, `api::Frame`, `service::pages`,
+`service::back_from_newest`, `ui::with_formats`, `ui::about`) live in test
+builds only, until a release has shipped typed; then they go with the
+proofs that use them.
