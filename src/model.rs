@@ -1430,39 +1430,23 @@ impl Offer {
     }
 }
 
-/// An introduction waiting for this person.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-pub struct Introduction {
-    pub id: String,
-    pub from: String,
-    pub name: String,
-    #[serde(default)]
-    pub note: Option<String>,
-    #[serde(default)]
-    pub group: Option<String>,
-    /// `meet`, to say whether to meet them; `introduced`, they said yes.
-    pub kind: String,
+/// What an introduction waiting for this person says (`introductions`):
+/// whom they are asked to meet (`meet`), or that someone they were
+/// introduced to said yes (`introduced`).
+pub fn introduction_line(i: &iface::Introduction) -> String {
+    if i.kind == "meet" {
+        format!("{} would like you to meet {}.", i.from, i.name)
+    } else {
+        format!("{} introduced you to {}, who said yes.", i.from, i.name)
+    }
 }
 
-impl Introduction {
-    pub fn line(&self) -> String {
-        if self.kind == "meet" {
-            format!("{} would like you to meet {}.", self.from, self.name)
-        } else {
-            format!(
-                "{} introduced you to {}, who said yes.",
-                self.from, self.name
-            )
-        }
-    }
-
-    /// What saying yes is called.
-    pub fn yes(&self) -> &'static str {
-        if self.kind == "meet" {
-            "Meet"
-        } else {
-            "Connect"
-        }
+/// What saying yes to it is called.
+pub fn introduction_yes(i: &iface::Introduction) -> &'static str {
+    if i.kind == "meet" {
+        "Meet"
+    } else {
+        "Connect"
     }
 }
 
@@ -3045,26 +3029,18 @@ pub fn host_sees(h: &Hosting) -> String {
 /// `contact-status` says, plainly. Reachable now where a session is open;
 /// otherwise whether this device is looking for them, and when a path to
 /// them last worked (`hosts.md#known-paths`).
-pub fn reach_now_line(status: &api::Value) -> String {
-    let devices: Vec<&api::Value> = status["devices"].as_array().into_iter().flatten().collect();
-    let online: Vec<&&api::Value> = devices.iter().filter(|d| d["online"] == true).collect();
+pub fn reach_now_line(devices: &[iface::SessionDevice], looking: bool) -> String {
+    let online: Vec<&iface::SessionDevice> = devices.iter().filter(|d| d.online).collect();
     if !online.is_empty() {
-        return if online.iter().any(|d| d["route"].as_str() != Some("relay")) {
+        return if online.iter().any(|d| d.route.as_deref() != Some("relay")) {
             "Reachable now".to_owned()
         } else {
             "Reachable now, through an always-on device".to_owned()
         };
     }
-    let paths: Vec<&api::Value> = devices
-        .iter()
-        .map(|d| &d["path"])
-        .filter(|p| p.is_object())
-        .collect();
-    let seen = paths
-        .iter()
-        .filter_map(|p| p["confirmed_s_ago"].as_u64())
-        .min();
-    let looking = status["looking"] == true || paths.iter().any(|p| p["checking"] == true);
+    let paths: Vec<&iface::KnownPath> = devices.iter().filter_map(|d| d.path.as_ref()).collect();
+    let seen = paths.iter().filter_map(|p| p.confirmed_s_ago).min();
+    let looking = looking || paths.iter().any(|p| p.checking);
     let last = seen.map(|s| format!("last seen {}", ago(s)));
     match (looking, last) {
         (true, Some(l)) => format!("Looking for them now, {l}"),
@@ -3082,12 +3058,8 @@ pub fn reach_now_line(status: &api::Value) -> String {
 
 /// Under it, where one of their devices is one this device keeps in touch
 /// with so that news travels (`sync.md#neighbours`).
-pub fn neighbour_line(status: &api::Value, name: &str) -> Option<String> {
-    let any = status["devices"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .any(|d| d["neighbour"] == true);
+pub fn neighbour_line(devices: &[iface::SessionDevice], name: &str) -> Option<String> {
+    let any = devices.iter().any(|d| d.neighbour);
     any.then(|| format!("This device keeps in touch with {name}'s, so that news reaches you both."))
 }
 
@@ -4507,16 +4479,17 @@ mod tests {
             ..Offer::default()
         };
         assert_eq!(o.line(), "Ana added you to Family.");
-        let mut i = Introduction {
+        let mut i = iface::new!(iface::Introduction {
             from: "Carol".into(),
-            name: "Ben".into(),
+            id: [1; 16],
             kind: "meet".into(),
-            ..Introduction::default()
-        };
-        assert_eq!(i.line(), "Carol would like you to meet Ben.");
-        assert_eq!(i.yes(), "Meet");
+            name: "Ben".into()
+        });
+        assert_eq!(introduction_line(&i), "Carol would like you to meet Ben.");
+        assert_eq!(introduction_yes(&i), "Meet");
         i.kind = "introduced".into();
-        assert_eq!(i.line(), "Carol introduced you to Ben, who said yes.");
+        assert_eq!(introduction_line(&i), "Carol introduced you to Ben, who said yes.");
+        assert_eq!(introduction_yes(&i), "Connect");
         let met = Met {
             how: "introduced".into(),
             by: Some("Carol".into()),
@@ -4524,7 +4497,7 @@ mod tests {
         };
         assert_eq!(met.line(), "Carol introduced you in Garden");
         for word in ["host", "key", "session", "token", "identity"] {
-            for s in [g.standing(), o.line(), i.line(), met.line()] {
+            for s in [g.standing(), o.line(), introduction_line(&i), met.line()] {
                 assert!(!s.to_lowercase().contains(word));
             }
         }
@@ -5932,34 +5905,52 @@ mod tests {
 
     #[test]
     fn whether_a_contact_can_be_reached_now_is_said_plainly() {
-        let direct = named!({"devices": [{"online": true, "route": "direct", "neighbour": true}]});
-        assert_eq!(reach_now_line(&direct), "Reachable now");
+        let device = |online: bool, route: Option<&'static str>, neighbour: bool| iface::SessionDevice {
+            route: route.map(Into::into),
+            ..iface::new!(iface::SessionDevice {
+                kept_in_touch: false,
+                key: [1; 8],
+                online,
+                neighbour
+            })
+        };
+        let path = |seen: Option<u64>, checking: bool| {
+            iface::KnownPath {
+                confirmed_s_ago: seen,
+                ..iface::new!(iface::KnownPath {
+                    addr: "203.0.113.9:7171".into(),
+                    checking,
+                    misses: 0,
+                    next_check_s: 0,
+                    probes: 0,
+                    wait_s: 0
+                })
+            }
+        };
+        let away = |p| iface::SessionDevice { path: Some(p), ..device(false, None, false) };
+        let direct = [device(true, Some("direct"), true)];
+        assert_eq!(reach_now_line(&direct, false), "Reachable now");
         assert_eq!(
             neighbour_line(&direct, "Ana").as_deref(),
             Some("This device keeps in touch with Ana's, so that news reaches you both.")
         );
-        let relayed = named!({"devices": [{"online": true, "route": "relay"}]});
+        let relayed = [device(true, Some("relay"), false)];
         assert_eq!(
-            reach_now_line(&relayed),
+            reach_now_line(&relayed, false),
             "Reachable now, through an always-on device"
         );
         assert_eq!(neighbour_line(&relayed, "Ana"), None);
-        let looking = named!({"looking": true, "devices": [{"online": false,
-            "path": {"confirmed_s_ago": 300u64, "checking": false}}]});
+        let looking = [away(path(Some(300), false))];
         assert_eq!(
-            reach_now_line(&looking),
+            reach_now_line(&looking, true),
             "Looking for them now, last seen 5 minutes ago"
         );
-        let seen = named!({"devices": [{"online": false, "path": {"confirmed_s_ago": 7200u64}},
-                                       {"online": false, "path": {"confirmed_s_ago": 30u64}}]});
-        assert_eq!(reach_now_line(&seen), "Last seen just now");
-        let checking = named!({"devices": [{"online": false, "path": {"checking": true}}]});
-        assert_eq!(reach_now_line(&checking), "Looking for them now");
-        assert_eq!(
-            reach_now_line(&named!({"devices": [{"online": false}]})),
-            "Not reachable now"
-        );
-        assert_eq!(reach_now_line(&named!({"devices": []})), "Not reached yet");
+        let seen = [away(path(Some(7200), false)), away(path(Some(30), false))];
+        assert_eq!(reach_now_line(&seen, false), "Last seen just now");
+        let checking = [away(path(None, true))];
+        assert_eq!(reach_now_line(&checking, false), "Looking for them now");
+        assert_eq!(reach_now_line(&[device(false, None, false)], false), "Not reachable now");
+        assert_eq!(reach_now_line(&[], false), "Not reached yet");
     }
 
     fn member(id: u8, name: &str, role: &str) -> iface::Member {

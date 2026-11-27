@@ -368,6 +368,73 @@ fn group_requests_say_what_they_said_by_name() {
     same(named!({"cmd": "introduce", "who": api::id(P), "to": api::id(Q)}), ui::introduce_ids(&p(), &q()));
 }
 
+/// What the window asks about a message: a reaction given or taken back,
+/// one taken back for everyone, one's own changed, a file that came with
+/// one saved; in a person's conversation and a group's, and by a key the
+/// old way named as text.
+#[test]
+fn message_changes_say_what_they_said_by_name() {
+    for key in [P.to_owned(), gkey()] {
+        let whose = ui::whose_of(ChatId::of_key(&key), &key);
+        for text in ["👍", ""] {
+            same(
+                ui::about("react", &key, named!({"id": api::id(M), "text": text})),
+                ui::react_to(whose.clone(), &m(), text),
+            );
+        }
+        same(
+            ui::about("delete-message", &key, named!({"id": api::id(M)})),
+            ui::delete_message(whose.clone(), &m()),
+        );
+        same(
+            ui::about("edit-message", &key, named!({"id": api::id(M), "text": "lunch at one?"})),
+            ui::edit_message(whose.clone(), &m(), "lunch at one?"),
+        );
+        let kept = std::path::PathBuf::from("/home/a/.cache/cardinal-gtk/conversations/x/0/plan.pdf");
+        for (index, to) in [(0usize, kept), (3, std::path::PathBuf::from("/tmp/a photo.jpg"))] {
+            same(
+                ui::about("save-attachment", &key, named!({"id": api::id(M), "index": index, "to": to.clone()})),
+                ui::save_attachment(whose.clone(), &m(), index, &to),
+            );
+        }
+    }
+    for key in ["g:not hex", "someone"] {
+        same(
+            ui::about("react", key, named!({"id": api::id(M), "text": "x"})),
+            ui::react_to(ui::whose_of(ChatId::of_key(key), key), &m(), "x"),
+        );
+    }
+}
+
+/// Whether a contact can be reached now, and its next page; the
+/// introductions waiting, and the answers to one.
+#[test]
+fn reaching_and_introductions_say_what_they_said_by_name() {
+    same(ui::about("contact-status", P, named!({})), ui::contact_status(ChatId::of_key(P), P));
+    // Its next page, after a page a real service cut.
+    let page = crate::same_reading::all_captured()
+        .iter()
+        .filter(|c| c.request == "contact-status")
+        .filter_map(|c| iface::typed::read_reply::<iface::ContactStatusArgs>(&c.reply).ok()?.ok())
+        .find(|r| r.next.is_some())
+        .expect("a page of contact-status with more after it");
+    same(
+        named!({"cmd": "contact-status", "who": api::id(P), "after": page.next.unwrap()}),
+        ui::contact_status(ChatId::of_key(P), P).next_page(&page).unwrap(),
+    );
+    same(named!({"cmd": "introductions"}), iface::IntroductionsArgs::new());
+    let page = iface::IntroductionsReply {
+        next: Some(1),
+        ..new!(iface::IntroductionsReply { introductions: Vec::new(), more: true })
+    };
+    same(
+        named!({"cmd": "introductions", "after": 1u64}),
+        iface::IntroductionsArgs::new().next_page(&page).unwrap(),
+    );
+    same(named!({"cmd": "introduction-accept", "id": api::id(M)}), ui::meet_through(&m()));
+    same(named!({"cmd": "introduction-decline", "id": api::id(M)}), ui::not_meet_through(&m()));
+}
+
 /// Every request the window makes of a contact, by the conversation's key
 /// as the old way named them (`api::id`): a person's as their id's bytes,
 /// anything else as the text it is.

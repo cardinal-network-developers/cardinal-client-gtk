@@ -410,7 +410,7 @@ struct Chat {
     /// The message a reply answers, by its id.
     replying: RefCell<Option<[u8; 16]>>,
     /// The message of this person's being changed.
-    editing: RefCell<Option<String>>,
+    editing: RefCell<Option<[u8; 16]>>,
     /// What the "+" beside the field offers: a photo taken now (only
     /// where there is a camera), one from the pictures, or any file.
     attach_pop: gtk::Popover,
@@ -1065,7 +1065,7 @@ fn message_widget(
         save.set_tooltip_text(Some(&format!("Save {}", a.name)));
         save.update_property(&[Property::Label(&format!("Save {}", a.name))]);
         note_words(&save, "Save");
-        let (u, id, n) = (ui.clone(), hex(&m.id), a.name.clone());
+        let (u, id, n) = (ui.clone(), m.id, a.name.clone());
         save.connect_clicked(move |_| save_file(&u, &id, i, &n));
         // A right click or a long press: Open, under its own name, and Save.
         let menu = gtk::GestureClick::new();
@@ -1135,7 +1135,7 @@ fn message_widget(
             one.add_css_class("reaction-pill");
             one.update_property(&[Property::Label(&model::reaction_words(r))]);
             // Taking one's own back, or giving the same.
-            let (u, id, text, mine) = (ui.clone(), hex(&m.id), r.text.clone(), r.mine);
+            let (u, id, text, mine) = (ui.clone(), m.id, r.text.clone(), r.mine);
             one.connect_clicked(move |_| react(&u, &id, if mine { "" } else { &text }));
             shown.append(&one);
         }
@@ -1266,9 +1266,9 @@ fn picture(
     pic.set_tooltip_text(Some(name));
     note_words(&pic, name);
     let who = who(ui).unwrap_or_default();
-    let message = hex(&m.id);
-    let kept = attached_file(&who, &message, index, name);
-    let small = cache("thumbs").join(format!("{who}-{message}-{index}.png"));
+    let kept = attached_file(&who, &m.id, index, name);
+    // The cache's own name for it, in hex.
+    let small = cache("thumbs").join(format!("{who}-{}-{index}.png", hex(&m.id)));
     if small.exists() {
         show_picture(&pic, &small);
         file.set_visible(false);
@@ -1276,18 +1276,14 @@ fn picture(
         pic.set_visible(false);
         if ui.state.borrow_mut().fetching.insert(kept.clone()) {
             make_parent(&kept);
-            let req = about(
-                "save-attachment",
-                &who,
-                named!({"id": api::id(&message), "index": index, "to": kept}),
-            );
+            let req = save_attachment(whose(ui, &who), &m.id, index, &kept);
             let (u, weak, row) = (ui.clone(), pic.downgrade(), file.downgrade());
             let (k, s, n) = (kept.clone(), small.clone(), name.to_owned());
             glib::spawn_future_local(async move {
                 let got = if k.exists() {
-                    Ok(Value::Null)
+                    Ok(())
                 } else {
-                    ask(req).await
+                    service::asked(req).await.map(drop)
                 };
                 let made = match got {
                     Ok(_) => {
@@ -1315,7 +1311,7 @@ fn picture(
         }
     }
     let click = gtk::GestureClick::new();
-    let (u, k, id) = (ui.clone(), kept.clone(), message.clone());
+    let (u, k, id) = (ui.clone(), kept.clone(), m.id);
     click.connect_released(move |_, _, _, _| open_picture(&u, &id, index, &k));
     pic.add_controller(click);
     let menu = gtk::GestureClick::new();
@@ -1350,8 +1346,10 @@ fn show_picture(pic: &gtk::Picture, small: &std::path::Path) {
 
 /// Where a file that came with a message is kept to be opened: under its
 /// own name, in a folder of the conversation's.
-fn attached_file(who: &str, message: &str, index: usize, name: &str) -> std::path::PathBuf {
-    model::attachment_file(&cache("conversations"), who, message, index, name)
+/// Where a file that came with message `message` is kept: in folders of
+/// the cache named by the conversation's key and the message's id in hex.
+fn attached_file(who: &str, message: &[u8; 16], index: usize, name: &str) -> std::path::PathBuf {
+    model::attachment_file(&cache("conversations"), who, &hex(message), index, name)
 }
 
 fn make_parent(file: &std::path::Path) {
@@ -1362,20 +1360,16 @@ fn make_parent(file: &std::path::Path) {
 
 /// Opens a file that came with a message, under its own name, fetching it
 /// first if this window's cache does not hold it.
-fn open_picture(ui: &Rc<Ui>, message: &str, index: usize, kept: &std::path::Path) {
+fn open_picture(ui: &Rc<Ui>, message: &[u8; 16], index: usize, kept: &std::path::Path) {
     if kept.exists() {
         return launch(ui, kept);
     }
     let Some(who) = who(ui) else { return };
     make_parent(kept);
-    let req = about(
-        "save-attachment",
-        &who,
-        named!({"id": api::id(message), "index": index, "to": kept}),
-    );
+    let req = save_attachment(whose(ui, &who), message, index, kept);
     let (u, k) = (ui.clone(), kept.to_path_buf());
     glib::spawn_future_local(async move {
-        match ask(req).await {
+        match service::asked(req).await {
             Ok(_) => launch(&u, &k),
             Err(e) => say(&u, &e, None),
         }
@@ -1391,7 +1385,7 @@ fn act_on(ui: &Rc<Ui>, at: &gtk::Widget, m: &Message, file: Option<(usize, Strin
     margins(&menu, 6, 6);
     // On a file: open it or save it, first.
     let opens = file.map(|(index, name)| {
-        let kept = attached_file(&who(ui).unwrap_or_default(), &hex(&m.id), index, &name);
+        let kept = attached_file(&who(ui).unwrap_or_default(), &m.id, index, &name);
         (index, name, kept)
     });
     let reactions = row(2);
@@ -1399,7 +1393,7 @@ fn act_on(ui: &Rc<Ui>, at: &gtk::Widget, m: &Message, file: Option<(usize, Strin
         let b = gtk::Button::with_label(e);
         b.add_css_class("flat");
         b.update_property(&[Property::Label(&format!("React with {e}"))]);
-        let (u, p, id) = (ui.clone(), pop.clone(), hex(&m.id));
+        let (u, p, id) = (ui.clone(), pop.clone(), m.id);
         b.connect_clicked(move |_| {
             p.popdown();
             react(&u, &id, e);
@@ -1418,14 +1412,14 @@ fn act_on(ui: &Rc<Ui>, at: &gtk::Widget, m: &Message, file: Option<(usize, Strin
     };
     if let Some((index, name, kept)) = opens {
         let open = item("Open");
-        let (u, p, id, k) = (ui.clone(), pop.clone(), hex(&m.id), kept.clone());
+        let (u, p, id, k) = (ui.clone(), pop.clone(), m.id, kept.clone());
         open.connect_clicked(move |_| {
             p.popdown();
             open_picture(&u, &id, index, &k);
         });
         let save = item("Save…");
         save.update_property(&[Property::Label(&format!("Save {name}"))]);
-        let (u, p, id, n) = (ui.clone(), pop.clone(), hex(&m.id), name.clone());
+        let (u, p, id, n) = (ui.clone(), pop.clone(), m.id, name.clone());
         save.connect_clicked(move |_| {
             p.popdown();
             save_file(&u, &id, index, &n);
@@ -1437,7 +1431,7 @@ fn act_on(ui: &Rc<Ui>, at: &gtk::Widget, m: &Message, file: Option<(usize, Strin
             .filter(|c| !c.is_group() && thumbs::is_picture(&name));
         if let Some(c) = with {
             let use_it = item(&format!("Use as picture for {}", c.name));
-            let (u, p, id) = (ui.clone(), pop.clone(), hex(&m.id));
+            let (u, p, id) = (ui.clone(), pop.clone(), m.id);
             use_it.connect_clicked(move |_| {
                 p.popdown();
                 picture_from_message(&u, &c.id, &id, index, &kept);
@@ -1470,11 +1464,11 @@ fn act_on(ui: &Rc<Ui>, at: &gtk::Widget, m: &Message, file: Option<(usize, Strin
         let (u, p, msg) = (ui.clone(), pop.clone(), m.clone());
         change.connect_clicked(move |_| {
             p.popdown();
-            start_doing(&u, None, Some(hex(&msg.id)), &msg.text);
+            start_doing(&u, None, Some(msg.id), &msg.text);
         });
         let gone = item("Delete for everyone");
         gone.add_css_class("destructive-text");
-        let (u, p, id) = (ui.clone(), pop.clone(), hex(&m.id));
+        let (u, p, id) = (ui.clone(), pop.clone(), m.id);
         gone.connect_clicked(move |_| {
             p.popdown();
             // Confirmed, saying what the others will see (draft 2, §3).
@@ -1482,7 +1476,7 @@ fn act_on(ui: &Rc<Ui>, at: &gtk::Widget, m: &Message, file: Option<(usize, Strin
                 .and_then(|w| person(&u, &w))
                 .map(|c| c.name)
                 .unwrap_or_default();
-            let (u2, id) = (u.clone(), id.clone());
+            let u2 = u.clone();
             asking(
                 &u,
                 "Delete for everyone?",
@@ -1685,8 +1679,8 @@ fn send_no_files(ui: &Ui) {
 
 /// Saves a file that came with a message, where the person chooses.
 /// `CARDINAL_UI_SAVE_DIR` names a folder instead, for tests.
-fn save_file(ui: &Rc<Ui>, message: &str, index: usize, name: &str) {
-    let (u, message, name) = (ui.clone(), message.to_owned(), name.to_owned());
+fn save_file(ui: &Rc<Ui>, message: &[u8; 16], index: usize, name: &str) {
+    let (u, message, name) = (ui.clone(), *message, name.to_owned());
     if let Some(dir) = std::env::var_os("CARDINAL_UI_SAVE_DIR") {
         let to = std::path::Path::new(&dir).join(&name);
         save_to(&u, &message, index, to);
@@ -1701,16 +1695,12 @@ fn save_file(ui: &Rc<Ui>, message: &str, index: usize, name: &str) {
     });
 }
 
-fn save_to(ui: &Rc<Ui>, message: &str, index: usize, to: std::path::PathBuf) {
+fn save_to(ui: &Rc<Ui>, message: &[u8; 16], index: usize, to: std::path::PathBuf) {
     let Some(who) = who(ui) else { return };
-    let req = about(
-        "save-attachment",
-        &who,
-        named!({"id": api::id(message), "index": index, "to": to}),
-    );
+    let req = save_attachment(whose(ui, &who), message, index, &to);
     let ui = ui.clone();
     glib::spawn_future_local(async move {
-        match ask(req).await {
+        match service::asked(req).await {
             Ok(_) => {
                 let name = to.file_name().map(|n| n.to_string_lossy().into_owned());
                 say(&ui, &format!("Saved {}", name.unwrap_or_default()), None);
@@ -1721,7 +1711,7 @@ fn save_to(ui: &Rc<Ui>, message: &str, index: usize, to: std::path::PathBuf) {
 }
 
 /// Shows above the field that a message is being answered or changed.
-fn start_doing(ui: &Rc<Ui>, reply: Option<[u8; 16]>, edit: Option<String>, text: &str) {
+fn start_doing(ui: &Rc<Ui>, reply: Option<[u8; 16]>, edit: Option<[u8; 16]>, text: &str) {
     let chat = &ui.chat;
     let short: String = text.chars().take(60).collect();
     let says = if edit.is_some() {
@@ -1747,15 +1737,15 @@ fn stop_doing(ui: &Ui) {
     chat.doing.set_visible(false);
 }
 
-fn react(ui: &Rc<Ui>, id: &str, text: &str) {
+fn react(ui: &Rc<Ui>, id: &[u8; 16], text: &str) {
     let Some(who) = who(ui) else { return };
     // The button pressed goes when the message is drawn again: focus would
     // land on the message and select its text.
     ui.chat.entry.grab_focus_without_selecting();
-    let req = about("react", &who, named!({"id": api::id(id), "text": text}));
+    let req = react_to(whose(ui, &who), id, text);
     let ui = ui.clone();
     glib::spawn_future_local(async move {
-        if let Err(e) = ask(req).await {
+        if let Err(e) = service::asked(req).await {
             say(&ui, &e, None);
         }
         refresh(&ui);
@@ -1785,13 +1775,13 @@ fn select_text(ui: &Rc<Ui>, text: &str) {
     l.grab_focus();
 }
 
-fn take_back(ui: &Rc<Ui>, id: &str) {
+fn take_back(ui: &Rc<Ui>, id: &[u8; 16]) {
     let Some(who) = who(ui) else { return };
     ui.chat.entry.grab_focus_without_selecting();
-    let req = about("delete-message", &who, named!({"id": api::id(id)}));
+    let req = delete_message(whose(ui, &who), id);
     let ui = ui.clone();
     glib::spawn_future_local(async move {
-        if let Err(e) = ask(req).await {
+        if let Err(e) = service::asked(req).await {
             say(&ui, &e, None);
         }
         refresh(&ui);
@@ -5038,7 +5028,10 @@ fn device_asked_about(ui: &Ui, key: &str) {
     note_devices_seen(&whose, &keys);
 }
 
-/// A request about the conversation `id`: a person's, or a group's.
+/// A request about the conversation `id`, a person's or a group's, as the
+/// way by name built one: kept for the proofs (src/same_bytes.rs), which
+/// hold [`whose`] to it.
+#[cfg(test)]
 pub(crate) fn about(cmd: &str, id: &str, mut fields: Value) -> Value {
     let (key, value) = match id.strip_prefix(model::GROUP_ID) {
         Some(g) => ("group", g.to_owned()),
@@ -5531,11 +5524,10 @@ async fn load(ui: &Rc<Ui>) {
         // An offered group made for a call is listed with calls.
         let (call_offers, offers): (Vec<model::Offer>, Vec<model::Offer>) =
             offers.into_iter().partition(|o| o.for_call);
-        let intros = ask(named!({"cmd": "introductions"}))
+        let intros = service::asked(iface::IntroductionsArgs::new())
             .await
+            .map(|r| r.introductions)
             .unwrap_or_default();
-        let intros: Vec<model::Introduction> =
-            api::from_value(intros["introductions"].clone()).unwrap_or_default();
         // A service that cannot host anyone says nothing of it.
         let hosting = ask(named!({"cmd": "hosting"}))
             .await
@@ -7682,7 +7674,7 @@ async fn load_chat(ui: &Rc<Ui>, id: &str) {
             .set_text(unreadable.as_deref().unwrap_or(""));
         ui.chat.unreadable.set_visible(unreadable.is_some());
         // Whether they can be reached now, plainly (D86).
-        let status = ask(about("contact-status", id, named!({}))).await.ok();
+        let status = service::asked(contact_status(c.chat, id)).await.ok();
         if who(ui).as_deref() == Some(id) {
             draw_reach_now(ui, &c, status.as_ref());
         }
@@ -8063,12 +8055,12 @@ fn clear_unfocused(ui: &Rc<Ui>, b: &gtk::Box) {
 /// Under "How your devices reach them": whether they can be reached now,
 /// and whether this device keeps in touch with them as a neighbour, as
 /// `contact-status` says (D86); nothing from a service that cannot say.
-fn draw_reach_now(ui: &Rc<Ui>, c: &Conversation, status: Option<&Value>) {
+fn draw_reach_now(ui: &Rc<Ui>, c: &Conversation, status: Option<&iface::ContactStatusReply>) {
     let chat = &ui.chat;
-    let line = status.map(model::reach_now_line);
+    let line = status.map(|s| model::reach_now_line(&s.devices, s.looking));
     chat.reach_now.set_text(line.as_deref().unwrap_or(""));
     chat.reach_now.set_visible(line.is_some());
-    let neighbour = status.and_then(|s| model::neighbour_line(s, &c.name));
+    let neighbour = status.and_then(|s| model::neighbour_line(&s.devices, &c.name));
     chat.neighbour.set_text(neighbour.as_deref().unwrap_or(""));
     chat.neighbour.set_visible(neighbour.is_some());
 }
@@ -8808,7 +8800,7 @@ fn draw_waiting(
     ui: &Rc<Ui>,
     groups: &[Conversation],
     offers: Vec<model::Offer>,
-    intros: Vec<model::Introduction>,
+    intros: Vec<iface::Introduction>,
 ) {
     clear(&ui.waiting);
     // The first answer is the one suggested. Long answers go one to a line.
@@ -8900,7 +8892,7 @@ fn draw_waiting(
         );
     }
     for i in &intros {
-        let mut says = i.line();
+        let mut says = model::introduction_line(i);
         if let Some(note) = i.note.as_deref().filter(|n| !n.is_empty()) {
             says = format!("{says} “{note}”");
         }
@@ -8908,13 +8900,10 @@ fn draw_waiting(
             &[says],
             vec![
                 (
-                    i.yes(),
-                    Answer::ByName(named!({"cmd": "introduction-accept", "id": api::id(&i.id)})),
+                    model::introduction_yes(i),
+                    Answer::Meet(meet_through(&i.id)),
                 ),
-                (
-                    "No thanks",
-                    Answer::ByName(named!({"cmd": "introduction-decline", "id": api::id(&i.id)})),
-                ),
+                ("No thanks", Answer::NotMeet(not_meet_through(&i.id))),
             ],
         );
     }
@@ -8965,14 +8954,15 @@ fn say_if_waiting(ui: &Rc<Ui>, waiting: Option<bool>, named: Option<String>, gro
 }
 
 /// One request an answer to what waits sends: to join a group, or not; to
-/// share the always-on device with one, or stop; or one still asked by
-/// name. A yes that waits for the always-on device says so.
+/// share the always-on device with one, or stop; to take up an
+/// introduction, or not. A yes that waits for the always-on device says so.
 #[derive(Clone)]
 enum Answer {
     Join(iface::GroupJoinArgs),
     Decline(iface::GroupDeclineArgs),
     Reach(iface::GroupReachArgs),
-    ByName(Value),
+    Meet(iface::IntroductionAcceptArgs),
+    NotMeet(iface::IntroductionDeclineArgs),
 }
 
 impl Answer {
@@ -8992,7 +8982,8 @@ impl Answer {
                 let g = group(&args.group);
                 service::asked(args).await.map(|r| (r.waiting, None, g))
             }
-            Answer::ByName(req) => ask(req).await.map(|_| (None, None, None)),
+            Answer::Meet(args) => service::asked(args).await.map(|_| (None, None, None)),
+            Answer::NotMeet(args) => service::asked(args).await.map(|_| (None, None, None)),
         };
         match done {
             Ok((waiting, named, Some(g))) => say_if_waiting(ui, waiting, named, &g),
@@ -12957,13 +12948,7 @@ fn send(ui: &Rc<Ui>) {
     }
     let editing = ui.chat.editing.borrow_mut().take();
     let replying = ui.chat.replying.borrow_mut().take();
-    let edit = editing.as_ref().map(|m| {
-        about(
-            "edit-message",
-            &id,
-            named!({"id": api::id(m), "text": text}),
-        )
-    });
+    let edit = editing.as_ref().map(|m| edit_message(whose(ui, &id), m, &text));
     let said = say_args(chat_of(ui, &id), &text, replying, files.clone());
     ui.chat.doing.set_visible(false);
     send_no_files(ui);
@@ -12972,7 +12957,7 @@ fn send(ui: &Rc<Ui>) {
     let ui = ui.clone();
     glib::spawn_future_local(async move {
         let sent = match edit {
-            Some(req) => ask(req).await.map(drop),
+            Some(req) => service::asked(req).await.map(drop),
             None => service::asked(said).await.map(drop),
         };
         if let Err(e) = sent {
@@ -13079,6 +13064,101 @@ pub(crate) fn contact_named(who: Reference, name: &str) -> iface::ContactArgs {
     iface::ContactArgs {
         name: Some(name.to_owned()),
         ..contact(who)
+    }
+}
+
+/// A request's `who` and `group`, for the conversation the window's key
+/// names, as the way by name named it (`about`): a group's id or a
+/// person's, as bytes; anything else as the text it is.
+fn whose(ui: &Ui, key: &str) -> (Option<Reference>, Option<Reference>) {
+    whose_of(chat_of(ui, key), key)
+}
+
+/// [`whose`], for whose conversation it is.
+pub(crate) fn whose_of(chat: ChatId, key: &str) -> (Option<Reference>, Option<Reference>) {
+    match (chat, key.strip_prefix(model::GROUP_ID)) {
+        (ChatId::Group(g), _) => (None, Some(records::id(&g))),
+        (ChatId::Person(p), _) => (Some(records::id(&p)), None),
+        (ChatId::None, Some(g)) => (None, Some(Reference::Typed(g.to_owned()))),
+        (ChatId::None, None) => (Some(Reference::Typed(key.to_owned())), None),
+    }
+}
+
+/// A reaction to a message, or an empty one to take this person's back.
+pub(crate) fn react_to(
+    (who, group): (Option<Reference>, Option<Reference>),
+    id: &[u8; 16],
+    text: &str,
+) -> iface::ReactArgs {
+    iface::ReactArgs {
+        who,
+        id: Some(records::id(id)),
+        text: Some(text.to_owned()),
+        group,
+    }
+}
+
+/// One of this person's messages taken back, for everyone.
+pub(crate) fn delete_message(
+    (who, group): (Option<Reference>, Option<Reference>),
+    id: &[u8; 16],
+) -> iface::DeleteMessageArgs {
+    iface::DeleteMessageArgs {
+        who,
+        id: Some(records::id(id)),
+        group,
+    }
+}
+
+/// One of this person's messages, changed.
+pub(crate) fn edit_message(
+    (who, group): (Option<Reference>, Option<Reference>),
+    id: &[u8; 16],
+    text: &str,
+) -> iface::EditMessageArgs {
+    iface::EditMessageArgs {
+        who,
+        id: Some(records::id(id)),
+        text: Some(text.to_owned()),
+        group,
+    }
+}
+
+/// A file that came with a message, saved where `to` says.
+pub(crate) fn save_attachment(
+    (who, group): (Option<Reference>, Option<Reference>),
+    id: &[u8; 16],
+    index: usize,
+    to: &std::path::Path,
+) -> iface::SaveAttachmentArgs {
+    iface::SaveAttachmentArgs {
+        who,
+        id: Some(records::id(id)),
+        index: Some(index as u64),
+        to: Some(to.to_string_lossy().into_owned()),
+        group,
+    }
+}
+
+/// Everything this device knows of reaching a contact, every page of it.
+pub(crate) fn contact_status(chat: ChatId, key: &str) -> iface::ContactStatusArgs {
+    iface::ContactStatusArgs {
+        who: whose_of(chat, key).0,
+        ..iface::ContactStatusArgs::new()
+    }
+}
+
+/// Yes to an introduction: to meet them, or to connect with them.
+pub(crate) fn meet_through(id: &[u8; 16]) -> iface::IntroductionAcceptArgs {
+    iface::IntroductionAcceptArgs {
+        id: Some(records::id(id)),
+    }
+}
+
+/// No thanks, to an introduction.
+pub(crate) fn not_meet_through(id: &[u8; 16]) -> iface::IntroductionDeclineArgs {
+    iface::IntroductionDeclineArgs {
+        id: Some(records::id(id)),
     }
 }
 
@@ -13295,23 +13375,19 @@ fn set_picture(ui: &Rc<Ui>, who: &str, from: &str) {
 /// first if this window has not kept it yet.
 fn picture_from_message(
     ui: &Rc<Ui>,
-    whose: &str,
-    message: &str,
+    who: &str,
+    message: &[u8; 16],
     index: usize,
     kept: &std::path::Path,
 ) {
     if kept.exists() {
-        return set_picture(ui, whose, &kept.display().to_string());
+        return set_picture(ui, who, &kept.display().to_string());
     }
     make_parent(kept);
-    let req = about(
-        "save-attachment",
-        whose,
-        named!({"id": api::id(message), "index": index, "to": kept}),
-    );
-    let (u, w, k) = (ui.clone(), whose.to_owned(), kept.to_path_buf());
+    let req = save_attachment(whose(ui, who), message, index, kept);
+    let (u, w, k) = (ui.clone(), who.to_owned(), kept.to_path_buf());
     glib::spawn_future_local(async move {
-        match ask(req).await {
+        match service::asked(req).await {
             Ok(_) => set_picture(&u, &w, &k.display().to_string()),
             Err(e) => say(&u, &e, None),
         }

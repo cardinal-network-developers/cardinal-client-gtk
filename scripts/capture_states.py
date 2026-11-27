@@ -32,7 +32,12 @@ CARDINAL_OLD_BIN (v0.1.18, a release the later ones cannot read):
   Ana leaves it with Dee to look after it, anyway, and comes back; Ana
   calls Bo another name and then what he calls himself, gives him a
   picture and takes it away, regards him, asks about her always-on
-  devices for him, refuses him and takes it back.
+  devices for him, refuses him and takes it back;
+- what the window does with a message: Ana sends Bo a file with a few
+  words, Bo saves the file, reacts and takes his reaction back; Ana
+  changes her words and takes the message back; the same in Duo, a group
+  of the two; and Ana introduces Cy and Bo to Dee by name, which Dee
+  declines.
 
 After each step every request the window makes that only reads is asked
 of each, as it is and with pages small enough to need `next` (`limit`);
@@ -566,6 +571,48 @@ def main():
             kept.ask(ana, {"cmd": "contact", "who": who, "setting": "unrefuse"})
             look()
         step("groups as the window changes them", groups_changed)
+
+        def messages_changed():
+            note = root / "note.txt"
+            note.write_text("the words\n")
+            duo = kept.ask(ana, {"cmd": "group-create", "name": "Duo", "people": [ident(ana, bo)]})["group"]
+            until(lambda: any(o["group"] == duo for o in bo.ask({"cmd": "groups"})["offers"]),
+                  "Bo is offered Duo", 40)
+            kept.ask(bo, {"cmd": "group-join", "group": bytes.fromhex(duo)})
+            for where in ({"who": ident(ana, bo)}, {"group": bytes.fromhex(duo)}):
+                theirs = {"who": ident(bo, ana)} if "who" in where else where
+                kept.ask(ana, {"cmd": "say", **where, "text": "a file for you", "attach": [str(note)]})
+
+                def arrived():
+                    ms = bo.ask({"cmd": "messages", **theirs})["messages"]
+                    return [m for m in ms if m.get("attachments")]
+                until(arrived, "Bo has the file", 60)
+                m = bytes.fromhex(arrived()[-1]["id"])
+                to = root / f"saved-{len(where)}-{where.get('group', b'').hex()[:4]}.txt"
+                kept.ask(bo, {"cmd": "save-attachment", **theirs, "id": m, "index": 0, "to": str(to)})
+                kept.ask(bo, {"cmd": "save-attachment", **theirs, "id": m, "index": 5, "to": str(to)})
+                kept.ask(bo, {"cmd": "react", **theirs, "id": m, "text": "👍"})
+                kept.ask(bo, {"cmd": "react", **theirs, "id": m, "text": ""})
+                kept.ask(ana, {"cmd": "edit-message", **where, "id": m, "text": "a file, for you"})
+                kept.ask(bo, {"cmd": "edit-message", **theirs, "id": m, "text": "not mine"})
+                look()
+                kept.ask(ana, {"cmd": "delete-message", **where, "id": m})
+                kept.ask(ana, {"cmd": "delete-message", **where, "id": m})
+            look()
+            # Ana introduces Cy and Bo to Dee, by name: Dee, asked to meet
+            # each, has two waiting, a page each; and says no.
+            for who in (cy, bo):
+                kept.ask(ana, {"cmd": "introduce", "who": contact(ana, who)["name"],
+                               "to": contact(ana, dee)["name"]})
+            until(lambda: len(dee.ask({"cmd": "introductions"})["introductions"]) >= 2,
+                  "Dee is asked to meet two", 60)
+            look()
+            for p in (cy, dee):
+                for i in p.ask({"cmd": "introductions"}).get("introductions") or []:
+                    kept.ask(p, {"cmd": "introduction-decline", "id": bytes.fromhex(i["id"])})
+                    kept.ask(p, {"cmd": "introduction-decline", "id": bytes.fromhex(i["id"])})
+            look()
+        step("messages as the window changes them", messages_changed)
     finally:
         for p in people:
             p.stop()

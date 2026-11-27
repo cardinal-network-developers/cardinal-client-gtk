@@ -109,7 +109,9 @@ for what the crate settled on purpose (below).
    markers off, introductions and connecting through a group, a second
    device asked to OK a move, a copy, files changed and deleted, hosting;
    and, in `states-groups-*`, every change the window makes to a group and
-   to a contact, as it asks it: `CAPTURE_ONLY` takes just the steps named).
+   to a contact, as it asks it, and in `states-messages-*` to a message,
+   with two introductions waiting and declined: `CAPTURE_ONLY` takes just
+   the steps named).
    A request whose reply the window reads nothing of but that it was done
    is read both ways by `refused_the_same`. The window's own types whose
    ids are bytes now are read the old way through `same_reading::ids`
@@ -147,7 +149,16 @@ refusal names the groups that still see the address): every group id the
 window holds is bytes, `call_members`, `call_names` and `call_group` are
 keyed by them, the call's page knows whom it is with as a `ChatId`, and
 the window's member is the crate's (the drives' widget names, made by
-`ChatId::key`, are as they were); and
+`ChatId::key`, are as they were);
+**the other message requests and reaching a contact**: react,
+edit-message, delete-message, save-attachment (a message's id held as
+bytes wherever the window keeps one, `Chat::editing` among them; hex only
+in the cache's file names), contact-status (`model::reach_now_line` and
+`neighbour_line` over the crate's `SessionDevice`), introductions and the
+answers to one (the crate's `iface::Introduction`, said by
+`model::introduction_line` and `introduction_yes`); a request about the
+conversation shown names it as `about` did, by `ui::whose` (bytes, or the
+key as text), and `about` is kept only for the proofs; and
 **status** and all the window reads of it: the foot of the list of
 people, what could not be saved, the copies and Your devices
 (`model::DeviceShown`), the network and its question, the routers'
@@ -157,19 +168,30 @@ folder is mounted, retention, the device's name, a metered link.
 
 ## What is left, and in what order
 
-By name, outside tests (2026-11-26, after the groups; counted as
-`"cmd": "` and `about("` sites, `["field"]` reads): `ui.rs` 85 requests
-(57 request names), 228 reads by name, 8 `from_value`, 19 functions
-taking a `Value`; `model.rs` 12 reads, 3 `from_value` (contact-status's
-lines, usage, kept changes); `notify.rs` 3 reads (a copy's news);
-`service.rs` the old `call`/`pages`; `notices.rs` `clip`. (After status,
-by the same count: `ui.rs` 121 requests, 75 names, 247 reads, 13
-`from_value`.) In this order, each a commit with its proofs:
+By name, outside tests (2026-11-26, after the messages' other requests;
+counted as `"cmd": "` sites and `["field"]` reads): `ui.rs` 79 requests
+(51 request names), 227 reads by name, 7 `from_value`, 18 functions
+taking a `Value`; `model.rs` 3 reads, 3 `from_value` (usage, kept
+changes, the program's store); `notify.rs` 3 reads (a copy's news);
+`service.rs` the old `call`/`pages`; `notices.rs` `clip`. (After the
+groups: `ui.rs` 85 requests, 57 names; after status, by the same count:
+121 requests, 75 names, 247 reads, 13 `from_value`.) Left, by request:
+recover 6, space-usage 4, save 4, recover-start 3, me 3, guardians 3,
+bluetooth 3, share 2, router 2, read-markers 2, put 2, move 2,
+host-offer 2, hosting 2, host-end 2, host-accept 2, guarding 2,
+guardians-object 2, clip 2, accept 2, and one each of undelete,
+setup-finish, setup-begin, restore, remove, recovery-sheet, recover-undo,
+recover-kept-seen, recover-invite, recover-finish, pair-type,
+pair-status, pair-show, network, mkdir, keep-old, invite, history-empty,
+history, guarding-never, guarding-invite, guarding-confirm-change,
+guarding-caution, guarding-accept, guardians-set, guardians-ask,
+device-rename, deleted, copy, conflicts, clip-copy. In this order, each a
+commit with its proofs:
 
 1. ~~status~~ (done).
 2. ~~The groups' own requests~~ (done, with `introduce` and `contact`).
-3. **Messages' other requests** (edit-message, delete-message, react,
-   save-attachment) and contact-status, introductions.
+3. ~~Messages' other requests~~ (done, with contact-status and
+   introductions).
 4. **Files' other requests** (put, move, remove, copy, mkdir, save,
    share, history, restore, deleted, conflicts, undelete).
 5. **Recovery and guardians** (recover*, guardians*, guarding*,
@@ -195,7 +217,12 @@ only in answer to arguments the window never gives (a contact's
 `category`, a host taken out of a group by name) and are in `NEVER_SENT`;
 posting again what waits since a group moved on was captured only as
 refused (nothing was held back), and `group-leaving` only with nobody
-relayed for, so its pairs are compared on records the test makes.
+relayed for, so its pairs are compared on records the test makes. Of
+`contact-status`, four optional fields no capture brings about are in
+`NOT_CAPTURED` (a device through a relay, an address not tried, a host
+that is one of the contact's devices, an introduction made for a
+recovery); the window reads only its devices and whether it is looking,
+but reads the whole record strictly.
 
 **How long the old tree lives beside:** in normal code, until the last
 request in it is typed (step 7). The old readers kept for the proofs

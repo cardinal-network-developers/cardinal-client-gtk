@@ -108,6 +108,7 @@ impl Value {
         matches!(self, Value::Null)
     }
 
+    #[cfg(test)]
     pub fn is_object(&self) -> bool {
         matches!(self, Value::Rec(_))
     }

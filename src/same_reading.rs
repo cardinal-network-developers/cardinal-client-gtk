@@ -270,6 +270,91 @@ pub mod old {
         api::from_value(reply["reach"].clone()).unwrap_or_default()
     }
 
+    /// An introduction waiting for this person, as read by name.
+    #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+    pub struct Introduction {
+        pub id: String,
+        pub from: String,
+        pub name: String,
+        #[serde(default)]
+        pub note: Option<String>,
+        #[serde(default)]
+        pub group: Option<String>,
+        pub kind: String,
+    }
+
+    impl Introduction {
+        pub fn line(&self) -> String {
+            if self.kind == "meet" {
+                format!("{} would like you to meet {}.", self.from, self.name)
+            } else {
+                format!("{} introduced you to {}, who said yes.", self.from, self.name)
+            }
+        }
+
+        pub fn yes(&self) -> &'static str {
+            if self.kind == "meet" {
+                "Meet"
+            } else {
+                "Connect"
+            }
+        }
+    }
+
+    pub fn reach_now_line(status: &Value) -> String {
+        let devices: Vec<&Value> = status["devices"].as_array().into_iter().flatten().collect();
+        let online: Vec<&&Value> = devices.iter().filter(|d| d["online"] == true).collect();
+        if !online.is_empty() {
+            return if online.iter().any(|d| d["route"].as_str() != Some("relay")) {
+                "Reachable now".to_owned()
+            } else {
+                "Reachable now, through an always-on device".to_owned()
+            };
+        }
+        let paths: Vec<&Value> = devices
+            .iter()
+            .map(|d| &d["path"])
+            .filter(|p| p.is_object())
+            .collect();
+        let seen = paths
+            .iter()
+            .filter_map(|p| p["confirmed_s_ago"].as_u64())
+            .min();
+        let looking = status["looking"] == true || paths.iter().any(|p| p["checking"] == true);
+        let last = seen.map(|s| format!("last seen {}", ago(s)));
+        match (looking, last) {
+            (true, Some(l)) => format!("Looking for them now, {l}"),
+            (true, None) => "Looking for them now".to_owned(),
+            (false, Some(l)) => {
+                let mut c = l.chars();
+                c.next().map_or(String::new(), |f| {
+                    f.to_uppercase().collect::<String>() + c.as_str()
+                })
+            }
+            (false, None) if devices.is_empty() => "Not reached yet".to_owned(),
+            (false, None) => "Not reachable now".to_owned(),
+        }
+    }
+
+    pub fn neighbour_line(status: &Value, name: &str) -> Option<String> {
+        let any = status["devices"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|d| d["neighbour"] == true);
+        any.then(|| format!("This device keeps in touch with {name}'s, so that news reaches you both."))
+    }
+
+    fn ago(secs: u64) -> String {
+        let (n, unit) = match secs {
+            0..=59 => return "just now".to_owned(),
+            60..=3599 => (secs / 60, "minute"),
+            3600..=86_399 => (secs / 3600, "hour"),
+            _ => (secs / 86_400, "day"),
+        };
+        format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" })
+    }
+
     /// One message.
     #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
     pub struct Message {
@@ -1490,6 +1575,67 @@ fn group_and_contact_changes_read_the_same() {
     assert!(done == 0 && no > 0, "{done} {no}");
 }
 
+/// About a person: whether they can be reached now, and whether this
+/// device keeps in touch with theirs, the same both ways.
+#[test]
+fn reaching_a_contact_shows_the_same() {
+    let mut seen = [0; 4];
+    both_ways::<iface::ContactStatusArgs>(|c, v, r| {
+        let new = model::reach_now_line(&r.devices, r.looking);
+        assert_eq!(old::reach_now_line(v), new, "{}", c.at);
+        assert_eq!(old::neighbour_line(v, "Ana"), model::neighbour_line(&r.devices, "Ana"), "{}", c.at);
+        assert_eq!(v["next"].as_u64(), r.next, "{}", c.at);
+        seen[0] += r.devices.iter().filter(|d| d.online).count();
+        seen[1] += r.devices.iter().filter(|d| d.path.is_some()).count();
+        seen[2] += usize::from(r.devices.iter().any(|d| d.neighbour));
+        seen[3] += usize::from(new.starts_with("Not") || new.starts_with("Last") || new.starts_with("Looking"));
+    });
+    assert!(seen.iter().all(|n| *n > 0), "{seen:?}");
+}
+
+/// The introductions waiting for this person, as what waits shows them.
+#[test]
+fn introductions_show_the_same() {
+    type Shown = (String, String, &'static str, Option<String>, Option<String>);
+    let mut seen = 0;
+    both_ways::<iface::IntroductionsArgs>(|c, v, r| {
+        let old: Vec<old::Introduction> = api::from_value(v["introductions"].clone()).unwrap_or_default();
+        let old: Vec<Shown> =
+            old.iter().map(|i| (i.id.clone(), i.line(), i.yes(), i.note.clone(), i.group.clone())).collect();
+        let new: Vec<Shown> = r
+            .introductions
+            .iter()
+            .map(|i| {
+                (hex(&i.id), model::introduction_line(i), model::introduction_yes(i), i.note.clone(), i.group.clone())
+            })
+            .collect();
+        assert_eq!(old, new, "{}", c.at);
+        assert_eq!(v["next"].as_u64(), r.next, "{}", c.at);
+        seen += new.len();
+    });
+    assert!(seen > 0);
+}
+
+/// What the window asks about a message, and the answers to an
+/// introduction: the window reads nothing of their replies but that they
+/// were done; done or the same refusal, both ways.
+#[test]
+fn message_changes_and_answers_read_the_same() {
+    // A reaction, given or taken back, was never refused.
+    let (done, _) = refused_the_same::<iface::ReactArgs>();
+    assert!(done > 0);
+    for (done, refused) in [
+        refused_the_same::<iface::EditMessageArgs>(),
+        refused_the_same::<iface::DeleteMessageArgs>(),
+        refused_the_same::<iface::SaveAttachmentArgs>(),
+        refused_the_same::<iface::IntroductionDeclineArgs>(),
+    ] {
+        assert!(done > 0 && refused > 0, "{done} {refused}");
+    }
+    let (done, _) = refused_the_same::<iface::IntroductionAcceptArgs>();
+    assert!(done > 0);
+}
+
 /// `hello`'s interface version and the service's, a message said, a
 /// conversation marked read, and a refusal: the same both ways.
 #[test]
@@ -1523,7 +1669,8 @@ const READ_TYPED: &[&str] = &[
     "group-members", "group-leaving", "group-create", "group-join", "group-decline",
     "group-reach", "group-add", "group-set", "group-role", "group-remove", "group-connect",
     "group-moved-seen", "group-post-again", "group-confirm-move", "group-leave", "group-rejoin",
-    "introduce", "contact",
+    "introduce", "contact", "react", "edit-message", "delete-message", "save-attachment",
+    "contact-status", "introductions", "introduction-accept", "introduction-decline",
 ];
 
 /// Optional fields no real service sends in what [`READ_TYPED`] asks, with
@@ -1551,6 +1698,22 @@ const NEVER_SENT: &[(&str, &str)] = &[
 /// this list.
 const NOT_CAPTURED: &[(&str, &str)] = &[
     ("bluetooth.error", "what stopped a radio; no capture opens a radio"),
+    (
+        "contact's device.through",
+        "a contact's device reached through a host's relay; the captures' meet directly",
+    ),
+    (
+        "endpoint.why_not",
+        "an address in a contact's reach node this device did not try; the captures' name none",
+    ),
+    (
+        "introduction-accept reply.recovery_of",
+        "an introduction a guardian made for someone recovering; the captures recover no one",
+    ),
+    (
+        "reach seen.device",
+        "a host in a contact's reach node that is one of their own devices; the captures' have none",
+    ),
     ("bluetooth.psm", "the channel a radio listens on; no capture opens a radio"),
     ("device.redial_s", "a device dialled again after it could not be reached, for a while"),
     ("device.through", "a device reached through a host's relay; the captures' meet directly"),
