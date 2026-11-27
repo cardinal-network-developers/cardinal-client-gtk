@@ -126,19 +126,24 @@ name still about 185 KB and serde 130 KB, which go as the rest is typed.
 
 hello, conversations, contacts, groups, messages, say, mark-read, call,
 call-start, call-answer, call-end, call-media and all its frames, files,
-watch and its event.
+watch and its event (the first piece, moved onto node 4320b4e); and
+**status** and all the window reads of it: the foot of the list of
+people, what could not be saved, the copies and Your devices
+(`model::DeviceShown`), the network and its question, the routers'
+switches, Bluetooth where its own request is not answered (the window's
+`Network`, `Routers` and `Bluetooth` made from the records), where the
+folder is mounted, retention, the device's name, a metered link.
 
 ## What is left, and in what order
 
-By name, outside tests: `ui.rs` 127 requests (75 request names), 262
-reads by name, 16 `from_value`, 21 functions taking a `Value`;
-`model.rs` 21 reads, 4 `from_value`, 13 functions over a `Value`
-(status's lines, usage, kept changes); `service.rs` the old `call`/
-`pages`; `notices.rs` `clip`. In this order, each a commit with its proofs:
+By name, outside tests (2026-11-26, after status): `ui.rs` 126 requests
+(77 request names), 247 reads by name, 13 `from_value`, 22 functions
+taking a `Value`; `model.rs` 13 reads, 4 `from_value` (contact-status's
+lines, usage, kept changes, the refused's reach); `notify.rs` 3 reads
+(a copy's news); `service.rs` the old `call`/`pages`; `notices.rs`
+`clip`. In this order, each a commit with its proofs:
 
-1. **status** and what hangs off it (`sync_line`, `not_saved_line`,
-   `draw_network`, `draw_devices`, `look_for_new_devices`, Settings): the
-   most read reply, and the largest; every refresh asks it.
+1. ~~status~~ (done).
 2. **The groups' own requests** (group-members, -add, -remove, -join,
    -leave, -reach, -role, -create, ...): then `model::Member` and the
    group ids the window keeps as hex (`Conversation::group`, `Offer::group`,
@@ -158,6 +163,16 @@ reads by name, 16 `from_value`, 21 functions taking a `Value`;
    release has run typed. `scripts/api.py` reads the tables from
    `src/api/table.rs`: point it at the crate's export
    (`crates/interface/interface.txt`) before deleting it.
+
+**Found on the way, for the crate or the service:** `GroupReach.named` is
+declared, and the window reads it, but no service sets it (node 4320b4e,
+groups.rs `telling_of` always says `None`); and in `call` a member never
+says how they are reached (`reach`, `through`, `reaches_you`) or that they
+were taken out, which `group-members` does. The optional fields no capture
+here brings about yet are listed with why in `same_reading::NOT_CAPTURED`
+(a radio's, a router that maps a port, a folder that cannot be mounted,
+old versions kept on one device, a pairing caught half way, a fetch that
+failed, …).
 
 **How long the old tree lives beside:** in normal code, until the last
 request in it is typed (step 7). The old readers kept for the proofs

@@ -634,8 +634,9 @@ pub fn encode_request(req: &Value) -> Result<(&'static Request, Vec<u8>), Refuse
 }
 
 /// An error reply to the request `name`, whose status is `status`: why, and
-/// which item, of error 4 to a page. Read so by name and typed alike.
-pub fn refusal(name: &str, status: u64, r: &Record) -> Refused {
+/// which item, of error 4 to a page, as the way by name reads it (the typed
+/// way reads it with the crate, strictly: `service::refusal`).
+fn refusal(name: &str, status: u64, r: &Record) -> Refused {
     let why = r.get(WHY).and_then(Wire::as_text).unwrap_or("");
     let why = if why.is_empty() {
         format!("the service refused {name} ({status})")

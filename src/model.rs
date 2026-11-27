@@ -860,14 +860,16 @@ pub fn recovered_line(
     })
 }
 
-/// A sentence the service gave, if it gave one: that a device speaks a
-/// Cardinal this one cannot read (`unreadable`), which clears once they
-/// sync.
+/// A sentence the service gave, read by name: kept for the proofs that
+/// read the old way (`same_reading`).
+#[cfg(test)]
 pub fn said(v: &api::Value) -> Option<String> {
     said_text(v.as_str())
 }
 
-/// The same, of a typed record's field.
+/// A sentence the service gave, if it gave one: that a device speaks a
+/// Cardinal this one cannot read (`unreadable`), which clears once they
+/// sync.
 pub fn said_text(v: Option<&str>) -> Option<String> {
     let t = v?.trim();
     (!t.is_empty()).then(|| t.to_owned())
