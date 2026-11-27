@@ -285,6 +285,46 @@ impl From<&iface::Group> for Conversation {
     }
 }
 
+impl From<&iface::Network> for model::Network {
+    /// The network this device is on, as `status` says it.
+    fn from(n: &iface::Network) -> Self {
+        model::Network {
+            known: n.known,
+            router: n.router.clone(),
+            name: n.name.clone(),
+            answered: n.answered == Some(true),
+            mine: n.mine,
+            ask: n.ask,
+            routers: n.routers,
+        }
+    }
+}
+
+impl From<&iface::Router> for model::Routers {
+    /// Whether this person's devices ask routers, as `status` says it.
+    fn from(r: &iface::Router) -> Self {
+        model::Routers {
+            on: r.on,
+            this_device: r.this_device,
+            everywhere: r.everywhere,
+        }
+    }
+}
+
+impl From<&iface::BluetoothShown> for model::Bluetooth {
+    /// Bluetooth on this computer, as `status` says it.
+    fn from(b: &iface::BluetoothShown) -> Self {
+        model::Bluetooth {
+            mode: b.mode.to_string(),
+            on: b.on,
+            available: b.available,
+            why_not: b.why_not.clone(),
+            error: b.error.clone(),
+            too_old: b.too_old == Some(true),
+        }
+    }
+}
+
 /// The first eight bytes of a voice, as a frame's `from` names one.
 pub fn voice(v: &[u8]) -> Option<[u8; 8]> {
     v.try_into().ok()

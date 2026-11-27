@@ -669,9 +669,8 @@ pub fn new_always_on(seen: Option<&[String]>, now: &[AlwaysOn]) -> Vec<AlwaysOn>
 /// nothing where every change was. Of them, deletions and choices between
 /// two versions are undone, not kept (`not_saved_undone`), and are said
 /// apart.
-pub fn not_saved_line(status: &crate::api::Value) -> Option<String> {
-    let all = status["not_saved"].as_u64().unwrap_or(0);
-    let undone = status["not_saved_undone"].as_u64().unwrap_or(0).min(all);
+pub fn not_saved_line(all: u64, undone: u64) -> Option<String> {
+    let undone = undone.min(all);
     let kept = match all - undone {
         0 => None,
         1 => Some(
@@ -706,20 +705,55 @@ pub fn not_saved_line(status: &crate::api::Value) -> Option<String> {
 /// silence confirms nothing and loses nothing (`unconfirmed`). A device
 /// that passed within the week counts, whatever it left unanswered since,
 /// and nothing is said of it.
-pub fn holder_lines(status: &crate::api::Value) -> Vec<String> {
-    let empty = Vec::new();
-    let holders = status["copies"]["holders"].as_array().unwrap_or(&empty);
-    let said = |h: &crate::api::Value| {
-        let name = h["name"].as_str().unwrap_or("A device");
-        let what = match h["state"].as_str()? {
+pub fn holder_lines(copies: Option<&iface::Copies>) -> Vec<String> {
+    let said = |h: &iface::Holder| {
+        let what = match &*h.state {
             "copying" => "still copying",
             "missing" => "missing pieces",
             "unconfirmed" => "not heard from lately, so not counted until it answers",
             _ => return None,
         };
-        Some(format!("{name}: {what}"))
+        Some(format!("{}: {what}", h.name))
     };
-    holders.iter().filter_map(said).collect()
+    copies.map_or_else(Vec::new, |c| c.holders.iter().filter_map(said).collect())
+}
+
+/// One of the person's devices as Your devices shows it (`status`'s
+/// `devices`): its name, what it is to them, what the service says of one
+/// it cannot read, whether it is online, and the key Rename names it by.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeviceShown {
+    pub name: String,
+    pub note: &'static str,
+    pub unreadable: Option<String>,
+    pub online: bool,
+    pub key: String,
+}
+
+impl From<&iface::Device> for DeviceShown {
+    fn from(d: &iface::Device) -> Self {
+        DeviceShown {
+            name: d.name.clone(),
+            note: device_note(d.this, &d.power),
+            // It speaks a Cardinal this one cannot read: the service's
+            // sentence, plainly, until the two sync.
+            unreadable: d.unreadable.as_ref().and_then(|u| said_text(Some(&u.says))),
+            online: d.this || d.online,
+            key: crate::records::hex(&d.key),
+        }
+    }
+}
+
+/// What a device is to the person: this one, one that manages the others,
+/// or one of theirs.
+pub fn device_note(this: bool, power: &str) -> &'static str {
+    if this {
+        return "This device";
+    }
+    match power {
+        "admin" | "root" => "Manages your other devices",
+        _ => "One of your devices",
+    }
 }
 
 /// What is said where no service answers and it is because one is
@@ -2257,14 +2291,15 @@ pub fn call_voices(call: &iface::Call) -> std::collections::HashMap<Vec<u8>, Cal
         .collect()
 }
 
-/// What the service is doing, for the foot of the list of people.
-pub fn sync_line(status: &crate::api::Value) -> String {
-    let files = status["progress"]["files_pending"].as_u64().unwrap_or(0);
+/// What the service is doing, for the foot of the list of people: the
+/// files it is fetching (`progress`'s `files_pending`), or whether it is
+/// saving changes (`pending_changes`).
+pub fn sync_line(files: u64, pending_changes: bool) -> String {
     if files == 1 {
         "Fetching 1 file".to_owned()
     } else if files > 1 {
         format!("Fetching {files} files")
-    } else if status["pending_changes"] == true {
+    } else if pending_changes {
         "Saving your changes".to_owned()
     } else {
         "Up to date".to_owned()
@@ -2272,9 +2307,8 @@ pub fn sync_line(status: &crate::api::Value) -> String {
 }
 
 /// What can be said of the copies of a person's files.
-pub fn copies_line(status: &crate::api::Value) -> String {
-    let c = &status["copies"];
-    match c["count"].as_u64() {
+pub fn copies_line(copies: Option<&iface::Copies>) -> String {
+    match copies.map(|c| c.count) {
         Some(0) | None => "No copies of your files have been checked yet".to_owned(),
         Some(1) => "Your files older than an hour are on one device".to_owned(),
         Some(n) => format!("Your files older than an hour are on {n} devices"),
@@ -4653,7 +4687,7 @@ mod tests {
             waiting_line("Choir"),
             still_sees("Cy", &refused).unwrap(),
             new_device_question("nuc"),
-            not_saved_line(&named!({"not_saved": 2})).unwrap(),
+            not_saved_line(2, 0).unwrap(),
         ];
         let buttons = [
             JOIN_SHARING,
@@ -4949,17 +4983,14 @@ mod tests {
 
     #[test]
     fn sync_says_what_is_going_on() {
-        assert_eq!(sync_line(&named!({})), "Up to date");
-        assert_eq!(
-            sync_line(&named!({"pending_changes": true})),
-            "Saving your changes"
-        );
-        let fetching = named!({"progress": {"files_pending": 3}});
-        assert_eq!(sync_line(&fetching), "Fetching 3 files");
-        assert_eq!(not_saved_line(&named!({})), None);
+        assert_eq!(sync_line(0, false), "Up to date");
+        assert_eq!(sync_line(0, true), "Saving your changes");
+        assert_eq!(sync_line(3, true), "Fetching 3 files");
+        assert_eq!(sync_line(1, false), "Fetching 1 file");
+        assert_eq!(not_saved_line(0, 0), None);
         // Deletions and choices between two versions are undone, and said apart.
         assert_eq!(
-            not_saved_line(&named!({"not_saved": 3, "not_saved_undone": 2})).as_deref(),
+            not_saved_line(3, 2).as_deref(),
             Some(
                 "1 change in your Cardinal folder could not be saved. It is still on this device. \
                  2 deletions or choices between two versions could not be saved, and are undone: \
@@ -4967,57 +4998,79 @@ mod tests {
             )
         );
         assert_eq!(
-            not_saved_line(&named!({"not_saved": 1, "not_saved_undone": 1})).as_deref(),
+            not_saved_line(1, 1).as_deref(),
             Some(
                 "1 deletion or choice between two versions could not be saved, and is undone: \
                  that file is as it was."
             )
         );
-        // An older service says nothing of what was undone.
+        // Nothing undone.
         assert_eq!(
-            not_saved_line(&named!({"not_saved": 2})).as_deref(),
+            not_saved_line(2, 0).as_deref(),
             Some("2 changes in your Cardinal folder could not be saved. They are still on this device.")
         );
         // What each device that does not count is doing.
-        let copies = named!({"copies": {"count": 1, "holders": [
-            {"name": "laptop", "this": true, "state": "passed", "counted": true},
-            {"name": "nuc", "state": "copying", "reason": "not held: 3 of 4"},
-            {"name": "phone", "state": "missing", "reason": "not held"},
-            {"name": "old", "state": "unconfirmed", "missed": 2, "reason": "did not answer (x)"},
-            {"name": "quiet", "state": "passed", "counted": true, "missed": 3},
-            {"name": "away", "state": "stale"},
-            {"name": "new", "state": "unchecked"}
-        ]}});
+        let holder = |name: &str, state: &'static str, counted: bool, missed: u64, reason: Option<&str>| {
+            iface::Holder {
+                reason: reason.map(str::to_owned),
+                ..iface::new!(iface::Holder {
+                    checking: false,
+                    counted,
+                    key: [0; 8],
+                    missed,
+                    name: name.into(),
+                    online: false,
+                    state: state.into(),
+                    this: name == "laptop"
+                })
+            }
+        };
+        let copies = iface::new!(iface::Copies {
+            blobs: 0,
+            count: 1,
+            eligible: 0,
+            holders: vec![
+                holder("laptop", "passed", true, 0, None),
+                holder("nuc", "copying", false, 0, Some("not held: 3 of 4")),
+                holder("phone", "missing", false, 0, Some("not held")),
+                holder("old", "unconfirmed", false, 2, Some("did not answer (x)")),
+                holder("quiet", "passed", true, 3, None),
+                holder("away", "stale", false, 0, None),
+                holder("new", "unchecked", false, 0, None),
+            ],
+            interval_ms: 0,
+            now: 0,
+            older_than_ms: 0
+        });
+        let copies = Some(&copies);
         assert_eq!(
-            holder_lines(&copies),
+            holder_lines(copies),
             [
                 "nuc: still copying",
                 "phone: missing pieces",
                 "old: not heard from lately, so not counted until it answers"
             ]
         );
-        assert_eq!(holder_lines(&named!({})), Vec::<String>::new());
-        assert_eq!(
-            holder_lines(&named!({"copies": null})),
-            Vec::<String>::new()
-        );
-        for l in holder_lines(&copies) {
+        assert_eq!(holder_lines(None), Vec::<String>::new());
+        assert_eq!(copies_line(None), "No copies of your files have been checked yet");
+        assert_eq!(copies_line(copies), "Your files older than an hour are on one device");
+        for l in holder_lines(copies) {
             for word in [
                 "host", "key", "session", "token", "identity", "space", "chunk", "lost", "fail",
             ] {
                 assert!(!l.to_lowercase().contains(word), "{l}");
             }
         }
-        assert_eq!(not_saved_line(&named!({"not_saved": 0})), None);
+        assert_eq!(not_saved_line(0, 3), None);
         assert_eq!(
-            not_saved_line(&named!({"not_saved": 3})).as_deref(),
+            not_saved_line(3, 0).as_deref(),
             Some(
                 "3 changes in your Cardinal folder could not be saved. They are still on this \
                  device."
             )
         );
         assert_eq!(
-            not_saved_line(&named!({"not_saved": 1})).as_deref(),
+            not_saved_line(1, 0).as_deref(),
             Some(
                 "1 change in your Cardinal folder could not be saved. It is still on this device."
             )

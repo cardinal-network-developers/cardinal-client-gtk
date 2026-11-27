@@ -17,7 +17,11 @@ CARDINAL_OLD_BIN (v0.1.18, a release the later ones cannot read):
   and the deleted;
 - Bo offers to host Ana, she accepts, and he ends it;
 - Fay and Gus meet on v0.1.18, and Gus is updated: Fay's device cannot be
-  read.
+  read;
+- `status` as it seldom is: before a device is set up; showing a code to
+  pair, and typing one; fetching files slowly; copies checked; on a network
+  it knows, answered and named; and one of a person's devices on v0.1.18
+  after the other is updated.
 
 After each step every request the window makes that only reads is asked
 of each, as it is and with pages small enough to need `next` (`limit`);
@@ -116,6 +120,26 @@ class Kept:
                         if not h.get("folder"):
                             ask(cmd="history", path=f"{path}/{h['name']}")
                             ask(cmd="history", path=f"{path}/{h['name']}", limit=1)
+
+
+def pair(new, old):
+    """`new`, set up nowhere yet, shows a code, and `old`, one of the
+    person's devices, types it: `status` and `pair-status` of both kept
+    while they pair."""
+    shower = subprocess.Popen([new.bin, "pair"], env=new.env, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True)
+    code = at = None
+    while code is None or at is None:
+        line = shower.stdout.readline()
+        if not line:
+            raise RuntimeError("pair ended early")
+        line = line.strip()
+        if line.startswith("cardinal pair "):
+            code = line.removeprefix("cardinal pair ").split()[0]
+        m = re.search(r"--at \S*:(\d+)", line)
+        if m:
+            at = f"127.0.0.1:{m.group(1)}"
+    return shower, code, at
 
 
 def fresh(root, name, bin_=None):
@@ -320,6 +344,87 @@ def main():
             time.sleep(3)
             look()
         step("Bo hosts Ana", hosting)
+
+        def status_states():
+            quick = {"CARDINAL_TEST_CHECK_INTERVAL_MS": "1500", "CARDINAL_TEST_CHECK_MIN_AGE_MS": "2000"}
+            saved = dict(os.environ)
+            os.environ.update({**quick, "CARDINAL_TEST_BLOB_DELAY_MS": "2000",
+                               "CARDINAL_TEST_ROUTER_MAC": "02:00:5e:00:00:01"})
+            try:
+                kai = person(root, "Kai")
+                lou = person(root, "Lou")
+            finally:
+                os.environ.clear()
+                os.environ.update(saved)
+            people.extend([kai, lou])
+            # Before it is set up.
+            until(lambda: answers(kai, {"cmd": "status"}).get("ok"), "Kai answers", 30)
+            kept.look(kai)
+            kai.cli("init", "--yes", "--name", "Kai")
+            until(lambda: kai.ask({"cmd": "status"}).get("mounted"), "Kai mounts", 60)
+            for i in range(3):
+                (kai.mount / f"photo-{i}.bin").write_bytes(os.urandom(600_000))
+            kept.ask(kai, {"cmd": "status"})
+            kai.cli("flush")
+            kept.look(kai)
+            # The network: known by its router, answered and named.
+            kept.ask(kai, {"cmd": "network"})
+            kept.ask(kai, {"cmd": "network", "mine": True, "name": "Home"})
+            kept.ask(kai, {"cmd": "status"})
+            # A second device of Kai's: Lou shows a code, Kai types it.
+            shower, code, at = pair(lou, kai)
+            for p in (lou, kai):
+                kept.ask(p, {"cmd": "status"})
+                kept.ask(p, {"cmd": "pair-status"})
+            typer = subprocess.Popen([kai.bin, "pair", code, "--at", at], env=kai.env,
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+            end = time.time() + 60
+            while time.time() < end and (shower.poll() is None or typer.poll() is None):
+                for p in (lou, kai):
+                    answers(p, {"cmd": "status"}) and kept.ask(p, {"cmd": "status"})
+                    answers(p, {"cmd": "pair-status"}) and kept.ask(p, {"cmd": "pair-status"})
+                time.sleep(0.3)
+            # Lou fetches, slowly; Kai checks the copies.
+            end = time.time() + 40
+            while time.time() < end:
+                for p in (lou, kai):
+                    if answers(p, {"cmd": "status"}).get("ok"):
+                        kept.ask(p, {"cmd": "status"})
+                time.sleep(1)
+            kept.look(kai)
+            kept.look(lou)
+            # A failed pairing: a code no device shows.
+            r = subprocess.run([kai.bin, "pair", "cardinal:nonsense", "--at", at], env=kai.env,
+                               capture_output=True, text=True, timeout=60)
+            print("   a pairing that cannot be:", r.returncode)
+            kept.ask(kai, {"cmd": "status"})
+            kept.ask(kai, {"cmd": "pair-status"})
+            if OLD_BIN:
+                # One of a person's devices on v0.1.18, the other updated.
+                hal, ian = fresh(root, "Hal", OLD_BIN), person(root, "Ian", OLD_BIN)
+                people.extend([hal, ian])
+                time.sleep(2)
+                shower, code, at = pair(ian, hal)
+                hal.cli("pair", code, "--at", at)
+                shower.wait(60)
+                time.sleep(3)
+                ian.stop()
+                ian.sock.unlink(missing_ok=True)
+                ian.bin = scene.BIN
+                ian.proc = subprocess.Popen(
+                    [scene.BIN, "daemon", "--no-discovery", "--listen", f"127.0.0.1:{ian.port}",
+                     "--mount", str(ian.mount)],
+                    env=ian.env, stdout=open(ian.home / "log-updated", "wb"), stderr=subprocess.STDOUT)
+                until(lambda: answers(ian, {"cmd": "status"}).get("mounted"), "Ian updated", 60)
+                (hal.mount / "after.txt").write_text("after\n")
+                hal.cli("flush")
+
+                def told():
+                    st = answers(ian, {"cmd": "status"})
+                    return any(d.get("unreadable") for d in st.get("devices") or [])
+                until(told, "Hal's device is unreadable", 150)
+                kept.look(ian)
+        step("status as it seldom is", status_states)
 
         def unreadable():
             if not OLD_BIN:

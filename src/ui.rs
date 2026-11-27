@@ -4999,8 +4999,8 @@ fn note_devices_seen(whose: &str, keys: &[String]) {
 /// looked. The service says nothing of one being new, and shares it by
 /// itself only where everyone else is the person's contact (D75): the window asks once, when it is set up. A window
 /// that has never looked notes what is there and asks about none of it.
-async fn look_for_new_devices(ui: &Rc<Ui>, status: &Value) {
-    let whose = status["identity"].as_str().unwrap_or_default().to_owned();
+async fn look_for_new_devices(ui: &Rc<Ui>, status: &iface::StatusReply) {
+    let whose = status.identity.map(|i| hex(&i)).unwrap_or_default();
     let Ok(sheet) = ask(named!({"cmd": "recovery-sheet"})).await else {
         return;
     };
@@ -5464,9 +5464,11 @@ async fn load(ui: &Rc<Ui>) {
         ui.whole.set_visible_child_name("away");
         return;
     }
-    let Ok(status) = ask(named!({"cmd": "status"})).await else {
+    let Ok(status) = service::asked(iface::StatusArgs::new()).await else {
         return;
     };
+    // The start of the person's identity, as the window keys what is theirs.
+    let me = status.identity.map(|i| hex(&i));
     // Back with guardians' help, the person is shown their new words before
     // anything else, though the device is theirs again already.
     // A finish makes the device theirs before it answers, so the page with
@@ -5479,7 +5481,7 @@ async fn load(ui: &Rc<Ui>) {
     if on_new_words {
         return;
     }
-    if status["identity"].is_null() {
+    if status.identity.is_none() {
         ui.whole.set_visible_child_name("setup");
         // A recovery under way on this device goes on where it was.
         if ui.setup.steps.visible_child_name().as_deref() == Some("start") {
@@ -5491,8 +5493,9 @@ async fn load(ui: &Rc<Ui>) {
         }
         return;
     }
-    ui.sync.set_text(&model::sync_line(&status));
-    let not_saved = model::not_saved_line(&status);
+    ui.sync
+        .set_text(&model::sync_line(status.progress.files_pending, status.pending_changes));
+    let not_saved = model::not_saved_line(status.not_saved, status.not_saved_undone);
     ui.not_saved.set_text(not_saved.as_deref().unwrap_or(""));
     ui.not_saved.set_visible(not_saved.is_some());
     look_for_new_devices(ui, &status).await;
@@ -5537,7 +5540,7 @@ async fn load(ui: &Rc<Ui>) {
             .await
             .ok()
             .and_then(|v| api::from_value::<model::HostingList>(v).ok());
-        if let (Some(h), Some(me)) = (&hosting, status["identity"].as_str()) {
+        if let (Some(h), Some(me)) = (&hosting, me.as_deref()) {
             fold_host_cards(ui, me, h, &list);
         }
         ui.state.borrow_mut().hosting = hosting;
@@ -5548,7 +5551,7 @@ async fn load(ui: &Rc<Ui>) {
         draw_calls(ui, &list, &call_offers);
         draw_people(ui, list.clone());
         draw_left_groups(ui, rejoin);
-        if let Some(me) = status["identity"].as_str() {
+        if let Some(me) = me.as_deref() {
             let open = focused(ui);
             notices::look(&ui.notices, me, &list, open.as_deref()).await;
         }
@@ -5575,7 +5578,7 @@ async fn load(ui: &Rc<Ui>) {
             .and_then(|s| s.video.clone());
         if let Some(video) = video {
             video.metered.store(
-                status["conditions"]["metered"] == true,
+                status.conditions.metered,
                 std::sync::atomic::Ordering::Relaxed,
             );
         }
@@ -5612,8 +5615,8 @@ async fn load(ui: &Rc<Ui>) {
             // Asked of the radio, so that why it cannot be used is said
             // before it is turned on; a service without it, as status says.
             let bluetooth = match ask(named!({"cmd": "bluetooth"})).await {
-                Ok(b) => Some(b),
-                Err(_) => status.get("bluetooth").cloned(),
+                Ok(b) => api::from_value(b).ok(),
+                Err(_) => Some(model::Bluetooth::from(&status.bluetooth)),
             };
             draw_settings(ui, &status, markers.as_ref(), bluetooth.as_ref());
             let usage = ask(named!({"cmd": "space-usage"})).await.ok();
@@ -5625,8 +5628,8 @@ async fn load(ui: &Rc<Ui>) {
 
 /// "Is this your network?", above the page, where the service says to
 /// ask; not on the settings page, which asks it too.
-fn draw_network(ui: &Rc<Ui>, status: &Value, view: &View) {
-    let n: model::Network = api::from_value(status["network"].clone()).unwrap_or_default();
+fn draw_network(ui: &Rc<Ui>, status: &iface::StatusReply, view: &View) {
+    let n = model::Network::from(&status.network);
     // Dismissed, it never comes back for that network.
     let key = n.router.clone().or_else(|| n.name.clone());
     let dismissed = key
@@ -5720,10 +5723,15 @@ fn draw_kept(ui: &Rc<Ui>, kept: &[model::KeptChange]) {
 
 /// Network settings, as the service says them, and whether others see what
 /// this person has read, where the service can say (`read-markers`).
-fn draw_settings(ui: &Rc<Ui>, status: &Value, markers: Option<&Value>, bluetooth: Option<&Value>) {
+fn draw_settings(
+    ui: &Rc<Ui>,
+    status: &iface::StatusReply,
+    markers: Option<&Value>,
+    bluetooth: Option<&model::Bluetooth>,
+) {
     let p = &ui.settings;
-    let n: model::Network = api::from_value(status["network"].clone()).unwrap_or_default();
-    let r: model::Routers = api::from_value(status["router"].clone()).unwrap_or_default();
+    let n = model::Network::from(&status.network);
+    let r = model::Routers::from(&status.router);
     p.network.set_text(&n.line());
     let router = n.router.as_deref().map(|r| format!("Its router: {r}")); // technical: Network
     p.router.set_text(router.as_deref().unwrap_or(""));
@@ -5736,9 +5744,7 @@ fn draw_settings(ui: &Rc<Ui>, status: &Value, markers: Option<&Value>, bluetooth
     let on = markers.and_then(|m| m["on"].as_bool());
     p.read_markers_row.set_visible(on.is_some());
     p.read_markers.set_active(on.unwrap_or(true));
-    let b: model::Bluetooth = bluetooth
-        .and_then(|b| api::from_value(b.clone()).ok())
-        .unwrap_or_default();
+    let b = bluetooth.cloned().unwrap_or_default();
     p.bluetooth.set_visible(!b.mode.is_empty());
     p.nearby.set_active(b.nearby());
     p.nearby.set_sensitive(!b.too_old);
@@ -9817,10 +9823,10 @@ fn rejoin_group(ui: &Rc<Ui>, r: &model::Rejoin) {
     });
 }
 
-async fn load_files(ui: &Rc<Ui>, status: &Value) {
+async fn load_files(ui: &Rc<Ui>, status: &iface::StatusReply) {
     let path = ui.state.borrow().path.clone();
     let listing = service::asked(files_in(&path)).await;
-    let mounted = status["mounted"].as_str().is_some();
+    let mounted = status.mounted.is_some();
     ui.files.open.set_visible(mounted);
     let Ok(v) = listing else {
         ui.files.list.remove_all();
@@ -9846,7 +9852,7 @@ async fn load_files(ui: &Rc<Ui>, status: &Value) {
         st.place = place;
         st.listed = v.files;
         st.mounted = mounted;
-        st.retention = status["retention"].as_str().unwrap_or_default().to_owned();
+        st.retention = status.retention.clone();
     }
     draw_crumbs(ui, &path);
     draw_files(ui);
@@ -10622,13 +10628,19 @@ fn launch(ui: &Rc<Ui>, file: &std::path::Path) {
     }
 }
 
+/// Where the Cardinal folder is mounted, as `status` says; nothing where it
+/// is not, or the service cannot be asked.
+async fn mounted() -> Option<String> {
+    service::asked(iface::StatusArgs::new()).await.ok()?.mounted
+}
+
 /// Opens a file of the Cardinal folder: through the folder when it is shown,
 /// or from a copy made for the purpose.
 fn open_file(ui: &Rc<Ui>, path: &str, name: &str) {
     let (ui, path, name) = (ui.clone(), path.to_owned(), name.to_owned());
     glib::spawn_future_local(async move {
-        let status = ask(named!({"cmd": "status"})).await.unwrap_or_default();
-        let file = match status["mounted"].as_str() {
+        let mounted = mounted().await;
+        let file = match mounted.as_deref() {
             Some(m) => std::path::Path::new(m).join(&path),
             None => {
                 let stamp = glib::real_time().to_string();
@@ -10651,11 +10663,10 @@ fn open_file(ui: &Rc<Ui>, path: &str, name: &str) {
 fn show_in_folder(ui: &Rc<Ui>, path: &str) {
     let (ui, path) = (ui.clone(), path.to_owned());
     glib::spawn_future_local(async move {
-        let status = ask(named!({"cmd": "status"})).await.unwrap_or_default();
-        let Some(mounted) = status["mounted"].as_str() else {
+        let Some(mounted) = mounted().await else {
             return;
         };
-        let file = std::path::Path::new(mounted).join(&path);
+        let file = std::path::Path::new(&mounted).join(&path);
         let folder = file.parent().map(|p| p.to_path_buf()).unwrap_or_default();
         let uri = gio::File::for_path(&file).uri().to_string();
         let shown = match gio::bus_get_future(gio::BusType::Session).await {
@@ -11214,8 +11225,8 @@ async fn share_from_disk(
     files: &[std::path::PathBuf],
     text: &str,
 ) -> Result<(), String> {
-    let status = ask(named!({"cmd": "status"})).await?;
-    let mount = status["mounted"].as_str().map(std::path::PathBuf::from);
+    let status = service::asked(iface::StatusArgs::new()).await?;
+    let mount = status.mounted.map(std::path::PathBuf::from);
     // Each by its true name, links followed, off the main thread (a file in
     // the Cardinal folder is asked of the service): a link is shared as
     // what it leads to, and the folder is known however it was reached.
@@ -12949,13 +12960,12 @@ fn connect_recovering(ui: &Rc<Ui>) {
     });
 }
 
-fn draw_devices(ui: &Rc<Ui>, status: &Value) {
-    let mut copies = vec![model::copies_line(status)];
-    copies.extend(model::holder_lines(status));
+fn draw_devices(ui: &Rc<Ui>, status: &iface::StatusReply) {
+    let mut copies = vec![model::copies_line(status.copies.as_ref())];
+    copies.extend(model::holder_lines(status.copies.as_ref()));
     ui.devices.copies.set_text(&copies.join("\n"));
     clear(&ui.devices.list);
-    let empty = Vec::new();
-    for d in status["devices"].as_array().unwrap_or(&empty) {
+    for d in status.devices.iter().map(model::DeviceShown::from) {
         let line = row(12);
         line.add_css_class("rule");
         line.set_margin_bottom(4);
@@ -12965,34 +12975,20 @@ fn draw_devices(ui: &Rc<Ui>, status: &Value) {
         inner.append(&gtk::Image::from_icon_name("computer-symbolic"));
         let words = column(0);
         words.set_hexpand(true);
-        words.append(&one_line(d["name"].as_str().unwrap_or("?"), &["heading"]));
-        let note = if d["this"] == true {
-            "This device"
-        } else {
-            match d["power"].as_str() {
-                Some("admin") | Some("root") => "Manages your other devices",
-                _ => "One of your devices",
-            }
-        };
-        words.append(&one_line(note, &["dim-label", "small"]));
-        // It speaks a Cardinal this one cannot read: the service's sentence,
-        // plainly, until the two sync.
-        if let Some(says) = model::said(&d["unreadable"]["says"]) {
-            words.append(&label(&says, &["warning", "small"]));
+        words.append(&one_line(&d.name, &["heading"]));
+        words.append(&one_line(d.note, &["dim-label", "small"]));
+        if let Some(says) = &d.unreadable {
+            words.append(&label(says, &["warning", "small"]));
         }
         inner.append(&words);
-        let seen = if d["this"] == true || d["online"] == true {
-            "Online"
-        } else {
-            "Offline"
-        };
+        let seen = if d.online { "Online" } else { "Offline" };
         inner.append(&one_line(seen, &["dim-label", "small"]));
-        let name = d["name"].as_str().unwrap_or_default().to_owned();
+        let name = d.name.clone();
         let rename = gtk::Button::with_label("Rename");
         rename.add_css_class("flat");
         rename.set_valign(gtk::Align::Center);
         rename.update_property(&[Property::Label(&format!("Rename {name}"))]);
-        let (u, key) = (ui.clone(), d["key"].as_str().unwrap_or_default().to_owned());
+        let (u, key) = (ui.clone(), d.key.clone());
         rename.connect_clicked(move |_| rename_device(&u, &key, &name));
         inner.append(&rename);
         line.append(&inner);
@@ -13552,11 +13548,11 @@ fn finish_setup(ui: &Rc<Ui>) {
 fn name_this_device(ui: &Rc<Ui>) {
     let ui = ui.clone();
     glib::spawn_future_local(async move {
-        let status = ask(named!({"cmd": "status"})).await.unwrap_or_default();
+        let status = service::asked(iface::StatusArgs::new()).await.ok();
         if ui.setup.device.text().is_empty() {
             ui.setup
                 .device
-                .set_text(status["name"].as_str().unwrap_or_default());
+                .set_text(status.as_ref().map_or("", |s| s.name.as_str()));
         }
         ui.setup.steps.set_visible_child_name("device");
         ui.setup.device.grab_focus();
@@ -14373,14 +14369,11 @@ fn connect(ui: &Rc<Ui>) {
     ui.files.open.connect_clicked(move |_| {
         let u = u.clone();
         glib::spawn_future_local(async move {
-            let Ok(status) = ask(named!({"cmd": "status"})).await else {
-                return;
-            };
-            let Some(mounted) = status["mounted"].as_str() else {
+            let Some(mounted) = mounted().await else {
                 return;
             };
             let path = u.state.borrow().path.clone();
-            let folder = gio::File::for_path(std::path::Path::new(mounted).join(path));
+            let folder = gio::File::for_path(std::path::Path::new(&mounted).join(path));
             let none = None::<&gio::AppLaunchContext>;
             if let Err(e) = gio::AppInfo::launch_default_for_uri(&folder.uri(), none) {
                 say(&u, &e.to_string(), None);

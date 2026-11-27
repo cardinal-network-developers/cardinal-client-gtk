@@ -57,6 +57,9 @@ fn requests_with_nothing_to_say() {
     same(named!({"cmd": "conversations"}), iface::ConversationsArgs::new());
     same(named!({"cmd": "contacts"}), iface::ContactsArgs::new());
     same(named!({"cmd": "groups"}), iface::GroupsArgs::new());
+    same(named!({"cmd": "status"}), iface::StatusArgs::new());
+    // and its next page, as the crate asks it
+    same(named!({"cmd": "status", "after": 3u64}), iface::StatusArgs { after: Some(3), ..iface::StatusArgs::new() });
     // The watch, while the window is hidden and while it is shown.
     same(named!({"cmd": "watch"}), iface::WatchArgs { window: None });
     same(named!({"cmd": "watch", "window": true}), iface::WatchArgs { window: Some(true) });

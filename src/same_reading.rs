@@ -277,6 +277,94 @@ mod old {
     }
 
 
+    pub fn not_saved_line(status: &Value) -> Option<String> {
+        let all = status["not_saved"].as_u64().unwrap_or(0);
+        let undone = status["not_saved_undone"].as_u64().unwrap_or(0).min(all);
+        let kept = match all - undone {
+            0 => None,
+            1 => Some(
+                "1 change in your Cardinal folder could not be saved. It is still on this device."
+                    .to_owned(),
+            ),
+            n => Some(format!(
+                "{n} changes in your Cardinal folder could not be saved. They are still on this \
+                 device."
+            )),
+        };
+        let undone = match undone {
+            0 => None,
+            1 => Some(
+                "1 deletion or choice between two versions could not be saved, and is undone: that \
+                 file is as it was."
+                    .to_owned(),
+            ),
+            n => Some(format!(
+                "{n} deletions or choices between two versions could not be saved, and are undone: \
+                 those files are as they were."
+            )),
+        };
+        let both: Vec<String> = [kept, undone].into_iter().flatten().collect();
+        (!both.is_empty()).then(|| both.join(" "))
+    }
+
+    pub fn holder_lines(status: &Value) -> Vec<String> {
+        let empty = Vec::new();
+        let holders = status["copies"]["holders"].as_array().unwrap_or(&empty);
+        let said = |h: &Value| {
+            let name = h["name"].as_str().unwrap_or("A device");
+            let what = match h["state"].as_str()? {
+                "copying" => "still copying",
+                "missing" => "missing pieces",
+                "unconfirmed" => "not heard from lately, so not counted until it answers",
+                _ => return None,
+            };
+            Some(format!("{name}: {what}"))
+        };
+        holders.iter().filter_map(said).collect()
+    }
+
+    pub fn sync_line(status: &Value) -> String {
+        let files = status["progress"]["files_pending"].as_u64().unwrap_or(0);
+        if files == 1 {
+            "Fetching 1 file".to_owned()
+        } else if files > 1 {
+            format!("Fetching {files} files")
+        } else if status["pending_changes"] == true {
+            "Saving your changes".to_owned()
+        } else {
+            "Up to date".to_owned()
+        }
+    }
+
+    pub fn copies_line(status: &Value) -> String {
+        let c = &status["copies"];
+        match c["count"].as_u64() {
+            Some(0) | None => "No copies of your files have been checked yet".to_owned(),
+            Some(1) => "Your files older than an hour are on one device".to_owned(),
+            Some(n) => format!("Your files older than an hour are on {n} devices"),
+        }
+    }
+
+    /// A device as `draw_devices` drew it: its heading, its note, what is
+    /// said of one unreadable, online or not, and the key Rename names.
+    pub fn device_shown(d: &Value) -> model::DeviceShown {
+        let note = if d["this"] == true {
+            "This device"
+        } else {
+            match d["power"].as_str() {
+                Some("admin") | Some("root") => "Manages your other devices",
+                _ => "One of your devices",
+            }
+        };
+        model::DeviceShown {
+            name: d["name"].as_str().unwrap_or("?").to_owned(),
+            note,
+            unreadable: model::said(&d["unreadable"]["says"]),
+            online: d["this"] == true || d["online"] == true,
+            key: d["key"].as_str().unwrap_or_default().to_owned(),
+        }
+    }
+
     pub fn ring_of(call: &Value) -> Option<(Ring, String)> {
         let state = call["state"].as_str()?.to_owned();
         let conversation = match call["group"].as_str() {
@@ -858,6 +946,52 @@ fn files_show_the_same() {
     });
 }
 
+/// Everything the window shows from `status`: the foot of the list of
+/// people, what could not be saved, the copies, Your devices, the network
+/// and its question, the routers' switches, Bluetooth where its own
+/// request is not answered, where the folder is, and whether the link is
+/// metered.
+#[test]
+fn status_shows_the_same() {
+    let mut seen = [0; 6];
+    both_ways::<iface::StatusArgs>(|c, v, st| {
+        let at = &c.at;
+        assert_eq!(v["identity"].as_str(), st.identity.map(|i| hex(&i)).as_deref(), "{at}");
+        assert_eq!(v["identity"].is_null(), st.identity.is_none(), "{at}");
+        let sync = model::sync_line(st.progress.files_pending, st.pending_changes);
+        assert_eq!(old::sync_line(v), sync, "{at}");
+        let not_saved = model::not_saved_line(st.not_saved, st.not_saved_undone);
+        assert_eq!(old::not_saved_line(v), not_saved, "{at}");
+        assert_eq!(old::copies_line(v), model::copies_line(st.copies.as_ref()), "{at}");
+        assert_eq!(old::holder_lines(v), model::holder_lines(st.copies.as_ref()), "{at}");
+        let old_devices: Vec<model::DeviceShown> =
+            v["devices"].as_array().into_iter().flatten().map(old::device_shown).collect();
+        let devices: Vec<model::DeviceShown> = st.devices.iter().map(Into::into).collect();
+        assert_eq!(old_devices, devices, "{at}");
+        let n: model::Network = api::from_value(v["network"].clone()).unwrap_or_default();
+        assert_eq!(n, model::Network::from(&st.network), "{at}");
+        assert_eq!(n.line(), model::Network::from(&st.network).line(), "{at}");
+        let r: model::Routers = api::from_value(v["router"].clone()).unwrap_or_default();
+        assert_eq!(r, model::Routers::from(&st.router), "{at}");
+        let b: model::Bluetooth = api::from_value(v["bluetooth"].clone()).unwrap_or_default();
+        let typed_b = model::Bluetooth::from(&st.bluetooth);
+        assert_eq!(b, typed_b, "{at}");
+        assert_eq!((b.line(), b.nearby(), b.closed_too()), (typed_b.line(), typed_b.nearby(), typed_b.closed_too()));
+        assert_eq!(v["mounted"].as_str(), st.mounted.as_deref(), "{at}");
+        assert_eq!(v["retention"].as_str().unwrap_or_default(), st.retention, "{at}");
+        assert_eq!(v["name"].as_str().unwrap_or_default(), st.name, "{at}");
+        assert_eq!(v["conditions"]["metered"] == true, st.conditions.metered, "{at}");
+        assert_eq!(v["next"].as_u64(), st.next, "{at}");
+        seen[0] += usize::from(st.identity.is_none());
+        seen[1] += usize::from(st.devices.len() > 1);
+        seen[2] += usize::from(st.copies.as_ref().is_some_and(|c| !c.holders.is_empty()));
+        seen[3] += usize::from(sync != "Up to date");
+        seen[4] += usize::from(st.network.known);
+        seen[5] += usize::from(st.mounted.is_some());
+    });
+    assert!(seen.iter().all(|n| *n > 0), "{seen:?}");
+}
+
 /// `hello`'s interface version and the service's, a message said, a
 /// conversation marked read, and a refusal: the same both ways.
 #[test]
@@ -887,7 +1021,7 @@ fn the_rest_reads_the_same() {
 /// present as well as absent.
 const READ_TYPED: &[&str] = &[
     "hello", "conversations", "contacts", "groups", "messages", "say", "mark-read", "call",
-    "call-start", "call-answer", "call-end", "files", "watch", "call-media",
+    "call-start", "call-answer", "call-end", "files", "watch", "call-media", "status",
 ];
 
 /// Optional fields no real service sends in what [`READ_TYPED`] asks, with
@@ -902,6 +1036,33 @@ const NEVER_SENT: &[(&str, &str)] = &[
     ("member.reaches_you", "the same"),
     ("member.through", "the same"),
     ("member.taken_out", "a call names no one taken out; group-members does"),
+];
+
+/// Optional fields of what [`READ_TYPED`] asks that services do send, in
+/// states no capture here brings about, with why: each is still checked to
+/// be absent from every reply captured, so that one captured is moved off
+/// this list.
+const NOT_CAPTURED: &[(&str, &str)] = &[
+    ("bluetooth.error", "what stopped a radio; no capture opens a radio"),
+    ("bluetooth.psm", "the channel a radio listens on; no capture opens a radio"),
+    ("device.redial_s", "a device dialled again after it could not be reached, for a while"),
+    ("device.through", "a device reached through a host's relay; the captures' meet directly"),
+    ("inspection.until", "inspection switched on for a time; the window neither turns it on nor reads it"),
+    ("old versions.at", "old versions of files kept on this device alone after a cleanup"),
+    ("old versions.bytes", "the same"),
+    ("old versions.only_here", "the same"),
+    ("old versions.unchecked", "the same"),
+    ("pairing.admin", "the device joining, as the other shows it while they pair; too quick to catch"),
+    ("pairing.error", "a pairing that failed part of the way"),
+    ("pairing.power", "as pairing.admin"),
+    ("progress.last_error", "a fetch that failed"),
+    ("redial.sparing", "a device that does not help (on battery or metered), sparing its redials"),
+    ("router.external", "a router that maps a port; the captures' router is on loopback, where none answers"),
+    ("router.protocol", "the same"),
+    ("router.seconds_left", "the same"),
+    ("status reply.mount_unavailable", "a folder that cannot be mounted (no FUSE)"),
+    ("status reply.moved_from", "a service that moved off a port another program took"),
+    ("unreadable.version", "the version an unreadable device says, which v0.1.18 does not say"),
 ];
 
 /// The interface's export (`crates/interface/interface.bin`), for the
@@ -1016,13 +1177,11 @@ fn every_optional_field_read_typed_is_seen_present() {
         }
     }
     println!("replies of each request read typed: {counted:?}");
-    let never: Vec<&String> = optional
-        .iter()
-        .filter(|f| !present.contains(*f) && !NEVER_SENT.iter().any(|n| n.0 == f.as_str()))
-        .collect();
+    let listed = |f: &str| NEVER_SENT.iter().chain(NOT_CAPTURED).any(|n| n.0 == f);
+    let never: Vec<&String> = optional.iter().filter(|f| !present.contains(*f) && !listed(f)).collect();
     assert!(never.is_empty(), "optional fields never seen present: {never:?}");
-    for (f, why) in NEVER_SENT {
+    for (f, why) in NEVER_SENT.iter().chain(NOT_CAPTURED) {
         assert!(optional.contains(*f), "{f} is no optional field of what is read typed");
-        assert!(!present.contains(*f), "{f} is sent after all ({why})");
+        assert!(!present.contains(*f), "{f} is in a captured reply after all ({why})");
     }
 }
