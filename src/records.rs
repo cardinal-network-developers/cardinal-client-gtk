@@ -15,7 +15,8 @@
 //!   window's own keys for a conversation (`ChatId::key`), which go into a
 //!   widget's name, an action's target, a notification and the cache's
 //!   folders; a colour picked from it; and, until each is typed, the
-//!   requests still asked by name, at the place they are asked.
+//!   requests still asked by name, at the place they are asked. A request
+//!   names an id by its bytes ([`id`]).
 
 use cardinal_interface as iface;
 use iface::typed::Reference;
@@ -27,16 +28,10 @@ pub fn hex(b: &[u8]) -> String {
     iface::hex(b)
 }
 
-/// An id the window still holds as hex, from a reply not yet typed (a
-/// group's from `group-create`, a member's from `group-members`), as a
-/// typed request's `ref`: as the bytes it is when it is an id's length, and
-/// otherwise as the text it is, exactly as the way by name sends it
-/// (`api::id`). It goes when the reply it came from is typed.
-pub fn id_ref(held: &str) -> Reference {
-    match iface::unhex(held) {
-        Some(b) if [8, 16, 32].contains(&b.len()) => Reference::Id(b),
-        _ => Reference::Typed(held.to_owned()),
-    }
+/// An id the service gave, as a request's `ref` names it: its bytes (a
+/// group's, a member's, a contact's).
+pub fn id(b: &[u8]) -> Reference {
+    Reference::Id(b.to_vec())
 }
 
 /// Whose a conversation is, by the id the service gave it: a person's (the
@@ -73,6 +68,14 @@ impl ChatId {
             None => bytes(key)
                 .and_then(|b| b.try_into().ok())
                 .map_or(ChatId::None, ChatId::Person),
+        }
+    }
+
+    /// The person's id, for a person's conversation.
+    pub fn person(&self) -> Option<[u8; 8]> {
+        match self {
+            ChatId::Person(id) => Some(*id),
+            _ => None,
         }
     }
 
@@ -149,7 +152,7 @@ fn roles(r: &[iface::RoleChange]) -> Vec<model::RoleChange> {
 impl From<&iface::GroupChange> for model::Change {
     fn from(c: &iface::GroupChange) -> Self {
         model::Change {
-            group: c.group.as_ref().map(|g| hex(g)).unwrap_or_default(),
+            group: c.group,
             taken_out: c.taken_out.clone(),
             roles: roles(&c.roles),
         }
@@ -165,8 +168,8 @@ impl From<&iface::GroupChange> for model::Moved {
             taken_out: c.taken_out.clone(),
             roles: roles(&c.roles),
             device: c.device.clone(),
-            group: c.group.as_ref().map(|g| hex(g)),
-            to: c.to.as_ref().map(|g| hex(g)),
+            group: c.group,
+            to: c.to,
         }
     }
 }
@@ -194,7 +197,7 @@ impl From<&iface::Met> for model::Met {
 impl From<&iface::Offer> for model::Offer {
     fn from(o: &iface::Offer) -> Self {
         model::Offer {
-            group: hex(&o.group),
+            group: o.group,
             name: o.name.clone(),
             from: o.from.clone(),
             public: o.public,
@@ -209,7 +212,7 @@ impl From<&iface::Offer> for model::Offer {
 impl From<&iface::Rejoin> for model::Rejoin {
     fn from(r: &iface::Rejoin) -> Self {
         model::Rejoin {
-            group: hex(&r.group),
+            group: r.group,
             name: r.name.clone(),
             members: r.members,
         }
@@ -254,28 +257,27 @@ impl From<&iface::Conversation> for Conversation {
 impl From<&iface::Group> for Conversation {
     /// A group's conversation, listed with the people's.
     fn from(g: &iface::Group) -> Self {
-        let group = hex(&g.group);
         Conversation {
             name: g.name.clone(),
-            id: format!("{}{group}", model::GROUP_ID),
+            id: ChatId::Group(g.group).key(),
             chat: ChatId::Group(g.group),
             trusted: true,
             introductions: g.introductions,
             unread: g.unread,
             last: g.last.as_ref().map(Into::into),
-            group: Some(group),
+            group: Some(g.group),
             members: g.members,
             admin: g.admin,
             public: g.public,
             reach: (&g.reach).into(),
-            was: g.was.as_ref().map(|w| hex(w)),
+            was: g.was,
             ended: g.ended.clone(),
             held_back: g.held_back,
             not_posted: g.not_posted,
-            did_not_stand: g.did_not_stand.iter().map(|d| hex(d)).collect(),
+            did_not_stand: g.did_not_stand.clone(),
             did_not_stand_changes: g.did_not_stand_changes.iter().map(Into::into).collect(),
             moved: g.moved.as_ref().map(Into::into),
-            confirm: g.confirm.iter().flatten().map(|c| hex(c)).collect(),
+            confirm: g.confirm.clone().unwrap_or_default(),
             to_confirm: g.to_confirm.iter().flatten().map(Into::into).collect(),
             role: g.role.as_ref().map(|r| r.to_string()),
             for_call: g.for_call.unwrap_or(false),

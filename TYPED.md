@@ -63,10 +63,16 @@ for what the crate settled on purpose (below).
   drives find rows by, action targets, notifications, the cache's folders
   and the colour of a face; and, until each is typed, a request still
   asked by name, at the line it is asked. A request about a conversation
-  names it from `Conversation::chat` (`ChatId`, the bytes). Where an id
-  still comes from a reply read by name, `records::id_ref` turns its hex
-  into the typed `ref` exactly as `api::id` would; it goes when that reply
-  is typed.
+  names it from `Conversation::chat` (`ChatId`, the bytes), and an id by
+  its bytes (`records::id`). The window's own group types hold a group's
+  id as `[u8; 32]` (`Conversation::group`, `was`, `confirm`,
+  `did_not_stand`, `Offer::group`, `Rejoin::group`, a move's `group` and
+  `to`), and a member is the crate's `iface::Member`, read by
+  `model::still_in`, `model::taken_out`, `model::reach_words`. Where the
+  way by name named someone by text (a name shown, a key that is no
+  person's), the typed way names them so too (`Reference::Typed`), so that
+  the bytes stay the same; and `group-rejoin` still names its group by its
+  id as text, on purpose (`ui::rejoin`).
 - **Streams** are read by key 0: `watch`'s events with `Event::read`, and
   the frames of `call-media` with `call::frame_in` (`Frame::read`, and a
   viewport whose sides are not each between 1 and 65,535 is none, as
@@ -101,7 +107,13 @@ for what the crate settled on purpose (below).
    reached; `states-*.txt`, this window's own
    (`scripts/capture_states.py`: an unreadable contact on v0.1.18, read
    markers off, introductions and connecting through a group, a second
-   device asked to OK a move, a copy, files changed and deleted, hosting).
+   device asked to OK a move, a copy, files changed and deleted, hosting;
+   and, in `states-groups-*`, every change the window makes to a group and
+   to a contact, as it asks it: `CAPTURE_ONLY` takes just the steps named).
+   A request whose reply the window reads nothing of but that it was done
+   is read both ways by `refused_the_same`. The window's own types whose
+   ids are bytes now are read the old way through `same_reading::ids`
+   (hex into bytes, strictly), in tests only.
    `every_optional_field_read_typed_is_seen_present` fails while an
    optional field of what is read typed, or of a record in it, is in no
    captured reply; `NEVER_SENT` names the few no service sends there, and
@@ -126,7 +138,16 @@ name still about 185 KB and serde 130 KB, which go as the rest is typed.
 
 hello, conversations, contacts, groups, messages, say, mark-read, call,
 call-start, call-answer, call-end, call-media and all its frames, files,
-watch and its event (the first piece, moved onto node 4320b4e); and
+watch and its event (the first piece, moved onto node 4320b4e);
+**the groups' own requests** (group-members, -leaving, -create, -join,
+-decline, -reach, -add, -set, -role, -remove, -connect, -moved-seen,
+-post-again, -confirm-move, -leave, -rejoin), with `introduce` (asked by
+name from Introduce…, and by id before leaving) and `contact` (whose
+refusal names the groups that still see the address): every group id the
+window holds is bytes, `call_members`, `call_names` and `call_group` are
+keyed by them, the call's page knows whom it is with as a `ChatId`, and
+the window's member is the crate's (the drives' widget names, made by
+`ChatId::key`, are as they were); and
 **status** and all the window reads of it: the foot of the list of
 people, what could not be saved, the copies and Your devices
 (`model::DeviceShown`), the network and its question, the routers'
@@ -136,22 +157,19 @@ folder is mounted, retention, the device's name, a metered link.
 
 ## What is left, and in what order
 
-By name, outside tests (2026-11-26, after status): `ui.rs` 126 requests
-(77 request names), 247 reads by name, 13 `from_value`, 22 functions
-taking a `Value`; `model.rs` 13 reads, 4 `from_value` (contact-status's
-lines, usage, kept changes, the refused's reach); `notify.rs` 3 reads
-(a copy's news); `service.rs` the old `call`/`pages`; `notices.rs`
-`clip`. In this order, each a commit with its proofs:
+By name, outside tests (2026-11-26, after the groups; counted as
+`"cmd": "` and `about("` sites, `["field"]` reads): `ui.rs` 85 requests
+(57 request names), 228 reads by name, 8 `from_value`, 19 functions
+taking a `Value`; `model.rs` 12 reads, 3 `from_value` (contact-status's
+lines, usage, kept changes); `notify.rs` 3 reads (a copy's news);
+`service.rs` the old `call`/`pages`; `notices.rs` `clip`. (After status,
+by the same count: `ui.rs` 121 requests, 75 names, 247 reads, 13
+`from_value`.) In this order, each a commit with its proofs:
 
 1. ~~status~~ (done).
-2. **The groups' own requests** (group-members, -add, -remove, -join,
-   -leave, -reach, -role, -create, ...): then `model::Member` and the
-   group ids the window keeps as hex (`Conversation::group`, `Offer::group`,
-   `call_members`, `call_names`) become bytes, and `records::id_ref` goes.
-   Risky: map keys and widget names are made from them; keep the keys'
-   text the same.
+2. ~~The groups' own requests~~ (done, with `introduce` and `contact`).
 3. **Messages' other requests** (edit-message, delete-message, react,
-   save-attachment) and contact-status, contact, introductions.
+   save-attachment) and contact-status, introductions.
 4. **Files' other requests** (put, move, remove, copy, mkdir, save,
    share, history, restore, deleted, conflicts, undelete).
 5. **Recovery and guardians** (recover*, guardians*, guarding*,
@@ -172,7 +190,12 @@ were taken out, which `group-members` does. The optional fields no capture
 here brings about yet are listed with why in `same_reading::NOT_CAPTURED`
 (a radio's, a router that maps a port, a folder that cannot be mounted,
 old versions kept on one device, a pairing caught half way, a fetch that
-failed, …).
+failed, …). Two optional fields of the group and contact changes are sent
+only in answer to arguments the window never gives (a contact's
+`category`, a host taken out of a group by name) and are in `NEVER_SENT`;
+posting again what waits since a group moved on was captured only as
+refused (nothing was held back), and `group-leaving` only with nobody
+relayed for, so its pairs are compared on records the test makes.
 
 **How long the old tree lives beside:** in normal code, until the last
 request in it is typed (step 7). The old readers kept for the proofs

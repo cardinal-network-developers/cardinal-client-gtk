@@ -22,17 +22,253 @@ use cardinal_interface as iface;
 use iface::typed::Ask;
 
 use crate::api::{self, Value};
-use crate::model::{self, Conversation, GroupRing, Member, Reach, GROUP_CALL};
+use crate::model::{self, Conversation, GroupRing, Reach, GROUP_CALL};
 use crate::notify::{self, Ring};
-use crate::records::{hex, ChatId};
+use crate::named;
+use crate::records::{self, hex, ChatId};
 use crate::service;
+
+/// Ids as the way by name held them, in hex, read into the bytes the window
+/// holds now: for the window's types of a group as the old way read them
+/// (`api::from_value`). Strict: hex of any other length is no id.
+pub mod ids {
+    use serde::{de::Error, Deserialize, Deserializer};
+
+    fn bytes<E: Error, const N: usize>(s: &str) -> Result<[u8; N], E> {
+        let b = hex::decode(s).ok().and_then(|b| b.try_into().ok());
+        b.ok_or_else(|| E::custom(format!("{s:?} is no id of {N} bytes")))
+    }
+
+    pub fn one<'de, D: Deserializer<'de>, const N: usize>(d: D) -> Result<[u8; N], D::Error> {
+        bytes(&String::deserialize(d)?)
+    }
+
+    pub fn opt<'de, D: Deserializer<'de>, const N: usize>(
+        d: D,
+    ) -> Result<Option<[u8; N]>, D::Error> {
+        Option::<String>::deserialize(d)?.map(|s| bytes(&s)).transpose()
+    }
+
+    pub fn list<'de, D: Deserializer<'de>, const N: usize>(d: D) -> Result<Vec<[u8; N]>, D::Error> {
+        Vec::<String>::deserialize(d)?.iter().map(|s| bytes(s)).collect()
+    }
+}
 
 /// The old way's own types and functions, as they were.
 #[allow(dead_code)]
-mod old {
+pub mod old {
     use super::*;
     use model::{and_list, CallVoice, Camera};
     use serde::Deserialize;
+
+    /// One member of a group, as `group-members` was read by name.
+    #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+    pub struct Member {
+        pub name: String,
+        #[serde(default)]
+        pub picture: Option<String>,
+        #[serde(default)]
+        pub shown: Option<String>,
+        #[serde(default)]
+        pub you: bool,
+        #[serde(default)]
+        pub contact: bool,
+        #[serde(default)]
+        pub role: String,
+        #[serde(default)]
+        pub left: bool,
+        #[serde(default)]
+        pub taken_out: bool,
+        #[serde(default)]
+        pub id: String,
+        #[serde(default)]
+        pub introduce: bool,
+        #[serde(default)]
+        pub reach: Option<String>,
+        #[serde(default)]
+        pub through: Option<String>,
+        #[serde(default)]
+        pub reaches_you: Option<bool>,
+    }
+
+    impl Member {
+        pub fn reach_words(&self) -> Option<String> {
+            if self.you || self.left || self.taken_out {
+                return None;
+            }
+            Some(match self.reach.as_deref()? {
+                "contact" => "Contact".to_owned(),
+                "host" => "Through their host".to_owned(),
+                "through" => match self.through.as_deref() {
+                    Some(t) if !t.is_empty() => format!("Through {t}"),
+                    _ => "Through someone in the group".to_owned(),
+                },
+                "none" => "Can't reach".to_owned(),
+                _ => return None,
+            })
+        }
+    }
+
+    pub fn left_line(members: &[Member]) -> Option<String> {
+        let names: Vec<&str> = members
+            .iter()
+            .filter(|m| m.left)
+            .map(|m| &*m.name)
+            .collect();
+        (!names.is_empty()).then(|| format!("Left the group: {}", names.join(", ")))
+    }
+
+    pub fn taken_out_members_line(members: &[Member]) -> Option<String> {
+        let names: Vec<&str> = members
+            .iter()
+            .filter(|m| m.taken_out)
+            .map(|m| &*m.name)
+            .collect();
+        (!names.is_empty()).then(|| format!("Taken out of the group: {}", names.join(", ")))
+    }
+
+    pub fn no_route_line(group: &str, members: &[Member]) -> Option<String> {
+        let here = || members.iter().filter(|m| !m.you && !m.left && !m.taken_out);
+        let unreached: Vec<String> = here()
+            .filter(|m| m.reach.as_deref() == Some("none"))
+            .map(|m| m.name.clone())
+            .collect();
+        let unreaching: Vec<String> = here()
+            .filter(|m| m.reach.as_deref() != Some("none") && m.reaches_you == Some(false))
+            .map(|m| m.name.clone())
+            .collect();
+        let mut says = Vec::new();
+        if !unreached.is_empty() {
+            says.push(format!(
+                "You can't reach {} right now: nobody in {group} connects you.",
+                and_list(&unreached)
+            ));
+        }
+        if !unreaching.is_empty() {
+            says.push(format!(
+                "{} can't reach you right now: nobody in {group} connects you.",
+                and_list(&unreaching)
+            ));
+        }
+        (!says.is_empty()).then(|| says.join(" "))
+    }
+
+    pub fn others_in(members: &[Member]) -> Vec<String> {
+        members
+            .iter()
+            .filter(|m| !m.you && !m.left && !m.taken_out)
+            .map(|m| m.name.clone())
+            .collect()
+    }
+
+    fn ids_in(members: &[Member]) -> std::collections::BTreeSet<String> {
+        members
+            .iter()
+            .filter(|m| !m.you && !m.left && !m.taken_out)
+            .map(|m| m.id.clone())
+            .collect()
+    }
+
+    /// By the conversation's key, as it was: only its key, whether it is
+    /// one made for a call and whether it ended are read of it.
+    pub fn find_call_group(groups: &[(Conversation, Vec<Member>)], wanted: &[String]) -> Option<String> {
+        let wanted: std::collections::BTreeSet<String> = wanted.iter().cloned().collect();
+        groups
+            .iter()
+            .find(|(c, members)| {
+                c.for_call
+                    && c.open()
+                    && members.iter().any(|m| m.you && !m.left && !m.taken_out)
+                    && ids_in(members) == wanted
+            })
+            .map(|(c, _)| c.id.clone())
+    }
+
+    /// Two others this person's devices have been passing messages
+    /// between, as `group-leaving` was read by name.
+    #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+    #[serde(default)]
+    pub struct Relayed {
+        pub a: String,
+        pub a_id: String,
+        pub b: String,
+        pub b_id: String,
+    }
+
+    #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+    #[serde(default)]
+    pub struct Leaving {
+        pub group: String,
+        pub name: String,
+        pub admins: Vec<String>,
+        pub choose_admin: bool,
+        pub relayed_for: Vec<Relayed>,
+    }
+
+    impl Leaving {
+        pub fn who_looks_after(&self) -> String {
+            format!("Who looks after {}?", self.name)
+        }
+
+        pub fn relayed_warning(&self) -> Option<String> {
+            let pairs: Vec<String> = self
+                .relayed_for
+                .iter()
+                .map(|p| format!("{} and {}", p.a, p.b))
+                .collect();
+            match pairs.as_slice() {
+                [] => None,
+                [one] => Some(format!(
+                    "Your devices have been passing messages between {one}, and neither has \
+                     named a host in {}. They may not reach each other once you leave.",
+                    self.name
+                )),
+                many => Some(format!(
+                    "Your devices have been passing messages between {}, and none of them has \
+                     named a host in {}. They may not reach each other once you leave.",
+                    many.join("; between "),
+                    self.name
+                )),
+            }
+        }
+
+        pub fn introductions(&self, members: &[Member]) -> Vec<(String, String)> {
+            let introduces = |id: &str| {
+                members
+                    .iter()
+                    .any(|m| m.id == id && !id.is_empty() && m.contact && m.introduce && !m.left)
+            };
+            self.relayed_for
+                .iter()
+                .filter(|p| introduces(&p.a_id) && introduces(&p.b_id))
+                .map(|p| (p.a_id.clone(), p.b_id.clone()))
+                .collect()
+        }
+    }
+
+    /// A group where someone just refused still sees the always-on
+    /// device's address, as the way by name read `contact`'s `reach`.
+    #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+    #[serde(default)]
+    pub struct StillSees {
+        pub group: String,
+        pub name: String,
+        pub what: Vec<String>,
+    }
+
+    pub fn still_sees(who: &str, groups: &[StillSees]) -> Option<String> {
+        let names: Vec<&str> = groups.iter().map(|g| &*g.name).collect();
+        (!names.is_empty()).then(|| {
+            format!(
+                "{who} is in {} and can still see your always-on device's address there.",
+                names.join(", ")
+            )
+        })
+    }
+
+    pub fn refused_reach(reply: &Value) -> Vec<StillSees> {
+        api::from_value(reply["reach"].clone()).unwrap_or_default()
+    }
 
     /// One message.
     #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
@@ -721,7 +957,7 @@ fn sorted<K: Ord, V>(m: std::collections::HashMap<K, V>) -> Vec<(K, V)> {
     v
 }
 
-fn call_by_name(call: &Value, members: &[Member]) -> Option<CallShown> {
+fn call_by_name(call: &Value, members: &[old::Member]) -> Option<CallShown> {
     let name = call["name"].as_str()?;
     let face_id = call["group"].as_str().or_else(|| call["who"].as_str()).unwrap_or_default();
     let video = crate::call::draft_format(crate::call::VIDEO_FORMAT);
@@ -770,7 +1006,7 @@ fn call_by_name(call: &Value, members: &[Member]) -> Option<CallShown> {
     })
 }
 
-fn call_typed(call: Option<&iface::Call>, members: &[Member]) -> Option<CallShown> {
+fn call_typed(call: Option<&iface::Call>, members: &[iface::Member]) -> Option<CallShown> {
     let call_ = call?;
     let video = crate::call::draft_format_bytes(crate::call::VIDEO_FORMAT);
     let face_id = match call_.group {
@@ -819,16 +1055,24 @@ fn call_typed(call: Option<&iface::Call>, members: &[Member]) -> Option<CallShow
 fn calls_show_the_same() {
     let mut seen = [0; 4];
     both_ways::<iface::CallArgs>(|c, v, reply| {
-        // Who is in the group, as `group-members` (still by name) says: the
-        // call's own voices and admins, as members.
-        let members: Vec<Member> = v["call"]["admins"]
+        // Who is in the group, as `group-members` says: the call's own
+        // admins, as members, each way.
+        let members: Vec<old::Member> = v["call"]["admins"]
             .as_array()
             .into_iter()
             .flatten()
             .map(|m| api::from_value(m.clone()).unwrap())
             .collect();
+        let admins = reply.call.as_ref().and_then(|c| c.admins.clone()).unwrap_or_default();
+        // A call's members never say how they are reached, nor that they
+        // were taken out: `group-members` does (node 4320b4e).
+        let caller = reply.call.as_ref().and_then(|c| c.caller.clone());
+        for m in admins.iter().chain(caller.iter()) {
+            assert!(m.reach.is_none() && m.reaches_you.is_none() && m.through.is_none(), "{}", c.at);
+            assert!(m.taken_out.is_none(), "{}", c.at);
+        }
         let old = call_by_name(&v["call"], &members);
-        let new = call_typed(reply.call.as_ref(), &members);
+        let new = call_typed(reply.call.as_ref(), &admins);
         assert_eq!(old, new, "{}", c.at);
         // How the last call ended: whether one rung here was missed.
         let ended = (
@@ -992,6 +1236,260 @@ fn status_shows_the_same() {
     assert!(seen.iter().all(|n| *n > 0), "{seen:?}");
 }
 
+/// Every reply captured of `A`'s request, a refusal the same refusal both
+/// ways, where none may have been done: what the window reads of one done
+/// is nothing but that it was.
+fn refused_the_same<A: Ask>() -> (usize, usize) {
+    let name = A::REQUEST.name;
+    let mut n = (0, 0);
+    for c in captured(name) {
+        let old = api::decode_reply(api::request(name).unwrap(), &c.reply);
+        let new = iface::typed::read_reply::<A>(&c.reply);
+        match (old, new) {
+            (Ok(_), Ok(Ok(_))) => n.0 += 1,
+            (Err(old), Ok(Err(failed))) => {
+                assert_eq!(old, service::refusal(name, failed), "{}", c.at);
+                n.1 += 1;
+            }
+            (old, new) => panic!(
+                "{}: read one way, not the other: {:?}, {:?}",
+                c.at,
+                old.map(drop),
+                new.map(|r| r.map(drop))
+            ),
+        }
+    }
+    assert!(n.0 + n.1 > 0, "{name}: no reply captured");
+    n
+}
+
+/// Who is in a group, each as the members list, the call's page and
+/// Leave group show them: the same both ways, and what is said beneath
+/// them, how each is reached, who the others are, and the group made for
+/// a call that holds exactly them.
+#[test]
+fn group_members_show_the_same() {
+    type Shown = (
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        bool,
+        bool,
+        String,
+        bool,
+        bool,
+        bool,
+        Option<String>,
+    );
+    let mut seen = [0; 5];
+    let (done, _) = both_ways::<iface::GroupMembersArgs>(|c, v, reply| {
+        let old: Vec<old::Member> = api::from_value(v["members"].clone()).unwrap();
+        let new = &reply.members;
+        let shown_old: Vec<Shown> = old
+            .iter()
+            .map(|m| {
+                let m = m.clone();
+                let words = m.reach_words();
+                (m.id, m.name, m.picture, m.shown, m.you, m.contact, m.role, m.left, m.taken_out,
+                 m.introduce, words)
+            })
+            .collect();
+        let shown_new: Vec<Shown> = new
+            .iter()
+            .map(|m| {
+                (
+                    hex(&m.id),
+                    m.name.clone(),
+                    m.picture.clone(),
+                    m.shown.clone(),
+                    m.you,
+                    m.contact,
+                    m.role.to_string(),
+                    m.left,
+                    model::taken_out(m),
+                    m.introduce,
+                    model::reach_words(m),
+                )
+            })
+            .collect();
+        assert_eq!(shown_old, shown_new, "{}", c.at);
+        assert_eq!(old::left_line(&old), model::left_line(new), "{}", c.at);
+        assert_eq!(old::taken_out_members_line(&old), model::taken_out_members_line(new), "{}", c.at);
+        assert_eq!(old::no_route_line("Choir", &old), model::no_route_line("Choir", new), "{}", c.at);
+        assert_eq!(old::others_in(&old), model::others_in(new), "{}", c.at);
+        // The group made for a call of exactly the others, found both ways.
+        let as_call = Conversation {
+            for_call: true,
+            group: Some(reply.group),
+            id: ChatId::Group(reply.group).key(),
+            ..Conversation::default()
+        };
+        let wanted_old: Vec<String> =
+            old.iter().filter(|m| !m.you && !m.left && !m.taken_out).map(|m| m.id.clone()).collect();
+        let wanted_new: Vec<[u8; 8]> =
+            new.iter().filter(|m| !m.you && model::still_in(m)).map(|m| m.id).collect();
+        assert_eq!(
+            old::find_call_group(&[(as_call.clone(), old.clone())], &wanted_old),
+            model::find_call_group(&[(as_call, new.clone())], &wanted_new).map(|g| ChatId::Group(g).key()),
+            "{}",
+            c.at
+        );
+        assert_eq!(v["group"].as_str(), Some(&*hex(&reply.group)), "{}", c.at);
+        assert_eq!(v["next"].as_u64(), reply.next, "{}", c.at);
+        seen[0] += new.len();
+        seen[1] += new.iter().filter(|m| m.left).count();
+        seen[2] += new.iter().filter(|m| model::reach_words(m).is_some()).count();
+        seen[3] += new.iter().filter(|m| m.picture.is_some()).count();
+        seen[4] += usize::from(reply.next.is_some());
+    });
+    assert!(done > 0 && seen.iter().all(|n| *n > 0), "{seen:?}");
+}
+
+/// What leaving a group would leave behind: the dialog's heading, the
+/// warning, who looks after it, and whom it could introduce first.
+#[test]
+fn group_leaving_shows_the_same() {
+    let mut seen = [0; 2];
+    both_ways::<iface::GroupLeavingArgs>(|c, v, reply| {
+        let old: old::Leaving = api::from_value(v.clone()).unwrap();
+        let new = model::Leaving::from(reply.clone());
+        assert_eq!(
+            (&old.name, &old.admins, old.choose_admin),
+            (&new.name, &new.admins, new.choose_admin),
+            "{}",
+            c.at
+        );
+        let relayed: Vec<(String, String, String, String)> = new
+            .relayed_for
+            .iter()
+            .map(|p| (p.a.clone(), hex(&p.a_id), p.b.clone(), hex(&p.b_id)))
+            .collect();
+        let relayed_old: Vec<(String, String, String, String)> = old
+            .relayed_for
+            .iter()
+            .map(|p| (p.a.clone(), p.a_id.clone(), p.b.clone(), p.b_id.clone()))
+            .collect();
+        assert_eq!(relayed_old, relayed, "{}", c.at);
+        assert_eq!(old.who_looks_after(), new.who_looks_after(), "{}", c.at);
+        assert_eq!(old.relayed_warning(), new.relayed_warning(), "{}", c.at);
+        assert_eq!(v["group"].as_str(), Some(&*hex(&reply.group)), "{}", c.at);
+        seen[0] += usize::from(new.choose_admin);
+        seen[1] += usize::from(!new.choose_admin);
+    });
+    assert!(seen.iter().all(|n| *n > 0), "{seen:?}");
+    // Whom leaving could introduce first, by members' ids, as each way
+    // holds them: two contacts the group introduces, and not otherwise.
+    let pair = |a: u8, b: u8| {
+        named!({"name": "Band", "group": records::test::id(9, 32), "admins": [], "choose_admin": false,
+                "relayed_for": [{"a": "Kids", "a_id": records::test::id(a, 8), "b": "Claude",
+                                 "b_id": records::test::id(b, 8)}]})
+    };
+    let member = |b: u8, contact: bool, introduce: bool| {
+        named!({"name": "M", "id": records::test::id(b, 8), "role": "member", "contact": contact,
+                "introduce": introduce, "left": false, "you": false})
+    };
+    let read = |m: &Value| -> (old::Member, iface::Member) {
+        let id: [u8; 8] = hex::decode(m["id"].as_str().unwrap()).unwrap().try_into().unwrap();
+        let typed = iface::Member {
+            contact: m["contact"] == true,
+            introduce: m["introduce"] == true,
+            ..records::test::member(id, "M")
+        };
+        (api::from_value(m.clone()).unwrap(), typed)
+    };
+    for (a, b) in [(true, true), (true, false), (false, true)] {
+        let (m1, t1) = read(&member(1, true, a));
+        let (m2, t2) = read(&member(2, b, true));
+        let old: old::Leaving = api::from_value(pair(1, 2)).unwrap();
+        let reply = iface::GroupLeavingReply {
+            relayed_for: vec![iface::RelayedFor { a: "Kids".into(), a_id: [1; 8], b: "Claude".into(), b_id: [2; 8] }],
+            ..iface::new!(iface::GroupLeavingReply {
+                admins: Vec::new(),
+                choose_admin: false,
+                group: [9; 32],
+                name: "Band".into(),
+                relayed_for: Vec::new()
+            })
+        };
+        let new = model::Leaving::from(reply);
+        let by_name: Vec<(String, String)> = old.introductions(&[m1, m2]);
+        let typed: Vec<(String, String)> =
+            new.introductions(&[t1, t2]).iter().map(|(a, b)| (hex(a), hex(b))).collect();
+        assert_eq!(by_name, typed);
+        assert_eq!(typed.is_empty(), !(a && b));
+    }
+}
+
+/// What the window reads of each change to a group or a contact it asks
+/// for: the group made, joined or come back to and what it is called,
+/// whether a yes waits for the always-on device, whom leaving made admins,
+/// what is said of the always-on devices for a contact, and the groups a
+/// refused person still sees the address in; and that each was done, or
+/// the same refusal, both ways.
+#[test]
+fn group_and_contact_changes_read_the_same() {
+    let key = |g: &str| format!("{}{g}", model::GROUP_ID);
+    both_ways::<iface::GroupCreateArgs>(|c, v, r| {
+        let g = v["group"].as_str().unwrap();
+        assert_eq!(key(g), ChatId::Group(r.group).key(), "{}", c.at);
+        assert_eq!(v["name"].as_str(), Some(&*r.name), "{}", c.at);
+    });
+    let mut joined = 0;
+    both_ways::<iface::GroupJoinArgs>(|c, v, r| {
+        assert_eq!(v["waiting"] == true, r.waiting == Some(true), "{}", c.at);
+        assert_eq!(v["name"].as_str(), r.name.as_deref(), "{}", c.at);
+        assert_eq!(v["group"].as_str().map(str::to_owned), r.group.map(|g| hex(&g)), "{}", c.at);
+        joined += usize::from(r.group.is_some());
+    });
+    assert!(joined > 0);
+    let (_, refused) = both_ways::<iface::GroupReachArgs>(|c, v, r| {
+        assert_eq!(v["waiting"] == true, r.waiting == Some(true), "{}", c.at);
+    });
+    assert!(refused > 0, "sharing with no always-on device is refused");
+    both_ways::<iface::GroupLeaveArgs>(|c, v, r| {
+        let made: Vec<String> = api::from_value(v["admins"].clone()).unwrap_or_default();
+        assert_eq!(model::admins_made_line(&made), model::admins_made_line(&r.admins), "{}", c.at);
+    });
+    both_ways::<iface::GroupRejoinArgs>(|c, v, r| {
+        assert_eq!(v["name"].as_str(), Some(&*r.name), "{}", c.at);
+    });
+    let mut said = (0, 0);
+    both_ways::<iface::ContactArgs>(|c, v, r| {
+        let named = (v["named"].as_str().unwrap_or_default(), r.named.as_deref().unwrap_or_default());
+        assert_eq!(named.0, named.1, "{}", c.at);
+        for device in [None, Some("attic")] {
+            assert_eq!(
+                model::named_line(named.0, "Bo", device),
+                model::named_line(named.1, "Bo", device),
+                "{}",
+                c.at
+            );
+        }
+        let old = old::refused_reach(v);
+        let new = r.reach.clone().unwrap_or_default();
+        assert_eq!(old::still_sees("Bo", &old), model::still_sees("Bo", &new), "{}", c.at);
+        let groups: Vec<String> = new.iter().map(|g| hex(&g.group)).collect();
+        assert_eq!(old.iter().map(|g| g.group.clone()).collect::<Vec<_>>(), groups, "{}", c.at);
+        said.0 += usize::from(r.named.is_some());
+        said.1 += usize::from(r.reach.is_some());
+    });
+    assert!(said.0 > 0 && said.1 > 0, "{said:?}");
+    // The rest are only done or refused.
+    refused_the_same::<iface::GroupDeclineArgs>();
+    refused_the_same::<iface::GroupAddArgs>();
+    refused_the_same::<iface::GroupSetArgs>();
+    refused_the_same::<iface::GroupRemoveArgs>();
+    refused_the_same::<iface::GroupRoleArgs>();
+    refused_the_same::<iface::GroupConnectArgs>();
+    refused_the_same::<iface::GroupMovedSeenArgs>();
+    refused_the_same::<iface::GroupConfirmMoveArgs>();
+    refused_the_same::<iface::IntroduceArgs>();
+    // Posting again was only refused: nothing was held back.
+    let (done, no) = refused_the_same::<iface::GroupPostAgainArgs>();
+    assert!(done == 0 && no > 0, "{done} {no}");
+}
+
 /// `hello`'s interface version and the service's, a message said, a
 /// conversation marked read, and a refusal: the same both ways.
 #[test]
@@ -1022,6 +1520,10 @@ fn the_rest_reads_the_same() {
 const READ_TYPED: &[&str] = &[
     "hello", "conversations", "contacts", "groups", "messages", "say", "mark-read", "call",
     "call-start", "call-answer", "call-end", "files", "watch", "call-media", "status",
+    "group-members", "group-leaving", "group-create", "group-join", "group-decline",
+    "group-reach", "group-add", "group-set", "group-role", "group-remove", "group-connect",
+    "group-moved-seen", "group-post-again", "group-confirm-move", "group-leave", "group-rejoin",
+    "introduce", "contact",
 ];
 
 /// Optional fields no real service sends in what [`READ_TYPED`] asks, with
@@ -1032,10 +1534,15 @@ const NEVER_SENT: &[(&str, &str)] = &[
         "group reach.named",
         "declared, but the service never sets it (node 4320b4e, groups.rs `telling_of`)",
     ),
-    ("member.reach", "a call's members say nothing of how they are reached; group-members does"),
-    ("member.reaches_you", "the same"),
-    ("member.through", "the same"),
-    ("member.taken_out", "a call names no one taken out; group-members does"),
+    (
+        "contact reply.category",
+        "said only of a contact's category set (`contact`'s `category`), which the window never sets",
+    ),
+    (
+        "group-reach reply.taken_out",
+        "said only of one host taken out of a group by name (`group-reach`'s `host`), which the \
+         window never asks",
+    ),
 ];
 
 /// Optional fields of what [`READ_TYPED`] asks that services do send, in

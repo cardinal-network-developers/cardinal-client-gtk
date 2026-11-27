@@ -20,108 +20,90 @@ pub struct Last {
 }
 
 /// One person this person talks to, or a group.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-#[serde(default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(test, derive(Deserialize), serde(default))]
 pub struct Conversation {
     pub name: String,
     pub id: String,
     pub trusted: bool,
     pub introductions: bool,
     pub connected: bool,
-    #[serde(default)]
     pub relayed: bool,
     /// Found on the local network: a session with one of their devices
     /// there, not a tag seen alone (`hosts.md#local-discovery`, D74).
-    #[serde(default)]
     pub nearby: bool,
     pub unread: u64,
     pub last: Option<Last>,
     /// A group's id, for a group.
-    #[serde(default)]
-    pub group: Option<String>,
-    #[serde(default)]
+    #[cfg_attr(test, serde(deserialize_with = "crate::same_reading::ids::opt"))]
+    pub group: Option<[u8; 32]>,
     pub members: u64,
     /// This person may change who is in it.
-    #[serde(default)]
     pub admin: bool,
     /// Anyone can read a group that is public, not only the people in it.
-    #[serde(default)]
     pub public: bool,
     /// What a group's people are told of this person's always-on device;
     /// for a person, what they are told of this person's always-on
     /// devices (D75).
-    #[serde(default)]
     pub reach: Reach,
     /// For a person: the service said what they are told of this person's
     /// always-on devices (`reach`), so that it can be shown.
-    #[serde(skip)]
+    #[cfg_attr(test, serde(skip))]
     pub reach_said: bool,
     /// Whether `name` is this person's own for them; `false` where it is
     /// the name they suggest for themselves (no petname). A service that
     /// does not say is taken to mean their own.
-    #[serde(default)]
     pub own: Option<bool>,
     /// The name they suggest for themselves, as last heard.
-    #[serde(default)]
     pub suggested: Option<String>,
     /// The picture this person sees for them: a file on this computer.
-    #[serde(default)]
     pub picture: Option<String>,
     /// For a group that moved on: the id it had before, as the service
     /// says it (`was`).
-    #[serde(default)]
-    pub was: Option<String>,
+    #[cfg_attr(test, serde(deserialize_with = "crate::same_reading::ids::opt"))]
+    pub was: Option<[u8; 32]>,
     /// For a group that ended here with nothing in its place: why, in the
     /// service's words. It is kept, to read.
-    #[serde(default)]
     pub ended: Option<String>,
     /// How much of what this device wrote before the group moved on waits
     /// to be posted again, since someone is in it now who was not then.
-    #[serde(default)]
     pub held_back: u64,
     /// How much of it was not posted again: this person's role there no
     /// longer allows it.
-    #[serde(default)]
     pub not_posted: u64,
     /// Changes this person made to the group that did not stand, since
     /// another was made at the same time.
-    #[serde(default)]
-    pub did_not_stand: Vec<String>,
+    #[cfg_attr(test, serde(deserialize_with = "crate::same_reading::ids::list"))]
+    pub did_not_stand: Vec<[u8; 32]>,
     /// What each of those would have changed, where the service says.
-    #[serde(default)]
     pub did_not_stand_changes: Vec<Change>,
     /// Who moved the group here and what that changed, until the person
     /// says they have seen it (`group-moved-seen`) or a week has gone.
-    #[serde(default)]
     pub moved: Option<Moved>,
     /// While another of this person's devices moved the group and nothing
     /// of theirs keeps that move yet: the earlier groups it left, which the
     /// person's OK keeps (`group-confirm-move`).
-    #[serde(default)]
-    pub confirm: Vec<String>,
+    #[cfg_attr(test, serde(deserialize_with = "crate::same_reading::ids::list"))]
+    pub confirm: Vec<[u8; 32]>,
     /// Each of those moves, nearest first: the group it left (`group`),
     /// the one it moved to (`to`), which device moved it and what it
     /// changed (`to_confirm`). The OK names exactly those shown.
-    #[serde(default)]
     pub to_confirm: Vec<Moved>,
     /// This person's role in a group (`owner`, `admin`, `member`,
     /// `reader`), where the service says it.
-    #[serde(default)]
     pub role: Option<String>,
     /// A group made for a call (D92): listed with calls, not with groups.
-    #[serde(default)]
     pub for_call: bool,
     /// The last call in a group that ended on this device, and how; this
     /// device's own (D92).
-    #[serde(default)]
     pub last_call: Option<CallEnded>,
     /// For a group made for a call, the name it was made with, as the
     /// service says it: `name` is then what this person calls its people.
-    #[serde(skip)]
+    #[cfg_attr(test, serde(skip))]
     pub stored: Option<String>,
     /// Whose it is, by the id the service gave, as bytes: what a request
     /// about it names. `id` is the window's key for it, made from this.
-    #[serde(skip)]
+    #[cfg_attr(test, serde(skip))]
     pub chat: ChatId,
 }
 
@@ -137,10 +119,11 @@ pub struct CallEnded {
 
 /// What moving a group on changed: who was taken out, and whose role
 /// changed, by the names this person sees.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-#[serde(default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(test, derive(Deserialize), serde(default))]
 pub struct Change {
-    pub group: String,
+    #[cfg_attr(test, serde(deserialize_with = "crate::same_reading::ids::opt"))]
+    pub group: Option<[u8; 32]>,
     pub taken_out: Vec<String>,
     pub roles: Vec<RoleChange>,
 }
@@ -155,8 +138,8 @@ pub struct RoleChange {
 }
 
 /// Who moved a group on, when by their clock, and what it changed.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-#[serde(default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(test, derive(Deserialize), serde(default))]
 pub struct Moved {
     pub by: String,
     pub at: Option<u64>,
@@ -166,9 +149,11 @@ pub struct Moved {
     /// Which of this person's devices moved it, where one of theirs did.
     pub device: Option<String>,
     /// In a move awaiting the person's OK: the group it left.
-    pub group: Option<String>,
+    #[cfg_attr(test, serde(deserialize_with = "crate::same_reading::ids::opt"))]
+    pub group: Option<[u8; 32]>,
     /// In a move awaiting the person's OK: the group it moved to.
-    pub to: Option<String>,
+    #[cfg_attr(test, serde(deserialize_with = "crate::same_reading::ids::opt"))]
+    pub to: Option<[u8; 32]>,
 }
 
 /// "Bo", "Bo and Cy", "Bo, Cy and Dee".
@@ -549,19 +534,11 @@ pub const BLUETOOTH_CLOSED_WHY: &str = "Keeps looking with the window closed, an
 pub const BLUETOOTH_ON: &str =
     "On now: your devices and the people you trust are found when they are in range.";
 
-/// A group where someone just refused still sees the always-on device's
-/// address, as the service says in answer to refusing them.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct StillSees {
-    pub group: String,
-    pub name: String,
-    pub what: Vec<String>,
-}
-
 /// What a person is asked as part of refusing someone who is in groups
-/// that can see the address, or nothing where there is none.
-pub fn still_sees(who: &str, groups: &[StillSees]) -> Option<String> {
+/// that can see the always-on device's address, as the service names them
+/// in answer to refusing them (`contact`'s `reach`), or nothing where there
+/// is none.
+pub fn still_sees(who: &str, groups: &[iface::GroupShown]) -> Option<String> {
     let names: Vec<&str> = groups.iter().map(|g| &*g.name).collect();
     (!names.is_empty()).then(|| {
         format!(
@@ -569,11 +546,6 @@ pub fn still_sees(who: &str, groups: &[StillSees]) -> Option<String> {
             names.join(", ")
         )
     })
-}
-
-/// The groups the service named in answer to refusing someone.
-pub fn refused_reach(reply: &crate::api::Value) -> Vec<StillSees> {
-    api::from_value(reply["reach"].clone()).unwrap_or_default()
 }
 
 /// One always-on device, as the service lists them (`recovery-sheet`).
@@ -877,7 +849,7 @@ pub fn said_text(v: Option<&str>) -> Option<String> {
 
 /// What is said beneath a group's members of those who have left it, or
 /// nothing if nobody has.
-pub fn left_line(members: &[Member]) -> Option<String> {
+pub fn left_line(members: &[iface::Member]) -> Option<String> {
     let names: Vec<&str> = members
         .iter()
         .filter(|m| m.left)
@@ -994,11 +966,11 @@ impl Conversation {
     /// `to_confirm` lists, as they are shown (a service without it: the
     /// `confirm` list). One that arrives after the note is drawn is not
     /// among them, and is asked about again.
-    pub fn moves_to_confirm(&self) -> Vec<String> {
+    pub fn moves_to_confirm(&self) -> Vec<[u8; 32]> {
         if self.to_confirm.is_empty() {
             return self.confirm.clone();
         }
-        let ids = self.to_confirm.iter().filter_map(|m| m.group.clone());
+        let ids = self.to_confirm.iter().filter_map(|m| m.group);
         ids.collect()
     }
 
@@ -1006,13 +978,13 @@ impl Conversation {
     /// service names a move by the group it left and the one it moved to;
     /// empty where the service does not say for every one of them, which
     /// it then takes from the groups alone.
-    pub fn moves_confirmed_to(&self) -> Vec<String> {
+    pub fn moves_confirmed_to(&self) -> Vec<[u8; 32]> {
         let shown: Vec<&Moved> = self
             .to_confirm
             .iter()
             .filter(|m| m.group.is_some())
             .collect();
-        let to: Vec<String> = shown.iter().filter_map(|m| m.to.clone()).collect();
+        let to: Vec<[u8; 32]> = shown.iter().filter_map(|m| m.to).collect();
         if to.len() == shown.len() {
             to
         } else {
@@ -1135,11 +1107,12 @@ pub fn moved_to(list: &[Conversation], id: &str) -> Option<String> {
     if list.iter().any(|c| c.id == id) {
         return None;
     }
-    let old = id.strip_prefix(GROUP_ID)?;
     // Each successor names only the one before it: one that moved on
     // twice while the window was away is not found, and the window shows
-    // nobody, as for a group that is gone.
-    let next = list.iter().find(|c| c.was.as_deref() == Some(old))?;
+    // nobody, as for a group that is gone. By the window's key for the
+    // one it was.
+    let was = |c: &&Conversation| c.was.is_some_and(|w| ChatId::Group(w).key() == id);
+    let next = list.iter().find(was)?;
     Some(next.id.clone())
 }
 
@@ -1257,10 +1230,10 @@ fn a_role(role: &str) -> String {
 
 /// What is said beneath a group's members of those taken out of it, or
 /// nothing if nobody was.
-pub fn taken_out_members_line(members: &[Member]) -> Option<String> {
+pub fn taken_out_members_line(members: &[iface::Member]) -> Option<String> {
     let names: Vec<&str> = members
         .iter()
-        .filter(|m| m.taken_out)
+        .filter(|m| taken_out(m))
         .map(|m| &*m.name)
         .collect();
     (!names.is_empty()).then(|| format!("Taken out of the group: {}", names.join(", ")))
@@ -1353,9 +1326,8 @@ impl Conversation {
     /// A group read by name: the old way, kept for the tests.
     #[cfg(test)]
     pub fn of_group(mut g: Conversation) -> Conversation {
-        let id = g.group.clone().unwrap_or_default();
-        g.id = format!("{GROUP_ID}{id}");
-        g.chat = ChatId::of_key(&g.id);
+        g.chat = g.group.map_or(ChatId::None, ChatId::Group);
+        g.id = format!("{GROUP_ID}{}", g.group.map(|g| crate::records::hex(&g)).unwrap_or_default());
         g.trusted = true;
         g
     }
@@ -1435,10 +1407,11 @@ pub fn people(n: u64) -> String {
 }
 
 /// A group someone added this person to.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-#[serde(default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(test, derive(Deserialize), serde(default))]
 pub struct Offer {
-    pub group: String,
+    #[cfg_attr(test, serde(deserialize_with = "crate::same_reading::ids::one"))]
+    pub group: [u8; 32],
     pub name: String,
     pub from: String,
     pub public: bool,
@@ -1493,73 +1466,45 @@ impl Introduction {
     }
 }
 
-/// One member of a group.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-pub struct Member {
-    pub name: String,
-    /// The picture this person sees for them, for a contact who has one.
-    #[serde(default)]
-    pub picture: Option<String>,
-    #[serde(default)]
-    pub shown: Option<String>,
-    #[serde(default)]
-    pub you: bool,
-    #[serde(default)]
-    pub contact: bool,
-    #[serde(default)]
-    pub role: String,
-    /// They have left: the service goes on listing them, and says so.
-    #[serde(default)]
-    pub left: bool,
-    /// Taken out when the group moved on: listed by the name the others
-    /// saw, not having left.
-    #[serde(default)]
-    pub taken_out: bool,
-    /// Their id, in the short form the service hands out.
-    #[serde(default)]
-    pub id: String,
-    /// Whether the group introduces them.
-    #[serde(default)]
-    pub introduce: bool,
-    /// How what this person writes gets to them, as this device sees it
-    /// (D89): `contact`, `host`, `through` another member, or `none`. A
-    /// service that cannot say gives nothing.
-    #[serde(default)]
-    pub reach: Option<String>,
-    /// With `reach` `through`: the member it goes through.
-    #[serde(default)]
-    pub through: Option<String>,
-    /// Whether anything could carry what they write to this person.
-    #[serde(default)]
-    pub reaches_you: Option<bool>,
+/// Whether a member of a group was taken out of it when it moved on:
+/// listed by the name the others saw, not having left.
+pub fn taken_out(m: &iface::Member) -> bool {
+    m.taken_out == Some(true)
 }
 
-impl Member {
-    /// How this person reaches them, in words, in the members list (D89).
-    pub fn reach_words(&self) -> Option<String> {
-        if self.you || self.left || self.taken_out {
-            return None;
-        }
-        Some(match self.reach.as_deref()? {
-            "contact" => "Contact".to_owned(),
-            // D89's own words (profiles.md, Group): the glossary has none yet
-            // technical: for a host named in a group.
-            "host" => "Through their host".to_owned(),
-            "through" => match self.through.as_deref() {
-                Some(t) if !t.is_empty() => format!("Through {t}"),
-                _ => "Through someone in the group".to_owned(),
-            },
-            "none" => "Can't reach".to_owned(),
-            _ => return None,
-        })
+/// Whether a member of a group is in it still: not one who left, nor one
+/// taken out when it moved on.
+pub fn still_in(m: &iface::Member) -> bool {
+    !m.left && !taken_out(m)
+}
+
+/// How this person reaches a member of a group, in words, in the members
+/// list (D89), as `group-members` says it (`reach`: `contact`, `host`,
+/// `through` another member, or `none`). Nothing for this person, for
+/// whoever is not in it, or where the service cannot say.
+pub fn reach_words(m: &iface::Member) -> Option<String> {
+    if m.you || !still_in(m) {
+        return None;
     }
+    Some(match m.reach.as_deref()? {
+        "contact" => "Contact".to_owned(),
+        // D89's own words (profiles.md, Group): the glossary has none yet
+        // technical: for a host named in a group.
+        "host" => "Through their host".to_owned(),
+        "through" => match m.through.as_deref() {
+            Some(t) if !t.is_empty() => format!("Through {t}"),
+            _ => "Through someone in the group".to_owned(),
+        },
+        "none" => "Can't reach".to_owned(),
+        _ => return None,
+    })
 }
 
 /// Above the field in a group's conversation, where this person's device
 /// finds that nothing carries what they write to someone in it, or what
 /// someone writes to them (D89). It is certain, so it is said plainly.
-pub fn no_route_line(group: &str, members: &[Member]) -> Option<String> {
-    let here = || members.iter().filter(|m| !m.you && !m.left && !m.taken_out);
+pub fn no_route_line(group: &str, members: &[iface::Member]) -> Option<String> {
+    let here = || members.iter().filter(|m| !m.you && still_in(m));
     let unreached: Vec<String> = here()
         .filter(|m| m.reach.as_deref() == Some("none"))
         .map(|m| m.name.clone())
@@ -1584,28 +1529,29 @@ pub fn no_route_line(group: &str, members: &[Member]) -> Option<String> {
     (!says.is_empty()).then(|| says.join(" "))
 }
 
-/// Two others this person's devices have been passing messages between,
-/// as `group-leaving` names them.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct Relayed {
-    pub a: String,
-    pub a_id: String,
-    pub b: String,
-    pub b_id: String,
-}
-
-/// What leaving a group would leave behind, asked before it is left (D89).
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-#[serde(default)]
+/// What leaving a group would leave behind, asked before it is left
+/// (D89), as `group-leaving` says it: by the name the window shows it by.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Leaving {
-    pub group: String,
     pub name: String,
     /// The others who look after it.
     pub admins: Vec<String>,
     /// Whether the person must choose someone to look after it first.
     pub choose_admin: bool,
-    pub relayed_for: Vec<Relayed>,
+    /// Two others each, whom this person's devices have been passing
+    /// messages between.
+    pub relayed_for: Vec<iface::RelayedFor>,
+}
+
+impl From<iface::GroupLeavingReply> for Leaving {
+    fn from(l: iface::GroupLeavingReply) -> Self {
+        Leaving {
+            name: l.name,
+            admins: l.admins,
+            choose_admin: l.choose_admin,
+            relayed_for: l.relayed_for,
+        }
+    }
 }
 
 impl Leaving {
@@ -1643,16 +1589,16 @@ impl Leaving {
 
     /// The introductions that can be made first: each pair whose two are
     /// both this person's contacts and introduced by the group, by id.
-    pub fn introductions(&self, members: &[Member]) -> Vec<(String, String)> {
-        let introduces = |id: &str| {
+    pub fn introductions(&self, members: &[iface::Member]) -> Vec<([u8; 8], [u8; 8])> {
+        let introduces = |id: &[u8; 8]| {
             members
                 .iter()
-                .any(|m| m.id == id && !id.is_empty() && m.contact && m.introduce && !m.left)
+                .any(|m| m.id == *id && m.contact && m.introduce && !m.left)
         };
         self.relayed_for
             .iter()
             .filter(|p| introduces(&p.a_id) && introduces(&p.b_id))
-            .map(|p| (p.a_id.clone(), p.b_id.clone()))
+            .map(|p| (p.a_id, p.b_id))
             .collect()
     }
 }
@@ -1673,10 +1619,11 @@ pub fn admins_made_line(made: &[String]) -> Option<String> {
 
 /// A group this person left and may add themselves back to, as `groups`
 /// lists it in `rejoin` (D89).
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-#[serde(default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(test, derive(Deserialize), serde(default))]
 pub struct Rejoin {
-    pub group: String,
+    #[cfg_attr(test, serde(deserialize_with = "crate::same_reading::ids::one"))]
+    pub group: [u8; 32],
     pub name: String,
     pub members: u64,
 }
@@ -3420,38 +3367,41 @@ pub fn call_group_shown(others: &[String]) -> Option<String> {
 /// The others in a group, by what this person calls them (their own name
 /// for a contact, or else the group's, as `group-members` names them):
 /// nobody who left or was taken out.
-pub fn others_in(members: &[Member]) -> Vec<String> {
+pub fn others_in(members: &[iface::Member]) -> Vec<String> {
     members
         .iter()
-        .filter(|m| !m.you && !m.left && !m.taken_out)
+        .filter(|m| !m.you && still_in(m))
         .map(|m| m.name.clone())
         .collect()
 }
 
 /// The ids of the others still in a group.
-fn ids_in(members: &[Member]) -> std::collections::BTreeSet<String> {
+fn ids_in(members: &[iface::Member]) -> std::collections::BTreeSet<[u8; 8]> {
     members
         .iter()
-        .filter(|m| !m.you && !m.left && !m.taken_out)
-        .map(|m| m.id.clone())
+        .filter(|m| !m.you && still_in(m))
+        .map(|m| m.id)
         .collect()
 }
 
 /// The group made for a call whose people are exactly `wanted` (contacts'
 /// ids) and this person, among the groups this person is in, with who is in
 /// each: one this person has not left, that has not ended for them, and is
-/// still one made for a call. By the conversation's id.
-pub fn find_call_group(groups: &[(Conversation, Vec<Member>)], wanted: &[String]) -> Option<String> {
-    let wanted: std::collections::BTreeSet<String> = wanted.iter().cloned().collect();
+/// still one made for a call. By the group's id.
+pub fn find_call_group(
+    groups: &[(Conversation, Vec<iface::Member>)],
+    wanted: &[[u8; 8]],
+) -> Option<[u8; 32]> {
+    let wanted: std::collections::BTreeSet<[u8; 8]> = wanted.iter().copied().collect();
     groups
         .iter()
         .find(|(c, members)| {
             c.for_call
                 && c.open()
-                && members.iter().any(|m| m.you && !m.left && !m.taken_out)
+                && members.iter().any(|m| m.you && still_in(m))
                 && ids_in(members) == wanted
         })
-        .map(|(c, _)| c.id.clone())
+        .and_then(|(c, _)| c.group)
 }
 
 /// What is listed under Calls: a group made for a call, or one offered.
@@ -3572,12 +3522,12 @@ pub fn ring_caller(call: &iface::Call) -> Option<String> {
 
 /// The lines of a ring in a group, from `call` and who is in the group, as
 /// `group-members` says.
-pub fn group_ring(call: &iface::Call, members: &[Member]) -> GroupRing {
-    let caller_id = ring_caller(call).and(call.caller.as_ref().map(|c| crate::records::hex(&c.id)));
+pub fn group_ring(call: &iface::Call, members: &[iface::Member]) -> GroupRing {
+    let caller_id = ring_caller(call).and(call.caller.as_ref().map(|c| c.id));
     let others: Vec<String> = members
         .iter()
-        .filter(|m| !m.you && !m.left && !m.taken_out)
-        .filter(|m| Some(&m.id) != caller_id.as_ref())
+        .filter(|m| !m.you && still_in(m))
+        .filter(|m| Some(m.id) != caller_id)
         .map(|m| m.name.clone())
         .collect();
     let with = if others.is_empty() {
@@ -3771,7 +3721,7 @@ mod tests {
             ..Conversation::default()
         };
         assert_eq!(shared_files_line(&c), "The folder you and Bo share");
-        c.group = Some("ab".into());
+        c.group = Some([0xab; 32]);
         c.name = "Trip".into();
         assert_eq!(shared_files_line(&c), "The folder everyone in Trip shares");
     }
@@ -4126,6 +4076,17 @@ mod tests {
 
     use super::*;
 
+    /// A group's id, of one byte 32 times, as the old way held one: in hex.
+    fn gid(b: u8) -> String {
+        crate::records::test::id(b, 32)
+    }
+
+    /// A member of a group as `group-members` gives one: of id `b`, with
+    /// what a test says of them.
+    fn named_member(b: u8, name: &str) -> iface::Member {
+        crate::records::test::member([b; 8], name)
+    }
+
     #[test]
     fn a_file_in_the_mounted_folder_is_named_as_the_folder_names_it() {
         use std::path::Path;
@@ -4381,18 +4342,26 @@ mod tests {
     #[test]
     fn a_group_reads_as_the_service_gives_it() {
         let g: Conversation = api::from_value(named!({
-            "group": "ab12", "name": "Family", "members": 3, "admin": true,
+            "group": gid(0xab), "name": "Family", "members": 3, "admin": true,
             "introductions": true, "unread": 1,
             "last": {"mine": false, "from": "Bo", "text": "hi", "time": 5}
         }))
         .unwrap();
         assert_eq!(g.members, 3);
         assert_eq!(g.last.unwrap().from.as_deref(), Some("Bo"));
-        let members: Vec<Member> = api::from_value(named!([
-            {"name": "Bo", "shown": "Bo", "contact": true, "role": "member", "left": true},
-            {"name": "You", "you": true, "role": "owner"}
-        ]))
-        .unwrap();
+        let members = vec![
+            iface::Member {
+                shown: Some("Bo".into()),
+                contact: true,
+                left: true,
+                ..named_member(1, "Bo")
+            },
+            iface::Member {
+                you: true,
+                role: "owner".into(),
+                ..named_member(0, "You")
+            },
+        ];
         assert!(members[0].left && !members[1].left);
         assert_eq!(left_line(&members).as_deref(), Some("Left the group: Bo"));
         assert_eq!(left_line(&members[1..]), None);
@@ -4402,16 +4371,20 @@ mod tests {
     /// connects someone, and none from a service that cannot say.
     #[test]
     fn each_member_says_how_they_are_reached() {
-        let all = named!({"members": [
-            {"name": "You", "you": true, "role": "owner"},
-            {"name": "Ana", "contact": true, "reach": "contact", "reaches_you": true},
-            {"name": "Bo", "reach": "host", "reaches_you": true},
-            {"name": "Cy", "reach": "through", "through": "Ana", "reaches_you": true},
-            {"name": "Kids", "reach": "none", "reaches_you": false},
-            {"name": "Dee", "left": true},
-        ]});
-        let members: Vec<Member> = api::from_value(all["members"].clone()).unwrap();
-        let words: Vec<Option<String>> = members.iter().map(Member::reach_words).collect();
+        let reached = |b: u8, name: &str, reach: &str, back: bool| iface::Member {
+            reach: Some(reach.into()),
+            reaches_you: Some(back),
+            ..named_member(b, name)
+        };
+        let members = vec![
+            iface::Member { you: true, role: "owner".into(), ..named_member(0, "You") },
+            iface::Member { contact: true, ..reached(1, "Ana", "contact", true) },
+            reached(2, "Bo", "host", true),
+            iface::Member { through: Some("Ana".into()), ..reached(3, "Cy", "through", true) },
+            reached(4, "Kids", "none", false),
+            iface::Member { left: true, ..named_member(5, "Dee") },
+        ];
+        let words: Vec<Option<String>> = members.iter().map(reach_words).collect();
         assert_eq!(
             words,
             [
@@ -4435,21 +4408,31 @@ mod tests {
             no_route_line("Test Group", &back).as_deref(),
             Some("Bo and Kids can't reach you right now: nobody in Test Group connects you.")
         );
-        // Silence from a service that says nothing of reach.
-        let old: Vec<Member> =
-            api::from_value(named!([{"name": "Ana"}, {"name": "Bo", "contact": true}])).unwrap();
+        // Silence where the service says nothing of reach.
+        let old = vec![
+            named_member(1, "Ana"),
+            iface::Member { contact: true, ..named_member(2, "Bo") },
+        ];
         assert_eq!(no_route_line("Test Group", &old), None);
-        assert!(old.iter().all(|m| m.reach_words().is_none()));
+        assert!(old.iter().all(|m| reach_words(m).is_none()));
     }
 
     /// D89: leaving asks who looks after the group, and names whom this
     /// person's devices have been passing messages between, with "may".
     #[test]
     fn leaving_says_what_it_leaves_behind() {
-        let v = named!({"group": "ab", "name": "Test Group", "admins": [],
-            "choose_admin": true,
-            "relayed_for": [{"a": "Kids", "a_id": "01", "b": "Claude", "b_id": "02"}]});
-        let l: Leaving = api::from_value(v).unwrap();
+        let l = Leaving::from(iface::new!(iface::GroupLeavingReply {
+            admins: Vec::new(),
+            choose_admin: true,
+            group: [0xab; 32],
+            name: "Test Group".into(),
+            relayed_for: vec![iface::RelayedFor {
+                a: "Kids".into(),
+                a_id: [1; 8],
+                b: "Claude".into(),
+                b_id: [2; 8]
+            }]
+        }));
         assert!(l.choose_admin);
         assert_eq!(l.who_looks_after(), "Who looks after Test Group?");
         assert_eq!(
@@ -4460,27 +4443,29 @@ mod tests {
             )
         );
         // Introduced first only where both are contacts the group introduces.
-        let m = |id: &str, contact: bool, introduce: bool| Member {
-            id: id.into(),
+        let m = |id: u8, contact: bool, introduce: bool| iface::Member {
             contact,
             introduce,
-            ..Member::default()
+            ..named_member(id, "")
         };
         assert_eq!(
-            l.introductions(&[m("01", true, true), m("02", true, true)]),
-            [("01".to_owned(), "02".to_owned())]
+            l.introductions(&[m(1, true, true), m(2, true, true)]),
+            [([1; 8], [2; 8])]
         );
         assert!(l
-            .introductions(&[m("01", true, true), m("02", false, true)])
+            .introductions(&[m(1, true, true), m(2, false, true)])
             .is_empty());
         assert!(l
-            .introductions(&[m("01", true, false), m("02", true, true)])
+            .introductions(&[m(1, true, false), m(2, true, true)])
             .is_empty());
-        let none: Leaving = api::from_value(named!({"name": "Test Group"})).unwrap();
+        let none = Leaving {
+            name: "Test Group".into(),
+            ..Leaving::default()
+        };
         assert_eq!(none.relayed_warning(), None);
         assert!(!none.choose_admin);
         let r: Vec<Rejoin> = api::from_value(named!([
-            {"group": "cd", "name": "Test Group", "members": 2}
+            {"group": gid(0xcd), "name": "Test Group", "members": 2}
         ]))
         .unwrap();
         assert_eq!(r[0].line(), "2 people in it");
@@ -4499,7 +4484,7 @@ mod tests {
     fn groups_and_introductions_say_what_they_are() {
         let g = Conversation::of_group(Conversation {
             name: "Family".into(),
-            group: Some("ab12".into()),
+            group: Some([0xab; 32]),
             members: 3,
             last: Some(Last {
                 text: "hi".into(),
@@ -4508,14 +4493,15 @@ mod tests {
             }),
             ..Conversation::default()
         });
-        assert_eq!(g.id, "g:ab12");
+        assert_eq!(g.id, format!("g:{}", gid(0xab)));
+        assert_eq!(g.chat, ChatId::Group([0xab; 32]));
         assert_eq!(g.standing(), "3 people");
         assert_eq!(g.preview(), "Bo: hi");
         let mut lines = g.clone();
         lines.last.as_mut().unwrap().text = "one\ntwo\n\nthree".into();
         assert_eq!(lines.preview(), "Bo: one two three");
         let o = Offer {
-            group: "ab12".into(),
+            group: [0xab; 32],
             name: "Family".into(),
             from: "Ana".into(),
             ..Offer::default()
@@ -4548,12 +4534,12 @@ mod tests {
     fn a_group_asks_before_it_shows_where_the_always_on_device_is() {
         let all = named!({
             "groups": [{
-                "group": "cd34", "name": "Choir", "members": 3, "public": false,
+                "group": gid(0xcd), "name": "Choir", "members": 3, "public": false,
                 "reach": {"shared": true, "ask": false, "who": ["Cy"],
                           "what": ["203.0.113.9:7171"], "added": ["Cy"]}
             }],
             "offers": [{
-                "group": "ab12", "name": "Club", "from": "Ana", "members": 3, "public": true,
+                "group": gid(0xab), "name": "Club", "from": "Ana", "members": 3, "public": true,
                 "reach": {"shared": false, "ask": true, "who": ["Bo", "Dee"],
                           "what": ["203.0.113.9:7171"], "added": []}
             }]
@@ -4609,23 +4595,17 @@ mod tests {
         );
         assert_eq!(g.reach.waits("Choir"), None);
         // Refusing someone answers with the groups where they still see it.
-        let refused = refused_reach(&named!({"ok": true, "reach": [
-            {"group": "cd34", "name": "Choir", "what": ["203.0.113.9:7171"]},
-            {"group": "ef56", "name": "Club", "what": ["203.0.113.9:7171"]}
-        ]}));
-        assert_eq!(refused[1].group, "ef56");
+        let seen = |g: u8, name: &str| iface::GroupShown {
+            group: [g; 32],
+            name: name.into(),
+            what: vec!["203.0.113.9:7171".into()],
+        };
+        let refused = vec![seen(0xcd, "Choir"), seen(0xef, "Club")];
         assert_eq!(
             still_sees("Cy", &refused).as_deref(),
             Some("Cy is in Choir, Club and can still see your always-on device's address there.")
         );
-        assert_eq!(
-            still_sees("Cy", &refused_reach(&named!({"ok": true}))),
-            None
-        );
-        assert_eq!(
-            still_sees("Cy", &refused_reach(&named!({"reach": []}))),
-            None
-        );
+        assert_eq!(still_sees("Cy", &[]), None);
         // An always-on device that is new is asked about once.
         let nuc = AlwaysOn {
             name: "nuc".into(),
@@ -4676,7 +4656,7 @@ mod tests {
         assert_eq!(device_share(&not, false), None);
         // An older service says nothing of it, and nothing is asked.
         let old: Offer =
-            api::from_value(named!({"group": "ab", "name": "Club", "from": "Ana"})).unwrap();
+            api::from_value(named!({"group": gid(0xab), "name": "Club", "from": "Ana"})).unwrap();
         assert!(!old.reach.ask && !old.public && old.reach.added.is_empty());
         let said = [
             o.reach.question(),
@@ -5122,17 +5102,17 @@ mod tests {
     #[test]
     fn a_group_says_how_it_moved_on_ended_or_holds_back() {
         let all = named!({"groups": [
-            {"group": "bb", "name": "Choir", "members": 2, "was": "aa", "ended": null,
-             "held_back": 2, "not_posted": 1, "did_not_stand": ["cc"]},
-            {"group": "dd", "name": "Club", "members": 3, "was": null,
+            {"group": gid(0xbb), "name": "Choir", "members": 2, "was": gid(0xaa), "ended": null,
+             "held_back": 2, "not_posted": 1, "did_not_stand": [gid(0xcc)]},
+            {"group": gid(0xdd), "name": "Club", "members": 3, "was": null,
              "ended": "you were left out of what took its place",
              "held_back": 0, "not_posted": 0, "did_not_stand": []},
-            {"group": "ee", "name": "Band", "members": 3}
+            {"group": gid(0xee), "name": "Band", "members": 3}
         ]});
         let groups: Vec<Conversation> = api::from_value(all["groups"].clone()).unwrap();
         let list: Vec<Conversation> = groups.into_iter().map(Conversation::of_group).collect();
         let (choir, club, band) = (&list[0], &list[1], &list[2]);
-        assert_eq!(choir.was.as_deref(), Some("aa"));
+        assert_eq!(choir.was, Some([0xaa; 32]));
         assert!(choir.open() && !club.open() && band.open());
         assert_eq!(
             choir.moved_line().unwrap(),
@@ -5182,7 +5162,7 @@ mod tests {
         assert!(ended_holding.not_posted_line().is_none());
         let one = Conversation {
             held_back: 1,
-            did_not_stand: vec!["a".into(), "b".into()],
+            did_not_stand: vec![[0xa; 32], [0xb; 32]],
             ..band.clone()
         };
         assert!(one
@@ -5206,16 +5186,17 @@ mod tests {
 
     #[test]
     fn a_group_open_under_its_old_id_is_found_under_its_new_one() {
-        let g = |id: &str, was: Option<&str>| {
+        let g = |id: u8, was: Option<u8>| {
             Conversation::of_group(Conversation {
-                group: Some(id.into()),
-                was: was.map(Into::into),
+                group: Some([id; 32]),
+                was: was.map(|w| [w; 32]),
                 ..Conversation::default()
             })
         };
-        let list = vec![g("bb", Some("aa")), g("cc", None)];
-        assert_eq!(moved_to(&list, "g:aa").as_deref(), Some("g:bb"));
-        assert_eq!(moved_to(&list, "g:bb"), None);
+        let list = vec![g(0xbb, Some(0xaa)), g(0xcc, None)];
+        let key = |b: u8| format!("g:{}", gid(b));
+        assert_eq!(moved_to(&list, &key(0xaa)), Some(key(0xbb)));
+        assert_eq!(moved_to(&list, &key(0xbb)), None);
         assert_eq!(moved_to(&list, "g:zz"), None);
         assert_eq!(moved_to(&list, "someone"), None);
     }
@@ -5332,14 +5313,14 @@ mod tests {
     #[test]
     fn a_move_another_device_made_asks_for_an_ok() {
         let all = named!({"groups": [
-            {"group": "bb", "name": "Garden club", "members": 2, "was": "aa", "role": "owner",
-             "confirm": ["aa"],
+            {"group": gid(0xbb), "name": "Garden club", "members": 2, "was": gid(0xaa), "role": "owner",
+             "confirm": [gid(0xaa)],
              "moved": {"by": "You", "device": "phone", "taken_out": ["Cy"], "roles": []}},
-            {"group": "dd", "name": "Choir", "members": 2, "was": "cc", "role": "owner",
-             "confirm": ["cc"],
+            {"group": gid(0xdd), "name": "Choir", "members": 2, "was": gid(0xcc), "role": "owner",
+             "confirm": [gid(0xcc)],
              "moved": {"by": "You", "device": null, "taken_out": [],
                        "roles": [{"name": "Bo", "from": "member", "to": "reader"}]}},
-            {"group": "ee", "name": "Band", "members": 2, "was": "ff", "role": "owner",
+            {"group": gid(0xee), "name": "Band", "members": 2, "was": gid(0xff), "role": "owner",
              "confirm": [],
              "moved": {"by": "You", "device": "phone", "taken_out": ["Cy"], "roles": []}}
         ]});
@@ -5365,14 +5346,14 @@ mod tests {
     #[test]
     fn every_move_awaiting_an_ok_is_shown_and_only_those_are_sent() {
         let all = named!({"groups": [
-            {"group": "cc", "name": "Garden club", "members": 2, "was": "bb", "role": "owner",
-             "confirm": ["bb", "aa"],
+            {"group": gid(0xcc), "name": "Garden club", "members": 2, "was": gid(0xbb), "role": "owner",
+             "confirm": [gid(0xbb), gid(0xaa)],
              "moved": {"by": "You", "device": "laptop", "taken_out": [],
                        "roles": [{"name": "Bo", "from": "member", "to": "reader"}]},
              "to_confirm": [
-                {"group": "bb", "to": "cc", "by": "You", "device": "laptop", "taken_out": [],
+                {"group": gid(0xbb), "to": gid(0xcc), "by": "You", "device": "laptop", "taken_out": [],
                  "roles": [{"name": "Bo", "from": "member", "to": "reader"}]},
-                {"group": "aa", "to": "bb", "by": "You", "device": "phone",
+                {"group": gid(0xaa), "to": gid(0xbb), "by": "You", "device": "phone",
                  "taken_out": ["Cy"], "roles": []}]}
         ]});
         let list: Vec<Conversation> = api::from_value(all["groups"].clone()).unwrap();
@@ -5383,9 +5364,9 @@ mod tests {
             "Your phone removed Cy from Garden club. Your laptop made Bo a reader in Garden \
              club. OK?"
         );
-        assert_eq!(garden.moves_to_confirm(), ["bb", "aa"]);
+        assert_eq!(garden.moves_to_confirm(), [[0xbb; 32], [0xaa; 32]]);
         // each named with where it went, in the same order
-        assert_eq!(garden.moves_confirmed_to(), ["cc", "bb"]);
+        assert_eq!(garden.moves_confirmed_to(), [[0xcc; 32], [0xbb; 32]]);
         // a service that does not say where one went: the groups alone
         let mut older = garden.clone();
         older.to_confirm[1].to = None;
@@ -5508,16 +5489,16 @@ mod tests {
     #[test]
     fn a_group_says_who_moved_it_and_what_changed() {
         let all = named!({"groups": [
-            {"group": "bb", "name": "Choir", "members": 2, "was": "aa", "role": "member",
+            {"group": gid(0xbb), "name": "Choir", "members": 2, "was": gid(0xaa), "role": "member",
              "moved": {"by": "Ana", "at": 1, "seen": 2, "taken_out": ["Bo"],
                        "roles": [{"name": "You", "from": "member", "to": "reader"}]},
-             "did_not_stand": ["c1", "c2"],
+             "did_not_stand": [gid(0xc1), gid(0xc2)],
              "did_not_stand_changes": [
-                {"group": "c1", "taken_out": ["Dee"], "roles": []},
-                {"group": "c2", "taken_out": [], "roles": [{"name": "Cy", "from": "admin", "to": "member"}]}
+                {"group": gid(0xc1), "taken_out": ["Dee"], "roles": []},
+                {"group": gid(0xc2), "taken_out": [], "roles": [{"name": "Cy", "from": "admin", "to": "member"}]}
              ]},
-            {"group": "dd", "name": "Club", "members": 2, "was": "cc", "role": "reader", "moved": null},
-            {"group": "ee", "name": "Band", "members": 2, "was": "ff", "role": "owner",
+            {"group": gid(0xdd), "name": "Club", "members": 2, "was": gid(0xcc), "role": "reader", "moved": null},
+            {"group": gid(0xee), "name": "Band", "members": 2, "was": gid(0xff), "role": "owner",
              "moved": {"by": "You", "taken_out": ["Bo", "Cy", "Dee"], "roles": []}}
         ]});
         let list: Vec<Conversation> = api::from_value(all["groups"].clone()).unwrap();
@@ -5566,12 +5547,15 @@ mod tests {
         assert_eq!(older.did_not_stand_lines().len(), 1);
         assert!(older.did_not_stand_lines()[0].starts_with("2 changes you made"));
         // Whoever was taken out is listed apart, not as having left.
-        let members: Vec<Member> = api::from_value(named!([
-            {"name": "You", "role": "owner", "you": true},
-            {"name": "Bo", "role": "taken out", "taken_out": true, "left": false},
-            {"name": "Cy", "role": "member", "left": true}
-        ]))
-        .unwrap();
+        let members = vec![
+            iface::Member { you: true, role: "owner".into(), ..named_member(0, "You") },
+            iface::Member {
+                role: "taken out".into(),
+                taken_out: Some(true),
+                ..named_member(2, "Bo")
+            },
+            iface::Member { left: true, ..named_member(3, "Cy") },
+        ];
         assert_eq!(
             taken_out_members_line(&members).unwrap(),
             "Taken out of the group: Bo"
@@ -5978,31 +5962,27 @@ mod tests {
         assert_eq!(reach_now_line(&named!({"devices": []})), "Not reached yet");
     }
 
-    fn member(id: &str, name: &str, role: &str) -> Member {
-        Member {
-            id: id.into(),
-            name: name.into(),
-            role: role.into(),
+    fn member(id: u8, name: &str, role: &str) -> iface::Member {
+        iface::Member {
+            role: role.to_owned().into(),
             contact: true,
-            ..Member::default()
+            ..named_member(id, name)
         }
     }
 
-    fn me() -> Member {
-        Member {
-            id: "00".into(),
-            name: "You".into(),
+    fn me() -> iface::Member {
+        iface::Member {
             role: "owner".into(),
             you: true,
-            ..Member::default()
+            ..named_member(0, "You")
         }
     }
 
-    fn call_group(id: &str, at: Option<u64>) -> Conversation {
+    fn call_group(id: u8, at: Option<u64>) -> Conversation {
         Conversation {
-            id: format!("{GROUP_ID}{id}"),
-            group: Some(id.into()),
-            name: id.into(),
+            id: ChatId::Group([id; 32]).key(),
+            group: Some([id; 32]),
+            name: format!("{id:02x}"),
             for_call: true,
             last_call: at.map(|at| CallEnded {
                 how: "over".into(),
@@ -6028,59 +6008,53 @@ mod tests {
         assert_eq!(s(&["Bo", "Cy", "Dee"]).as_deref(), Some("Bo, Cy, Dee"));
         assert_eq!(s(&["Bo", "Cy", "Dee", "Eve"]).as_deref(), Some("Bo, Cy and 2 others"));
         assert_eq!(s(&[]), None);
-        let mut left = member("03", "Dee", "member");
+        let mut left = member(3, "Dee", "member");
         left.left = true;
-        let ms = vec![me(), member("01", "Bo", "admin"), member("02", "Cy", "member"), left];
+        let ms = vec![me(), member(1, "Bo", "admin"), member(2, "Cy", "member"), left];
         assert_eq!(others_in(&ms), vec!["Bo".to_owned(), "Cy".to_owned()]);
     }
 
     #[test]
     fn the_call_group_of_exactly_these_people_is_found() {
-        let ms = vec![me(), member("01", "Bo", "member"), member("02", "Cy", "member")];
+        let ms = vec![me(), member(1, "Bo", "member"), member(2, "Cy", "member")];
         let mut left = ms.clone();
         left[0].left = true;
         let mut bigger = ms.clone();
-        bigger.push(member("03", "Dee", "member"));
+        bigger.push(member(3, "Dee", "member"));
         let mut gone_dee = bigger.clone();
         gone_dee[3].left = true;
-        let mut ordinary = call_group("aa", None);
+        let mut ordinary = call_group(0xaa, None);
         ordinary.for_call = false;
-        let mut ended = call_group("ee", None);
+        let mut ended = call_group(0xee, None);
         ended.ended = Some("gone".into());
         let groups = vec![
             (ordinary, ms.clone()),
             (ended, ms.clone()),
-            (call_group("bb", None), left),
-            (call_group("cc", None), bigger),
-            (call_group("dd", None), gone_dee),
+            (call_group(0xbb, None), left),
+            (call_group(0xcc, None), bigger),
+            (call_group(0xdd, None), gone_dee),
         ];
-        let want = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let want = |v: &[u8]| v.iter().map(|b| [*b; 8]).collect::<Vec<_>>();
         // A kept group, one ended, one this person left and one with Dee
         // still in it are not it; the one Dee left is.
-        assert_eq!(
-            find_call_group(&groups, &want(&["02", "01"])).as_deref(),
-            Some("g:dd")
-        );
-        assert_eq!(find_call_group(&groups, &want(&["01"])), None);
-        assert_eq!(
-            find_call_group(&groups, &want(&["01", "02", "03"])).as_deref(),
-            Some("g:cc")
-        );
+        assert_eq!(find_call_group(&groups, &want(&[2, 1])), Some([0xdd; 32]));
+        assert_eq!(find_call_group(&groups, &want(&[1])), None);
+        assert_eq!(find_call_group(&groups, &want(&[1, 2, 3])), Some([0xcc; 32]));
     }
 
     #[test]
     fn calls_are_listed_the_most_recent_first_and_those_with_none_last() {
-        let mut kept = call_group("kk", Some(9));
+        let mut kept = call_group(0x99, Some(9));
         kept.for_call = false;
         let groups = vec![
-            call_group("aa", None),
-            call_group("bb", Some(5)),
+            call_group(0xaa, None),
+            call_group(0xbb, Some(5)),
             kept,
-            call_group("cc", Some(7)),
+            call_group(0xcc, Some(7)),
         ];
         let offers = vec![
             Offer {
-                group: "oo".into(),
+                group: [0x00; 32],
                 for_call: true,
                 last_call: Some(CallEnded {
                     how: "missed".into(),
@@ -6090,18 +6064,18 @@ mod tests {
                 ..Offer::default()
             },
             Offer {
-                group: "pp".into(),
+                group: [0x11; 32],
                 ..Offer::default()
             },
         ];
-        let order: Vec<String> = calls_listed(&groups, &offers)
+        let order: Vec<u8> = calls_listed(&groups, &offers)
             .iter()
             .map(|i| match i {
-                CallItem::Group(c) => c.group.clone().unwrap(),
-                CallItem::Offer(o) => o.group.clone(),
+                CallItem::Group(c) => c.group.unwrap()[0],
+                CallItem::Offer(o) => o.group[0],
             })
             .collect();
-        assert_eq!(order, ["cc", "oo", "bb", "aa"]);
+        assert_eq!(order, [0xcc, 0x00, 0xbb, 0xaa]);
     }
 
     #[test]
@@ -6138,12 +6112,11 @@ mod tests {
 
     #[test]
     fn a_ring_in_a_group_says_who_calls_who_else_is_in_it_and_who_looks_after_it() {
-        let id = |b: u8| crate::records::test::id(b, 8);
         let ms = vec![
             me(),
-            member(&id(1), "Ana", "owner"),
-            member(&id(2), "Bo", "admin"),
-            member(&id(3), "Cy", "member"),
+            member(1, "Ana", "owner"),
+            member(2, "Bo", "admin"),
+            member(3, "Cy", "member"),
         ];
         // A member as `call` names one.
         let named = |b: u8, name: &str, you: bool| iface::Member {
@@ -6181,7 +6154,7 @@ mod tests {
         let r = group_ring(&passed_on, &ms);
         assert_eq!(r.with, "Group call with Ana, Bo and Cy");
         // Nobody but the caller and this person: just "Group call".
-        let two = vec![me(), member(&id(1), "Ana", "owner")];
+        let two = vec![me(), member(1, "Ana", "owner")];
         assert_eq!(group_ring(&call, &two).with, "Group call");
         // Only offered: answering joins, and the question is asked there.
         let reach = iface::new!(iface::GroupReach {

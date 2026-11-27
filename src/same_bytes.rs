@@ -12,7 +12,7 @@ use iface::typed::{Ask, Failed, Reference, Streamed};
 
 use crate::api::{self, Frame, Value};
 use crate::named;
-use crate::records::{self, id_ref, ChatId};
+use crate::records::{self, ChatId};
 use crate::ui;
 
 /// A person's id as the service gives it, a group's, a message's.
@@ -46,6 +46,18 @@ fn same<A: Ask>(old: Value, new: A) {
 
 fn m() -> [u8; 16] {
     hex::decode(M).unwrap().try_into().unwrap()
+}
+
+/// Another person's id, and the bytes of each.
+const Q: &str = "bb472ca8db10584e";
+fn p() -> [u8; 8] {
+    hex::decode(P).unwrap().try_into().unwrap()
+}
+fn q() -> [u8; 8] {
+    hex::decode(Q).unwrap().try_into().unwrap()
+}
+fn gb() -> [u8; 32] {
+    hex::decode(g()).unwrap().try_into().unwrap()
 }
 
 #[test]
@@ -198,14 +210,23 @@ fn calls_say_what_they_said_by_name() {
     let group = g();
     same(
         named!({"cmd": "call-start", "group": api::id(&group)}),
-        iface::CallStartArgs { group: Some(id_ref(&group)), ..iface::CallStartArgs::new() },
+        iface::CallStartArgs { group: Some(records::id(&gb())), ..iface::CallStartArgs::new() },
     );
-    // Ringing some of its people into it.
+    // Ringing some of its people into it: those added, or one beside
+    // their name.
     let mut old = named!({"cmd": "call-start", "group": api::id(&group)});
-    old["ring"] = Value::List(vec![api::id(P), api::id("bb472ca8db10584e")]);
+    old["ring"] = Value::List(vec![api::id(P), api::id(Q)]);
     let new = iface::CallStartArgs {
-        group: Some(id_ref(&group)),
-        ring: Some(vec![id_ref(P), id_ref("bb472ca8db10584e")]),
+        group: Some(records::id(&gb())),
+        ring: Some(vec![records::id(&p()), records::id(&q())]),
+        ..iface::CallStartArgs::new()
+    };
+    same(old, new);
+    let mut old = named!({"cmd": "call-start", "group": api::id(&group)});
+    old["ring"] = Value::List(vec![api::id(Q)]);
+    let new = iface::CallStartArgs {
+        group: Some(records::id(&gb())),
+        ring: Some(vec![records::id(&q())]),
         ..iface::CallStartArgs::new()
     };
     same(old, new);
@@ -232,6 +253,144 @@ fn calls_say_what_they_said_by_name() {
             ..iface::CallAnswerArgs::new()
         };
         same(old, new);
+    }
+}
+
+/// Every request the window makes of a group, as the old way built each:
+/// its ids then hex the old way sent as bytes; who it names by the name
+/// shown, as text; a group to rejoin by its id as text, as it was.
+#[test]
+fn group_requests_say_what_they_said_by_name() {
+    let (group, gb, gkey) = (g(), gb(), gkey());
+    let shown = ChatId::of_key(&gkey);
+    // Join, from what waits or under Calls, with the answer about the
+    // always-on device where it was asked; and No thanks.
+    for reach in [None, Some(true), Some(false)] {
+        let mut old = named!({"cmd": "group-join", "group": api::id(&group)});
+        if let Some(share) = reach {
+            old["reach"] = named!(share);
+        }
+        same(old, ui::group_join(&gb, reach));
+    }
+    same(named!({"cmd": "group-decline", "group": api::id(&group)}), ui::group_decline(&gb));
+    // Sharing the always-on device there or not: from what waits, a new
+    // device's ticks, and About the group.
+    for share in [false, true] {
+        let old = named!({"cmd": "group-reach", "group": api::id(&group), "share": share});
+        same(old, ui::share_with(&gb, share));
+        same(ui::about("group-reach", &gkey, named!({"share": share})), ui::share_with(&gb, share));
+    }
+    // New group, of contacts by name; and one made for a call, by ids.
+    let names = vec!["Ana".to_owned(), "Bo Smith".to_owned()];
+    same(
+        named!({"cmd": "group-create", "name": "Choir", "people": names.clone()}),
+        ui::group_create("Choir", &names),
+    );
+    let mut old = named!({"cmd": "group-create", "name": "Ana, Bo, Cy", "for_call": true});
+    old["people"] = Value::List(vec![api::id(P), api::id(Q)]);
+    same(old, ui::call_group_create("Ana, Bo, Cy", &[p(), q()]));
+    // Added to a call's group by id; Add people, by name.
+    let mut old = named!({"cmd": "group-add", "group": api::id(&group)});
+    old["people"] = Value::List(vec![api::id(P), api::id(Q)]);
+    same(old, ui::add_to_group(&gb, &[p(), q()]));
+    same(ui::about("group-add", &gkey, named!({"people": names.clone()})), ui::add_by_name(shown, &names));
+    // Keep this group.
+    same(
+        ui::about("group-set", &gkey, named!({"name": "Trio", "for_call": false})),
+        ui::keep_call_group(shown, "Trio"),
+    );
+    // Make admin, by id; Change role… and Take out…, by the name shown.
+    let mut old = named!({"cmd": "group-role", "group": api::id(&group), "role": "admin"});
+    old["who"] = api::id(P);
+    same(old, ui::make_admin_of(&gb, &p()));
+    for role in ["owner", "admin", "member", "reader"] {
+        same(
+            named!({"cmd": "group-role", "group": api::id(&group), "who": "Cy Lee", "role": role}),
+            ui::role_of(&gb, "Cy Lee", role),
+        );
+    }
+    same(
+        named!({"cmd": "group-remove", "group": api::id(&group), "who": "Cy Lee"}),
+        ui::take_out_of(&gb, "Cy Lee"),
+    );
+    // Ask to meet, by the name the group shows them by.
+    same(
+        named!({"cmd": "group-connect", "group": api::id(&group), "who": "Dee"}),
+        ui::ask_to_meet(&gb, "Dee"),
+    );
+    // The note of a move: OK to those another device made, with where each
+    // went or not; Seen; Post again.
+    let (a, b) = ("aa".repeat(32), "bb".repeat(32));
+    let (ab, bb): ([u8; 32], [u8; 32]) = ([0xaa; 32], [0xbb; 32]);
+    for went in [Vec::new(), vec![(b.clone(), bb), (a.clone(), ab)]] {
+        let moves = vec![api::id(&a), api::id(&b)];
+        let mut old = named!({"cmd": "group-confirm-move", "group": api::id(&group), "moves": moves});
+        if !went.is_empty() {
+            let to: Vec<_> = went.iter().map(|(h, _)| api::id(h)).collect();
+            old["to"] = named!(to);
+        }
+        let to: Vec<[u8; 32]> = went.iter().map(|(_, b)| *b).collect();
+        same(old, ui::confirm_moves(&gb, &[ab, bb], &to));
+    }
+    same(named!({"cmd": "group-moved-seen", "group": api::id(&group)}), ui::moved_seen(&gb));
+    same(named!({"cmd": "group-post-again", "group": api::id(&group)}), ui::post_again(&gb));
+    // Who is in it, and its next page; what leaving leaves behind.
+    same(ui::about("group-members", &gkey, named!({})), ui::group_members(&gb));
+    let page = iface::GroupMembersReply {
+        next: Some(1),
+        ..new!(iface::GroupMembersReply {
+            group: gb,
+            members: Vec::new(),
+            name: "Choir".into(),
+            more: true
+        })
+    };
+    same(
+        named!({"cmd": "group-members", "group": api::id(&group), "after": 1u64}),
+        ui::group_members(&gb).next_page(&page).unwrap(),
+    );
+    same(ui::about("group-leaving", &gkey, named!({})), ui::leaving_what(&gb));
+    // Leaving: plainly, choosing who looks after it, anyway, or both.
+    for (admins, anyway) in [(vec![], false), (vec![p()], false), (vec![], true), (vec![p(), q()], true)] {
+        let mut old = ui::about("group-leave", &gkey, named!({}));
+        if !admins.is_empty() {
+            old["admins"] = Value::List(admins.iter().map(|a| api::id(&hex::encode(a))).collect());
+        }
+        if anyway {
+            old["anyway"] = named!(true);
+        }
+        same(old, ui::leave(&gb, &admins, anyway));
+    }
+    // Back in one left, by its id as text.
+    same(named!({"cmd": "group-rejoin", "group": group.clone()}), ui::rejoin(&gb));
+    // Introduce…, by name; and two whom leaving would part, by id.
+    same(named!({"cmd": "introduce", "who": "Bo", "to": "Cy Lee"}), ui::introduce_by_name("Bo", "Cy Lee"));
+    same(named!({"cmd": "introduce", "who": api::id(P), "to": api::id(Q)}), ui::introduce_ids(&p(), &q()));
+}
+
+/// Every request the window makes of a contact, by the conversation's key
+/// as the old way named them (`api::id`): a person's as their id's bytes,
+/// anything else as the text it is.
+#[test]
+fn contact_requests_say_what_they_said_by_name() {
+    for key in [P.to_owned(), gkey(), "Ana".to_owned()] {
+        let who = ui::who_of(ChatId::of_key(&key), &key);
+        let old = |fields: Value| {
+            let mut old = fields;
+            old["cmd"] = named!("contact");
+            old["who"] = api::id(&key);
+            old
+        };
+        for setting in ["trust", "hosts-only", "refuse", "unrefuse", "name-hosts", "no-hosts"] {
+            same(old(named!({"setting": setting})), ui::contact_setting(who.clone(), setting));
+        }
+        same(old(named!({"setting": "no-host", "host": "attic"})), ui::no_host(who.clone(), "attic"));
+        for from in ["", "/home/a/Pictures/bo.png", "People/Bo/beach.jpg"] {
+            same(old(named!({"picture": from})), ui::contact_picture(who.clone(), from));
+        }
+        for name in ["", "Bobby"] {
+            same(old(named!({"name": name})), ui::contact_named(who.clone(), name));
+        }
     }
 }
 

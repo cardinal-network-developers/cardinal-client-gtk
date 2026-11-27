@@ -21,7 +21,18 @@ CARDINAL_OLD_BIN (v0.1.18, a release the later ones cannot read):
 - `status` as it seldom is: before a device is set up; showing a code to
   pair, and typing one; fetching files slowly; copies checked; on a network
   it knows, answered and named; and one of a person's devices on v0.1.18
-  after the other is updated.
+  after the other is updated;
+- what the window asks of a group and of a contact, as it asks it: Band,
+  Ana's, which Bo declines and Cy joins (and joins again); Dee added by
+  name; the always-on device not shared there, and shared with none to
+  share; Cy made an admin by id, then a reader by name, then taken out by
+  name; the note of the move seen; what waits posted again; a group made
+  for a call and kept as an ordinary one; Dee asks to connect with Cy
+  through Band, and asks again; Ana introduces Bo to Dee by name; Bo leaves Band,
+  Ana leaves it with Dee to look after it, anyway, and comes back; Ana
+  calls Bo another name and then what he calls himself, gives him a
+  picture and takes it away, regards him, asks about her always-on
+  devices for him, refuses him and takes it back.
 
 After each step every request the window makes that only reads is asked
 of each, as it is and with pages small enough to need `next` (`limit`);
@@ -31,6 +42,10 @@ reply, in hex.
 
     CARDINAL_BIN=…/cardinal CARDINAL_OLD_BIN=…/cardinal CARDINAL_TMP=/tmp \\
         scripts/capture_states.py tests/replies/states-<day>.txt
+
+CAPTURE_ONLY names the steps to take, by words of what each says (`groups
+as the window changes them`), comma-separated; the four meeting first is
+always done.
 """
 import os
 import re
@@ -53,6 +68,7 @@ import scene  # noqa: E402
 from scene import Person, until  # noqa: E402
 
 OLD_BIN = os.environ.get("CARDINAL_OLD_BIN")
+ONLY = [w.strip() for w in os.environ.get("CAPTURE_ONLY", "").split(",") if w.strip()]
 
 
 class Kept:
@@ -210,6 +226,8 @@ def ident(p, other):
 
 def step(what, f):
     """A step, whose failure leaves what was kept before it."""
+    if ONLY and not any(w in what for w in ONLY):
+        return
     print(f"-- {what}", flush=True)
     try:
         f()
@@ -300,6 +318,16 @@ def main():
                                    "role": "reader"})["group"]
             until(lambda: any(x["group"] == third and x.get("to_confirm")
                               for x in lap.ask({"cmd": "groups"})["groups"]), "the laptop is asked its OK", 90)
+            look()
+            # The laptop's OK, to exactly the moves it shows, and where each went.
+            for x in lap.ask({"cmd": "groups"})["groups"]:
+                if x.get("to_confirm"):
+                    shown = [m for m in x["to_confirm"] if m.get("group")]
+                    req = {"cmd": "group-confirm-move", "group": bytes.fromhex(x["group"]),
+                           "moves": [bytes.fromhex(m["group"]) for m in shown]}
+                    if all(m.get("to") for m in shown):
+                        req["to"] = [bytes.fromhex(m["to"]) for m in shown]
+                    kept.ask(lap, req)
             look()
             # What the phone copies, on the laptop.
             kept.ask(ana, {"cmd": "clip-copy", "text": "the choir sings at eight"})
@@ -449,6 +477,95 @@ def main():
             until(lambda: (contact(gus, fay) or {}).get("unreadable"), "Fay's device is unreadable", 150)
             kept.look(gus)
         step("a contact on a release this one cannot read", unreadable)
+
+        def groups_changed():
+            # Band: Ana's, with Bo and Cy, by their ids, as a call's group
+            # is made; Bo says no, and Cy joins without sharing, and again.
+            band = kept.ask(ana, {"cmd": "group-create", "name": "Band",
+                                  "people": [ident(ana, bo), ident(ana, cy)]})["group"]
+            gb = bytes.fromhex(band)
+            for p in (bo, cy):
+                until(lambda: any(o["group"] == band for o in p.ask({"cmd": "groups"})["offers"]),
+                      f"{p.name} is offered Band", 40)
+            kept.ask(bo, {"cmd": "group-decline", "group": gb})
+            kept.ask(cy, {"cmd": "group-join", "group": gb, "reach": False})
+            kept.ask(cy, {"cmd": "group-join", "group": gb})
+            # Dee, by what Ana calls her, as Add people asks.
+            dee_name = contact(ana, dee)["name"]
+            kept.ask(ana, {"cmd": "group-add", "group": gb, "people": [dee_name]})
+            until(lambda: any(o["group"] == band for o in dee.ask({"cmd": "groups"})["offers"]),
+                  "Dee is offered Band", 40)
+            kept.ask(dee, {"cmd": "group-join", "group": gb})
+            until(lambda: len(dee.ask({"cmd": "group-members", "group": gb})["members"]) >= 3,
+                  "Dee sees who is in Band", 40)
+            look()
+            # Dee asks to connect with Cy through Band, and again: asked
+            # already. By the name the group shows him by, as the window asks.
+            for m in dee.ask({"cmd": "group-members", "group": gb})["members"]:
+                if m["name"].lower().startswith("cy") and not m.get("contact"):
+                    for _ in range(2):
+                        kept.ask(dee, {"cmd": "group-connect", "group": gb,
+                                       "who": m.get("shown") or m["name"]})
+            # Not shared there; and shared, with no always-on device to share.
+            kept.ask(ana, {"cmd": "group-reach", "group": gb, "share": False})
+            kept.ask(ana, {"cmd": "group-reach", "group": gb, "share": True})
+            # Cy: made an admin by id, a reader by the name shown, then taken
+            # out by it; each moves Band on.
+            members = ana.ask({"cmd": "group-members", "group": gb})["members"]
+            cy_m = next(m for m in members if m["name"].lower().startswith("cy"))
+            kept.ask(ana, {"cmd": "group-role", "group": gb, "who": bytes.fromhex(cy_m["id"]),
+                           "role": "admin"})
+            now = lambda: next(g["group"] for g in ana.ask({"cmd": "groups"})["groups"]  # noqa: E731
+                               if g["name"] == "Band")
+            second = kept.ask(ana, {"cmd": "group-role", "group": bytes.fromhex(now()),
+                                    "who": cy_m["name"], "role": "reader"}).get("group") or now()
+            third = kept.ask(ana, {"cmd": "group-remove", "group": bytes.fromhex(second),
+                                   "who": cy_m["name"]}).get("group") or now()
+            gb = bytes.fromhex(third)
+            look()
+            kept.ask(ana, {"cmd": "group-moved-seen", "group": gb})
+            kept.ask(ana, {"cmd": "group-post-again", "group": gb})
+            look()
+            # A group made for a call, kept as an ordinary one.
+            call = kept.ask(ana, {"cmd": "group-create", "name": "Ana, Bo, Dee", "for_call": True,
+                                  "people": [ident(ana, bo), ident(ana, dee)]})["group"]
+            look()
+            kept.ask(ana, {"cmd": "group-set", "group": bytes.fromhex(call), "name": "Trio",
+                           "for_call": False})
+            # By the names Ana calls them, as Introduce asks.
+            kept.ask(ana, {"cmd": "introduce", "who": contact(ana, bo)["name"], "to": dee_name})
+            # Leaving: Bo, who had declined; Dee, after joining; and Ana, the
+            # owner, choosing who looks after it, anyway, and back again.
+            kept.ask(dee, {"cmd": "group-leaving", "group": gb})
+            kept.ask(dee, {"cmd": "group-leave", "group": gb})
+            leaving = kept.ask(ana, {"cmd": "group-leaving", "group": gb})
+            members = ana.ask({"cmd": "group-members", "group": gb})["members"]
+            admins = [bytes.fromhex(m["id"]) for m in members if not m.get("you") and not m.get("left")]
+            kept.ask(ana, {"cmd": "group-leave", "group": gb, "admins": admins[:1], "anyway": True})
+            look()
+            for r in ana.ask({"cmd": "groups"}).get("rejoin") or []:
+                kept.ask(ana, {"cmd": "group-rejoin", "group": r["group"]})
+            print("   leaving said:", {k: v for k, v in leaving.items() if k != "ok"})
+            look()
+            # What Ana calls Bo, his picture, how she regards him.
+            who = ident(ana, bo)
+            picture = root / "bo.png"
+            picture.write_bytes(bytes.fromhex(
+                "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489"
+                "0000000d49444154789c6360f8ff3f0005fe02fea72d9b4b0000000049454e44ae426082"))
+            kept.ask(ana, {"cmd": "contact", "who": who, "name": "Bobby"})
+            kept.ask(ana, {"cmd": "contact", "who": who, "picture": str(picture)})
+            look()
+            kept.ask(ana, {"cmd": "contact", "who": who, "name": ""})
+            kept.ask(ana, {"cmd": "contact", "who": who, "picture": ""})
+            for setting in ("hosts-only", "trust", "name-hosts", "no-hosts"):
+                kept.ask(ana, {"cmd": "contact", "who": who, "setting": setting})
+            kept.ask(ana, {"cmd": "contact", "who": who, "setting": "no-host", "host": "attic"})
+            kept.ask(ana, {"cmd": "contact", "who": who, "setting": "refuse"})
+            look()
+            kept.ask(ana, {"cmd": "contact", "who": who, "setting": "unrefuse"})
+            look()
+        step("groups as the window changes them", groups_changed)
     finally:
         for p in people:
             p.stop()
