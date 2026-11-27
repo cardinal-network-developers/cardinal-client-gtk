@@ -135,6 +135,18 @@ impl From<&iface::GroupReach> for model::Reach {
     }
 }
 
+/// An always-on device of this person's, as the recovery sheet names it:
+/// its key in hex, as this window notes the ones it has asked about on
+/// disk, where text is all there is room for.
+impl From<&iface::Host> for model::AlwaysOn {
+    fn from(h: &iface::Host) -> Self {
+        model::AlwaysOn {
+            name: h.name.clone(),
+            key: hex(&h.key),
+        }
+    }
+}
+
 impl From<&iface::RoleChange> for model::RoleChange {
     fn from(r: &iface::RoleChange) -> Self {
         model::RoleChange {

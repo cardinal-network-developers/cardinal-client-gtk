@@ -788,6 +788,727 @@ pub fn no_longer_needed(name: &str) -> String {
     )
 }
 
+// ---- Guardians and recovery, as the window shows them: read from the
+// ---- crate's records, so that the old way's reading can be held beside
+// ---- them in the tests (same_reading).
+
+/// A wait in words: "3 days", "5 hours", "20 minutes".
+pub fn wait_words(secs: u64) -> String {
+    let (n, unit) = match secs {
+        0..=59 => (secs.max(1), "second"),
+        60..=3599 => (secs.div_ceil(60), "minute"),
+        _ if secs.is_multiple_of(86_400) => (secs / 86_400, "day"),
+        3600..=172_799 => (secs.div_ceil(3600), "hour"),
+        _ => (secs.div_ceil(86_400), "day"),
+    };
+    format!("{n} {unit}{}", if n == 1 { "" } else { "s" })
+}
+
+/// A wait that ends at `t` ms, in words, as of `now`; or that it is over.
+fn wait_left(t: u64, now: u64) -> String {
+    match t > now {
+        true => wait_words((t - now).div_ceil(1000)),
+        false => "over".to_owned(),
+    }
+}
+
+/// What a guardian is about to do, after the service's warning.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Heed {
+    Endorse,
+    Confirm,
+    Change,
+}
+
+impl Heed {
+    pub fn button(self) -> &'static str {
+        match self {
+            Heed::Endorse => "Agree…",
+            Heed::Confirm => "Confirm…",
+            Heed::Change => "Confirm the change…",
+        }
+    }
+
+    pub fn title(self, name: &str) -> String {
+        match self {
+            Heed::Endorse => format!("Agree to {name}'s recovery"),
+            Heed::Confirm => format!("Confirm {name}'s recovery"),
+            Heed::Change => format!("Confirm {name}'s change of guardians"),
+        }
+    }
+
+    pub fn done(self, name: &str) -> String {
+        match self {
+            Heed::Endorse => format!("You agreed to {name}'s recovery."),
+            Heed::Confirm => format!("You confirmed {name}'s recovery."),
+            Heed::Change => format!("You confirmed {name}'s change of guardians."),
+        }
+    }
+}
+
+/// One thing the guardians part of the devices page shows, in its order:
+/// a line and how it looks, or a button and what it does.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Shown {
+    /// Words, with their style classes.
+    Line(String, &'static [&'static str]),
+    /// "It is not me": an objection to a change or a recovery of this
+    /// person's, by its fingerprint, with the button's tooltip.
+    NotMe {
+        print: String,
+        tip: Option<&'static str>,
+    },
+    /// Someone who asked this person to guard them, with Accept.
+    AskedBy(String),
+    /// Someone this person guards: what is said of them, and Recovery
+    /// invitation… for them.
+    Guards { name: String, line: String },
+    /// What is said under someone guarded, set in.
+    Under(Vec<Shown>),
+    /// A recovery's buttons: what may be done now, with the service's
+    /// warning where it gave one, and Never confirm this one….
+    Heeding {
+        act: Option<(Heed, Option<String>)>,
+        name: String,
+        print: String,
+    },
+    /// Confirm the change…, of someone's guardians.
+    ConfirmChange {
+        name: String,
+        caution: Option<String>,
+        print: Option<String>,
+    },
+}
+
+/// This person's own guardians as the devices page shows them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MineShown {
+    /// Who guards them, or how guardians would.
+    pub text: String,
+    /// Choose guardians… or Change guardians….
+    pub choose: &'static str,
+    /// Who was asked, and who can be chosen now.
+    pub said: String,
+    /// A change of them that waits.
+    pub changing: Vec<Shown>,
+    /// A recovery of theirs, and whether the identity is frozen.
+    pub recovering: Vec<Shown>,
+}
+
+/// What `guardians` says, as the window shows it while no service answers.
+pub fn no_guardians() -> iface::GuardiansReply {
+    iface::GuardiansReply {
+        asked: Vec::new(),
+        changes: Vec::new(),
+        copy_full: Vec::new(),
+        data: false,
+        delay: 0,
+        delay_text: String::new(),
+        frozen: false,
+        guardians: 0,
+        names: Vec::new(),
+        ready: Vec::new(),
+        recoveries: Vec::new(),
+        threshold: 0,
+    }
+}
+
+/// What `guarding` says, as the window shows it while no service answers.
+pub fn no_guarding() -> iface::GuardingReply {
+    iface::GuardingReply {
+        accepted: Vec::new(),
+        asked: Vec::new(),
+        guarding: Vec::new(),
+        named_in_change: Vec::new(),
+        now_ms: 0,
+        no_longer_needed: Vec::new(),
+    }
+}
+
+/// The ready and the asked, said: "Accepted, and can be chosen: …".
+pub fn asked_and_ready(asked: &[String], ready: &[String]) -> String {
+    let mut said = Vec::new();
+    if !ready.is_empty() {
+        said.push(format!("Accepted, and can be chosen: {}.", and_list(ready)));
+    }
+    if !asked.is_empty() {
+        said.push(format!("Asked, with no answer yet: {}.", and_list(asked)));
+    }
+    said.join(" ")
+}
+
+/// Who guards this person, or how guardians would.
+pub fn guardians_text(names: &[String], count: u64, threshold: u64, wait: &str) -> String {
+    if count == 0 {
+        return "If you lose every device and your 24 words, people you trust can give \
+                you back who you are. Ask a few of them, and once they accept, choose them \
+                as your guardians."
+            .to_owned();
+    }
+    let who = if names.is_empty() {
+        format!("{count} guardians")
+    } else {
+        and_list(names)
+    };
+    match threshold {
+        t if t >= count => {
+            let all = if count == 1 { "" } else { ", all of them," };
+            format!("{who}{all} can give you back who you are, after {wait}.")
+        }
+        t => format!("{who}: any {t} of them can give you back who you are, after {wait}."),
+    }
+}
+
+/// "Choose guardians…", or, once there are some, "Change guardians…".
+pub fn choose_label(count: u64) -> &'static str {
+    if count == 0 {
+        "Choose guardians…"
+    } else {
+        "Change guardians…"
+    }
+}
+
+pub const FROZEN: &str = "Your identity is frozen: it was told two things that cannot both be \
+     true, so nothing can change it now. Start again with a new identity, and have each of your \
+     contacts recognize it in person.";
+pub const OBJECTED: &str = "You said it is not you, so your guardians wait twice as long.";
+
+/// A change of this person's guardians under way, with "It is not me".
+pub fn own_change(
+    names: &[String],
+    threshold: u64,
+    confirmed: u64,
+    needed: u64,
+    waits_until: Option<u64>,
+    objected: bool,
+    print: &str,
+    now: u64,
+) -> Vec<Shown> {
+    let when = match waits_until {
+        Some(t) if t > now => format!(
+            "They can confirm it in about {}.",
+            wait_words((t - now).div_ceil(1000))
+        ),
+        _ => "They can confirm it now.".to_owned(),
+    };
+    let mut out = vec![Shown::Line(
+        format!(
+            "A change of your guardians to {}, any {threshold} of them, waits for your \
+             guardians: {confirmed} of the {needed} needed confirmed. {when} Until then your \
+             guardians stay as they are.",
+            and_list(names),
+        ),
+        &["dim-label"],
+    )];
+    out.push(match objected {
+        true => Shown::Line(OBJECTED.to_owned(), &["dim-label"]),
+        false => Shown::NotMe {
+            print: print.to_owned(),
+            tip: Some("If you did not ask for this change"),
+        },
+    });
+    out
+}
+
+/// A recovery of this person's, as their own devices show it.
+pub fn own_recovery(print: &str, in_effect: bool, endorsed: u64, confirmed: u64, objected: bool) -> Vec<Shown> {
+    if in_effect {
+        return vec![Shown::Line(
+            format!(
+                "Your guardians gave you back who you are, on the new device that showed \
+                 “{print}”."
+            ),
+            &["dim-label"],
+        )];
+    }
+    let mut out = vec![Shown::Line(
+        format!(
+            "Someone asked your guardians to recover who you are, on a new device that \
+             shows “{print}”: {endorsed} of them agreed, {confirmed} confirmed. If it is not \
+             you, say so here, and tell your guardians."
+        ),
+        &["warning"],
+    )];
+    out.push(match objected {
+        true => Shown::Line(OBJECTED.to_owned(), &["dim-label"]),
+        false => Shown::NotMe {
+            print: print.to_owned(),
+            tip: None,
+        },
+    });
+    out
+}
+
+/// This person's own guardians, a change of them that waits, and any
+/// recovery of theirs under way, as of `now` (ms, this computer's clock).
+pub fn mine_shown(m: &iface::GuardiansReply, now: u64) -> MineShown {
+    let changing = m
+        .changes
+        .iter()
+        .flat_map(|c| {
+            own_change(
+                c.names.as_deref().unwrap_or_default(),
+                c.threshold,
+                c.confirmed,
+                c.needed.unwrap_or(0),
+                c.waits_until_ms,
+                c.objected,
+                &c.fingerprint,
+                now,
+            )
+        })
+        .collect();
+    let mut recovering = Vec::new();
+    if m.frozen {
+        recovering.push(Shown::Line(FROZEN.to_owned(), &["warning"]));
+    }
+    for r in &m.recoveries {
+        recovering.extend(own_recovery(&r.fingerprint, r.in_effect, r.endorsed, r.confirmed, r.objected));
+    }
+    MineShown {
+        text: guardians_text(&m.names, m.guardians, m.threshold, &m.delay_text),
+        choose: choose_label(m.guardians),
+        said: asked_and_ready(&m.asked, &m.ready),
+        changing,
+        recovering,
+    }
+}
+
+/// The waits of this person's own changes, in words, as of `now`.
+pub fn own_waits_shown(m: &iface::GuardiansReply, now: u64) -> Vec<String> {
+    m.changes
+        .iter()
+        .filter_map(|c| c.waits_until_ms)
+        .map(|t| wait_left(t, now))
+        .collect()
+}
+
+/// When each wait a guardian is shown ends, in ms of the service's clock.
+pub fn guarding_waits(t: &iface::GuardingReply) -> Vec<u64> {
+    let mut at = Vec::new();
+    for g in &t.guarding {
+        at.extend(g.recoveries.iter().filter_map(|r| r.confirm_from_ms));
+        at.extend(g.changes.iter().filter_map(|c| c.confirm_from_ms));
+    }
+    at
+}
+
+/// The waits a guardian is shown, in words, as of `now`.
+pub fn guarding_waits_shown(t: &iface::GuardingReply, now: u64) -> Vec<String> {
+    guarding_waits(t).into_iter().map(|t| wait_left(t, now)).collect()
+}
+
+/// How long until the next wait a guardian is shown ends.
+pub fn next_wait(t: &iface::GuardingReply, now: u64) -> Option<u64> {
+    guarding_waits(t)
+        .into_iter()
+        .filter(|t| *t > now)
+        .min()
+        .map(|t| t - now)
+}
+
+/// Someone asked this person to guard them.
+pub fn asked_to_guard(name: &str) -> String {
+    format!(
+        "{name} asked you to be their guardian. If they lose every device and their words, \
+         you and their other guardians can give them back who they are."
+    )
+}
+
+/// Someone this person guards, said in one line.
+pub fn guards_line(name: &str, guardians: u64, threshold: u64, wait: &str) -> String {
+    format!("{name}: one of {guardians} guardians, any {threshold} of them after {wait}.")
+}
+
+/// A recovery of someone this person guards, as the service says it.
+pub struct Recovering<'a> {
+    pub print: &'a str,
+    pub in_effect: bool,
+    pub endorsed: u64,
+    pub confirmed: u64,
+    pub confirm_from: Option<u64>,
+    pub keeps_keys: bool,
+    pub confirmed_by_me: bool,
+    pub endorsed_by_me: bool,
+    pub pending: bool,
+    pub objected: bool,
+    pub caution: Option<&'a str>,
+}
+
+/// Where a recovery of someone this person guards stands, and what they
+/// may do now.
+pub fn recovery_shown(name: &str, threshold: u64, r: &Recovering<'_>, now: u64) -> Vec<Shown> {
+    if r.in_effect {
+        return vec![Shown::Line(format!("{name} is back, on their new device."), &["dim-label"])];
+    }
+    let endorsed = r.endorsed;
+    let wait_over = r.confirm_from.is_none_or(|t| t <= now);
+    let (state, act) = if r.keeps_keys {
+        (
+            format!(
+                "Someone asked to recover {name} keeping some of their old devices. \
+                 Guardians never agree to that: someone else may be trying to take their \
+                 identity."
+            ),
+            None,
+        )
+    } else if r.confirmed_by_me {
+        (
+            format!(
+                "{name} is recovering on a new device. You confirmed; {} of the {threshold} \
+                 needed have.",
+                r.confirmed
+            ),
+            None,
+        )
+    } else if r.endorsed_by_me && r.pending {
+        match r.confirm_from {
+            Some(t) if t > now => (
+                format!(
+                    "{name} is recovering on a new device, and enough of their guardians \
+                     agreed. You can confirm in {}, after checking with {name} again.",
+                    wait_words((t - now).div_ceil(1000))
+                ),
+                None,
+            ),
+            _ => (
+                format!(
+                    "{name} is recovering on a new device, and the wait is over. Confirm it \
+                     only if it is still them: check with them again."
+                ),
+                Some(Heed::Confirm),
+            ),
+        }
+    } else if r.endorsed_by_me {
+        (
+            format!(
+                "{name} is recovering on a new device. You agreed; {endorsed} of the \
+                 {threshold} needed have."
+            ),
+            None,
+        )
+    } else {
+        (
+            format!(
+                "{name} is recovering on a new device: {endorsed} of the {threshold} needed \
+                 agreed. Agree only once {name} has read you, themselves, the five words their \
+                 new device shows."
+            ),
+            Some(Heed::Endorse),
+        )
+    };
+    // What the new device shows, which the person reads out: shown, as the
+    // guardian must see it, and typed back as heard.
+    let mut out = vec![
+        Shown::Line(format!("The new device shows “{}”.", r.print), &["dim-label"]),
+        Shown::Line(state, &[]),
+    ];
+    if r.objected {
+        out.push(Shown::Line(
+            format!(
+                "One of {name}'s own devices said it is not them, so the wait is twice as \
+                 long."
+            ),
+            &["warning"],
+        ));
+    }
+    out.push(Shown::Heeding {
+        act: act
+            .filter(|a| *a != Heed::Confirm || wait_over)
+            .map(|a| (a, r.caution.map(str::to_owned))),
+        name: name.to_owned(),
+        print: r.print.to_owned(),
+    });
+    out
+}
+
+/// A change of guardians asked for by someone this person guards.
+#[allow(clippy::too_many_arguments)]
+pub fn change_shown(
+    name: &str,
+    in_effect: bool,
+    guardians: u64,
+    threshold: u64,
+    wait: &str,
+    confirmed_by_me: bool,
+    confirmed: u64,
+    confirm_from: Option<u64>,
+    objected: bool,
+    caution: Option<&str>,
+    print: Option<&str>,
+    now: u64,
+) -> Vec<Shown> {
+    if in_effect {
+        return Vec::new();
+    }
+    let what = format!(
+        "{name} asked to change their guardians: {guardians} guardians, any {threshold} of them \
+         after {wait}."
+    );
+    let (state, act) = if confirmed_by_me {
+        (format!("You confirmed; {confirmed} have."), false)
+    } else {
+        match confirm_from {
+            Some(t) if t > now => (
+                format!(
+                    "You can confirm it in {}, after checking with {name} that they asked.",
+                    wait_words((t - now).div_ceil(1000))
+                ),
+                false,
+            ),
+            _ => (format!("Confirm it once {name} tells you they asked for it."), true),
+        }
+    };
+    let mut out = vec![Shown::Line(format!("{what} {state}"), &[])];
+    if objected {
+        out.push(Shown::Line(
+            format!("One of {name}'s own devices objected, so the wait is twice as long."),
+            &["warning"],
+        ));
+    }
+    if act {
+        out.push(Shown::ConfirmChange {
+            name: name.to_owned(),
+            caution: caution.map(str::to_owned),
+            print: print.map(str::to_owned),
+        });
+    }
+    out
+}
+
+/// What is said under someone this person guards.
+pub fn guarded_under(g: &iface::Guarded, now: u64) -> Vec<Shown> {
+    let name = &g.name;
+    let mut out = Vec::new();
+    if g.account_copy {
+        out.push(Shown::Line(
+            format!(
+                "You hold a sealed copy of {name}'s account, which you cannot read, to give \
+                 back if they recover."
+            ),
+            &["dim-label", "small"],
+        ));
+    }
+    for r in &g.recoveries {
+        let r = Recovering {
+            print: &r.fingerprint,
+            in_effect: r.in_effect,
+            endorsed: r.endorsed,
+            confirmed: r.confirmed,
+            confirm_from: r.confirm_from_ms,
+            keeps_keys: r.keeps_keys == Some(true),
+            confirmed_by_me: r.confirmed_by_me == Some(true),
+            endorsed_by_me: r.endorsed_by_me == Some(true),
+            pending: r.pending == Some(true),
+            objected: r.objected,
+            caution: r.caution.as_deref(),
+        };
+        out.extend(recovery_shown(name, g.threshold, &r, now));
+    }
+    if let Some(w) = &g.warning {
+        out.push(Shown::Line(w.clone(), &["warning"]));
+    }
+    for fp in &g.never {
+        out.push(Shown::Line(
+            format!("You said never to confirm the recovery “{fp}”."),
+            &["dim-label", "small"],
+        ));
+    }
+    for ch in &g.changes {
+        out.extend(change_shown(
+            name,
+            ch.in_effect == Some(true),
+            ch.guardians,
+            ch.threshold,
+            &ch.delay_text,
+            ch.confirmed_by_me == Some(true),
+            ch.confirmed,
+            ch.confirm_from_ms,
+            ch.objected,
+            ch.caution.as_deref(),
+            Some(&ch.fingerprint),
+            now,
+        ));
+    }
+    out
+}
+
+/// Those who asked this person to guard them, those they accepted, and the
+/// people they guard, as of `now` (ms, the service's clock).
+pub fn guarding_shown(t: &iface::GuardingReply, now: u64) -> Vec<Shown> {
+    let accepted = accepted_guarding(&t.accepted, &t.named_in_change);
+    // Those whose guardians no longer include this person: said until they
+    // are guarded again, in the service's list.
+    let gone: Vec<String> = t.no_longer_needed.iter().map(|n| no_longer_needed(&n.name)).collect();
+    if t.asked.is_empty() && accepted.is_empty() && t.guarding.is_empty() && gone.is_empty() {
+        return Vec::new();
+    }
+    let mut out = vec![Shown::Line("People you guard".to_owned(), &["heading"])];
+    out.extend(t.asked.iter().cloned().map(Shown::AskedBy));
+    out.extend(accepted.into_iter().map(|w| Shown::Line(w, &["dim-label"])));
+    for g in &t.guarding {
+        out.push(Shown::Guards {
+            name: g.name.clone(),
+            line: guards_line(&g.name, g.guardians, g.threshold, &g.delay_text),
+        });
+        let under = guarded_under(g, now);
+        if !under.is_empty() {
+            out.push(Shown::Under(under));
+        }
+    }
+    out.extend(gone.into_iter().map(|w| Shown::Line(w, &["dim-label"])));
+    out
+}
+
+/// How far a recovery has come, as the new device shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Progress {
+    pub fingerprint: String,
+    /// Each step, whether it is done, and what is said of it.
+    pub steps: Vec<(bool, String)>,
+    pub in_effect: bool,
+    /// Whether the service asks when the devices were lost.
+    pub lost: bool,
+    /// How much of the person's the guardians gave back.
+    pub held: u64,
+}
+
+/// The steps of a recovery, as numbers the service gives.
+#[allow(clippy::too_many_arguments)]
+pub fn progress_steps(
+    met: u64,
+    asked: bool,
+    threshold: u64,
+    endorsed: u64,
+    confirmed: u64,
+    in_effect: bool,
+    held: u64,
+) -> Vec<(bool, String)> {
+    let of = |n: u64| match threshold {
+        0 => format!("{n}"),
+        t => format!("{n} of the {t} needed"),
+    };
+    vec![
+        (
+            met > 0,
+            match met {
+                0 => "No guardian is in touch yet. Their device may be away; it can take a \
+                      moment."
+                    .to_owned(),
+                1 => "1 guardian is in touch.".to_owned(),
+                m => format!("{m} guardians are in touch."),
+            },
+        ),
+        (
+            asked,
+            if asked {
+                "Asked: a guardian's device proposed your recovery.".to_owned()
+            } else {
+                "Waiting for a guardian's device to propose your recovery.".to_owned()
+            },
+        ),
+        (threshold > 0 && endorsed >= threshold, format!("Agreed: {}.", of(endorsed))),
+        (in_effect, format!("Confirmed, after the wait: {}.", of(confirmed))),
+        (
+            in_effect,
+            if in_effect {
+                "In effect: you are you again, once you finish.".to_owned()
+            } else {
+                "In effect once enough of them confirm.".to_owned()
+            },
+        ),
+        (
+            held > 0,
+            if held > 0 {
+                "Your guardians gave back what they hold of yours, your account among it."
+                    .to_owned()
+            } else {
+                "Your account comes back once a guardian who holds it and this device are in \
+                 touch."
+                    .to_owned()
+            },
+        ),
+    ]
+}
+
+/// How far a recovery on this device has come (`recover`).
+pub fn progress(r: &iface::RecoverReply) -> Progress {
+    let n = |v: Option<u64>| v.unwrap_or(0);
+    let in_effect = r.in_effect == Some(true);
+    Progress {
+        fingerprint: r.fingerprint.clone().unwrap_or_default(),
+        steps: progress_steps(
+            n(r.guardians),
+            r.asked == Some(true),
+            n(r.threshold),
+            n(r.endorsed),
+            n(r.confirmed),
+            in_effect,
+            n(r.held),
+        ),
+        in_effect,
+        lost: r.lost_devices.as_ref().is_some_and(|l| !l.is_empty()),
+        held: n(r.held),
+    }
+}
+
+/// What a recovery finished shows: the new words, the devices to pair
+/// again by name and the start of their key, and what was set aside.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NewWords {
+    pub words: Vec<String>,
+    pub pair: Vec<(String, String)>,
+    pub set_aside: Vec<String>,
+}
+
+/// [`NewWords`], from what `recover` or `recover-finish` says.
+pub fn new_words(words: &str, pair: &[iface::PairAgain], lost: &[iface::LostDevice]) -> NewWords {
+    NewWords {
+        words: words.split_whitespace().map(str::to_owned).collect(),
+        pair: pair
+            .iter()
+            .map(|p| {
+                let name = p.name.as_deref().unwrap_or("A device whose name is not remembered");
+                (name.to_owned(), crate::records::hex(&p.key))
+            })
+            .collect(),
+        set_aside: lost
+            .iter()
+            .filter_map(|l| {
+                let n = l.set_aside.unwrap_or(0);
+                (n > 0).then(|| {
+                    let name = match &l.name {
+                        Some(name) => name.clone(),
+                        None => format!("the device {}", crate::records::hex(&l.key)),
+                    };
+                    set_aside_line(n, &name)
+                })
+            })
+            .collect(),
+    }
+}
+
+/// [`NewWords`] of a recovery finished, as `recover` says it after.
+pub fn recovered(r: &iface::RecoverReply) -> NewWords {
+    new_words(
+        r.words.as_deref().unwrap_or(""),
+        r.pair_again.as_deref().unwrap_or_default(),
+        r.lost_devices.as_deref().unwrap_or_default(),
+    )
+}
+
+/// [`NewWords`], as `recover-finish` says them.
+pub fn finished(r: &iface::RecoverFinishReply) -> NewWords {
+    new_words(&r.words, &r.pair_again, &r.lost_devices)
+}
+
+/// What was set aside of a device a recovery removed.
+pub fn set_aside_line(n: u64, name: &str) -> String {
+    format!(
+        "{n} things written with {name} are set aside, not kept, since they may not be yours."
+    )
+}
+
 /// A wait, as the service says a guardians' delay: "3 days", "1 hour".
 pub fn delay_text(secs: u64) -> String {
     let (n, unit) = match secs {
@@ -1220,7 +1941,7 @@ pub fn role_changed_line(who: &str, role: &str, group: &str) -> String {
     format!("{who} is now {} in {group}.", a_role(role))
 }
 
-fn a_role(role: &str) -> String {
+pub(crate) fn a_role(role: &str) -> String {
     match role {
         "admin" => "an admin".to_owned(),
         "owner" => "the owner".to_owned(),
@@ -1938,72 +2659,42 @@ pub fn when(ms: u64, now: &glib::DateTime) -> String {
 pub const KEPT_HEADING: &str = "These changes were confirmed by your old devices before you lost \
      them. Undo any you don't recognise.";
 
-/// A group change that stands after a recovery because an old device of
-/// the person's confirmed it before the loss (`recover`, `kept_changes`).
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct KeptChange {
-    /// The group it left.
-    pub group: String,
-    /// The group it moved to, by which it is undone or dismissed.
-    pub to: String,
-    pub name: String,
-    pub by: String,
-    pub at: Option<u64>,
-    pub device: Option<String>,
-    pub taken_out: Vec<String>,
-    pub roles: Vec<RoleChange>,
-    /// To whom the group was handed on, which undo cannot take back.
-    pub handed_to: Option<String>,
-    pub can_undo: bool,
-    /// What undo does, in the service's words.
-    pub undo: String,
-    /// The group undo made, once it is undone.
-    pub undone: Option<String>,
+/// What a group change kept after a recovery changed (`recover`,
+/// `kept_changes`): "Your phone removed Cy from Garden club."
+pub fn kept_change_line(k: &iface::KeptChange) -> String {
+    let by = match k.device.as_deref().map(str::trim) {
+        Some(d) if !d.is_empty() => format!("Your {d}"),
+        _ => "One of your old devices".to_owned(),
+    };
+    let mut did = Vec::new();
+    if !k.taken_out.is_empty() {
+        let who: Vec<String> = k.taken_out.iter().map(|n| named(n)).collect();
+        did.push(format!("removed {} from {}", and_list(&who), k.name));
+    }
+    for r in &k.roles {
+        did.push(format!("made {} {} in {}", named(&r.name), a_role(&r.to), k.name));
+    }
+    if let Some(h) = k.handed_to.as_deref().filter(|h| !h.is_empty()) {
+        did.push(format!("handed {} on to {}", k.name, named(h)));
+    }
+    let what = if did.is_empty() {
+        format!("moved {} on", k.name)
+    } else {
+        and_list(&did)
+    };
+    format!("{by} {what}.")
 }
 
-impl KeptChange {
-    /// What it changed: "Your phone removed Cy from Garden club."
-    pub fn line(&self) -> String {
-        let by = match self.device.as_deref().map(str::trim) {
-            Some(d) if !d.is_empty() => format!("Your {d}"),
-            _ => "One of your old devices".to_owned(),
-        };
-        let mut did = Vec::new();
-        if !self.taken_out.is_empty() {
-            let who: Vec<String> = self.taken_out.iter().map(|n| named(n)).collect();
-            did.push(format!("removed {} from {}", and_list(&who), self.name));
-        }
-        for r in &self.roles {
-            did.push(format!(
-                "made {} {} in {}",
-                named(&r.name),
-                a_role(&r.to),
-                self.name
-            ));
-        }
-        if let Some(h) = self.handed_to.as_deref().filter(|h| !h.is_empty()) {
-            did.push(format!("handed {} on to {}", self.name, named(h)));
-        }
-        let what = if did.is_empty() {
-            format!("moved {} on", self.name)
-        } else {
-            and_list(&did)
-        };
-        format!("{by} {what}.")
-    }
-
-    /// Whether it can be undone now: the service says so, and it is not
-    /// undone already.
-    pub fn undoable(&self) -> bool {
-        self.can_undo && self.undone.is_none()
-    }
+/// Whether a kept change can be undone now: the service says so, and it
+/// is not undone already.
+pub fn kept_undoable(k: &iface::KeptChange) -> bool {
+    k.can_undo && k.undone.is_none()
 }
 
 /// The kept changes a `recover` reply lists (none from a service before
 /// they were listed).
-pub fn kept_changes(v: &crate::api::Value) -> Vec<KeptChange> {
-    crate::api::from_value(v["kept_changes"].clone()).unwrap_or_default()
+pub fn kept_changes(r: &iface::RecoverReply) -> Vec<iface::KeptChange> {
+    r.kept_changes.clone().unwrap_or_default()
 }
 
 /// What this device holds of one space (`space-usage`).
@@ -5383,31 +6074,50 @@ mod tests {
 
     #[test]
     fn kept_changes_after_a_recovery_say_what_they_did_and_what_undo_does() {
-        let v = named!({"kept_changes": [
-            {"group": "aa", "to": "bb", "name": "Garden club", "by": "You", "device": "phone",
-             "taken_out": ["Cy"], "roles": [], "can_undo": true,
-             "undo": "Undo moves Garden club on again: it adds back Cy."},
-            {"group": "cc", "to": "dd", "name": "Choir", "by": "You",
-             "taken_out": [], "roles": [{"name": "Bo", "from": "member", "to": "reader"}],
-             "can_undo": true, "undo": "Undo moves Choir on again.", "undone": "ee"},
-            {"group": "ff", "to": "gg", "name": "Band", "by": "You", "device": "laptop",
-             "handed_to": "Dee", "can_undo": false,
-             "undo": "Undo cannot take Band back: it was handed on to Dee, who holds it now. \
-                      Only they can hand it back."}
-        ]});
-        let kept = kept_changes(&v);
-        assert_eq!(kept.len(), 3);
-        assert_eq!(kept[0].line(), "Your phone removed Cy from Garden club.");
-        assert!(kept[0].undoable());
-        assert_eq!(
-            kept[1].line(),
-            "One of your old devices made Bo a reader in Choir."
-        );
-        assert!(!kept[1].undoable(), "undone already");
-        assert_eq!(kept[2].line(), "Your laptop handed Band on to Dee.");
-        assert!(!kept[2].undoable(), "handed on");
+        let kept = |group: u8, name: &str, can_undo: bool, undo: &str| {
+            iface::new!(iface::KeptChange {
+                by: "You".into(),
+                can_undo,
+                group: [group; 32],
+                name: name.into(),
+                roles: Vec::new(),
+                taken_out: Vec::new(),
+                to: [group + 1; 32],
+                undo: undo.into(),
+            })
+        };
+        let garden = iface::KeptChange {
+            device: Some("phone".into()),
+            taken_out: vec!["Cy".into()],
+            ..kept(0xaa, "Garden club", true, "Undo moves Garden club on again: it adds back Cy.")
+        };
+        let choir = iface::KeptChange {
+            roles: vec![iface::RoleChange { name: "Bo".into(), from: "member".into(), to: "reader".into() }],
+            undone: Some([0xee; 32]),
+            ..kept(0xcc, "Choir", true, "Undo moves Choir on again.")
+        };
+        let band = iface::KeptChange {
+            device: Some("laptop".into()),
+            handed_to: Some("Dee".into()),
+            ..kept(
+                0xf0,
+                "Band",
+                false,
+                "Undo cannot take Band back: it was handed on to Dee, who holds it now. Only \
+                 they can hand it back.",
+            )
+        };
+        assert_eq!(kept_change_line(&garden), "Your phone removed Cy from Garden club.");
+        assert!(kept_undoable(&garden));
+        assert_eq!(kept_change_line(&choir), "One of your old devices made Bo a reader in Choir.");
+        assert!(!kept_undoable(&choir), "undone already");
+        assert_eq!(kept_change_line(&band), "Your laptop handed Band on to Dee.");
+        assert!(!kept_undoable(&band), "handed on");
         // a service before they were listed lists none
-        assert!(kept_changes(&named!({"under_way": false})).is_empty());
+        let r = iface::new!(iface::RecoverReply { under_way: false });
+        assert!(kept_changes(&r).is_empty());
+        let r = iface::RecoverReply { kept_changes: Some(vec![garden.clone()]), ..r };
+        assert_eq!(kept_changes(&r), [garden]);
     }
 
     #[test]

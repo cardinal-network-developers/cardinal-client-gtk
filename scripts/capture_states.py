@@ -42,7 +42,24 @@ CARDINAL_OLD_BIN (v0.1.18, a release the later ones cannot read):
   twice, renames it, saves it out as it is and as its first version was,
   brings that version back, keeps a copy of a file Bo shared, shares the
   folder with Bo (with words and without), deletes a file of one name
-  twice and brings back each, by its id, and what cannot be done of each.
+  twice and brings back each, by its id, and what cannot be done of each;
+- guardians and a recovery: Hal, on a phone and a laptop, asks Ivy, Jo
+  and Max; Ivy and Jo accept (and Nia, unasked), and he names them
+  (without his words, error 5, with the wrong ones, and with Max, who has
+  not accepted yet, first);
+  he changes them to Ivy and Max (who accept, Ivy again, first), says the
+  change is not him, and Ivy and
+  Jo confirm it after the wait; his laptop takes Nia out of Hearth and his
+  phone OKs it; a stranger starts a recovery of him with Ivy's
+  invitation, his phone says it is not him and Ivy never confirms it
+  (Max, shown it later with a warning, says so too);
+  both his devices are lost; his new device, with Ivy beside him, makes
+  an invitation for her (taken up first without saying whom for), takes
+  Max's, and both agree and confirm; Finish, from when they were lost;
+  and the move his old devices confirmed is listed, asked to be undone
+  (refused, on node 4320b4e) and dismissed;
+- setting up: the words, asked back wrong and then right; then always
+  on, which the recovery sheet names.
 
 After each step every request the window makes that only reads is asked
 of each, as it is and with pages small enough to need `next` (`limit`);
@@ -166,6 +183,15 @@ def pair(new, old):
         if m:
             at = f"127.0.0.1:{m.group(1)}"
     return shower, code, at
+
+
+def fresh_words(root, name):
+    """A person on a new device, set up and mounted, and their 24 words."""
+    p = person(root, name)
+    said = p.cli("init", "--yes", "--name", name)
+    until(lambda: p.ask({"cmd": "status"}).get("mounted"), f"{name} mounts", 60)
+    numbered = {int(n): w for n, w in re.findall(r"\b(\d+)\.\s+([a-z]+)", said)}
+    return p, " ".join(numbered[i] for i in range(1, 25))
 
 
 def fresh(root, name, bin_=None):
@@ -673,6 +699,257 @@ def main():
             kept.ask(ana, {"cmd": "conflicts"})
             look()
         step("files as the window changes them", files_changed)
+
+        def guardians_and_recovery():
+            # Hal, on a phone and a laptop; Ivy and Jo his first guardians,
+            # Max asked and accepting later, Nia in a group of his.
+            hal, words = fresh_words(root, "Hal")
+            lap = person(root, "HalLaptop")
+            people.extend([hal, lap])
+            copies.pair(hal, lap)
+            until(lambda: lap.ask({"cmd": "status"}).get("identity"), "Hal's laptop joins", 60)
+            ivy, jo, mx, nia = (fresh(root, n) for n in ("Ivy", "Jo", "Max", "Nia"))
+            people.extend([ivy, jo, mx, nia])
+            for g in (ivy, jo, mx, nia):
+                meet(kept, hal, g)
+            meet(kept, ivy, nia)
+            named = lambda g: contact(hal, g)["name"]  # noqa: E731
+            sees = lambda f, what, secs=60: until(lambda: (time.sleep(0.3), f())[1], what, secs)  # noqa: E731
+            guarded = lambda g: next((x for x in g.ask({"cmd": "guarding"})["guarding"]  # noqa: E731
+                                      if x["name"].lower() == "hal"), None)
+            # Asked, and the answers.
+            for g in (ivy, jo, mx):
+                kept.ask(hal, {"cmd": "guardians-ask", "who": named(g)})
+            kept.ask(hal, {"cmd": "guardians-ask", "who": "Nobody"})
+            for g in (ivy, jo, mx):
+                sees(lambda: "Hal" in g.ask({"cmd": "guarding"})["asked"], f"{g.name} is asked")
+            for p in (hal, ivy, mx):
+                kept.look(p)
+            kept.ask(ivy, {"cmd": "guarding-caution", "who": "Hal"})
+            for g in (ivy, jo):
+                kept.ask(g, {"cmd": "guarding-accept", "who": "Hal"})
+            kept.ask(ivy, {"cmd": "guarding-accept", "who": "Hal"})
+            kept.ask(nia, {"cmd": "guarding-accept", "who": "Hal"})
+            # Nia, who was not asked, accepts all the same.
+            sees(lambda: {named(ivy), named(jo)} <= set(hal.ask({"cmd": "guardians"})["ready"]),
+                 "Hal sees Ivy and Jo accepted")
+            for p in (hal, ivy):
+                kept.look(p)
+            # Chosen: without the words (error 5), with the wrong ones, with
+            # someone who did not accept, then as they should be.
+            first = [named(ivy), named(jo)]
+            kept.ask(hal, {"cmd": "guardians-set", "who": first, "threshold": 2, "delay": 4})
+            kept.ask(hal, {"cmd": "guardians-set", "who": first, "threshold": 2, "delay": 4,
+                           "words": "these are not the words"})
+            kept.ask(hal, {"cmd": "guardians-set", "who": first + [named(mx)], "threshold": 2,
+                           "delay": 4, "words": words})
+            sees(lambda: kept.ask(hal, {"cmd": "guardians-set", "who": first, "threshold": 2, "delay": 4,
+                                        "words": words}).get("ok"), "Hal names Ivy and Jo")
+            for g in (ivy, jo):
+                sees(lambda: guarded(g), f"{g.name} guards Hal")
+                hal.cli("say", named(g), "you guard me now")
+                sees(lambda: guarded(g)["account_copy"], f"{g.name} holds Hal's account", 90)
+            for p in (hal, ivy, jo):
+                kept.look(p)
+            # A change, to Ivy and Max: Max accepts first; Hal says it is
+            # not him, and then the guardians in office confirm it.
+            # Someone named again accepts again first.
+            kept.ask(hal, {"cmd": "guardians-set", "who": [named(ivy), named(mx)], "threshold": 2,
+                           "delay": 4})
+            for g in (mx, ivy):
+                kept.ask(g, {"cmd": "guarding-accept", "who": "Hal"})
+            kept.look(hal)
+            sees(lambda: kept.ask(hal, {"cmd": "guardians-set", "who": [named(ivy), named(mx)],
+                                        "threshold": 2, "delay": 4}).get("ok"), "Hal asks for the change")
+            sees(lambda: hal.ask({"cmd": "guardians"})["changes"], "the change waits")
+            sees(lambda: guarded(ivy)["changes"], "Ivy is shown the change")
+            for p in (hal, ivy, jo, mx):
+                kept.look(p)
+            change = hal.ask({"cmd": "guardians"})["changes"][0]["fingerprint"]
+            kept.ask(hal, {"cmd": "guardians-object", "fingerprint": change})
+            kept.ask(hal, {"cmd": "guardians-object", "fingerprint": "no such words at all"})
+            sees(lambda: guarded(ivy)["changes"][0]["objected"], "Ivy hears Hal objected")
+            for p in (hal, ivy):
+                kept.look(p)
+            kept.ask(ivy, {"cmd": "guarding-confirm-change", "who": "Hal", "understood": False})
+            for g in (ivy, jo):
+                sees(lambda: kept.ask(g, {"cmd": "guarding-confirm-change", "who": "Hal",
+                                          "fingerprint": change, "understood": True}).get("ok"),
+                     f"{g.name} confirms the change", 60)
+                kept.look(g)
+            sees(lambda: sorted(hal.ask({"cmd": "guardians"})["names"]) == sorted([named(ivy), named(mx)]),
+                 "Hal's guardians are Ivy and Max", 60)
+            sees(lambda: jo.ask({"cmd": "guarding"})["no_longer_needed"], "Jo is no longer needed", 60)
+            hal.cli("say", named(mx), "you guard me now")
+            sees(lambda: (guarded(mx) or {}).get("account_copy"), "Max holds Hal's account", 90)
+            for p in (hal, ivy, jo, mx):
+                kept.look(p)
+
+            # A group of Hal's, moved by his laptop and OK'd by his phone,
+            # before both are lost (D84).
+            g1 = kept.ask(lap, {"cmd": "group-create", "name": "Hearth",
+                                "people": [named(ivy), named(nia)]})["group"]
+            for p in (ivy, nia):
+                sees(lambda: any(o["group"] == g1 for o in p.ask({"cmd": "groups"})["offers"]),
+                     f"{p.name} is offered Hearth")
+                kept.ask(p, {"cmd": "group-join", "group": bytes.fromhex(g1)})
+            stands = lambda p, g: any(x["group"] == g and not x.get("ended")  # noqa: E731
+                                      for x in p.ask({"cmd": "groups"})["groups"])
+            sees(lambda: stands(nia, g1) and stands(hal, g1), "Hearth stands")
+            members = lap.ask({"cmd": "group-members", "group": bytes.fromhex(g1)})["members"]
+            nia_id = next(m["id"] for m in members if m["name"].lower().startswith("nia"))
+            g2 = kept.ask(lap, {"cmd": "group-remove", "group": bytes.fromhex(g1),
+                                "who": bytes.fromhex(nia_id)})["group"]
+            sees(lambda: any(x["group"] == g2 and x.get("to_confirm") for x in hal.ask({"cmd": "groups"})["groups"]),
+                 "the phone is asked its OK")
+            kept.ask(hal, {"cmd": "group-confirm-move", "group": bytes.fromhex(g2),
+                           "moves": [bytes.fromhex(g1)], "to": [bytes.fromhex(g2)]})
+            sees(lambda: stands(ivy, g2), "Ivy follows")
+            time.sleep(3)
+            # Lost after this; what the laptop writes later is set aside.
+            lost_at = int(time.time() * 1000)
+            time.sleep(1.2)
+            late = root / "late.txt"
+            late.write_text("written after the loss\n")
+            kept.ask(lap, {"cmd": "put", "from": str(late), "to": ""})
+            time.sleep(2)
+
+            # A recovery that is not Hal: his phone says so, and Ivy never
+            # confirms it.
+            not_him = person(root, "NotHal")
+            people.append(not_him)
+            sees(lambda: answers(not_him, {"cmd": "status"}).get("ok"), "the stranger's device answers", 30)
+            code = kept.ask(ivy, {"cmd": "guarding-invite", "who": "Hal"})["code"]
+            kept.ask(ivy, {"cmd": "guarding-invite", "who": "Nobody"})
+            kept.ask(not_him, {"cmd": "recover-start", "code": "cardinal:not-an-invitation"})
+            fp_a = kept.ask(not_him, {"cmd": "recover-start", "code": code})["fingerprint"]
+            kept.look(not_him)
+            shown_to = lambda g, fp: any(r["fingerprint"] == fp for r in (guarded(g) or {}).get("recoveries", []))  # noqa: E731
+            sees(lambda: shown_to(ivy, fp_a), "Ivy sees the stranger's recovery")
+            sees(lambda: any(r["fingerprint"] == fp_a for r in hal.ask({"cmd": "guardians"})["recoveries"]),
+                 "Hal's phone hears of it")
+            for p in (hal, ivy):
+                kept.look(p)
+            kept.ask(hal, {"cmd": "guardians-object", "fingerprint": fp_a})
+            sees(lambda: next(r for r in guarded(ivy)["recoveries"] if r["fingerprint"] == fp_a)["objected"],
+                 "Ivy hears it is not Hal")
+            kept.ask(ivy, {"cmd": "guarding-never", "who": "Hal", "fingerprint": fp_a})
+            kept.ask(ivy, {"cmd": "guarding-never", "who": "Nobody", "fingerprint": fp_a})
+            for p in (hal, ivy, not_him):
+                kept.look(p)
+            not_him.stop()
+            people.remove(not_him)
+            hal.stop()
+            lap.stop()
+            people.remove(hal)
+            people.remove(lap)
+
+            # Hal's new device, with Ivy beside him first, then Max's
+            # invitation.
+            new = person(root, "HalNew")
+            people.append(new)
+            sees(lambda: answers(new, {"cmd": "status"}).get("ok"), "the new device answers", 30)
+            kept.look(new)
+            kept.ask(new, {"cmd": "recover-start"})
+            here = kept.ask(new, {"cmd": "recover-invite"})["code"]
+            kept.look(new)
+            kept.ask(ivy, {"cmd": "accept", "code": here})
+            kept.ask(ivy, {"cmd": "accept", "code": here, "for": "Nobody"})
+            kept.ask(ivy, {"cmd": "accept", "code": here, "for": "Hal"})
+            sees(lambda: new.ask({"cmd": "recover"}).get("identity"), "the new device knows whom")
+            sees(lambda: new.ask({"cmd": "recover"}).get("asked"), "Ivy's device proposes it")
+            fp = new.ask({"cmd": "recover"})["fingerprint"]
+            kept.look(new)
+            code = kept.ask(mx, {"cmd": "guarding-invite", "who": "Hal"})["code"]
+            kept.ask(new, {"cmd": "recover-start", "code": code})
+            sees(lambda: new.ask({"cmd": "recover"}).get("guardians") == 2, "the new device meets both")
+            # Each guarding kept as it comes: one who never said so of the
+            # stranger's is shown that one alone, with a warning, until they
+            # say never to confirm it.
+            seen_by = lambda g, fp: any(  # noqa: E731
+                r["fingerprint"] == fp for x in kept.ask(g, {"cmd": "guarding"})["guarding"]
+                if x["name"].lower() == "hal" for r in x["recoveries"])
+            for g in (ivy, mx):
+                sees(lambda: seen_by(g, fp) or seen_by(g, fp_a), f"{g.name} sees a recovery of Hal", 90)
+                if not shown_to(g, fp):
+                    kept.look(g)
+                    kept.ask(g, {"cmd": "guarding-never", "who": "Hal", "fingerprint": fp_a})
+                sees(lambda: shown_to(g, fp), f"{g.name} sees Hal's recovery", 90)
+                kept.look(g)
+            kept.look(new)
+            kept.ask(ivy, {"cmd": "guarding-caution", "who": "Hal"})
+            kept.ask(ivy, {"cmd": "guarding-endorse", "who": "Hal", "fingerprint": "five words not heard right",
+                           "understood": True})
+            kept.ask(ivy, {"cmd": "guarding-endorse", "who": "Hal", "fingerprint": fp, "understood": False})
+            kept.ask(ivy, {"cmd": "guarding-endorse", "who": "Hal", "fingerprint": fp, "understood": True})
+            kept.look(ivy)
+            kept.look(new)
+            kept.ask(mx, {"cmd": "guarding-endorse", "who": "Hal", "fingerprint": fp, "understood": True})
+            sees(lambda: new.ask({"cmd": "recover"}).get("endorsed") == 2, "both agreed")
+            for p in (ivy, mx, new):
+                kept.look(p)
+            kept.ask(ivy, {"cmd": "guarding-confirm", "who": "Hal", "fingerprint": fp, "understood": True})
+            for g in (ivy, mx):
+                sees(lambda: kept.ask(g, {"cmd": "guarding-confirm", "who": "Hal", "fingerprint": fp,
+                                          "understood": True}).get("ok"), f"{g.name} confirms", 60)
+                kept.look(g)
+            sees(lambda: (lambda v: v.get("in_effect") and v.get("held"))(new.ask({"cmd": "recover"})),
+                 "in effect, the account back", 90)
+            kept.look(new)
+            kept.ask(new, {"cmd": "recover-finish", "lost_at": lost_at})
+            kept.look(new)
+            for p in (ivy, mx):
+                kept.look(p)
+            # What the old devices confirmed stands, listed to undo.
+            ivy_at, new_at = f"127.0.0.1:{ivy.port}", f"127.0.0.1:{new.port}"
+
+            def listed():
+                answers(new, {"cmd": "contacts"})
+                try:
+                    new.cli("contacts", "ivy", "--look", "--at", ivy_at)
+                    ivy.cli("contacts", "Hal", "--look", "--at", new_at)
+                except (RuntimeError, SystemExit):
+                    pass
+                time.sleep(1)
+                return new.ask({"cmd": "recover"}).get("kept_changes")
+            until(listed, "the kept change is listed", 150)
+            kept.look(new)
+            until(lambda: listed() and stands(new, g2), "the new device holds Hearth", 150)
+            kept.look(new)
+            kept.ask(new, {"cmd": "recover-undo", "to": bytes(32)})
+            # Undone once the new device holds the group itself. (On node
+            # 4320b4e it is refused here, as held and then as nothing left
+            # to undo, Nia not having heard of the recovery: each refusal
+            # is kept, and the rest goes on.)
+            try:
+                until(lambda: listed() is not None
+                      and kept.ask(new, {"cmd": "recover-undo", "to": bytes.fromhex(g2)}).get("ok"),
+                      "the change is undone", 120)
+            except SystemExit as e:
+                print(f"   {e}")
+            kept.look(new)
+            kept.ask(new, {"cmd": "recover-kept-seen", "to": []})
+            kept.ask(new, {"cmd": "recover-kept-seen", "to": [bytes.fromhex(g2)]})
+            kept.look(new)
+        step("guardians and a recovery", guardians_and_recovery)
+
+        def setting_up():
+            pat = person(root, "Pat")
+            people.append(pat)
+            until(lambda: answers(pat, {"cmd": "status"}).get("ok"), "Pat answers", 30)
+            begun = kept.ask(pat, {"cmd": "setup-begin"})
+            kept.ask(pat, {"cmd": "setup-finish", "name": "Pat", "answers": ["wrong", "words"]})
+            begun = kept.ask(pat, {"cmd": "setup-begin"})
+            asked = [begun["words"][i] for i in begun["ask"]]
+            kept.ask(pat, {"cmd": "setup-finish", "name": "Pat", "answers": asked})
+            kept.ask(pat, {"cmd": "setup-begin"})
+            kept.look(pat)
+            # Always on: the recovery sheet names it.
+            until(lambda: answers(pat, {"cmd": "status"}).get("identity"), "Pat is set up", 30)
+            kept.ask(pat, {"cmd": "host", "addresses": [f"127.0.0.1:{pat.port}"]})
+            kept.ask(pat, {"cmd": "recovery-sheet"})
+            kept.look(pat)
+        step("setting up", setting_up)
     finally:
         for p in people:
             p.stop()

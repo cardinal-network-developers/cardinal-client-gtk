@@ -14,6 +14,7 @@ use crate::api::{self, Frame, Value};
 use crate::named;
 use crate::records::{self, ChatId};
 use crate::ui;
+use crate::model;
 
 /// A person's id as the service gives it, a group's, a message's.
 const P: &str = "d0aeded7697d8bcc";
@@ -610,5 +611,104 @@ fn frames_both_ways() {
             | None => "nothing".into(),
         };
         assert_eq!(acted(old.as_ref()), acted_typed, "{msg:?}");
+    }
+}
+
+/// What the window asks of guardians, of a recovery and in setting up,
+/// each shape it builds, as the old way built it: whom they name by the
+/// name shown, as text (one that looks like an id among them), and a kept
+/// change by the group it moved to, as bytes.
+#[test]
+fn guardian_and_recovery_requests_say_what_they_said_by_name() {
+    for cmd in ["guardians", "guarding", "recover", "recovery-sheet", "recover-invite", "setup-begin"] {
+        let old = by_name(&named!({ "cmd": cmd }));
+        let typed = match cmd {
+            "guardians" => iface::GuardiansArgs::new().encode(),
+            "guarding" => iface::GuardingArgs::new().encode(),
+            "recover" => iface::RecoverArgs::new().encode(),
+            "recovery-sheet" => iface::RecoverySheetArgs::new().encode(),
+            "recover-invite" => iface::RecoverInviteArgs::new().encode(),
+            _ => iface::SetupBeginArgs::new().encode(),
+        };
+        assert_eq!(old, typed.unwrap(), "{cmd}");
+    }
+    for n in ["Bo", "Bo Smith", P, "", "Élise"] {
+        same(named!({"cmd": "guardians-ask", "who": n}), ui::guardians_ask(n));
+        same(named!({"cmd": "guarding-accept", "who": n}), ui::guarding_accept(n));
+        same(named!({"cmd": "guarding-invite", "who": n}), ui::guarding_invite(n));
+        same(named!({"cmd": "guarding-caution", "who": n}), ui::guarding_caution(n));
+        for print in ["apple brick cloud dune ember", "", " two  spaces "] {
+            same(
+                named!({"cmd": "guarding-never", "who": n, "fingerprint": print}),
+                ui::guarding_never(n, print),
+            );
+            for understood in [true, false] {
+                // As heed built them: a change with its fingerprint where it
+                // has one, a recovery with the words typed.
+                let mut change = named!({
+                    "cmd": "guarding-confirm-change", "who": n, "understood": understood,
+                });
+                same(change.clone(), ui::confirm_change(n, None, understood));
+                change["fingerprint"] = named!(print);
+                same(change, ui::confirm_change(n, Some(print), understood));
+                for (cmd, act) in [("guarding-endorse", model::Heed::Endorse), ("guarding-confirm", model::Heed::Confirm)] {
+                    let old = named!({
+                        "cmd": if act == model::Heed::Endorse { "guarding-endorse" } else { "guarding-confirm" },
+                        "who": n,
+                        "fingerprint": print.trim(),
+                        "understood": understood,
+                    });
+                    assert_eq!(old["cmd"].as_str(), Some(cmd));
+                    match act {
+                        model::Heed::Endorse => same(old, ui::endorse(n, print.trim(), understood)),
+                        _ => same(old, ui::confirm_recovery(n, print.trim(), understood)),
+                    }
+                }
+            }
+        }
+    }
+    for print in ["apple brick cloud dune ember", ""] {
+        same(named!({"cmd": "guardians-object", "fingerprint": print}), ui::guardians_object(print));
+    }
+    // Choosing: the first take the words, typed as they are; a change none.
+    let who = vec!["Bo".to_owned(), "Cy".to_owned(), P.to_owned()];
+    for (threshold, days) in [(2u64, 7u64), (1, 1), (3, 30)] {
+        let old = named!({"cmd": "guardians-set", "who": who, "threshold": threshold, "delay": days * 86_400});
+        same(old.clone(), ui::guardians_set(&who, threshold, days * 86_400, None));
+        for words in ["one two three", ""] {
+            let mut first = old.clone();
+            first["words"] = named!(words);
+            same(first, ui::guardians_set(&who, threshold, days * 86_400, Some(words.to_owned())));
+        }
+    }
+    same(named!({"cmd": "guardians-set", "who": Vec::<String>::new(), "threshold": 1u64, "delay": 86_400u64}),
+        ui::guardians_set(&[], 1, 86_400, None));
+    // Starting, by a guardian's invitation or before any; finishing.
+    same(named!({"cmd": "recover-start"}), ui::recover_start(None));
+    for code in ["cardinal:AAAA", ""] {
+        same(named!({"cmd": "recover-start", "code": code}), ui::recover_start(Some(code)));
+    }
+    for lost in [None, Some(1_767_225_600_000u64)] {
+        for without in [false, true] {
+            let mut old = named!({"cmd": "recover-finish"});
+            if let Some(at) = lost {
+                old["lost_at"] = named!(at);
+            }
+            if without {
+                old["without_account"] = named!(true);
+            }
+            same(old, ui::recover_finish(lost, without));
+        }
+    }
+    // A kept change, by the group it moved to; those shown, seen.
+    same(named!({"cmd": "recover-undo", "to": api::id(&g())}), ui::recover_undo(&gb()));
+    let other = [7u8; 32];
+    for shown in [vec![], vec![gb()], vec![gb(), other]] {
+        let to: Vec<_> = shown.iter().map(|t| api::id(&hex::encode(t))).collect();
+        same(named!({"cmd": "recover-kept-seen", "to": to}), ui::kept_seen(&shown));
+    }
+    for (name, answers) in [("Ana", ["apple", "brick"]), ("", ["", ""])] {
+        let answers = answers.map(str::to_owned);
+        same(named!({"cmd": "setup-finish", "name": name, "answers": answers}), ui::setup_finish(name, &answers));
     }
 }

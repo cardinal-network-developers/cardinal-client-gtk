@@ -166,6 +166,25 @@ way by name did), restore, deleted (`model::DeletedFile` from the crate's,
 its id bytes), undelete, conflicts (how many), and share (whom by the
 row's name, the start of their id, as text, as it always went); the old
 `every_page` is gone, every page being the crate's; and
+**recovery and guardians**: guardians, guarding and every request of a
+guardian's (guardians-ask, -set, -object; guarding-accept, -invite,
+-caution, -confirm-change, -endorse, -confirm, -never), recover,
+recover-start, -invite, -finish, -undo, -kept-seen, recovery-sheet, and
+setup-begin and -finish. What the guardians part of Your devices shows is
+worked out from the records in `model` (`model::mine_shown`,
+`guarding_shown`: a list of `model::Shown`, each line with its look and
+each button with what it does, which `ui::draw_shown` draws), so that the
+old way's drawing, kept in `same_reading::old` as it read the tree, is
+compared with it line for line, at every moment a wait could change what
+is said; the same for how far a recovery has come (`model::progress`) and
+what it shows once finished (`model::NewWords`). A kept change is the
+crate's `iface::KeptChange` (`model::kept_change_line`, `kept_undoable`),
+undone and dismissed by the group it moved to, as bytes. Whom a
+guardian's request names goes by the name shown, as text, as it always
+went; the recovery words' refusal (error 5) is said in the service's
+words as before. The always-on devices of the recovery sheet are
+`model::AlwaysOn`, its key the hex this window notes on disk of those it
+asked about, made at the one place it is read (`records`).
 **status** and all the window reads of it: the foot of the list of
 people, what could not be saved, the copies and Your devices
 (`model::DeviceShown`), the network and its question, the routers'
@@ -175,24 +194,21 @@ folder is mounted, retention, the device's name, a metered link.
 
 ## What is left, and in what order
 
-By name, outside tests (2026-11-26, after the files' other requests;
-counted as `"cmd": "` sites and `["field"]` reads): `ui.rs` 61 requests
-(39 request names), 222 reads by name, 5 `from_value`, 17 functions
-taking a `Value`; `model.rs` 3 reads, 3 `from_value` (usage, kept
-changes, the program's store); `notify.rs` 3 reads (a copy's news);
-`service.rs` the old `call`/`pages`; `notices.rs` `clip`. (By the same
-count: after the messages' other requests 79 requests, 51 names; after
-the groups 85, 57; after status 121, 75, with 247 reads and 13
-`from_value`.) Left in `ui.rs`, by request: recover 6, space-usage 4,
-recover-start 3, me 3, guardians 3, bluetooth 3, router 2, read-markers
-2, guarding 2, guardians-object 2, clip 2, accept 2, and one each of
-setup-finish, setup-begin, recovery-sheet, recover-undo,
-recover-kept-seen, recover-invite, recover-finish, pair-type,
+By name, outside tests (2026-11-26, after recovery and guardians;
+counted as `"cmd": "` sites and `["field"]` reads): `ui.rs` 31 requests
+(20 request names), 108 reads by name, 2 `from_value`, 4 functions
+taking a `Value`; `model.rs` 2 reads, 2 `from_value` (usage, the
+program's store); `notify.rs` 3 reads (a copy's news); `service.rs` the
+old `call`/`pages`; `notices.rs` `clip`. (By the same count: after the
+files' other requests 61 requests, 39 names, 222 reads; after the
+messages' other requests 79 requests, 51 names; after the groups 85, 57;
+after status 121, 75, with 247 reads and 13 `from_value`.) Left in
+`ui.rs`, by request: space-usage 4, me 3, bluetooth 3, router 2,
+read-markers 2, clip 2, accept 2, and one each of pair-type,
 pair-status, pair-show, network, keep-old, invite, host-offer, hosting,
-host-end, host-accept, history-empty, guarding-never, guarding-invite,
-guarding-confirm-change, guarding-caution, guarding-accept,
-guardians-set, guardians-ask, device-rename, clip-copy. (invite, accept
-and device-rename belong to no family below; they go with the last.) In
+host-end, host-accept, history-empty, device-rename, clip-copy. (invite,
+accept and device-rename belong to no family below; they go with the
+last.) In
 this order, each a commit with its proofs:
 
 1. ~~status~~ (done).
@@ -201,16 +217,10 @@ this order, each a commit with its proofs:
    introductions).
 4. ~~Files' other requests~~ (done; history-empty and keep-old, which
    free space, go with space-usage).
-5. **Recovery and guardians** (recover*, guardians*, guarding*,
-   recovery-sheet, setup-*, pair-*): many fields, rarely seen states, the
-   ones to capture with most care. 33 sites in `ui.rs`, and the window's
-   drawing over the tree there: `draw_mine`, `draw_guarding`,
-   `draw_guarded`, `draw_recovery`, `draw_change`, `draw_own_change`,
-   `own_waits_shown`, `waits_shown`, `waits`, `next_wait`, `strings`,
-   `draw_progress`, `show_new_words`; `look_for_new_devices` reads
-   `recovery-sheet`'s hosts; `model::kept_changes` (`KeptChange`, its
-   group ids hex) and `model::refusal`. `recover-start` asked again after
-   error 5 with the recovery words is the riskiest (Android's finding).
+5. ~~Recovery and guardians~~ (done; the pairing requests go with the
+   next). In GTK no request is asked again after error 5: the words
+   are asked on the page before (Choose guardians), and a refusal for
+   want of them is said as the service says it, as before.
 6. **Hosting, network, bluetooth, clip, me, read-markers, space-usage**
    (with history-empty and keep-old), and invite, accept, device-rename.
 7. Then delete `src/api/table.rs`, `Value`, `named!`, `api::from_value`;
