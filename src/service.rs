@@ -885,6 +885,44 @@ mod tests {
         assert_eq!(asked(s, served).len(), 2);
     }
 
+    /// A request whose reply comes whole is carried by the window's one
+    /// worker (`job`, `answer`) as the crate's pages carry and read it
+    /// (`whole_on`): the same reply, and every refusal said the same, a
+    /// request the service does not know among them.
+    #[test]
+    fn a_whole_reply_is_asked_and_read_as_the_pages_would() {
+        let me = iface::MeArgs { name: Some("Ana".into()) };
+        let unknown = Record::new().with(0, 3u64).with(1, "no such request").encode();
+        let odd = Record::new().with(0, 0u64).with(2, 5u64).encode();
+        let script = || {
+            vec![
+                reply_message("me", &iface::MeReply { name: "Ana".into(), set: true }),
+                cardinal_interface::error_reply(1, "that name is taken"),
+                cardinal_interface::error_reply(7, ""),
+                unknown.clone(),
+                odd.clone(),
+            ]
+        };
+        let (s, served) = scripted("whole-job", script());
+        let by_job: Vec<Result<iface::MeReply, api::Refused>> =
+            (0..5).map(|_| job(me.clone())(&s).map(reply_of::<iface::MeArgs>)).collect();
+        let asked_job = asked(s, served);
+        let (s, served) = scripted("whole-pages", script());
+        let by_pages: Vec<Result<iface::MeReply, api::Refused>> = (0..5)
+            .map(|_| {
+                client::ask_past(&mut Link(&s), &me)
+                    .and_then(|w| Ok(w.map(|w| w.reply).map_err(|f| refusal("me", f))?))
+                    .map_err(|r| api::Refused { why: said(&r), ..r })
+            })
+            .collect();
+        assert_eq!(by_job, by_pages);
+        assert_eq!(asked_job, asked(s, served));
+        assert_eq!(by_job[0].as_ref().unwrap().name, "Ana");
+        assert_eq!(by_job[2].as_ref().unwrap_err().why, "the service refused me (7)");
+        assert!(by_job[3].as_ref().unwrap_err().why.contains("older than this window"));
+        assert_eq!(by_job[4].as_ref().unwrap_err().status, api::MALFORMED);
+    }
+
     /// A refusal is said as the service said it; one that says nothing, in
     /// the window's own words with its number; one the window cannot read
     /// is said so, and not as the service's refusal.
@@ -1004,25 +1042,92 @@ pub fn refusal(name: &str, failed: Failed) -> api::Refused {
 
 /// Asks the service with a request's own typed arguments, without holding
 /// up the window, and gives its whole reply, every page joined; or why
-/// not, in words for a person, as [`ask`] does.
+/// not, in words for a person.
 pub async fn asked<A: Ask>(args: A) -> Result<A::Reply, String>
 where
-    A::Reply: 'static,
+    A::Reply: Send + 'static,
 {
-    refused_typed(args).await.map_err(|r| r.why)
+    match on_worker(job(args)).await {
+        Ok(reply) => Ok(reply_of::<A>(reply)),
+        Err(r) => Err(r.why),
+    }
 }
 
 /// The same, with the error's number for a window that tells errors apart.
 pub async fn refused_typed<A: Ask>(args: A) -> Result<A::Reply, api::Refused>
 where
+    A::Reply: Send + 'static,
+{
+    on_worker(job(args)).await.map(reply_of::<A>)
+}
+
+/// A reply read on the worker, of whichever request it answers.
+type Read = Box<dyn std::any::Any + Send>;
+
+/// What the worker does for one request: asks it on the connection given,
+/// and reads its whole reply, or says why not in words for a person.
+type Job = Box<dyn FnOnce(&Socket) -> Result<Read, api::Refused> + Send>;
+
+/// `args` as the worker asks them. What is written for each request is
+/// only its own: its message made, and its reply read ([`read_as`]); the
+/// carrying and what is said of a refusal are written once ([`answer`]).
+fn job<A: Ask>(args: A) -> Job
+where
+    A::Reply: Send + 'static,
+{
+    if const { matches!(A::REQUEST.page, cardinal_interface::Page::Whole) } {
+        Box::new(move |s| answer(s, args.encode(), A::REQUEST.name, read_as::<A>))
+    } else {
+        Box::new(move |s| {
+            whole_on(s, &args)
+                .map(|reply| Box::new(reply) as Read)
+                .map_err(|r| api::Refused { why: said(&r), ..r })
+        })
+    }
+}
+
+/// A reply of `A`, read from its message.
+type Reader = fn(&[u8]) -> Result<Result<Read, Failed>, Unreadable>;
+
+fn read_as<A: Ask>(reply: &[u8]) -> Result<Result<Read, Failed>, Unreadable>
+where
+    A::Reply: Send + 'static,
+{
+    cardinal_interface::typed::read_reply::<A>(reply).map(|r| r.map(|reply| Box::new(reply) as Read))
+}
+
+/// A request's one message out and its reply back, read by `read`; or why
+/// not, in words for a person: written once for every request whose reply
+/// comes whole, as [`whole_on`] asks it.
+#[inline(never)]
+fn answer(
+    s: &Socket,
+    msg: Result<Vec<u8>, Unencodable>,
+    name: &'static str,
+    read: Reader,
+) -> Result<Read, api::Refused> {
+    let asked = || -> Result<Read, api::Refused> {
+        let reply = exchange_bytes(s, &msg?)?;
+        read(&reply)?.map_err(|failed| refusal(name, failed))
+    };
+    asked().map_err(|r| api::Refused { why: said(&r), ..r })
+}
+
+/// The reply of `A` that its job read.
+fn reply_of<A: Ask>(read: Read) -> A::Reply
+where
     A::Reply: 'static,
 {
-    let call = move || {
-        let s = opened()?;
-        whole_on(&s, &args).map_err(|r| api::Refused { why: said(&r), ..r })
-    };
-    match gio::spawn_blocking(call).await {
-        Ok(reply) => reply,
+    *read.downcast().expect("a job reads the reply of its own request")
+}
+
+/// Runs a request's job on a blocking worker, on a connection of its own,
+/// without holding up the window: one worker, written once for every
+/// request.
+#[inline(never)]
+async fn on_worker(job: Job) -> Result<Read, api::Refused> {
+    match gio::spawn_blocking(move || job(&opened()?)).await {
+        Ok(read) => read,
         Err(_) => Err(api::Refused::new(1, "the request failed")),
     }
 }
@@ -1051,6 +1156,15 @@ fn exchange_bytes(s: &Socket, msg: &[u8]) -> Result<Vec<u8>, api::Refused> {
 /// a message on its own is left out and the rest shown, and how many were
 /// left out is said in the window's log.
 pub(crate) fn whole_on<A: Ask>(s: &Socket, args: &A) -> Result<A::Reply, api::Refused> {
+    // A reply that does not come in pages is the one message back, read
+    // as the crate's pages would read it, with nothing to join; known when
+    // the window is compiled, so that a request of either kind is compiled
+    // with only its own way of asking.
+    if const { matches!(A::REQUEST.page, cardinal_interface::Page::Whole) } {
+        let reply = exchange_bytes(s, &args.encode()?)?;
+        return cardinal_interface::typed::read_reply::<A>(&reply)?
+            .map_err(|failed| refusal(A::REQUEST.name, failed));
+    }
     let whole = client::ask_past(&mut Link(s), args)?
         .map_err(|failed| refusal(A::REQUEST.name, failed))?;
     left_out(A::REQUEST.name, whole.left_out.len());

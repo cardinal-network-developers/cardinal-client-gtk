@@ -18,9 +18,15 @@ purpose (below).
       service::asked(iface::FilesArgs { path: Some(path.to_owned()), ..iface::FilesArgs::new() })
 
   `service::asked` (and `refused_typed`, which keeps the error's number)
-  runs it on a blocking worker as `ask` does, through the crate's own
-  client: `client::ask_past` over `service::Link`, the window's socket as
-  a `client::Transport`. Small builders beside their callers
+  runs it on the one blocking worker (`service::on_worker`, written once
+  for every request: each request's own part is a boxed job). A request
+  whose reply comes whole is its message out and its reply back, read
+  with `typed::read_reply` (`service::answer`, written once, with only
+  `read_as::<A>` per request); one that comes in pages is asked through
+  the crate's own client, `client::ask_past` over `service::Link`, the
+  window's socket as a `client::Transport` (`service::whole_on`). Which
+  of the two a request is, is known when it is compiled (`if const`), so
+  that each is compiled with its own way alone. Small builders beside their callers
   (`ui::files_in`, `ui::say_args`, `ui::mark_read`, `ui::call_start_with`,
   `ui::call_answer`) keep each request's shape in one place, so that the
   same-bytes test can call the same one. A conversation is read back from
@@ -132,10 +138,26 @@ purpose (below).
 bench -- --ignored --nocapture --test-threads 1`). On Saint Joseph, release,
 2026-11-26, best of 20: a folder of 5,000 entries 7.0 ms and 160,055
 allocations by name, 1.7 ms and 10,020 typed; a conversation list of 300
-1.5 ms and 31,528 allocations, 0.38 ms and 3,908. The binary is larger while
-both ways are in it: `cardinal-gtk` stripped 4,383,760 bytes on main,
-4,558,112 here (+4.0%); the crate's readers are about 160 KB, the way by
-name still about 185 KB and serde 130 KB, which go as the rest is typed.
+1.5 ms and 31,528 allocations, 0.38 ms and 3,908.
+
+**Size** (`cardinal-gtk`, release, stripped, on Saint Joseph, 2026-11-26;
+main 112fa3a built the same way: 4,385,872). Typed through the crate's
+client for every request, with the old tree gone: 5,533,232 (+26%).
+The asking was then monomorphized per request: the crate's `Pages` and
+`ask_past`, `whole_on`, a `spawn_blocking` closure, `asked` and
+`refused_typed`, about 7 KB a request. With one worker and a reply that
+comes whole carried as bytes (above): 4,643,680 (+5.9%), about 1.5 KB a
+request (its job, `read_as`, `reply_of`, `asked`). What is left over main
+is the typed records' own reading, monomorphized here from the crate:
+`<Vec<T> as Wire>::read` 121 KB (41 item types), `typed::read_reply`
+91 KB (79 replies), `typed::read_field` 56 KB (92), a record's
+`read_fields` 25 KB, `invalid`/`measure`/`write` 36 KB, their drop glue
+about 70 KB; and `Pages::took` 41 KB for the 15 requests that come in
+pages. Writing those once in the crate (a list read over a `dyn` item
+reader, as `Paging` is, and a field read over its row) is what would
+bring the window under main; the crate is not changed here. With one
+codegen unit (as the node builds its releases) both are smaller and
+nearer: main 3,899,152, typed with the cut 3,968,656 (+1.8%).
 
 ## What is converted
 
