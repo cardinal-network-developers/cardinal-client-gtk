@@ -5,7 +5,10 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use crate::api::{self, Value};
+use crate::api;
+#[cfg(test)]
+use crate::api::Value;
+#[cfg(test)]
 use crate::named;
 use adw::prelude::*;
 use gtk::accessible::Property;
@@ -19,7 +22,7 @@ use cardinal_interface as iface;
 use cardinal_interface::typed::Reference;
 use crate::notices::{self, Notices};
 use crate::qr::{self, Qr};
-use crate::service::{self, ask, News};
+use crate::service::{self, News};
 use crate::thumbs;
 
 /// How long a note stays up.
@@ -4244,9 +4247,9 @@ fn copy_to_devices(ui: &Rc<Ui>) {
             Ok(Some(t)) if !t.is_empty() => t.to_string(),
             _ => return say(&ui, "There is no text on the clipboard.", None),
         };
-        match ask(named!({"cmd": "clip-copy", "text": text})).await {
+        match service::asked(clip_copy(&text)).await {
             Ok(v) => {
-                let said = match v["devices"].as_u64().unwrap_or(0) {
+                let said = match v.devices {
                     0 => "None of your other devices is online.".to_owned(),
                     1 => "Copied to your other device.".to_owned(),
                     n => format!("Copied to your {n} other devices."),
@@ -4265,12 +4268,12 @@ fn copy_here(ui: &Rc<Ui>) {
     ui.window.present();
     let ui = ui.clone();
     glib::spawn_future_local(async move {
-        match ask(named!({"cmd": "clip"})).await {
-            Ok(c) => match c["text"].as_str() {
+        match service::asked(iface::ClipArgs::new()).await {
+            Ok(c) => match c.text.as_deref() {
                 Some(text) => {
                     WidgetExt::display(&ui.window).clipboard().set_text(text);
                     ui.app.withdraw_notification(crate::notify::CLIP_ID);
-                    let from = c["from"].as_str().unwrap_or("your other device");
+                    let from = c.from.as_deref().unwrap_or("your other device");
                     say(&ui, &format!("Copied here, from {from}."), None);
                 }
                 None => say(
@@ -5506,7 +5509,7 @@ async fn load(ui: &Rc<Ui>) {
         show_current(ui, &view);
     }
     // A copy on another of the person's devices (a service before 0.1.18 has none).
-    if let Ok(c) = ask(named!({"cmd": "clip"})).await {
+    if let Ok(c) = service::asked(iface::ClipArgs::new()).await {
         ui.notices.borrow_mut().clip(&c);
     }
     if let Ok(v) = service::asked(iface::ConversationsArgs::new()).await {
@@ -5529,10 +5532,10 @@ async fn load(ui: &Rc<Ui>) {
             .map(|r| r.introductions)
             .unwrap_or_default();
         // A service that cannot host anyone says nothing of it.
-        let hosting = ask(named!({"cmd": "hosting"}))
+        let hosting = service::asked(iface::HostingArgs::new())
             .await
             .ok()
-            .and_then(|v| api::from_value::<model::HostingList>(v).ok());
+            .map(|v| model::HostingList::from(&v));
         if let (Some(h), Some(me)) = (&hosting, me.as_deref()) {
             fold_host_cards(ui, me, h, &list);
         }
@@ -5599,20 +5602,20 @@ async fn load(ui: &Rc<Ui>) {
     }
     if ui.state.borrow().prefs_open {
         {
-            let me = ask(named!({"cmd": "me"})).await.unwrap_or_default();
-            let name = me["name"].as_str().unwrap_or_default();
+            let me = service::asked(iface::MeArgs::new()).await.map(|m| m.name);
+            let name = me.as_deref().unwrap_or_default();
             ui.devices.you.set_subtitle(name);
             ui.devices.you.set_widget_name(name);
             draw_guardians(ui);
-            let markers = ask(named!({"cmd": "read-markers"})).await.ok();
+            let markers = service::asked(iface::ReadMarkersArgs::new()).await.ok();
             // Asked of the radio, so that why it cannot be used is said
             // before it is turned on; a service without it, as status says.
-            let bluetooth = match ask(named!({"cmd": "bluetooth"})).await {
-                Ok(b) => api::from_value(b).ok(),
-                Err(_) => Some(model::Bluetooth::from(&status.bluetooth)),
+            let bluetooth = match service::asked(iface::BluetoothArgs::new()).await {
+                Ok(b) => model::Bluetooth::from(&b),
+                Err(_) => model::Bluetooth::from(&status.bluetooth),
             };
-            draw_settings(ui, &status, markers.as_ref(), bluetooth.as_ref());
-            let usage = ask(named!({"cmd": "space-usage"})).await.ok();
+            draw_settings(ui, &status, markers.as_ref(), Some(&bluetooth));
+            let usage = service::asked(iface::SpaceUsageArgs::new()).await.ok();
             draw_storage(ui, usage.as_ref());
             draw_hosting_list(ui);
         }
@@ -5718,7 +5721,7 @@ fn draw_kept(ui: &Rc<Ui>, kept: &[iface::KeptChange]) {
 fn draw_settings(
     ui: &Rc<Ui>,
     status: &iface::StatusReply,
-    markers: Option<&Value>,
+    markers: Option<&iface::ReadMarkersReply>,
     bluetooth: Option<&model::Bluetooth>,
 ) {
     let p = &ui.settings;
@@ -5733,7 +5736,7 @@ fn draw_settings(
     p.mine.set_active(n.mine);
     p.everywhere.set_active(r.everywhere);
     p.this_device.set_active(r.this_device);
-    let on = markers.and_then(|m| m["on"].as_bool());
+    let on = markers.map(|m| m.on);
     p.read_markers_row.set_visible(on.is_some());
     p.read_markers.set_active(on.unwrap_or(true));
     let b = bluetooth.cloned().unwrap_or_default();
@@ -5751,7 +5754,7 @@ fn draw_settings(
 /// What this device holds of each space, with Empty now for each and for
 /// all, and how long history is kept (`space-usage`); hidden where the
 /// service does not say.
-fn draw_storage(ui: &Rc<Ui>, usage: Option<&Value>) {
+fn draw_storage(ui: &Rc<Ui>, usage: Option<&iface::SpaceUsageReply>) {
     let p = &ui.settings;
     p.storage.set_visible(usage.is_some());
     let Some(usage) = usage else { return };
@@ -5772,7 +5775,7 @@ fn draw_storage(ui: &Rc<Ui>, usage: Option<&Value>) {
         let says = column(2);
         says.set_hexpand(true);
         let name = match u.name.trim() {
-            "" => format!("A space ({})", u.space.get(..8).unwrap_or(&u.space)),
+            "" => format!("A space ({})", hex(&u.space[..4])),
             n => n.to_owned(),
         };
         says.append(&one_line(&name, &[]));
@@ -5787,10 +5790,10 @@ fn draw_storage(ui: &Rc<Ui>, usage: Option<&Value>) {
             b.update_property(&[Property::Label(&format!(
                 "Empty {name}'s history now on this device"
             ))]);
-            let (ui, space) = (ui.clone(), u.space.clone());
+            let (ui, space) = (ui.clone(), u.space);
             b.connect_clicked(move |b| {
                 b.set_sensitive(false);
-                empty_history(&ui, Some(space.clone()));
+                empty_history(&ui, Some(space));
             });
             line.append(&b);
         }
@@ -5799,21 +5802,17 @@ fn draw_storage(ui: &Rc<Ui>, usage: Option<&Value>) {
 }
 
 /// "Empty now", for one space or (`None`) all, on this device alone.
-fn empty_history(ui: &Rc<Ui>, space: Option<String>) {
+fn empty_history(ui: &Rc<Ui>, space: Option<[u8; 32]>) {
     let ui = ui.clone();
     glib::spawn_future_local(async move {
-        let mut req = named!({"cmd": "history-empty"});
-        if let Some(s) = &space {
-            req["space"] = api::id(s);
-        }
         let p = &ui.settings;
-        let said = match ask(req).await {
+        let said = match service::asked(history_empty(space.as_ref())).await {
             Ok(v) => model::emptied_line(&v),
             Err(e) => e,
         };
         p.storage_said.set_text(&said);
         p.storage_said.set_visible(true);
-        let usage = ask(named!({"cmd": "space-usage"})).await.ok();
+        let usage = service::asked(iface::SpaceUsageArgs::new()).await.ok();
         draw_storage(&ui, usage.as_ref());
     });
 }
@@ -5827,7 +5826,7 @@ fn answer_network(ui: &Rc<Ui>, mine: bool) {
     let ui = ui.clone();
     glib::spawn_future_local(async move {
         ui.network_bar.set_visible(false);
-        if let Err(e) = ask(named!({"cmd": "network", "mine": mine})).await {
+        if let Err(e) = service::asked(network_mine(mine)).await {
             say(&ui, &e, None);
         }
         refresh(&ui);
@@ -5836,13 +5835,16 @@ fn answer_network(ui: &Rc<Ui>, mine: bool) {
 
 /// One of the switches of settings: routers, on every device or this one
 /// (`router`), read markers (`read-markers`), or Bluetooth (`bluetooth`).
-fn set_switch(ui: &Rc<Ui>, req: Value) {
+fn set_switch<A: iface::typed::Ask + 'static>(ui: &Rc<Ui>, req: A)
+where
+    A::Reply: 'static,
+{
     if ui.state.borrow().drawing {
         return;
     }
     let ui = ui.clone();
     glib::spawn_future_local(async move {
-        if let Err(e) = ask(req).await {
+        if let Err(e) = service::asked(req).await {
             say(&ui, &e, None);
         }
         refresh(&ui);
@@ -7174,8 +7176,8 @@ fn start_group_call(ui: &Rc<Ui>, people: Vec<Conversation>, end_first: bool) {
         let group = match found {
             Some(id) => id,
             None => {
-                let me = ask(named!({"cmd": "me"})).await.unwrap_or_default();
-                let mut names = vec![me["name"].as_str().unwrap_or("Someone").to_owned()];
+                let me = service::asked(iface::MeArgs::new()).await.map(|m| m.name);
+                let mut names = vec![me.unwrap_or_else(|_| "Someone".to_owned())];
                 names.extend(people.iter().map(model::suggested_name));
                 let req = call_group_create(&model::call_group_name(&names), &wanted);
                 match service::asked(req).await {
@@ -8717,23 +8719,15 @@ fn host_dialog(ui: &Rc<Ui>, who: &str, name: &str, standing: Option<model::Hosti
             wrong.set_visible(true);
             return;
         }
-        let devices = Value::List(chosen.iter().map(Value::from).collect());
-        let req = named!({"cmd": "host-offer", "who": api::id(&who), "devices": devices,
-                          "envelopes": n, "relay_mb": mb});
+        let req = host_offer(&who, &chosen, n, mb);
         w.close();
         let (u, name) = (u.clone(), name.clone());
         glib::spawn_future_local(async move {
-            match ask(req).await {
+            match service::asked(req).await {
                 Ok(v) => {
-                    let on: Vec<String> = v["devices"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|d| d.as_str().map(str::to_owned))
-                        .collect();
-                    let mut said = model::host_offered(&name, &on, changing);
+                    let mut said = model::host_offered(&name, &v.devices, changing);
                     // What the person offered is told the devices see.
-                    if let Some(sees) = v["sees"].as_str().filter(|s| !s.is_empty()) {
+                    if let Some(sees) = Some(&*v.sees).filter(|s| !s.is_empty()) {
                         said = format!("{said} {}", model::host_offered_sees(&name, sees));
                     }
                     say(&u, &said, None);
@@ -8752,10 +8746,12 @@ fn host_dialog(ui: &Rc<Ui>, who: &str, name: &str, standing: Option<model::Hosti
 type Failed = Option<Box<dyn Fn(String)>>;
 
 fn host_accept(ui: &Rc<Ui>, who: &str, name: &str, failed: Failed) {
-    let req = named!({"cmd": "host-accept", "who": api::id(who)});
+    let req = iface::HostAcceptArgs {
+        who: Some(records::held(who)),
+    };
     let (u, name) = (ui.clone(), name.to_owned());
     glib::spawn_future_local(async move {
-        match ask(req).await {
+        match service::asked(req).await {
             Ok(_) => say(&u, &model::host_accepted(&name), None),
             Err(e) => match failed {
                 Some(f) => f(e),
@@ -8768,7 +8764,9 @@ fn host_accept(ui: &Rc<Ui>, who: &str, name: &str, failed: Failed) {
 
 /// Ends a hosting either way, or declines an offer; nothing undoes it.
 fn host_end(ui: &Rc<Ui>, who: &str, done: String, failed: Failed) {
-    let req = named!({"cmd": "host-end", "who": api::id(who)});
+    let req = iface::HostEndArgs {
+        who: Some(records::held(who)),
+    };
     // So that its card says who ended it.
     {
         let mut st = ui.state.borrow_mut();
@@ -8781,7 +8779,7 @@ fn host_end(ui: &Rc<Ui>, who: &str, done: String, failed: Failed) {
     }
     let u = ui.clone();
     glib::spawn_future_local(async move {
-        match ask(req).await {
+        match service::asked(req).await {
             Ok(_) => say(&u, &done, None),
             Err(e) => match failed {
                 Some(f) => f(e),
@@ -9586,13 +9584,9 @@ fn ask_leave(ui: &Rc<Ui>, id: String, open_here: bool) {
             l.name = c.name.clone();
         }
         let note = if c.for_call {
-            // `space-usage`, still asked by name, names each space in hex.
-            let space = hex(&group);
-            let usage = ask(named!({"cmd": "space-usage"})).await.ok();
+            let usage = service::asked(iface::SpaceUsageArgs::new()).await.ok();
             let files = usage.as_ref().is_some_and(|v| {
-                model::usage(v)
-                    .iter()
-                    .any(|u| u.space == space && u.live_bytes > 0)
+                v.spaces.iter().any(|u| u.space == group && u.live_bytes > 0)
             });
             model::leaving_call_group_line(c.last.is_some(), files)
         } else {
@@ -12366,9 +12360,9 @@ fn rename_device(ui: &Rc<Ui>, key: &str, name: &str) {
         }
         let (u, key) = (u.clone(), key.clone());
         glib::spawn_future_local(async move {
-            let req = named!({"cmd": "device-rename", "device": api::id(&key), "name": new});
+            let req = device_rename(&key, &new);
             // An older service says it is older (service::said).
-            if let Err(e) = ask(req).await {
+            if let Err(e) = service::asked(req).await {
                 say(&u, &e, None);
             }
             refresh(&u);
@@ -12440,6 +12434,110 @@ pub(crate) fn mark_read(chat: ChatId) -> iface::MarkReadArgs {
     iface::MarkReadArgs {
         who: chat.who(),
         group: chat.group(),
+    }
+}
+
+// ---- What the window asks of the service's settings, hosting, pairing
+// ---- and invitations, each in one place, so that the same-bytes test
+// ---- asks the same.
+
+/// What the person copied, for their other devices.
+pub(crate) fn clip_copy(text: &str) -> iface::ClipCopyArgs {
+    iface::ClipCopyArgs {
+        text: Some(text.to_owned()),
+    }
+}
+
+/// "Empty now", of one space, by its id, or of all.
+pub(crate) fn history_empty(space: Option<&[u8; 32]>) -> iface::HistoryEmptyArgs {
+    iface::HistoryEmptyArgs {
+        space: space.map(|s| records::id(s)),
+    }
+}
+
+/// How long history is kept, in days, for every space.
+pub(crate) fn keep_old(days: i32) -> iface::KeepOldArgs {
+    iface::KeepOldArgs {
+        keep: Some(days.to_string()),
+        space: None,
+    }
+}
+
+/// "Is this your network?", answered.
+pub(crate) fn network_mine(mine: bool) -> iface::NetworkArgs {
+    iface::NetworkArgs {
+        mine: Some(mine),
+        name: None,
+    }
+}
+
+/// Routers on every device, or on this one.
+pub(crate) fn router(on: bool, this_device: bool) -> iface::RouterArgs {
+    iface::RouterArgs {
+        on: Some(on),
+        this_device: this_device.then_some(true),
+    }
+}
+
+/// Bluetooth's mode (D74).
+pub(crate) fn bluetooth_set(mode: &str) -> iface::BluetoothArgs {
+    iface::BluetoothArgs {
+        mode: Some(mode.to_owned()),
+    }
+}
+
+/// An offer to host a contact, by the window's key for them, on these
+/// devices, with what may wait and be relayed for them a day.
+pub(crate) fn host_offer(who: &str, devices: &[String], envelopes: u64, relay_mb: u64) -> iface::HostOfferArgs {
+    iface::HostOfferArgs {
+        who: Some(records::held(who)),
+        devices: Some(devices.to_vec()),
+        envelopes: Some(envelopes),
+        relay_mb: Some(relay_mb),
+    }
+}
+
+/// One of the person's devices renamed, by its key as Your devices holds it.
+pub(crate) fn device_rename(key: &str, name: &str) -> iface::DeviceRenameArgs {
+    iface::DeviceRenameArgs {
+        device: Some(records::held(key)),
+        name: Some(name.to_owned()),
+    }
+}
+
+/// An invitation: for hosts alone or not, at an address typed, if any.
+pub(crate) fn invite(hosts_only: bool, address: &str) -> iface::InviteArgs {
+    iface::InviteArgs {
+        hosts_only: Some(hosts_only),
+        address: (!address.is_empty()).then(|| address.to_owned()),
+        ..iface::InviteArgs::new()
+    }
+}
+
+/// An invitation taken up; a new device's for a recovery, for whom of
+/// those this person guards, by name.
+pub(crate) fn accept(code: &str, whom: Option<&str>) -> iface::AcceptArgs {
+    iface::AcceptArgs {
+        code: Some(code.to_owned()),
+        r#for: whom.map(|n| Reference::Typed(n.to_owned())),
+        ..iface::AcceptArgs::new()
+    }
+}
+
+/// A code to show, for a device already in use, named as typed if it is.
+pub(crate) fn pair_show(device: &str) -> iface::PairShowArgs {
+    iface::PairShowArgs {
+        device: (!device.is_empty()).then(|| device.to_owned()),
+        ..iface::PairShowArgs::new()
+    }
+}
+
+/// The code another device shows, typed here; as an admin, if ticked.
+pub(crate) fn pair_type(code: &str, admin: bool) -> iface::PairTypeArgs {
+    iface::PairTypeArgs {
+        code: Some(code.to_owned()),
+        admin: admin.then_some(true),
+        ..iface::PairTypeArgs::new()
     }
 }
 
@@ -13128,7 +13226,8 @@ fn change_me(ui: &Rc<Ui>) {
     ask_name(ui, "Your name", &now, "Change", move |new| {
         let u = u.clone();
         glib::spawn_future_local(async move {
-            if let Err(e) = ask(named!({"cmd": "me", "name": new})).await {
+            let req = iface::MeArgs { name: Some(new) };
+            if let Err(e) = service::asked(req).await {
                 say(&u, &e, None);
             }
             refresh(&u);
@@ -13234,15 +13333,12 @@ fn undo_refusal(ui: &Rc<Ui>) {
 fn make_invitation(ui: &Rc<Ui>) {
     let hosts_only = ui.add.hosts_only.is_active();
     let address = ui.add.address.text().trim().to_owned();
-    let mut req = named!({"cmd": "invite", "hosts_only": hosts_only});
-    if !address.is_empty() {
-        req["address"] = named!(address);
-    }
+    let req = invite(hosts_only, &address);
     let ui = ui.clone();
     glib::spawn_future_local(async move {
-        match ask(req).await {
+        match service::asked(req).await {
             Ok(v) => {
-                let code = v["code"].as_str().unwrap_or_default().to_owned();
+                let code = v.code;
                 ui.add.code.set_text(&code);
                 ui.add.made.set_visible(true);
                 ui.add.copy.set_label("Copy");
@@ -13316,10 +13412,10 @@ fn use_invitation(ui: &Rc<Ui>) {
     ui.add.said.set_text("Connecting…");
     let ui = ui.clone();
     glib::spawn_future_local(async move {
-        match service::refused(named!({"cmd": "accept", "code": code})).await {
+        match service::refused_typed(accept(&code, None)).await {
             // The new device of someone this person guards: a recovery, not
             // a contact, shown with the people they guard.
-            Ok(v) if v["recovery_of"].is_string() => {
+            Ok(v) if v.recovery_of.is_some() => {
                 ui.add.accept.set_text("");
                 ui.add.said.set_text(
                     "That is the new device of someone you guard. Their recovery is under \
@@ -13386,8 +13482,7 @@ fn ask_whom(ui: &Rc<Ui>, code: &str) {
             pick.connect_clicked(move |_| {
                 let (u, w, code, name) = (u.clone(), w.clone(), code.clone(), name.clone());
                 glib::spawn_future_local(async move {
-                    let req = named!({"cmd": "accept", "code": code, "for": name});
-                    match ask(req).await {
+                    match service::asked(accept(&code, Some(&name))).await {
                         Ok(_) => {
                             w.close();
                             u.add.accept.set_text("");
@@ -13478,44 +13573,38 @@ fn join_devices(ui: &Rc<Ui>) {
     let device = ui.setup.device.text().trim().to_owned();
     let ui = ui.clone();
     glib::spawn_future_local(async move {
-        let mut req = named!({"cmd": "pair-show"});
-        if !device.is_empty() {
-            req["device"] = named!(device);
-        }
-        let shown = match ask(req).await {
+        let shown = match service::asked(pair_show(&device)).await {
             Ok(v) => v,
             Err(e) => {
                 say(&ui, &e, None);
                 return;
             }
         };
-        ui.setup
-            .code
-            .set_text(shown["code"].as_str().unwrap_or_default());
+        ui.setup.code.set_text(&shown.code);
         ui.setup.steps.set_visible_child_name("pairing");
         loop {
             glib::timeout_future_seconds(1).await;
-            let Ok(v) = ask(named!({"cmd": "pair-status"})).await else {
+            let Ok(v) = service::asked(iface::PairStatusArgs::new()).await else {
                 return;
             };
-            match v["state"].as_str() {
-                Some("joining") => {
-                    let line = model::joining_line(v["admin"].as_str(), v["power"].as_str());
+            match &*v.state {
+                "joining" => {
+                    let line = model::joining_line(v.admin.as_deref(), v.power.as_deref());
                     ui.setup.joining.set_text(&line);
                 }
-                Some("joined") => {
+                "joined" => {
                     // Said again past the page, which goes: joining may be
                     // over before it was asked.
-                    if let Some(line) = model::joined_line(v["power"].as_str()) {
+                    if let Some(line) = model::joined_line(v.power.as_deref()) {
                         say(&ui, line, None);
                     }
                     refresh(&ui);
                     return;
                 }
-                Some("failed") => {
+                "failed" => {
                     ui.setup
                         .joining
-                        .set_text(v["error"].as_str().unwrap_or("That did not work."));
+                        .set_text(v.error.as_deref().unwrap_or("That did not work."));
                     return;
                 }
                 _ => {}
@@ -13533,15 +13622,11 @@ fn add_device(ui: &Rc<Ui>) {
     let admin = ui.devices.add_admin.is_active();
     let ui = ui.clone();
     glib::spawn_future_local(async move {
-        let mut req = named!({"cmd": "pair-type", "code": code});
-        if admin {
-            req["admin"] = named!(true);
-        }
-        match ask(req).await {
+        match service::asked(pair_type(&code, admin)).await {
             Ok(v) => {
                 ui.devices.code.set_text("");
                 ui.devices.add_admin.set_active(false);
-                let name = v["name"].as_str().unwrap_or("The device");
+                let name = &v.name;
                 ui.devices.said.set_text(&format!("{name} is added."));
                 refresh(&ui);
             }
@@ -13994,27 +14079,26 @@ fn connect(ui: &Rc<Ui>) {
         .connect_active_notify(move |s| answer_network(&u, s.is_active()));
     let u = ui.clone();
     ui.settings.everywhere.connect_active_notify(move |s| {
-        set_switch(&u, named!({"cmd": "router", "on": s.is_active()}))
+        set_switch(&u, router(s.is_active(), false))
     });
     let u = ui.clone();
     ui.settings.this_device.connect_active_notify(move |s| {
-        let req = named!({"cmd": "router", "on": s.is_active(), "this_device": true});
-        set_switch(&u, req)
+        set_switch(&u, router(s.is_active(), true))
     });
     let u = ui.clone();
     ui.settings.read_markers.connect_active_notify(move |s| {
-        set_switch(&u, named!({"cmd": "read-markers", "on": s.is_active()}))
+        set_switch(&u, iface::ReadMarkersArgs { on: Some(s.is_active()) })
     });
     // Bluetooth's two switches make one of three modes (D74).
     let u = ui.clone();
     ui.settings.nearby.connect_active_notify(move |s| {
         let mode = model::bluetooth_mode(s.is_active(), u.settings.closed_too.is_active());
-        set_switch(&u, named!({"cmd": "bluetooth", "mode": mode}))
+        set_switch(&u, bluetooth_set(mode))
     });
     let u = ui.clone();
     ui.settings.closed_too.connect_active_notify(move |s| {
         let mode = model::bluetooth_mode(true, s.is_active());
-        set_switch(&u, named!({"cmd": "bluetooth", "mode": mode}))
+        set_switch(&u, bluetooth_set(mode))
     });
     // Storage (D85): emptying all history now, and how long it is kept.
     let u = ui.clone();
@@ -14027,14 +14111,14 @@ fn connect(ui: &Rc<Ui>) {
         let u = u.clone();
         glib::spawn_future_local(async move {
             let p = &u.settings;
-            let said = match ask(named!({"cmd": "keep-old", "keep": days.to_string()})).await {
+            let said = match service::asked(keep_old(days)).await {
                 Ok(_) if days == 0 => "No history is kept.".to_owned(),
-                Ok(v) => format!("History is kept for {}.", v["keep"].as_str().unwrap_or("")),
+                Ok(v) => format!("History is kept for {}.", v.keep),
                 Err(e) => e,
             };
             p.storage_said.set_text(&said);
             p.storage_said.set_visible(true);
-            let usage = ask(named!({"cmd": "space-usage"})).await.ok();
+            let usage = service::asked(iface::SpaceUsageArgs::new()).await.ok();
             draw_storage(&u, usage.as_ref());
         });
     });

@@ -712,3 +712,84 @@ fn guardian_and_recovery_requests_say_what_they_said_by_name() {
         same(named!({"cmd": "setup-finish", "name": name, "answers": answers}), ui::setup_finish(name, &answers));
     }
 }
+
+/// What the window asks of its settings, hosting, pairing and invitations,
+/// each shape it builds, as the old way built it: a host card's or a
+/// device's key, held as hex, as bytes where it is an id's length and as
+/// text where it is not, as `api::id` sent it.
+#[test]
+fn settings_hosting_and_pairing_say_what_they_said_by_name() {
+    for cmd in ["clip", "me", "read-markers", "bluetooth", "router", "network", "hosting", "space-usage", "pair-status"] {
+        let old = by_name(&named!({ "cmd": cmd }));
+        let typed = match cmd {
+            "clip" => iface::ClipArgs::new().encode(),
+            "me" => iface::MeArgs::new().encode(),
+            "read-markers" => iface::ReadMarkersArgs::new().encode(),
+            "bluetooth" => iface::BluetoothArgs::new().encode(),
+            "router" => iface::RouterArgs::new().encode(),
+            "network" => iface::NetworkArgs::new().encode(),
+            "hosting" => iface::HostingArgs::new().encode(),
+            "space-usage" => iface::SpaceUsageArgs::new().encode(),
+            _ => iface::PairStatusArgs::new().encode(),
+        };
+        assert_eq!(old, typed.unwrap(), "{cmd}");
+    }
+    // and space-usage's next page, as the crate asks it
+    let page = iface::SpaceUsageReply {
+        next: Some(1),
+        ..new!(iface::SpaceUsageReply { spaces: Vec::new(), more: true })
+    };
+    same(named!({"cmd": "space-usage", "after": 1u64}), iface::SpaceUsageArgs::new().next_page(&page).unwrap());
+    for text in ["for my other devices", "", "two\nlines"] {
+        same(named!({"cmd": "clip-copy", "text": text}), ui::clip_copy(text));
+    }
+    for name in ["Ana", ""] {
+        same(named!({"cmd": "me", "name": name}), iface::MeArgs { name: Some(name.to_owned()) });
+    }
+    for on in [true, false] {
+        same(named!({"cmd": "read-markers", "on": on}), iface::ReadMarkersArgs { on: Some(on) });
+        same(named!({"cmd": "network", "mine": on}), ui::network_mine(on));
+        same(named!({"cmd": "router", "on": on}), ui::router(on, false));
+        same(named!({"cmd": "router", "on": on, "this_device": true}), ui::router(on, true));
+    }
+    for (nearby, closed) in [(false, false), (true, false), (true, true)] {
+        let mode = model::bluetooth_mode(nearby, closed);
+        same(named!({"cmd": "bluetooth", "mode": mode}), ui::bluetooth_set(mode));
+    }
+    same(named!({"cmd": "history-empty"}), ui::history_empty(None));
+    same(named!({"cmd": "history-empty", "space": api::id(&g())}), ui::history_empty(Some(&gb())));
+    for days in [30, 1, 0] {
+        same(named!({"cmd": "keep-old", "keep": days.to_string()}), ui::keep_old(days));
+    }
+    // A host card's key: a whole identity, its start, or no id at all.
+    let whole = hex::encode([0x5a; 32]);
+    for who in [whole.as_str(), P, "Grandma", "", "abc"] {
+        for devices in [vec!["attic".to_owned()], vec!["attic".to_owned(), "Saint Joseph".to_owned()]] {
+            let list = Value::List(devices.iter().map(Value::from).collect());
+            same(
+                named!({"cmd": "host-offer", "who": api::id(who), "devices": list, "envelopes": 256u64, "relay_mb": 50u64}),
+                ui::host_offer(who, &devices, 256, 50),
+            );
+        }
+        same(named!({"cmd": "host-accept", "who": api::id(who)}), iface::HostAcceptArgs { who: Some(records::held(who)) });
+        same(named!({"cmd": "host-end", "who": api::id(who)}), iface::HostEndArgs { who: Some(records::held(who)) });
+        same(named!({"cmd": "device-rename", "device": api::id(who), "name": "Ana's phone"}), ui::device_rename(who, "Ana's phone"));
+    }
+    for hosts_only in [false, true] {
+        same(named!({"cmd": "invite", "hosts_only": hosts_only}), ui::invite(hosts_only, ""));
+        same(
+            named!({"cmd": "invite", "hosts_only": hosts_only, "address": "127.0.0.1:7000"}),
+            ui::invite(hosts_only, "127.0.0.1:7000"),
+        );
+    }
+    for code in ["cardinal:AAAA", ""] {
+        same(named!({"cmd": "accept", "code": code}), ui::accept(code, None));
+        for name in ["Ana", P] {
+            same(named!({"cmd": "accept", "code": code, "for": name}), ui::accept(code, Some(name)));
+        }
+        same(named!({"cmd": "pair-type", "code": code}), ui::pair_type(code, false));
+        same(named!({"cmd": "pair-type", "code": code, "admin": true}), ui::pair_type(code, true));
+    }
+    same(named!({"cmd": "pair-show"}), ui::pair_show(""));
+    same(named!({"cmd": "pair-show", "device": "Ana's laptop"}), ui::pair_show("Ana's laptop"));
+}

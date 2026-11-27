@@ -166,6 +166,19 @@ way by name did), restore, deleted (`model::DeletedFile` from the crate's,
 its id bytes), undelete, conflicts (how many), and share (whom by the
 row's name, the start of their id, as text, as it always went); the old
 `every_page` is gone, every page being the crate's; and
+**the rest**: clip and clip-copy (`notify::clip_is_news` over the crate's
+`ClipReply`), me, read-markers, bluetooth (the window's `Bluetooth` from
+its own reply), router, network, hosting (`model::HostingList`, `Hosting`
+and `Hostable` from the crate's, in `records.rs`: whom with, the message
+it comes after and whose end it was in hex, as the window's keys for a
+person and the host cards it keeps on disk name them), host-offer,
+-accept, -end, space-usage (`model::SpaceUsage`, its space as bytes),
+history-empty and keep-old, device-rename, invite, accept (with its
+error 6, as before), pair-show, -status, -type, and what `cardinal store`
+writes (`service::store_said`, the crate's `StoreReply`). A request
+naming one of the window's keys held as hex (a host card's, a device's)
+names it as the way by name did, by `records::held`: its bytes where it
+is an id's length, the text otherwise. Nothing is asked by name.
 **recovery and guardians**: guardians, guarding and every request of a
 guardian's (guardians-ask, -set, -object; guarding-accept, -invite,
 -caution, -confirm-change, -endorse, -confirm, -never), recover,
@@ -194,21 +207,12 @@ folder is mounted, retention, the device's name, a metered link.
 
 ## What is left, and in what order
 
-By name, outside tests (2026-11-26, after recovery and guardians;
-counted as `"cmd": "` sites and `["field"]` reads): `ui.rs` 31 requests
-(20 request names), 108 reads by name, 2 `from_value`, 4 functions
-taking a `Value`; `model.rs` 2 reads, 2 `from_value` (usage, the
-program's store); `notify.rs` 3 reads (a copy's news); `service.rs` the
-old `call`/`pages`; `notices.rs` `clip`. (By the same count: after the
-files' other requests 61 requests, 39 names, 222 reads; after the
-messages' other requests 79 requests, 51 names; after the groups 85, 57;
-after status 121, 75, with 247 reads and 13 `from_value`.) Left in
-`ui.rs`, by request: space-usage 4, me 3, bluetooth 3, router 2,
-read-markers 2, clip 2, accept 2, and one each of pair-type,
-pair-status, pair-show, network, keep-old, invite, host-offer, hosting,
-host-end, host-accept, history-empty, device-rename, clip-copy. (invite,
-accept and device-rename belong to no family below; they go with the
-last.) In
+Nothing is asked by name outside tests (2026-11-26, after the rest).
+By the count of `"cmd": "` sites and `["field"]` reads in `ui.rs`: after
+recovery and guardians 31 requests (20 names), 108 reads, 2 `from_value`;
+after the files' other requests 61 requests, 39 names, 222 reads; after
+the messages' other requests 79, 51; after the groups 85, 57; after
+status 121, 75, with 247 reads and 13 `from_value`. In
 this order, each a commit with its proofs:
 
 1. ~~status~~ (done).
@@ -221,7 +225,7 @@ this order, each a commit with its proofs:
    next). In GTK no request is asked again after error 5: the words
    are asked on the page before (Choose guardians), and a refusal for
    want of them is said as the service says it, as before.
-6. **Hosting, network, bluetooth, clip, me, read-markers, space-usage**
+6. ~~Hosting, network, bluetooth, clip, me, read-markers, space-usage~~ (done)
    (with history-empty and keep-old), and invite, accept, device-rename.
 7. Then delete `src/api/table.rs`, `Value`, `named!`, `api::from_value`;
    move the kept old readers into the tests only, or delete them once a

@@ -59,7 +59,14 @@ CARDINAL_OLD_BIN (v0.1.18, a release the later ones cannot read):
   and the move his old devices confirmed is listed, asked to be undone
   (refused, on node 4320b4e) and dismissed;
 - setting up: the words, asked back wrong and then right; then always
-  on, which the recovery sheet names.
+  on, which the recovery sheet names;
+- settings as the window changes them: Ana's name, read markers, her
+  network, a copy for her devices, history emptied (of all, of one space,
+  of none) and kept for a while (and not, and wrong), her device renamed
+  (and one that is none), invitations made, taken up wrong, a code typed
+  wrong, a new device showing a code to pair, named and not; and Ana's
+  offer to host Bo after a message of hers, which he takes up and she
+  ends.
 
 After each step every request the window makes that only reads is asked
 of each, as it is and with pages small enough to need `next` (`limit`);
@@ -950,6 +957,66 @@ def main():
             kept.ask(pat, {"cmd": "recovery-sheet"})
             kept.look(pat)
         step("setting up", setting_up)
+
+        def settings_changed():
+            # What the window asks of the service's settings, as it asks it.
+            kept.ask(ana, {"cmd": "me", "name": "Ana Lee"})
+            kept.ask(ana, {"cmd": "me"})
+            kept.ask(ana, {"cmd": "me", "name": "Ana"})
+            kept.ask(ana, {"cmd": "read-markers", "on": False})
+            kept.ask(ana, {"cmd": "read-markers"})
+            kept.ask(ana, {"cmd": "read-markers", "on": True})
+            kept.ask(ana, {"cmd": "network", "mine": True})
+            kept.ask(ana, {"cmd": "network", "mine": False})
+            kept.ask(ana, {"cmd": "clip-copy", "text": "for my other devices"})
+            # Freeing space: all history, one space's, and one that is none.
+            for p in (ana, bo):
+                (root / "note.txt").write_text("a note, twice\n")
+                kept.ask(p, {"cmd": "put", "from": str(root / "note.txt"), "to": ""})
+                (root / "note.txt").write_text("a note, changed\n")
+                kept.ask(p, {"cmd": "put", "from": str(root / "note.txt"), "to": ""})
+            spaces = ana.ask({"cmd": "space-usage"})["spaces"]
+            kept.ask(ana, {"cmd": "space-usage"})
+            kept.ask(ana, {"cmd": "space-usage", "limit": 1})
+            kept.ask(ana, {"cmd": "history-empty", "space": bytes.fromhex(spaces[0]["space"])})
+            kept.ask(ana, {"cmd": "history-empty", "space": bytes(32)})
+            kept.ask(ana, {"cmd": "history-empty"})
+            kept.ask(bo, {"cmd": "history-empty"})
+            for keep in ("30", "1", "0", "a while"):
+                kept.ask(ana, {"cmd": "keep-old", "keep": keep})
+            kept.ask(ana, {"cmd": "space-usage"})
+            # A device of Ana's renamed, by its key as Your devices holds it,
+            # and one that is none.
+            this = next(d for d in ana.ask({"cmd": "status"})["devices"] if d.get("this"))
+            kept.ask(ana, {"cmd": "device-rename", "device": bytes.fromhex(this["key"]), "name": "Ana's phone"})
+            kept.ask(ana, {"cmd": "device-rename", "device": bytes(8), "name": "nobody's"})
+            # Invitations, made and taken up wrong; a pairing shown and typed
+            # wrong.
+            kept.ask(ana, {"cmd": "invite", "hosts_only": False})
+            kept.ask(ana, {"cmd": "invite", "hosts_only": True, "address": f"127.0.0.1:{ana.port}"})
+            kept.ask(bo, {"cmd": "accept", "code": "cardinal:not-an-invitation"})
+            kept.ask(bo, {"cmd": "accept", "code": ""})
+            kept.ask(ana, {"cmd": "pair-type", "code": "ABCD-EFGH"})
+            kept.ask(ana, {"cmd": "pair-type", "code": "ABCD-EFGH", "admin": True})
+            pat = person(root, "Quin")
+            people.append(pat)
+            until(lambda: answers(pat, {"cmd": "status"}).get("ok"), "Quin answers", 30)
+            kept.ask(pat, {"cmd": "pair-show", "device": "Quin's laptop"})
+            kept.ask(pat, {"cmd": "pair-status"})
+            kept.ask(pat, {"cmd": "pair-show"})
+            kept.ask(pat, {"cmd": "pair-status"})
+            # An offer to host, after a message: placed after it.
+            kept.ask(ana, {"cmd": "say", "who": ident(ana, bo), "text": "shall I keep your messages?"})
+            until(lambda: bo.ask({"cmd": "messages", "who": ident(bo, ana)})["messages"], "Bo hears Ana", 40)
+            kept.ask(ana, {"cmd": "host-offer", "who": ident(ana, bo), "envelopes": 256, "relay_mb": 50})
+            until(lambda: any(h.get("after") for h in bo.ask({"cmd": "hosting"})["hosting"]),
+                  "Bo is offered, after her message", 60)
+            for p in (ana, bo):
+                kept.ask(p, {"cmd": "hosting"})
+            kept.ask(bo, {"cmd": "host-accept", "who": ident(bo, ana)})
+            kept.ask(ana, {"cmd": "host-end", "who": ident(ana, bo)})
+            look()
+        step("settings as the window changes them", settings_changed)
     finally:
         for p in people:
             p.stop()

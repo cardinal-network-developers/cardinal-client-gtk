@@ -4,6 +4,7 @@
 use gtk::glib;
 use serde::Deserialize;
 
+#[cfg(test)]
 use crate::api;
 use crate::records::ChatId;
 use cardinal_interface as iface;
@@ -741,7 +742,7 @@ pub const NOT_RUNNING: &str = "Cardinal is not running on this computer.\n\
 /// A service that holds the data and has not answered yet is starting. A
 /// data directory that cannot be held is said in the command's own words,
 /// which say what to do about it.
-pub fn away_words(store: Option<&api::Value>, status: Option<&str>) -> String {
+pub fn away_words(store: Option<&iface::StoreReply>, status: Option<&str>) -> String {
     if let Some(refused) = store.and_then(refusal) {
         return refused.to_owned();
     }
@@ -1981,24 +1982,12 @@ pub const OTHER_DATA: &str = "Cardinal's data on this device was written by anot
 pub const UNREADABLE_DATA: &str = "Cardinal cannot tell what its data on this device is, so it \
     has not started. Nothing was changed.";
 
-/// What the `cardinal` command says of the data the service would start
-/// on (`cardinal store`, the record `cardinald --store` writes), as far as
-/// this window draws it.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-#[serde(default)]
-struct Store {
-    /// `empty`, `current`, `other`: another version's, or `unreadable`.
-    store: String,
-    /// `earlier`, `later`, or `another`, of another version's.
-    written_by: String,
-}
-
 /// What to say when the service will not start on the data it finds, from
-/// what its program said when asked. Nothing, if the data is this
-/// version's or there is none: then the service is only not running.
-pub fn refusal(said: &api::Value) -> Option<&'static str> {
-    let store: Store = api::from_value(said.clone()).ok()?;
-    match (store.store.as_str(), store.written_by.as_str()) {
+/// what its program said when asked (`cardinal store`). Nothing, if the
+/// data is this version's or there is none: then the service is only not
+/// running.
+pub fn refusal(said: &iface::StoreReply) -> Option<&'static str> {
+    match (&*said.store, said.written_by.as_deref().unwrap_or("")) {
         ("unreadable", _) => Some(UNREADABLE_DATA),
         ("other", "earlier") => Some(OLD_DATA),
         ("other", "later") => Some(LATER_DATA),
@@ -2698,10 +2687,11 @@ pub fn kept_changes(r: &iface::RecoverReply) -> Vec<iface::KeptChange> {
 }
 
 /// What this device holds of one space (`space-usage`).
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-#[serde(default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(test, derive(Deserialize), serde(default))]
 pub struct SpaceUsage {
-    pub space: String,
+    #[cfg_attr(test, serde(deserialize_with = "crate::same_reading::ids::one"))]
+    pub space: [u8; 32],
     pub name: String,
     pub live_bytes: u64,
     pub history_bytes: u64,
@@ -2724,8 +2714,8 @@ impl SpaceUsage {
 }
 
 /// The spaces a `space-usage` reply lists, the largest first, as it gives them.
-pub fn usage(v: &crate::api::Value) -> Vec<SpaceUsage> {
-    crate::api::from_value(v["spaces"].clone()).unwrap_or_default()
+pub fn usage(r: &iface::SpaceUsageReply) -> Vec<SpaceUsage> {
+    r.spaces.iter().map(Into::into).collect()
 }
 
 /// What this device holds in all, as one line.
@@ -2757,8 +2747,8 @@ pub const SUGGESTED_HISTORY_DAYS: u64 = 30;
 
 /// What "Empty now" did, from `history-empty`: what it freed on this
 /// device. (What it leaves, `left`, counts other spaces' history too.)
-pub fn emptied_line(v: &crate::api::Value) -> String {
-    match v["bytes"].as_u64().unwrap_or(0) {
+pub fn emptied_line(r: &iface::HistoryEmptyReply) -> String {
+    match r.bytes {
         0 => "No history to empty on this device.".to_owned(),
         b => format!("Emptied {} of history on this device.", size(b)),
     }
@@ -2957,8 +2947,8 @@ pub fn in_folder(mount: &std::path::Path, file: &std::path::Path) -> Option<Stri
 
 /// One hosting, as `hosting` lists it: whom this person hosts (`mine`), or
 /// who hosts them, offered or accepted.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-#[serde(default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(test, derive(Deserialize), serde(default))]
 pub struct Hosting {
     pub accepted: bool,
     /// The devices of this person's that host them, by name; only for one
@@ -2997,8 +2987,8 @@ pub struct Hosting {
 /// A device that can host someone, or hosts them, as `hosting` and
 /// `host-offer` give it: whether it can be reached from outside its
 /// network, the services it gives, and what it sees (D87).
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-#[serde(default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(test, derive(Deserialize), serde(default))]
 pub struct Hostable {
     pub name: String,
     pub outside: bool,
@@ -3053,8 +3043,8 @@ pub const HOST_SESSIONS_ONLY: &str = "Only through its own sessions";
 /// What `hosting` says: this person's devices that can host someone now,
 /// each with what it can give, or why none can, and every hosting with its
 /// offer.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-#[serde(default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(test, derive(Deserialize), serde(default))]
 pub struct HostingList {
     pub can: Vec<String>,
     pub devices: Vec<Hostable>,
@@ -5410,14 +5400,18 @@ mod tests {
 
     /// What `cardinal store` writes, as `cardinald --store` does: one
     /// record, numbered as a reply is (`apps.md`, What the program says).
-    fn store_said(store: &str, written_by: Option<&str>) -> api::Value {
+    fn store_said(store: &str, written_by: Option<&str>) -> iface::StoreReply {
         use cardinal_encoding::Record;
-        let holds = Record::new().with(2, true).with(7, 3u64);
+        // What the data holds, every count said, as the program says it.
+        let mut holds = Record::new().with(2, true).with(6, false);
+        for n in [1u64, 3, 4, 5, 7, 8, 9] {
+            holds = holds.with(n, 3u64);
+        }
         let mut r = Record::new().with(0, 0u64).with(2, holds).with(4, store);
         if let Some(by) = written_by {
             r = r.with(3, "The Cardinal data in /x …").with(5, by);
         }
-        api::decode_program("--store", &r.encode()).unwrap()
+        crate::service::store_said(&r.encode()).unwrap()
     }
 
     #[test]
@@ -5461,7 +5455,6 @@ mod tests {
         // Data this version reads, or none, is a service that is not running.
         assert_eq!(refusal(&store_said("current", None)), None);
         assert_eq!(refusal(&store_said("empty", None)), None);
-        assert_eq!(refusal(&named!({})), None);
         // What is not the record is not read as one: the window then says
         // only that nothing is running.
         for not in [
@@ -5469,8 +5462,15 @@ mod tests {
             b"",
             b"{\"store\": \"other\"}",
         ] {
+            assert!(crate::service::store_said(not).is_none());
             assert!(api::decode_program("--store", not).is_err());
         }
+        // Nor one that says it failed, nor one without what is always said.
+        use cardinal_encoding::Record;
+        let failed = Record::new().with(0, 1u64).with(1, "no");
+        assert!(crate::service::store_said(&failed.encode()).is_none());
+        let short = Record::new().with(0, 0u64).with(4, "other");
+        assert!(crate::service::store_said(&short.encode()).is_none());
     }
 
     #[test]
@@ -6122,12 +6122,22 @@ mod tests {
 
     #[test]
     fn what_a_space_costs_is_one_line() {
-        let v = named!({"spaces": [
-            {"space": "aa", "name": "files", "live_bytes": 2_400_000, "history_bytes": 120_000,
-             "log_bytes": 3_100, "full": true, "retention": "history-days", "history_days": 30},
-            {"space": "bb", "name": "Bo", "live_bytes": 500, "history_bytes": 0,
-             "log_bytes": 900, "full": true, "retention": "history-days", "history_days": 30}
-        ]});
+        let space = |space: u8, name: &str, live_bytes, history_bytes, log_bytes| iface::SpaceUsage {
+            history_days: Some(30),
+            ..iface::new!(iface::SpaceUsage {
+                full: true,
+                history_bytes,
+                live_bytes,
+                log_bytes,
+                name: name.into(),
+                retention: "history-days".into(),
+                space: [space; 32],
+            })
+        };
+        let v = iface::new!(iface::SpaceUsageReply {
+            spaces: vec![space(0xaa, "files", 2_400_000, 120_000, 3_100), space(0xbb, "Bo", 500, 0, 900)],
+            more: false,
+        });
         let all = usage(&v);
         assert_eq!(all[0].line(), "Files 2.4 MB, history 120.0 kB, log 3.1 kB");
         assert_eq!(
@@ -6150,11 +6160,11 @@ mod tests {
             "Files are kept in full, with no history"
         );
         assert_eq!(
-            emptied_line(&named!({"bytes": 614_400, "left": 0, "objects": 3})),
+            emptied_line(&iface::HistoryEmptyReply { bytes: 614_400, left: 0, objects: 3 }),
             "Emptied 614.4 kB of history on this device."
         );
         assert_eq!(
-            emptied_line(&named!({"bytes": 0, "left": 0, "objects": 0})),
+            emptied_line(&iface::HistoryEmptyReply { bytes: 0, left: 0, objects: 0 }),
             "No history to empty on this device."
         );
     }

@@ -11,7 +11,6 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 
-use crate::api::Value;
 use gtk::prelude::*;
 use gtk::{gio, glib};
 
@@ -141,7 +140,7 @@ impl Notices {
     /// A copy made on another of the person's devices: told of once, with
     /// Copy here, which puts it on this computer's clipboard. `clip` is the
     /// service's `clip`.
-    pub fn clip(&mut self, clip: &Value) {
+    pub fn clip(&mut self, clip: &cardinal_interface::ClipReply) {
         let Some(new) = notify::clip_is_news(clip, self.clip.as_ref()) else {
             return;
         };

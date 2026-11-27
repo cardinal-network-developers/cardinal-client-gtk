@@ -207,13 +207,13 @@ pub fn clip_told(from: &str, text: &str) -> (String, String) {
 /// Whether a copy is to be told of: one made on another device, as the
 /// service says, not told of already. `told` is the last one told of.
 pub fn clip_is_news(
-    clip: &crate::api::Value,
+    clip: &cardinal_interface::ClipReply,
     told: Option<&(String, String)>,
 ) -> Option<(String, String)> {
-    let text = clip["text"].as_str()?;
-    let from = clip["from"].as_str()?;
+    let text = clip.text.as_deref()?;
+    let from = clip.from.as_deref()?;
     let now = (from.to_owned(), text.to_owned());
-    (clip["here"] == false && told != Some(&now)).then_some(now)
+    (clip.here == Some(false) && told != Some(&now)).then_some(now)
 }
 
 /// What a ringing call says. A ring that offers video says nothing more:
@@ -351,7 +351,6 @@ impl Told {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::named;
 
     #[test]
     fn a_ring_says_who_is_calling_and_nothing_of_video() {
@@ -584,7 +583,13 @@ mod tests {
 
     #[test]
     fn a_copy_from_another_device_is_told_of_once_by_where_and_its_start() {
-        let clip = named!({"text": "first line\nsecond", "from": "Saint Joseph", "here": false});
+        let said = |text: Option<&str>, from: &str, here: bool| cardinal_interface::ClipReply {
+            text: text.map(str::to_owned),
+            from: Some(from.to_owned()),
+            here: Some(here),
+            seconds: Some(5),
+        };
+        let clip = said(Some("first line\nsecond"), "Saint Joseph", false);
         let new = clip_is_news(&clip, None).unwrap();
         let told = clip_told(&new.0, &new.1);
         assert_eq!(
@@ -595,9 +600,11 @@ mod tests {
             )
         );
         assert_eq!(clip_is_news(&clip, Some(&new)), None, "once");
-        let mine = named!({"text": "x", "from": "carbonite", "here": true});
+        let mine = said(Some("x"), "carbonite", true);
         assert_eq!(clip_is_news(&mine, None), None, "not one's own");
-        assert_eq!(clip_is_news(&named!({"text": null}), None), None);
+        assert_eq!(clip_is_news(&said(None, "Saint Joseph", false), None), None);
+        let none = cardinal_interface::ClipReply { text: None, from: None, here: None, seconds: None };
+        assert_eq!(clip_is_news(&none, None), None);
         let long = "x".repeat(100);
         assert_eq!(clip_told("a", &long).1.chars().count(), 81);
         assert_eq!(clip_told("a", "short").1, "short");

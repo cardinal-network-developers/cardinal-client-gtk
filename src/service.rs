@@ -127,9 +127,21 @@ fn program() -> Option<PathBuf> {
 /// says), asked when no service answers: a socket says nothing of why
 /// nothing listens on it. It starts nothing and changes nothing. Nothing,
 /// if it cannot be asked, or what it wrote is not that record.
-pub fn why_gone() -> Option<Value> {
+pub fn why_gone() -> Option<cardinal_interface::StoreReply> {
     let (ok, said, _) = run("store")?;
-    ok.then(|| api::decode_program("--store", &said).ok())?
+    ok.then(|| store_said(&said))?
+}
+
+/// What the program wrote when asked `--store`, read typed as its record,
+/// numbered as a reply is: nothing where it is not that record, or says it
+/// failed.
+pub(crate) fn store_said(msg: &[u8]) -> Option<cardinal_interface::StoreReply> {
+    use cardinal_interface::typed::{reply_done, reply_fields, At, Walk};
+    let mut c = cardinal_encoding::Cursor::new(msg);
+    let mut w = Walk::open(&mut c);
+    let mut failed = None;
+    reply_done(&mut w, msg, &mut failed).ok()?.then_some(())?;
+    reply_fields(&mut w, msg, &At::Top("--store")).ok()
 }
 
 /// What `cardinal status` says when no service answers: that one is

@@ -1299,6 +1299,22 @@ pub mod old {
     pub fn kept_changes(v: &Value) -> Vec<KeptChange> {
         api::from_value(v["kept_changes"].clone()).unwrap_or_default()
     }
+
+    // ---- The rest, as read by name (notify.rs and model.rs on 7e85917).
+
+    pub fn clip_is_news(clip: &Value, told: Option<&(String, String)>) -> Option<(String, String)> {
+        let text = clip["text"].as_str()?;
+        let from = clip["from"].as_str()?;
+        let now = (from.to_owned(), text.to_owned());
+        (clip["here"] == false && told != Some(&now)).then_some(now)
+    }
+
+    pub fn emptied_line(v: &Value) -> String {
+        match v["bytes"].as_u64().unwrap_or(0) {
+            0 => "No history to empty on this device.".to_owned(),
+            b => format!("Emptied {} of history on this device.", model::size(b)),
+        }
+    }
 }
 
 /// The old way's folder entry, for the benchmark.
@@ -2513,6 +2529,114 @@ fn guardian_requests_read_the_same() {
     });
 }
 
+/// What the window reads of its settings, the copy between devices, its
+/// name, freeing space and hosting: the same both ways.
+#[test]
+fn settings_and_hosting_read_the_same() {
+    let mut seen = [0; 8];
+    both_ways::<iface::ClipArgs>(|c, v, r| {
+        let told = ("Bo".to_owned(), "an older copy".to_owned());
+        assert_eq!(old::clip_is_news(v, None), notify::clip_is_news(r, None), "{}", c.at);
+        assert_eq!(old::clip_is_news(v, Some(&told)), notify::clip_is_news(r, Some(&told)), "{}", c.at);
+        // Copy here: the text, and whence.
+        assert_eq!(v["text"].as_str(), r.text.as_deref(), "{}", c.at);
+        assert_eq!(v["from"].as_str().unwrap_or("your other device"), r.from.as_deref().unwrap_or("your other device"));
+        seen[0] += usize::from(notify::clip_is_news(r, None).is_some());
+    });
+    both_ways::<iface::ClipCopyArgs>(|c, v, r| {
+        assert_eq!(v["devices"].as_u64().unwrap_or(0), r.devices, "{}", c.at);
+    });
+    both_ways::<iface::MeArgs>(|c, v, r| {
+        assert_eq!(v["name"].as_str().unwrap_or_default(), r.name, "{}", c.at);
+        assert_eq!(v["name"].as_str().unwrap_or("Someone"), r.name, "{}", c.at);
+    });
+    both_ways::<iface::ReadMarkersArgs>(|c, v, r| {
+        assert_eq!(v["on"].as_bool(), Some(r.on), "{}", c.at);
+        seen[1] += usize::from(!r.on);
+    });
+    both_ways::<iface::BluetoothArgs>(|c, v, r| {
+        let old: Option<model::Bluetooth> = api::from_value(v.clone()).ok();
+        assert_eq!(old, Some(model::Bluetooth::from(r)), "{}", c.at);
+    });
+    both_ways::<iface::HostingArgs>(|c, v, r| {
+        let old: model::HostingList = api::from_value(v.clone()).unwrap();
+        assert_eq!(old, model::HostingList::from(r), "{}", c.at);
+        seen[2] += r.hosting.len();
+    });
+    both_ways::<iface::HostOfferArgs>(|c, v, r| {
+        assert_eq!(old::strings(&v["devices"]), r.devices, "{}", c.at);
+        assert_eq!(v["sees"].as_str().filter(|s| !s.is_empty()), Some(&*r.sees).filter(|s| !s.is_empty()));
+    });
+    both_ways::<iface::SpaceUsageArgs>(|c, v, r| {
+        let old: Vec<model::SpaceUsage> = api::from_value(v["spaces"].clone()).unwrap_or_default();
+        let new = model::usage(r);
+        assert_eq!(old, new, "{}", c.at);
+        let lines = |all: &[model::SpaceUsage]| -> Vec<String> {
+            all.iter().map(|u| u.line()).chain(all.first().map(model::retention_line)).collect()
+        };
+        assert_eq!(lines(&old), lines(&new), "{}", c.at);
+        assert_eq!(model::usage_total(&old).line(), model::usage_total(&new).line(), "{}", c.at);
+        seen[3] += new.iter().filter(|u| u.history_bytes > 0).count();
+    });
+    both_ways::<iface::HistoryEmptyArgs>(|c, v, r| {
+        assert_eq!(old::emptied_line(v), model::emptied_line(r), "{}", c.at);
+        // Counted as done: nothing old enough to empty is captured, and the
+        // words for some emptied are model's own test's.
+        seen[4] += 1;
+    });
+    both_ways::<iface::KeepOldArgs>(|c, v, r| {
+        assert_eq!(v["keep"].as_str().unwrap_or(""), r.keep, "{}", c.at);
+    });
+    both_ways::<iface::InviteArgs>(|c, v, r| {
+        assert_eq!(v["code"].as_str().unwrap_or_default(), r.code, "{}", c.at);
+    });
+    both_ways::<iface::AcceptArgs>(|c, v, r| {
+        assert_eq!(v["recovery_of"].is_string(), r.recovery_of.is_some(), "{}", c.at);
+        seen[5] += usize::from(r.recovery_of.is_some());
+    });
+    // Whom a recovery's invitation is for, asked again: error 6, kept.
+    let needs_for = captured("accept")
+        .filter_map(|c| iface::typed::read_reply::<iface::AcceptArgs>(&c.reply).unwrap().err())
+        .filter(|f| f.status == iface::status::NEEDS_FOR)
+        .count();
+    assert!(needs_for > 0);
+    both_ways::<iface::PairShowArgs>(|c, v, r| {
+        assert_eq!(v["code"].as_str().unwrap_or_default(), r.code, "{}", c.at);
+    });
+    both_ways::<iface::PairStatusArgs>(|c, v, r| {
+        let old = match v["state"].as_str() {
+            Some("joining") => Some(model::joining_line(v["admin"].as_str(), v["power"].as_str())),
+            Some("joined") => model::joined_line(v["power"].as_str()).map(str::to_owned),
+            Some("failed") => Some(v["error"].as_str().unwrap_or("That did not work.").to_owned()),
+            _ => None,
+        };
+        let new = match &*r.state {
+            "joining" => Some(model::joining_line(r.admin.as_deref(), r.power.as_deref())),
+            "joined" => model::joined_line(r.power.as_deref()).map(str::to_owned),
+            "failed" => Some(r.error.as_deref().unwrap_or("That did not work.").to_owned()),
+            _ => None,
+        };
+        assert_eq!(old, new, "{}", c.at);
+        seen[6] += usize::from(&*r.state == "showing");
+        seen[7] += usize::from(&*r.state == "joined");
+    });
+    // A code typed that pairs is not captured (the window names no
+    // address, and the captures' devices find none by multicast): its
+    // refusals are, the same both ways.
+    let (_, refused) = refused_the_same::<iface::PairTypeArgs>();
+    assert!(refused > 0);
+    for (done, refused) in [
+        refused_the_same::<iface::RouterArgs>(),
+        refused_the_same::<iface::NetworkArgs>(),
+        refused_the_same::<iface::HostAcceptArgs>(),
+        refused_the_same::<iface::HostEndArgs>(),
+        refused_the_same::<iface::DeviceRenameArgs>(),
+    ] {
+        assert!(done > 0, "{done} {refused}");
+    }
+    assert!(seen.iter().all(|n| *n > 0), "{seen:?}");
+}
+
 /// The requests the window reads typed: every optional field of their
 /// replies, and of the records in them, is to be seen present in some
 /// reply captured from a real service (`scripts/capture_states.py` brings
@@ -2531,7 +2655,10 @@ const READ_TYPED: &[&str] = &[
     "recover-invite", "recover-finish", "recover-undo", "recover-kept-seen", "recovery-sheet",
     "guardians-set", "guardians-object", "guardians-ask", "guarding-accept", "guarding-invite",
     "guarding-caution", "guarding-confirm-change", "guarding-never", "guarding-endorse",
-    "guarding-confirm", "setup-begin", "setup-finish",
+    "guarding-confirm", "setup-begin", "setup-finish", "clip", "clip-copy", "me", "read-markers",
+    "bluetooth", "router", "network", "hosting", "host-offer", "host-accept", "host-end",
+    "space-usage", "history-empty", "keep-old", "device-rename", "invite", "accept", "pair-show",
+    "pair-status", "pair-type",
 ];
 
 /// Optional fields no real service sends in what [`READ_TYPED`] asks, with
@@ -2581,6 +2708,12 @@ const NOT_CAPTURED: &[(&str, &str)] = &[
         "a host in a contact's reach node that is one of their own devices; the captures' have none",
     ),
     ("bluetooth.psm", "the channel a radio listens on; no capture opens a radio"),
+    ("bluetooth reply.error", "as bluetooth.error"),
+    ("bluetooth reply.psm", "as bluetooth.psm"),
+    ("router reply.external", "as router.external"),
+    ("router reply.protocol", "as router.external"),
+    ("router reply.seconds_left", "as router.external"),
+    ("pair-status reply.error", "as pairing.error"),
     ("device.redial_s", "a device dialled again after it could not be reached, for a while"),
     ("device.through", "a device reached through a host's relay; the captures' meet directly"),
     (
@@ -2598,10 +2731,6 @@ const NOT_CAPTURED: &[(&str, &str)] = &[
          undo, the one taken out not having heard of the recovery), and the refusals are compared",
     ),
     ("inspection.until", "inspection switched on for a time; the window neither turns it on nor reads it"),
-    ("old versions.at", "old versions of files kept on this device alone after a cleanup"),
-    ("old versions.bytes", "the same"),
-    ("old versions.only_here", "the same"),
-    ("old versions.unchecked", "the same"),
     ("pairing.admin", "the device joining, as the other shows it while they pair; too quick to catch"),
     ("pairing.error", "a pairing that failed part of the way"),
     ("pairing.power", "as pairing.admin"),

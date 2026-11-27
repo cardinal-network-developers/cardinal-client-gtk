@@ -339,6 +339,96 @@ impl From<&iface::BluetoothShown> for model::Bluetooth {
     }
 }
 
+impl From<&iface::BluetoothReply> for model::Bluetooth {
+    /// Bluetooth on this computer, as its own request says it.
+    fn from(b: &iface::BluetoothReply) -> Self {
+        model::Bluetooth {
+            mode: b.mode.to_string(),
+            on: b.on,
+            available: b.available,
+            why_not: b.why_not.clone(),
+            error: b.error.clone(),
+            too_old: b.too_old == Some(true),
+        }
+    }
+}
+
+impl From<&iface::SpaceUsage> for model::SpaceUsage {
+    fn from(u: &iface::SpaceUsage) -> Self {
+        model::SpaceUsage {
+            space: u.space,
+            name: u.name.clone(),
+            live_bytes: u.live_bytes,
+            history_bytes: u.history_bytes,
+            log_bytes: u.log_bytes,
+            full: u.full,
+            retention: u.retention.to_string(),
+            history_days: u.history_days,
+        }
+    }
+}
+
+impl From<&iface::Hostable> for model::Hostable {
+    fn from(h: &iface::Hostable) -> Self {
+        model::Hostable {
+            name: h.name.clone(),
+            outside: h.outside,
+            sees: h.sees.to_string(),
+            services: h.services.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+}
+
+/// A hosting, as the window holds it: whom with, the message it comes
+/// after and whose end it was, in hex, as the window's keys for a person
+/// and the host cards it keeps on disk name them, where text is all there
+/// is room for.
+impl From<&iface::Hosting> for model::Hosting {
+    fn from(h: &iface::Hosting) -> Self {
+        model::Hosting {
+            accepted: h.accepted,
+            devices: h.devices.clone(),
+            ended: h.ended,
+            envelopes: h.envelopes,
+            mine: h.mine,
+            name: h.name.clone(),
+            relay_bytes: h.relay_bytes,
+            sees: h.sees.to_string(),
+            waiting: h.waiting,
+            who: hex(&h.who),
+            serving: h.serving.iter().map(Into::into).collect(),
+            offered_at: h.offered_at,
+            accepted_at: h.accepted_at,
+            ended_at: h.ended_at,
+            after: h.after.map(|a| hex(&a)),
+            ended_by: h.ended_by.map(|b| hex(&b)),
+            declined: h.declined,
+        }
+    }
+}
+
+impl From<&iface::HostingReply> for model::HostingList {
+    fn from(r: &iface::HostingReply) -> Self {
+        model::HostingList {
+            can: r.can.clone(),
+            devices: r.devices.iter().map(Into::into).collect(),
+            hosting: r.hosting.iter().map(Into::into).collect(),
+            why_not: r.why_not.as_ref().map(|w| w.to_string()),
+        }
+    }
+}
+
+/// An id the window holds as hex, where it is the window's key for whom it
+/// names (a host card's, a device's), as a request names it: its bytes
+/// where it is an id's length (8, 16 or 32 bytes), as the way by name sent
+/// it, and otherwise the text it is.
+pub fn held(key: &str) -> Reference {
+    match iface::unhex(key) {
+        Some(b) if [8, 16, 32].contains(&b.len()) => Reference::Id(b),
+        _ => Reference::Typed(key.to_owned()),
+    }
+}
+
 /// The first eight bytes of a voice, as a frame's `from` names one.
 pub fn voice(v: &[u8]) -> Option<[u8; 8]> {
     v.try_into().ok()
