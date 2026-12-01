@@ -4,8 +4,8 @@ its row to the first of its messages painted, and to everything settled;
 and that it stays under a generous limit. Same isolation as scene.py.
 
     scripts/opening.py            the drive's check: a conversation of 700
-    OPENING_LONG=3000 OPENING_TABLE=1 scripts/opening.py
-                                  measured, and where the time went
+    OPENING_LONG=3000 scripts/opening.py
+                                  measured: every run says where the time went
 
 OPENING_KEEP names a directory to make the conversations in once, and use
 them again from there. CARDINAL_CLIENT picks the window.
@@ -32,7 +32,6 @@ DISPLAY = scene.xdisplay(":89")
 CLIENT = os.environ.get("CARDINAL_CLIENT", scene.CLIENT)
 LONG = int(os.environ.get("OPENING_LONG") or 700)
 SHORT = int(os.environ.get("OPENING_SHORT") or 150)
-TABLE = os.environ.get("OPENING_TABLE")
 KEEP = os.environ.get("OPENING_KEEP")
 # The most the first messages may take, in milliseconds, with a window and a
 # service built for debugging on a busy machine: what is seen there takes an
