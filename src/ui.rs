@@ -4978,6 +4978,8 @@ async fn gone(ui: &Rc<Ui>) {
 
 /// The title of the page in place of everything where nothing answers.
 const AWAY: &str = "Cardinal isn't running";
+/// And where one is there and says nothing.
+const SILENT: &str = "Cardinal isn't answering";
 /// And where a service answers that this window cannot speak with.
 const ANOTHER_VERSION: &str = "Update Cardinal";
 
@@ -5459,6 +5461,12 @@ async fn load(ui: &Rc<Ui>) {
         {
             a.set_enabled(api >= service::API_CALL_GROUPS);
         }
+    }
+    if hello.as_ref().err().is_some_and(|e| e == service::NO_ANSWER_YET) {
+        ui.away.set_text(service::NO_ANSWER_YET);
+        ui.away_page.set_title(SILENT);
+        ui.whole.set_visible_child_name("away");
+        return;
     }
     if !fits {
         // A service too old to know `hello` answers, and that is not the same

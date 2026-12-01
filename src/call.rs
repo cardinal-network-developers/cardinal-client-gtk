@@ -1031,7 +1031,7 @@ fn run(
     let link = service::connect(&service::socket()).map_err(gone)?;
     // The service answers first, an error when no call is under way; then
     // the connection carries the call's frames both ways, one to a message.
-    link.set_read_timeout(Some(Duration::from_secs(10)))
+    link.set_read_timeout(Some(service::ANSWER_WITHIN))
         .map_err(gone)?;
     match cardinal_interface::client::ask(&mut service::Link(&link), &CallMediaArgs::new()) {
         Ok(Ok(_)) => {}

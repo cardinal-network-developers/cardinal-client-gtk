@@ -46,10 +46,13 @@ pub fn new_enough(version: &str) -> bool {
     cardinal_interface::new_enough(version)
 }
 
-/// How long a reply may take. Accepting an invitation is the slowest.
-const ANSWER_WITHIN: Duration = Duration::from_secs(30);
+/// A reply is given up only when nothing at all arrived on its connection
+/// for this long (the Windows window's rule too); each page that arrives
+/// starts it again. The connection goes with it, so that a late answer is
+/// nobody's.
+pub const ANSWER_WITHIN: Duration = Duration::from_secs(30);
 /// What is said where no reply came in that time.
-const NO_ANSWER_YET: &str = "Cardinal has not answered yet. It may still be doing this.";
+pub const NO_ANSWER_YET: &str = "Cardinal has not answered yet. It may still be doing this.";
 /// How often to look for a service that went away.
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
 
@@ -925,6 +928,25 @@ mod tests {
         assert_eq!(by_job[4].as_ref().unwrap_err().status, api::MALFORMED);
     }
 
+    /// Each page that arrives starts the wait again: pages in time take as
+    /// long together as they take.
+    #[test]
+    fn pages_in_time_may_take_longer_together() {
+        let (ours, theirs) = Socket::pair(Domain::UNIX, Type::SEQPACKET, None).unwrap();
+        ours.set_read_timeout(Some(Duration::from_millis(400))).unwrap();
+        let served = std::thread::spawn(move || {
+            for page in 0..4u64 {
+                recv(&theirs).unwrap().unwrap();
+                std::thread::sleep(Duration::from_millis(150));
+                let next = (page < 3).then_some(page + 1);
+                send(&theirs, &conversations(&["Sam"], next)).unwrap();
+            }
+        });
+        let got = whole_on(&ours, &iface::ConversationsArgs::new()).unwrap();
+        assert_eq!(got.conversations.len(), 4);
+        served.join().unwrap();
+    }
+
     /// A service that does not answer in time is said so, not in the words
     /// of the socket, and not as having failed.
     #[test]
@@ -1150,6 +1172,7 @@ fn opened() -> Result<Socket, api::Refused> {
     let gone = |e: io::Error| api::Refused::new(api::MALFORMED, e.to_string());
     let s = connect(&socket()).map_err(gone)?;
     s.set_read_timeout(Some(ANSWER_WITHIN)).map_err(gone)?;
+    s.set_write_timeout(Some(ANSWER_WITHIN)).map_err(gone)?;
     Ok(s)
 }
 
@@ -1303,9 +1326,13 @@ fn watch_at(path: &Path, w: &Watching, tx: &async_channel::Sender<News>) {
             *w.stream.lock().unwrap_or_else(|e| e.into_inner()) = s.try_clone().ok();
             // Shown or hidden while connecting: what is asked would be stale.
             // The reply comes first; then each event says something changed.
+            let patient = s.set_read_timeout(Some(ANSWER_WITHIN));
             if w.shown.load(Ordering::SeqCst) == window
+                && patient.is_ok()
                 && matches!(client::ask(&mut Link(&s), &watch_request(window)), Ok(Ok(_)))
             {
+                // Then news comes when there is some.
+                let _ = s.set_read_timeout(None);
                 while let Ok(Some(msg)) = recv(&s) {
                     if !changed(&msg) {
                         continue;
