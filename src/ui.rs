@@ -660,6 +660,8 @@ struct Ui {
     not_saved: gtk::Label,
     stack: gtk::Stack,
     away: gtk::Label,
+    /// The page it is on, whose title says whether a service answers.
+    away_page: adw::StatusPage,
     chat: Chat,
     files: Files,
     devices: Devices,
@@ -3985,7 +3987,7 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
     away.set_selectable(true);
     let away_page = adw::StatusPage::builder()
         .icon_name("network-offline-symbolic")
-        .title("Cardinal isn't running")
+        .title(AWAY)
         .child(&away)
         .build();
 
@@ -4169,6 +4171,7 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
         not_saved,
         stack,
         away,
+        away_page,
         chat,
         files,
         devices,
@@ -4969,8 +4972,14 @@ async fn gone(ui: &Rc<Ui>) {
         ui.away
             .set_text(&model::away_words(store.as_ref(), status.as_deref()));
     }
+    ui.away_page.set_title(AWAY);
     ui.whole.set_visible_child_name("away");
 }
+
+/// The title of the page in place of everything where nothing answers.
+const AWAY: &str = "Cardinal isn't running";
+/// And where a service answers that this window cannot speak with.
+const ANOTHER_VERSION: &str = "Update Cardinal";
 
 /// Where this window notes the always-on devices it has seen for one
 /// person's data, so that it asks about a new one once.
@@ -5436,6 +5445,7 @@ async fn load(ui: &Rc<Ui>) {
     if let Some(h) = hello.as_ref().ok().filter(|h| fits && !service::new_enough(&h.version)) {
         eprintln!("cardinal-gtk: the service is {}, older than {}", h.version, iface::MIN_SERVICE);
         ui.away.set_text(service::UPDATE_THE_SERVICE);
+        ui.away_page.set_title(ANOTHER_VERSION);
         ui.whole.set_visible_child_name("away");
         return;
     }
@@ -5453,7 +5463,9 @@ async fn load(ui: &Rc<Ui>) {
     if !fits {
         // A service too old to know `hello` answers, and that is not the same
         // as nothing being there.
-        ui.away.set_text(if service::running() {
+        let running = service::running();
+        ui.away_page.set_title(if running { ANOTHER_VERSION } else { AWAY });
+        ui.away.set_text(if running {
             "Cardinal on this computer is a different version. Update it with `cardinal update`."
         } else {
             "Cardinal is not running on this computer."
