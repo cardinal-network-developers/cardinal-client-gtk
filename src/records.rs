@@ -130,7 +130,7 @@ impl From<&iface::GroupReach> for model::Reach {
             public: r.public,
             waiting: r.waiting,
             said_no: r.said_no,
-            named: r.named.clone().unwrap_or_default(),
+            ..model::Reach::default()
         }
     }
 }

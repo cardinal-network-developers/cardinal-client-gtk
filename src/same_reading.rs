@@ -2666,10 +2666,6 @@ const READ_TYPED: &[&str] = &[
 /// that this list says what services do.
 const NEVER_SENT: &[(&str, &str)] = &[
     (
-        "group reach.named",
-        "declared, but the service never sets it (node 4320b4e, groups.rs `telling_of`)",
-    ),
-    (
         "contact reply.category",
         "said only of a contact's category set (`contact`'s `category`), which the window never sets",
     ),
