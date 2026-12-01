@@ -48,6 +48,8 @@ pub fn new_enough(version: &str) -> bool {
 
 /// How long a reply may take. Accepting an invitation is the slowest.
 const ANSWER_WITHIN: Duration = Duration::from_secs(30);
+/// What is said where no reply came in that time.
+const NO_ANSWER_YET: &str = "Cardinal has not answered yet. It may still be doing this.";
 /// How often to look for a service that went away.
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
 
@@ -923,6 +925,17 @@ mod tests {
         assert_eq!(by_job[4].as_ref().unwrap_err().status, api::MALFORMED);
     }
 
+    /// A service that does not answer in time is said so, not in the words
+    /// of the socket, and not as having failed.
+    #[test]
+    fn a_reply_that_does_not_come_in_time_is_said_so() {
+        let (ours, theirs) = Socket::pair(Domain::UNIX, Type::SEQPACKET, None).unwrap();
+        ours.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
+        let e = whole_on(&ours, &folder("Trip")).unwrap_err();
+        assert_eq!(e.why, NO_ANSWER_YET);
+        drop(theirs);
+    }
+
     /// A refusal is said as the service said it; one that says nothing, in
     /// the window's own words with its number; one the window cannot read
     /// is said so, and not as the service's refusal.
@@ -1143,7 +1156,13 @@ fn opened() -> Result<Socket, api::Refused> {
 /// One message out and its reply back: written once, not for each request.
 #[inline(never)]
 fn exchange_bytes(s: &Socket, msg: &[u8]) -> Result<Vec<u8>, api::Refused> {
-    let gone = |e: io::Error| api::Refused::new(api::MALFORMED, e.to_string());
+    let gone = |e: io::Error| {
+        // A read past `ANSWER_WITHIN`: what was asked may be done all the
+        // same (a large file on its way in), so it is not said to have failed.
+        let late = matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut);
+        let why = if late { NO_ANSWER_YET.to_owned() } else { e.to_string() };
+        api::Refused::new(api::MALFORMED, why)
+    };
     send(s, msg).map_err(gone)?;
     recv(s)
         .map_err(gone)?

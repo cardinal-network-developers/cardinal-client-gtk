@@ -5512,18 +5512,18 @@ async fn load(ui: &Rc<Ui>) {
     if let Ok(c) = service::asked(iface::ClipArgs::new()).await {
         ui.notices.borrow_mut().clip(&c);
     }
-    if let Ok(v) = service::asked(iface::ConversationsArgs::new()).await {
+    // Both, or what was drawn stays: a service that goes between the two
+    // would otherwise take every group off the list, and close the one open.
+    let people = service::asked(iface::ConversationsArgs::new()).await;
+    let groups = service::asked(iface::GroupsArgs::new()).await;
+    if let (Ok(v), Ok(groups)) = (people, groups) {
         let mut list: Vec<Conversation> = v.conversations.iter().map(Into::into).collect();
-        let groups = service::asked(iface::GroupsArgs::new()).await.ok();
-        let groups = groups.as_ref();
-        let mut theirs: Vec<Conversation> =
-            groups.map_or_else(Vec::new, |g| g.groups.iter().map(Into::into).collect());
-        let mut offers: Vec<model::Offer> =
-            groups.map_or_else(Vec::new, |g| g.offers.iter().map(Into::into).collect());
+        let mut theirs: Vec<Conversation> = groups.groups.iter().map(Into::into).collect();
+        let mut offers: Vec<model::Offer> = groups.offers.iter().map(Into::into).collect();
         name_call_groups(ui, &mut theirs, &mut offers).await;
         list.extend(theirs);
         // Groups and people together, the most recent first.
-        list.sort_by_key(|c| std::cmp::Reverse(c.last.as_ref().and_then(|l| l.time)));
+        model::newest_first(&mut list, notices::now_ms());
         // An offered group made for a call is listed with calls.
         let (call_offers, offers): (Vec<model::Offer>, Vec<model::Offer>) =
             offers.into_iter().partition(|o| o.for_call);
@@ -5541,7 +5541,8 @@ async fn load(ui: &Rc<Ui>) {
         }
         ui.state.borrow_mut().hosting = hosting;
         let rejoin: Vec<model::Rejoin> = groups
-            .and_then(|g| g.rejoin.as_ref())
+            .rejoin
+            .as_ref()
             .map_or_else(Vec::new, |r| r.iter().map(Into::into).collect());
         draw_waiting(ui, &list, offers, intros);
         draw_calls(ui, &list, &call_offers);
@@ -7631,10 +7632,13 @@ async fn load_chat(ui: &Rc<Ui>, id: &str) {
                 let line = model::no_route_line(&c.name, &members).filter(|_| c.open());
                 ui.chat.no_route.set_text(line.as_deref().unwrap_or(""));
                 ui.chat.no_route.set_visible(line.is_some());
+                draw_members(ui, &c, &members);
             }
-            draw_members(ui, &c, &members);
         }
     } else if let Ok(v) = service::asked(iface::ContactsArgs::new()).await {
+        if who(ui).as_deref() != Some(id) {
+            return;
+        }
         let theirs = v
             .contacts
             .iter()
@@ -9743,6 +9747,12 @@ fn rejoin_group(ui: &Rc<Ui>, r: &model::Rejoin) {
 async fn load_files(ui: &Rc<Ui>, status: &iface::StatusReply) {
     let path = ui.state.borrow().path.clone();
     let listing = service::asked(files_in(&path)).await;
+    // Another folder was opened meanwhile, and is asked for next: this
+    // one's files are not drawn in it, where what is done to one would be
+    // done to its namesake there.
+    if ui.state.borrow().path != path {
+        return;
+    }
     let mounted = status.mounted.is_some();
     ui.files.open.set_visible(mounted);
     let Ok(v) = listing else {
@@ -12381,6 +12391,7 @@ fn send(ui: &Rc<Ui>) {
     let replying = ui.chat.replying.borrow_mut().take();
     let edit = editing.as_ref().map(|m| edit_message(whose(ui, &id), m, &text));
     let said = say_args(chat_of(ui, &id), &text, replying, files.clone());
+    let says = ui.chat.doing_says.text();
     ui.chat.doing.set_visible(false);
     send_no_files(ui);
     ui.chat.entry.set_text("");
@@ -12392,12 +12403,7 @@ fn send(ui: &Rc<Ui>) {
             None => service::asked(said).await.map(drop),
         };
         if let Err(e) = sent {
-            ui.chat.entry.set_text(&text);
-            *ui.chat.editing.borrow_mut() = editing;
-            *ui.chat.replying.borrow_mut() = replying;
-            for f in &files {
-                add_file(&ui, f);
-            }
+            not_sent(&ui, &id, &text, editing, replying, says, &files);
             say(&ui, &e, None);
         } else if editing.is_none() {
             // A photo taken for the message is in Cardinal now.
@@ -12410,6 +12416,40 @@ fn send(ui: &Rc<Ui>) {
         }
         refresh(&ui);
     });
+}
+
+/// A message that was not sent, put back as it was in its own conversation:
+/// where that one is still shown, in the field, before whatever was written
+/// since; otherwise with that conversation's draft, never in another's.
+fn not_sent(
+    ui: &Rc<Ui>,
+    id: &str,
+    text: &str,
+    editing: Option<[u8; 16]>,
+    replying: Option<[u8; 16]>,
+    says: glib::GString,
+    files: &[String],
+) {
+    if who(ui).as_deref() != Some(id) {
+        let mut s = ui.state.borrow_mut();
+        let since = s.drafts.get(id).map_or("", String::as_str);
+        let kept = model::put_back(text, since);
+        s.drafts.insert(id.to_owned(), kept);
+        return;
+    }
+    let chat = &ui.chat;
+    chat.entry.set_text(&model::put_back(text, &chat.entry.text()));
+    chat.entry.to_end();
+    let begun = chat.editing.borrow().is_some() || chat.replying.borrow().is_some();
+    if !begun && (editing.is_some() || replying.is_some()) {
+        *chat.editing.borrow_mut() = editing;
+        *chat.replying.borrow_mut() = replying;
+        chat.doing_says.set_text(&says);
+        chat.doing.set_visible(true);
+    }
+    for f in files {
+        add_file(ui, f);
+    }
 }
 
 /// What sending a message says: its words, the message it answers, and the

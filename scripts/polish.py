@@ -458,8 +458,14 @@ def main():
         time.sleep(0.5)
         shot("polish-gtk-18-shared-from-call.png")
         opened.write_text("")
-        click(place("list.txt"))
-        until(lambda: seen_open().endswith("list.txt"), "Bo's file opened in the call", 10)
+        # Where the row was said to be may be from just before the call's
+        # line pushed the list down: clicked again where it then is.
+        for _ in range(3):
+            click(place("list.txt"))
+            if guardians.until_true(lambda: seen_open().endswith("list.txt"), 5):
+                break
+            shot("polish-gtk-18b-not-opened.png")
+        until(lambda: seen_open().endswith("list.txt"), "Bo's file opened in the call", 5)
         check("from a call, Shared files opens the folder, and the call goes on", live())
         tap("Open conversation")
         time.sleep(1.2)

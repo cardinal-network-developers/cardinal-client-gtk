@@ -2528,6 +2528,24 @@ pub fn state_word(state: &str, name: &str) -> String {
     }
 }
 
+/// The most recent conversation first. When a message was written is its
+/// writer's clock, and one ahead of this device's counts as now, as the
+/// service counts it: a clock years ahead does not hold its conversation at
+/// the top.
+pub fn newest_first(list: &mut [Conversation], now: u64) {
+    list.sort_by_key(|c| std::cmp::Reverse(c.last.as_ref().and_then(|l| l.time).map(|t| t.min(now))));
+}
+
+/// A message that was not sent, put back before whatever was written in its
+/// conversation since.
+pub fn put_back(text: &str, since: &str) -> String {
+    match (text.is_empty(), since.is_empty()) {
+        (_, true) => text.to_owned(),
+        (true, _) => since.to_owned(),
+        _ => format!("{text}\n{since}"),
+    }
+}
+
 /// The clock time of a moment: "10:42 AM".
 pub fn clock(ms: u64) -> String {
     glib::DateTime::from_unix_local((ms / 1000) as i64)
@@ -4402,6 +4420,30 @@ pub fn may_make_admin(mine: &str, theirs: &str, them_you: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// A clock years ahead counts as now: its conversation is not held at
+    /// the top, above one written since.
+    #[test]
+    fn a_clock_ahead_does_not_hold_a_conversation_at_the_top() {
+        let of = |name: &str, time: u64| Conversation {
+            name: name.into(),
+            last: Some(Last { mine: false, text: "hi".into(), time: Some(time), from: None }),
+            ..Conversation::default()
+        };
+        let mut list = vec![of("Bo", 900), of("Ana", 1000), of("Far", (1 << 60) - 1), of("Cy", 10)];
+        newest_first(&mut list, 1000);
+        let names: Vec<&str> = list.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["Ana", "Far", "Bo", "Cy"]);
+        assert_eq!(clock((1 << 60) - 1), "", "past the calendar, nothing is said, and nothing stops");
+    }
+
+    /// What was not sent goes back before what was written since.
+    #[test]
+    fn what_was_not_sent_is_put_back() {
+        assert_eq!(put_back("hi", ""), "hi");
+        assert_eq!(put_back("", "since"), "since");
+        assert_eq!(put_back("hi", "since"), "hi\nsince");
+    }
+
     #[test]
     fn shared_files_says_whose_folder() {
         let mut c = Conversation {
