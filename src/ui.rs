@@ -6897,10 +6897,14 @@ fn video_known() -> bool {
 fn find_video(ui: &Rc<Ui>) {
     let u = ui.clone();
     glib::spawn_future_local(async move {
-        if gio::spawn_blocking(video_here).await.unwrap_or(false) {
-            head_for_page(&u);
-            refresh(&u);
+        if !gio::spawn_blocking(video_here).await.unwrap_or(false) {
+            return;
         }
+        // Only what offers it: what else is on show has not changed.
+        let open = who(&u).and_then(|id| person(&u, &id)).is_some_and(|c| c.open());
+        let on_chat = u.stack.visible_child_name().as_deref() == Some("chat");
+        u.chat.hero_video_box.set_visible(open);
+        u.chat.video_call.set_visible(open && on_chat);
     });
 }
 
@@ -8268,12 +8272,31 @@ fn draw_writing(ui: &Rc<Ui>, c: &Conversation) {
 /// of theirs that did not take.
 fn draw_moves(ui: &Rc<Ui>, c: &Conversation) {
     let moves = &ui.chat.moves;
-    clear(moves);
     // Its owner moved it on, and needs no note that says only that.
     let owner = {
         let (id, role) = &*ui.chat.my_role.borrow();
         c.role.as_deref() == Some("owner") || (*id == c.id && role == "owner")
     };
+    // Drawn again only when it changes: a button made again as it is
+    // pressed would not be pressed.
+    let key = format!(
+        "{}{owner}{:?}{:?}{}{}{:?}{:?}{:?}{:?}{:?}",
+        c.id,
+        c.ended_line(),
+        c.moved_line(),
+        c.moved_note(),
+        c.confirm_move(),
+        c.moves_to_confirm(),
+        c.moves_confirmed_to(),
+        c.did_not_stand_lines(),
+        c.not_posted_line(),
+        c.held_back_line(),
+    );
+    if widget_key(moves.upcast_ref()) == key {
+        return;
+    }
+    set_widget_key(moves.upcast_ref(), key);
+    clear(moves);
     let mut any = false;
     if let Some(line) = c.ended_line() {
         moves.append(&label(&line, &["dim-label", "small"]));
@@ -8314,6 +8337,7 @@ fn draw_moves(ui: &Rc<Ui>, c: &Conversation) {
                     if let Err(e) = done {
                         say(&u, &e, None);
                     }
+                    set_widget_key(u.chat.moves.upcast_ref(), String::new());
                     refresh(&u);
                 });
             });
@@ -8350,6 +8374,7 @@ fn draw_moves(ui: &Rc<Ui>, c: &Conversation) {
                 if let Err(e) = service::asked(post_again(&group)).await {
                     say(&u, &e, None);
                 }
+                set_widget_key(u.chat.moves.upcast_ref(), String::new());
                 refresh(&u);
             });
         });
