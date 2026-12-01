@@ -92,7 +92,7 @@ class Window:
         end = time.time() + most
         while time.time() < end:
             real = [w for w, took, what in self.said[-400:]
-                    if not what.startswith("frame") or took > 4]
+                    if not what.startswith("frame") or took > 15]
             if real and ms() - real[-1] > quiet * 1e3:
                 return
             time.sleep(0.05)
@@ -124,7 +124,7 @@ def report(what, w, t):
     out["first_paint"] = painted[0][0] - t if painted else float("inf")
     rows = [int(x[2].split()[1]) for x in all_ if x[2].startswith("rows") and x[0] <= out["first_paint"] + t]
     out["rows_first"] = sum(rows)
-    real = [x for x in all_ if not x[2].startswith("frame") or x[1] > 4]
+    real = [x for x in all_ if not x[2].startswith("frame") or x[1] > 15]
     out["settled"] = real[-1][0] - t
     asked = [x for x in all_ if x[2].startswith("asked")]
     before = [x for x in asked if x[0] <= first[0]]
@@ -291,7 +291,10 @@ def main():
             time.sleep(0.4)
             t = ms()
             xdo("click", 1)
-            time.sleep(0.3)
+            # A window held up says nothing until it is free again.
+            end = time.time() + 30
+            while time.time() < end and report(what, w, t)["first_paint"] == float("inf"):
+                time.sleep(0.2)
             w.settled()
             r = report(what, w, t)
             show(r)
@@ -304,8 +307,8 @@ def main():
         def paint(r, what):
             check(f"{what} shows its messages within {LIMIT:.0f} ms ({r['first_paint']:.0f} ms)",
                   r["first_paint"] <= LIMIT)
-        # Whatever the machine: a page of rows all at once is what took long.
-        check(f"{what} draws few rows before they are painted ({r['rows_first']})", r["rows_first"] <= 40)
+            # Whatever the machine: a page of rows all at once is what took long.
+            check(f"{what} draws few rows before they are painted ({r.get('rows_first')})", r.get("rows_first", 0) <= 40)
 
         rs = []
         r = opened("Ben", f"first opening, {LONG} messages, after the service started")
@@ -323,17 +326,20 @@ def main():
         t = ms()
         ben.ask({"cmd": "say", "who": "Ana", "text": "One more, while it is open."})
         time.sleep(1.5)
+        end = time.time() + 30
+        while time.time() < end and report("", w, t)["first_paint"] == float("inf"):
+            time.sleep(0.2)
         w.settled()
         r = report("a message arriving while it is open", w, t)
         show(r)
         rs.append(r)
-        check(f"a message arriving has only itself and its neighbours drawn ({r['rows_first']})",
-              r["rows_first"] <= 6)
+        check(f"a message arriving has only itself and its neighbours drawn ({r.get('rows_first')})",
+              r.get("rows_first", 0) <= 6)
         check(f"a message arriving is shown within {2 * LIMIT:.0f} ms ({r['first_paint']:.0f} ms)",
               r["first_paint"] <= 2 * LIMIT)
-        reading(w, ben)
         if os.environ.get("OPENING_RAW"):
             Path(os.environ["OPENING_RAW"]).write_text("".join(f"{a:.1f} {b:.1f} {c}\n" for a, b, c in w.said))
+        reading(w, ben)
         if os.environ.get("OPENING_OUT"):
             Path(os.environ["OPENING_OUT"]).write_text(json.dumps(rs, indent=1))
         bad = [l for l in w.other if "CRITICAL" in l or "panicked" in l]
