@@ -101,6 +101,12 @@ class Person:
             # nothing answers.
             "CARDINAL_TEST_ROUTER_MAC": os.environ.get("CARDINAL_TEST_ROUTER_MAC", "none"),
             "CARDINAL_TEST_GATEWAY": os.environ.get("CARDINAL_TEST_GATEWAY", "127.0.0.1:9"),
+            # Nothing is said on this machine's networks: a service up to
+            # 0.1.28 advertises a pairing code by multicast DNS even with
+            # --no-discovery. Nor are releases looked for on the internet:
+            # asked through loopback, where nothing answers.
+            "CARDINAL_TEST_MDNS_INTERFACE": "127.0.0.1",
+            "ALL_PROXY": "http://127.0.0.1:9",
         }
         self.proc = subprocess.Popen(
             [BIN, "daemon", "--no-discovery", "--listen", f"127.0.0.1:{self.port}", "--mount", str(self.mount)],

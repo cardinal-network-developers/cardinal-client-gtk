@@ -108,10 +108,11 @@ def first_run(root, out, env):
 
 
 def udp_ports(pid):
-    """The UDP ports a process has open on every address."""
+    """The UDP ports a process has open on loopback, or on every address: a
+    service up to 0.1.28 shows a code there whatever it listens on."""
     r = subprocess.run(["ss", "-lunpH"], capture_output=True, text=True, timeout=10)
     return {line.split()[3].rsplit(":", 1)[1] for line in r.stdout.splitlines()
-            if f"pid={pid}," in line and line.split()[3].startswith("0.0.0.0:")}
+            if f"pid={pid}," in line and line.split()[3].startswith(("127.0.0.1:", "0.0.0.0:"))}
 
 
 def joining(root, out, env, ana):
