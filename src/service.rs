@@ -1327,6 +1327,7 @@ fn late_after() -> Duration {
 #[inline(never)]
 fn exchange_bytes(s: &Socket, msg: &[u8], left: &dyn Fn() -> bool) -> Result<Vec<u8>, api::Refused> {
     let began = std::time::Instant::now();
+    let timing = crate::times::start();
     let mut is_late: Option<Late> = None;
     let mut wait = |e: io::Error| -> Result<(), api::Refused> {
         use io::ErrorKind::{Interrupted, TimedOut, WouldBlock};
@@ -1346,7 +1347,13 @@ fn exchange_bytes(s: &Socket, msg: &[u8], left: &dyn Fn() -> bool) -> Result<Vec
     }
     loop {
         match recv(s) {
-            Ok(Some(reply)) => return Ok(reply),
+            Ok(Some(reply)) => {
+                timing.done(|| {
+                    let spec = cardinal_interface::decode_record(msg).map(|(spec, _)| spec.name);
+                    format!("asked {} {}", spec.unwrap_or("?"), reply.len())
+                });
+                return Ok(reply);
+            }
             Ok(None) => {
                 return Err(api::Refused::new(api::MALFORMED, "the service closed the connection"))
             }

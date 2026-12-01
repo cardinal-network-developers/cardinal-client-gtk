@@ -24,6 +24,7 @@ use crate::notices::{self, Notices};
 use crate::qr::{self, Qr};
 use crate::service::{self, News};
 use crate::thumbs;
+use crate::times;
 
 /// How long a note stays up.
 const NOTE_FOR: u64 = 7;
@@ -304,6 +305,19 @@ struct Chat {
     /// The conversation: a list whose rows are its messages and cards,
     /// each one item to the keyboard and a screen reader.
     messages: gtk::ListBox,
+    /// How many of the messages shown, the oldest, have no row yet: the
+    /// newest are drawn first, and the rest as the window has time.
+    undrawn: Cell<usize>,
+    /// Counts what [`fill`] draws for, so that one left behind ends.
+    filling: Cell<u64>,
+    /// What each conversation last showed, its newest page, and whether
+    /// anything is older: shown at once when it is opened again, and then
+    /// brought up to date.
+    kept: RefCell<std::collections::HashMap<String, (Vec<Message>, bool)>>,
+    /// The number of the last asking for messages, and of the last drawn:
+    /// an answer later than a newer one is not drawn over it.
+    asked: Cell<u64>,
+    drawn: Cell<u64>,
     /// The hosting cards among the messages, and what they were drawn from.
     host_cards: RefCell<Vec<gtk::Widget>>,
     host_cards_drawn: RefCell<Option<(String, Vec<model::HostCard>, Vec<String>)>>,
@@ -403,8 +417,6 @@ struct Chat {
     /// the top, where `older` says there are more.
     wanted: RefCell<(String, usize)>,
     older: Cell<bool>,
-    /// Older messages are being put above: what is on show stays put.
-    adding_older: Cell<bool>,
     /// Above the field: what is being answered or changed.
     doing: gtk::Box,
     doing_says: gtk::Label,
@@ -1057,6 +1069,11 @@ fn message_widget(
     text.set_visible(!m.text.is_empty() || m.attachments.is_empty());
     text.set_wrap(true);
     text.set_natural_wrap_mode(gtk::NaturalWrapMode::Word);
+    // The least width of a long text is otherwise found by breaking it at
+    // every letter, which takes longer than all else about the row.
+    if m.text.lines().any(|l| l.chars().count() >= 4 * LEAST_CHARS) {
+        text.set_width_chars(LEAST_CHARS as i32);
+    }
     bubble.append(&text);
     for (i, a) in m.attachments.iter().enumerate() {
         let tile = row(8);
@@ -1250,6 +1267,10 @@ fn message_key(all: &[Message], i: usize, name: &str, size: u32) -> String {
         near(Some(i + 1))
     )
 }
+
+/// The least width of a long message's text, in characters: well inside a
+/// bubble in the narrowest window at the largest text.
+const LEAST_CHARS: usize = 8;
 
 /// How large a picture in a conversation is drawn, at most.
 const PICTURE_SIZE: i32 = 240;
@@ -1960,7 +1981,7 @@ fn build_chat() -> (adw::OverlaySplitView, Chat) {
     size_pill.set_valign(gtk::Align::Start);
     size_pill.set_margin_top(12);
     let over_messages = gtk::Overlay::new();
-    over_messages.set_child(Some(&scroller));
+    over_messages.set_child(Some(&crate::fraction::unmeasured(&scroller)));
     over_messages.add_overlay(&size_pill);
     messages.add_css_class("conversation-text");
     entry.view().add_css_class("conversation-text");
@@ -2312,8 +2333,12 @@ fn build_chat() -> (adw::OverlaySplitView, Chat) {
         pinned: Cell::new(true),
         shown: RefCell::new(None),
         wanted: RefCell::new((String::new(), MESSAGES_PAGE)),
+        undrawn: Cell::new(0),
+        filling: Cell::new(0),
+        kept: RefCell::default(),
+        asked: Cell::new(0),
+        drawn: Cell::new(0),
         older: Cell::new(false),
-        adding_older: Cell::new(false),
         doing,
         doing_says,
         doing_stop,
@@ -3804,6 +3829,7 @@ pub fn activate(app: &gtk::Application, hidden: bool) {
     }
     // Otherwise the search box takes the keyboard, and looks asked for.
     gtk::prelude::GtkWindowExt::set_focus(&ui.window, None::<&gtk::Widget>);
+    find_video(&ui);
     listen(ui);
     note_places();
     note_wide();
@@ -4097,6 +4123,7 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
         .height_request(294)
         .content(&toasts)
         .build();
+    times::frames(&window);
     // Down to a phone's width (design language §11): one pane below about
     // 600 px; Details over the conversation below about 900.
     // One breakpoint applies at a time, the last that matches: the
@@ -4786,7 +4813,7 @@ fn head_for_page(ui: &Rc<Ui>) {
             .and_then(|id| person(ui, &id))
             .is_some_and(|c| c.open());
         ui.chat.call.set_visible(open);
-        ui.chat.video_call.set_visible(open && video_here());
+        ui.chat.video_call.set_visible(open && video_known());
     } else {
         ui.chat.shared.set_visible(false);
         ui.chat.call.set_visible(false);
@@ -5088,6 +5115,7 @@ fn person(ui: &Ui, id: &str) -> Option<Conversation> {
 
 /// Shows a page.
 fn show(ui: &Rc<Ui>, view: View) {
+    times::now(|| "show".to_owned());
     // Preferences is a dialog over the window, not a page in it.
     if view == View::Settings {
         open_prefs(ui);
@@ -5123,6 +5151,7 @@ fn show(ui: &Rc<Ui>, view: View) {
         ui.chat.host_cards.borrow_mut().clear();
         *ui.chat.host_cards_drawn.borrow_mut() = None;
         ui.chat.empty.set_visible(false);
+        stop_filling(ui);
     }
     {
         let mut s = ui.state.borrow_mut();
@@ -5151,11 +5180,34 @@ fn show(ui: &Rc<Ui>, view: View) {
     // An answer, a change or files were for the person left behind.
     stop_doing(ui);
     send_no_files(ui);
-    if !matches!(view, View::Chat(_)) {
-        ui.people.unselect_all();
-        ui.calls.unselect_all();
+    match &view {
+        View::Chat(id) => open_messages(ui, id),
+        _ => {
+            ui.people.unselect_all();
+            ui.calls.unselect_all();
+        }
     }
     refresh(ui);
+}
+
+/// The messages of the conversation just opened, at once: those it last
+/// showed, where it showed any, and those it has now, asked for beside
+/// whatever else is being asked.
+fn open_messages(ui: &Rc<Ui>, id: &str) {
+    let Some(c) = person(ui, id) else {
+        return;
+    };
+    let kept = ui.chat.kept.borrow().get(id).cloned();
+    if let Some((said, older)) = kept {
+        ui.chat.older.set(older);
+        let (drawing, n) = (times::start(), said.len());
+        draw_chat(ui, &c, said);
+        drawing.done(|| format!("draw-chat {n}"));
+    }
+    let (u, id) = (ui.clone(), id.to_owned());
+    glib::spawn_future_local(async move {
+        load_messages(&u, &id).await;
+    });
 }
 
 /// Marks the place on show in the list, whichever way it was reached.
@@ -5499,6 +5551,7 @@ fn where_at(ui: &Ui) -> (Option<String>, Option<glib::GString>, String) {
 }
 
 async fn load(ui: &Rc<Ui>) {
+    times::now(|| "load".to_owned());
     let hello = service::asked(iface::HelloArgs::new()).await;
     let api_said = hello.as_ref().ok().map(|h| h.api);
     let fits = service::fits(api_said);
@@ -5620,7 +5673,9 @@ async fn load(ui: &Rc<Ui>) {
             .map_or_else(Vec::new, |r| r.iter().map(Into::into).collect());
         draw_waiting(ui, &list, offers, intros);
         draw_calls(ui, &list, &call_offers);
+        let drawing = times::start();
         draw_people(ui, list.clone());
+        drawing.done(|| "draw-people".to_owned());
         draw_left_groups(ui, rejoin);
         if let Some(me) = me.as_deref() {
             let open = focused(ui);
@@ -6823,10 +6878,30 @@ pub(crate) fn with_formats(mut v: Value, video_here: bool) -> Value {
     v
 }
 
-/// Whether this computer can do video calls; asked once.
+/// Whether this computer can do video calls; asked once. Finding out
+/// starts GStreamer, which may take most of a second.
 fn video_here() -> bool {
-    static HERE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *HERE.get_or_init(crate::camera::video_present)
+    *VIDEO_HERE.get_or_init(crate::camera::video_present)
+}
+
+static VIDEO_HERE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// [`video_here`], for what is drawn: no until it is known, which
+/// [`find_video`] sees to.
+fn video_known() -> bool {
+    VIDEO_HERE.get().copied().unwrap_or(false)
+}
+
+/// Finds out whether this computer takes part in video calls without
+/// holding up the window, and draws what depends on it.
+fn find_video(ui: &Rc<Ui>) {
+    let u = ui.clone();
+    glib::spawn_future_local(async move {
+        if gio::spawn_blocking(video_here).await.unwrap_or(false) {
+            head_for_page(&u);
+            refresh(&u);
+        }
+    });
 }
 
 /// The person's yes to seeing others' video on this call, for everyone on
@@ -7634,6 +7709,10 @@ fn draw_people(ui: &Rc<Ui>, list: Vec<Conversation>) {
         ui.people.remove(&r);
     }
     ui.no_chats.set_visible(list.is_empty());
+    ui.chat
+        .kept
+        .borrow_mut()
+        .retain(|id, _| list.iter().any(|c| c.id == *id));
     ui.state.borrow_mut().conversations = list;
     // A person may have gone, or come back.
     if let Some(id) = active {
@@ -7667,13 +7746,27 @@ fn draw_people(ui: &Rc<Ui>, list: Vec<Conversation>) {
     }
 }
 
+/// Asks for the page of messages before those shown, where there is one.
+fn ask_older(ui: &Rc<Ui>) {
+    let Some(id) = who(ui).filter(|_| ui.chat.older.replace(false)) else {
+        return;
+    };
+    ui.chat.wanted.borrow_mut().1 += MESSAGES_PAGE;
+    let u = ui.clone();
+    glib::spawn_future_local(async move {
+        load_messages(&u, &id).await;
+    });
+}
+
 /// How many messages a conversation shows at first, and how many more
 /// each time the person scrolls back to the top of it.
 const MESSAGES_PAGE: usize = 100;
 
-async fn load_chat(ui: &Rc<Ui>, id: &str) {
+/// Asks for the messages of the conversation on show, and draws them:
+/// false where there was no answer, or it is no longer on show.
+async fn load_messages(ui: &Rc<Ui>, id: &str) -> bool {
     let Some(c) = person(ui, id) else {
-        return;
+        return false;
     };
     // The newest messages, a page more for each time the person scrolled
     // to the top; another conversation starts again at one page.
@@ -7689,17 +7782,37 @@ async fn load_chat(ui: &Rc<Ui>, id: &str) {
         group: c.chat.group(),
         ..iface::MessagesArgs::new()
     };
+    let asking = ui.chat.asked.get() + 1;
+    ui.chat.asked.set(asking);
     let Ok((v, older)) =
         service::newest_typed(req, wanted as u64, move |m| m.len() >= wanted).await
     else {
-        return;
+        return false;
     };
     let said: Vec<Message> = v.messages;
     if who(ui).as_deref() != Some(id) {
-        return;
+        return false;
+    }
+    if asking < ui.chat.drawn.replace(asking.max(ui.chat.drawn.get())) {
+        return true;
     }
     ui.chat.older.set(older);
+    let newest = said.len().saturating_sub(MESSAGES_PAGE);
+    let page = (said[newest..].to_vec(), older || newest > 0);
+    ui.chat.kept.borrow_mut().insert(id.to_owned(), page);
+    let (drawing, n) = (times::start(), said.len());
     draw_chat(ui, &c, said);
+    drawing.done(|| format!("draw-chat {n}"));
+    true
+}
+
+async fn load_chat(ui: &Rc<Ui>, id: &str) {
+    if !load_messages(ui, id).await {
+        return;
+    }
+    let Some(c) = person(ui, id) else {
+        return;
+    };
     if let Some(group) = &c.group {
         if let Some(members) = members_of(group).await {
             if who(ui).as_deref() == Some(id) {
@@ -7794,7 +7907,7 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
         chat.hero_name.set_text(&c.name);
         chat.hero_presence.set_text(&c.standing());
         chat.hero_call_box.set_visible(c.open());
-        chat.hero_video_box.set_visible(c.open() && video_here());
+        chat.hero_video_box.set_visible(c.open() && video_known());
         chat.hero_files_box.set_visible(true);
         chat.connection_row.set_subtitle(c.connection());
         chat.conn_state.set_text(&format!("{}.", c.connection()));
@@ -7826,7 +7939,7 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
     let on_chat = ui.stack.visible_child_name().as_deref() == Some("chat");
     chat.call.set_visible(c.open() && on_chat);
     chat.video_call
-        .set_visible(c.open() && video_here() && on_chat);
+        .set_visible(c.open() && video_known() && on_chat);
     chat.leave.set_visible(c.open());
     let about_what = if c.is_group() {
         "Group details"
@@ -7891,7 +8004,9 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
         .set_visible(c.reach.can_share() || c.reach.shared || c.reach.waiting);
     ui.state.borrow_mut().drawing = false;
 
+    let said = with_those_read(chat, said);
     chat.empty.set_visible(said.is_empty());
+    let (mut came, mut older_came) = (false, false);
     if chat.shown.borrow().as_ref() != Some(&said) {
         // Changed in place, message by message, so that the keyboard and a
         // screen reader stay where they were. The cards go back in after.
@@ -7902,14 +8017,28 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
         }
         let now = glib::DateTime::now_local().expect("the time");
         let size = ui.state.borrow().text_size;
+        let from = drawn_from(ui, &said);
+        // Those no longer here go first: the oldest, as the newest page moves
+        // on, would otherwise have every row after it made again.
+        let here: std::collections::HashSet<String> =
+            said[from..].iter().map(|m| hex(&m.id)).collect();
         let mut child = chat.messages.first_child();
-        for (i, m) in said.iter().enumerate() {
+        while let Some(w) = child {
+            child = w.next_sibling();
+            if !here.contains(w.widget_name().as_str()) {
+                chat.messages.remove(&w);
+            }
+        }
+        let mut rows = 0;
+        let mut child = chat.messages.first_child();
+        for (i, m) in said.iter().enumerate().skip(from) {
             let key = message_key(&said, i, &c.name, size);
             let same = child.as_ref().is_some_and(|w| w.widget_name() == hex(&m.id));
             if same && child.as_ref().is_some_and(|w| widget_key(w) == key) {
                 child = child.and_then(|w| w.next_sibling());
                 continue;
             }
+            rows += 1;
             let w = message_widget(ui, m, &said, &c.name, &now);
             set_widget_key(w.upcast_ref(), key);
             let at = child.as_ref().map_or(-1, row_index);
@@ -7929,15 +8058,195 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
             child = w.next_sibling();
             chat.messages.remove(&w);
         }
+        times::now(|| format!("rows {rows}"));
         *chat.shown.borrow_mut() = Some(said);
         *chat.host_cards_drawn.borrow_mut() = None;
-    } else {
-        // Nothing older came: nothing above moves.
-        chat.adding_older.set(false);
+        // What stands above the rest may have changed as it got older
+        // messages before it: what is read stays in view.
+        older_came = from > chat.undrawn.replace(from);
+        came = true;
     }
     if !c.is_group() {
         draw_host_cards(ui, c);
     }
+    if came && (chat.pinned.get() || older_came) {
+        keep_below(ui);
+    }
+    fill(ui, &c.id);
+}
+
+/// The newest messages, `said`, after those still shown that came before
+/// them, where the person reads further up: what they read does not go as
+/// more arrives.
+fn with_those_read(chat: &Chat, said: Vec<Message>) -> Vec<Message> {
+    let shown = chat.shown.borrow();
+    let Some(shown) = shown.as_ref().filter(|_| !chat.pinned.get()) else {
+        return said;
+    };
+    let before = said
+        .first()
+        .and_then(|m| shown.iter().position(|o| o.id == m.id))
+        .unwrap_or(0);
+    if before == 0 {
+        return said;
+    }
+    shown[..before].iter().cloned().chain(said).collect()
+}
+
+/// The first of `said` to have a row: the oldest that has one, or, where
+/// none has, as with a conversation just opened, the first of the newest
+/// that fill the view.
+fn drawn_from(ui: &Ui, said: &[Message]) -> usize {
+    let chat = &ui.chat;
+    let at = |id: &str| said.iter().position(|m| hex(&m.id) == id);
+    let mut has = (None, None);
+    let mut child = chat.messages.first_child();
+    while let Some(w) = child {
+        child = w.next_sibling();
+        if let Some(i) = at(&w.widget_name()) {
+            has = (Some(has.0.map_or(i, |h: usize| h.min(i))), Some(i));
+        }
+    }
+    match has {
+        // So many came since that drawing them all would be felt: as if
+        // just opened, but for someone reading further up.
+        (Some(_), Some(last)) if chat.pinned.get() && said.len() - last > MANY_NEW => {}
+        (Some(first), _) => return first,
+        _ => {}
+    }
+    let view = match chat.scroller.height() {
+        0 => ui.window.height().max(720),
+        h => h,
+    };
+    let large = f64::from(ui.state.borrow().text_size) / 100.0;
+    let mut left = f64::from(view) * 1.25;
+    let mut from = said.len();
+    while from > 0 && (left > 0.0 || said.len() - from < 4) {
+        from -= 1;
+        left -= height_about(&said[from]) as f64 * large;
+    }
+    from
+}
+
+/// More new messages than this are drawn as a conversation opened afresh.
+const MANY_NEW: usize = 24;
+
+/// About how tall a message is at the least, in pixels at the usual text
+/// size: to draw enough of them to fill the view, not to place any.
+fn height_about(m: &Message) -> usize {
+    let lines: usize = m.text.lines().map(|l| 1 + l.chars().count() / 90).sum();
+    24 + 17 * lines + 40 * m.attachments.len()
+}
+
+/// No more of the messages without rows are drawn: what they were of has
+/// been left.
+fn stop_filling(ui: &Ui) {
+    ui.chat.filling.set(ui.chat.filling.get() + 1);
+    ui.chat.undrawn.set(0);
+}
+
+/// Draws the rows of the messages that have none, the newest of them
+/// first, a few at a time while the window has nothing else to do, above
+/// those there are, which do not move in the view.
+fn fill(ui: &Rc<Ui>, id: &str) {
+    let chat = &ui.chat;
+    let gen = chat.filling.get() + 1;
+    chat.filling.set(gen);
+    if chat.undrawn.get() == 0 {
+        return;
+    }
+    // Once what is drawn already has been shown.
+    let (u, id) = (ui.clone(), id.to_owned());
+    let frames = Cell::new(0);
+    chat.scroller.add_tick_callback(move |_, _| {
+        if u.chat.filling.get() != gen {
+            return glib::ControlFlow::Break;
+        }
+        frames.set(frames.get() + 1);
+        if frames.get() < 2 {
+            return glib::ControlFlow::Continue;
+        }
+        let (u, id) = (u.clone(), id.clone());
+        glib::idle_add_local(move || {
+            if u.chat.filling.get() != gen || !fill_some(&u, &id) {
+                return glib::ControlFlow::Break;
+            }
+            glib::ControlFlow::Continue
+        });
+        glib::ControlFlow::Break
+    });
+}
+
+/// How long one turn of [`fill`] builds rows for before it lets the window
+/// draw and answer the person.
+const FILL_FOR: std::time::Duration = std::time::Duration::from_millis(1);
+
+/// Draws some more rows at the top: whether any are left to draw.
+fn fill_some(ui: &Rc<Ui>, id: &str) -> bool {
+    let chat = &ui.chat;
+    let Some(c) = person(ui, id).filter(|_| who(ui).as_deref() == Some(id)) else {
+        return false;
+    };
+    let began = std::time::Instant::now();
+    let said = chat.shown.borrow().clone().unwrap_or_default();
+    let now = glib::DateTime::now_local().expect("the time");
+    let size = ui.state.borrow().text_size;
+    let mut from = chat.undrawn.get().min(said.len());
+    while from > 0 && began.elapsed() < FILL_FOR {
+        from -= 1;
+        let w = message_widget(ui, &said[from], &said, &c.name, &now);
+        set_widget_key(w.upcast_ref(), message_key(&said, from, &c.name, size));
+        chat.messages.insert(&w, 0);
+    }
+    chat.undrawn.set(from);
+    if !c.is_group() {
+        draw_host_cards(ui, &c);
+    }
+    keep_below(ui);
+    if from > 0 {
+        return true;
+    }
+    // All of it shown and the view still not full, or the person at its
+    // top already: the page before it.
+    let a = chat.scroller.vadjustment();
+    let full = a.upper() > a.page_size() + 24.0;
+    if !full || (!chat.pinned.get() && a.value() < 1.0) {
+        ask_older(ui);
+    }
+    false
+}
+
+/// Rows have gone in above those in view: how tall they all are now is
+/// worked out, and the view is put where what was at its bottom still is,
+/// before anything is drawn. Told only as it is laid out, it would be
+/// drawn once in the wrong place.
+fn keep_below(ui: &Ui) {
+    let scroller = &ui.chat.scroller;
+    let Some(view) = scroller.child().and_downcast::<gtk::Viewport>() else {
+        return;
+    };
+    let a = scroller.vadjustment();
+    let page = a.page_size();
+    let Some(all) = view.child().filter(|_| view.width() > 0 && page >= 1.0) else {
+        return;
+    };
+    let below = if ui.chat.pinned.get() {
+        0.0
+    } else {
+        (a.upper() - page - a.value()).max(0.0)
+    };
+    let measuring = times::start();
+    let (tall, ..) = all.measure(gtk::Orientation::Vertical, view.width());
+    measuring.done(|| "measured".to_owned());
+    let upper = f64::from(tall).max(page);
+    a.configure(
+        upper - page - below,
+        a.lower(),
+        upper,
+        a.step_increment(),
+        a.page_increment(),
+        page,
+    );
 }
 
 /// The field to write in, or in its place, for a reader, that they cannot
@@ -8369,7 +8678,17 @@ fn draw_host_cards(ui: &Rc<Ui>, c: &Conversation) {
         .into_iter()
         .cloned()
         .collect();
+    if cards.is_empty() && chat.host_cards.borrow().is_empty() {
+        *chat.host_cards_drawn.borrow_mut() = None;
+        return;
+    }
     let said = chat.shown.borrow().clone().unwrap_or_default();
+    // A card among messages that have no rows yet comes with them.
+    let undrawn = chat.undrawn.get();
+    let cards: Vec<model::HostCard> = cards
+        .into_iter()
+        .filter(|card| undrawn == 0 || model::card_place_of(&said, card) >= undrawn)
+        .collect();
     let key = (
         c.id.clone(),
         cards.clone(),
@@ -8404,7 +8723,7 @@ fn draw_host_cards(ui: &Rc<Ui>, c: &Conversation) {
     let mut last: Option<(usize, gtk::Widget)> = None;
     let of: Vec<&model::HostCard> = cards.iter().collect();
     for (i, card) in cards.iter().enumerate() {
-        let place = model::card_place_of(&said, card).min(shown.len());
+        let place = (model::card_place_of(&said, card) - undrawn).min(shown.len());
         let after = match &last {
             Some((p, w)) if *p == place => Some(w.clone()),
             _ => place.checked_sub(1).map(|i| shown[i].clone()),
@@ -14365,9 +14684,10 @@ fn connect(ui: &Rc<Ui>) {
             let below = a.upper() - a.page_size() - a.value();
             let box_height = u.chat.entry.widget.height();
             eprintln!(
-                "view below={below:.0} page={:.0} box={box_height} pinned={}",
+                "view below={below:.0} page={:.0} box={box_height} pinned={} above={:.0}",
                 a.page_size(),
-                u.chat.pinned.get()
+                u.chat.pinned.get(),
+                a.value()
             );
         }
     };
@@ -14409,26 +14729,22 @@ fn connect(ui: &Rc<Ui>) {
         });
     };
     let u = ui.clone();
-    let fb = from_bottom.clone();
     let s = stick.clone();
-    adj.connect_upper_notify(move |_| {
+    let t = tell.clone();
+    adj.connect_upper_notify(move |a| {
+        t(a);
         if u.chat.pinned.get() {
             s(0.0);
-        } else if u.chat.adding_older.replace(false) {
-            // Older messages went in above: the ones read stay in view.
-            s(fb.get());
         }
     });
     // Scrolled to the top: the page of messages before these.
     let u = ui.clone();
     chat.scroller.connect_edge_reached(move |_, edge| {
-        if edge != gtk::PositionType::Top || !u.chat.older.get() {
-            return;
+        // Following the newest, the view is at the top only while it is
+        // being laid out, not because the person went there.
+        if edge == gtk::PositionType::Top && !u.chat.pinned.get() && u.chat.undrawn.get() == 0 {
+            ask_older(&u);
         }
-        u.chat.older.set(false);
-        u.chat.wanted.borrow_mut().1 += MESSAGES_PAGE;
-        u.chat.adding_older.set(true);
-        refresh(&u);
     });
     let u = ui.clone();
     adj.connect_page_size_notify(move |a| {
