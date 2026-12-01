@@ -57,16 +57,43 @@ pub const NO_SPEAKERS: &str =
 pub const QUIET_MICROPHONE: &str =
     "No sound is coming from your microphone. Check that it is on and not muted.";
 
+/// Further than any reordering goes: a second of frames.
+const FAR: u32 = 50;
+
 /// Puts frames back in order, and says which are lost.
+///
+/// A frame far ahead of the one awaited begins afresh there, and so does one
+/// far behind that others follow one after another: the other window started
+/// its sound again, numbered from anywhere. One far behind alone is only
+/// late. So what one frame says its number is costs no more than [`FAR`]
+/// frames of loss.
 #[derive(Default)]
 pub struct Jitter {
     next: Option<u32>,
     held: BTreeMap<u32, Vec<u8>>,
+    /// The last frame from long ago, and how many came one after another
+    /// up to it.
+    behind: Option<(u32, usize)>,
 }
 
 impl Jitter {
     /// Takes a frame, and gives what can now be played: `None` for a lost one.
     pub fn push(&mut self, seq: u32, frame: Vec<u8>) -> Vec<Option<Vec<u8>>> {
+        if let Some(next) = self.next.filter(|n| n.abs_diff(seq) > FAR) {
+            if seq < next {
+                let run = match self.behind {
+                    Some((last, run)) if last.checked_add(1) == Some(seq) => run + 1,
+                    _ => 1,
+                };
+                self.behind = Some((seq, run));
+                if run <= WAIT_FOR_LOST {
+                    return Vec::new();
+                }
+            }
+            self.held.clear();
+            self.next = None;
+        }
+        self.behind = None;
         let next = *self.next.get_or_insert(seq);
         if seq < next {
             return Vec::new();
@@ -77,10 +104,10 @@ impl Jitter {
         loop {
             if let Some(f) = self.held.remove(&next) {
                 out.push(Some(f));
-                next += 1;
+                next = next.wrapping_add(1);
             } else if self.held.len() > WAIT_FOR_LOST {
                 out.push(None);
-                next += 1;
+                next = next.wrapping_add(1);
             } else {
                 break;
             }
@@ -1004,9 +1031,10 @@ fn run(
     let link = service::connect(&service::socket()).map_err(gone)?;
     // The service answers first, an error when no call is under way; then
     // the connection carries the call's frames both ways, one to a message.
-    link.set_read_timeout(Some(Duration::from_secs(10)))
+    link.set_read_timeout(Some(service::TICK))
         .map_err(gone)?;
-    match cardinal_interface::client::ask(&mut service::Link(&link), &CallMediaArgs::new()) {
+    let over = || stop.load(Ordering::Relaxed);
+    match cardinal_interface::client::ask(&mut service::Link(&link, &over), &CallMediaArgs::new()) {
         Ok(Ok(_)) => {}
         Ok(Err(failed)) => return Err(service::refusal(CallMediaArgs::REQUEST.name, failed).why),
         Err(e) if e.why == "the service closed the connection" => {
@@ -1408,6 +1436,26 @@ mod tests {
         let mut j = Jitter::default();
         j.push(5, vec![5]);
         assert!(j.push(4, vec![4]).is_empty());
+    }
+
+    /// What another device numbers its frames costs little, and its sound
+    /// started again is heard.
+    #[test]
+    fn a_frame_numbered_far_away_begins_afresh() {
+        let mut j = Jitter::default();
+        assert_eq!(seqs(&j.push(5, vec![5])), vec![Some(5)]);
+        for far in [900, 4_000_000_000, u32::MAX - 1, u32::MAX] {
+            assert_eq!(j.push(far, vec![1]).len(), 1, "{far}");
+        }
+        let mut j = Jitter::default();
+        j.push(5000, vec![1]);
+        assert!(j.push(7, vec![2]).is_empty(), "one from long ago is late");
+        assert_eq!(j.push(5001, vec![1]).len(), 1);
+        for n in 0..3 {
+            assert!(j.push(n, vec![3]).is_empty());
+        }
+        assert_eq!(seqs(&j.push(3, vec![3])), vec![Some(3)]);
+        assert_eq!(seqs(&j.push(4, vec![4])), vec![Some(4)]);
     }
 
     /// Plays `seconds` with `held` samples waiting each time the speakers

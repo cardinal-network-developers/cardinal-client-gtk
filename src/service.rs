@@ -5,11 +5,10 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use gtk::gio;
 use socket2::{Domain, SockAddr, Socket, Type};
 
 use cardinal_interface::client::{self, Pages, Paging, Transport};
@@ -46,8 +45,12 @@ pub fn new_enough(version: &str) -> bool {
     cardinal_interface::new_enough(version)
 }
 
-/// How long a reply may take. Accepting an invitation is the slowest.
-const ANSWER_WITHIN: Duration = Duration::from_secs(30);
+/// How long a reply is waited for before the person is told that it is (the
+/// Windows window's too). It is waited for all the same, as long as it takes:
+/// only the connection closing, or who asked leaving, ends it.
+pub const ANSWER_WITHIN: Duration = Duration::from_secs(30);
+/// What is said while a reply is later than that.
+pub const NO_ANSWER_YET: &str = "Cardinal has not answered yet. It may still be doing this.";
 /// How often to look for a service that went away.
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
 
@@ -905,12 +908,12 @@ mod tests {
         };
         let (s, served) = scripted("whole-job", script());
         let by_job: Vec<Result<iface::MeReply, api::Refused>> =
-            (0..5).map(|_| job(me.clone())(&s).map(reply_of::<iface::MeArgs>)).collect();
+            (0..5).map(|_| job(me.clone())(&s, &|| false).map(reply_of::<iface::MeArgs>)).collect();
         let asked_job = asked(s, served);
         let (s, served) = scripted("whole-pages", script());
         let by_pages: Vec<Result<iface::MeReply, api::Refused>> = (0..5)
             .map(|_| {
-                client::ask_past(&mut Link(&s), &me)
+                client::ask_past(&mut Link(&s, &|| false), &me)
                     .and_then(|w| Ok(w.map(|w| w.reply).map_err(|f| refusal("me", f))?))
                     .map_err(|r| api::Refused { why: said(&r), ..r })
             })
@@ -921,6 +924,112 @@ mod tests {
         assert_eq!(by_job[2].as_ref().unwrap_err().why, "the service refused me (7)");
         assert!(by_job[3].as_ref().unwrap_err().why.contains("older than this window"));
         assert_eq!(by_job[4].as_ref().unwrap_err().status, api::MALFORMED);
+    }
+
+    /// A reply is waited for as long as it takes, and counted as late until
+    /// it came; whoever leaves ends their own wait, and the service closing
+    /// the connection ends it.
+    #[test]
+    fn a_reply_is_waited_for_as_long_as_it_takes() {
+        LATE_AFTER.set(Duration::from_millis(100));
+        let pair = || {
+            let (ours, theirs) = Socket::pair(Domain::UNIX, Type::SEQPACKET, None).unwrap();
+            ours.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
+            (ours, theirs)
+        };
+        let was = late();
+        let (ours, theirs) = pair();
+        let served = std::thread::spawn(move || {
+            recv(&theirs).unwrap().unwrap();
+            std::thread::sleep(Duration::from_millis(400));
+            let seen = late();
+            let name = "late".to_owned();
+            send(&theirs, &reply_message("me", &iface::MeReply { name, set: true })).unwrap();
+            seen
+        });
+        assert_eq!(whole_on(&ours, &iface::MeArgs::new()).unwrap().name, "late");
+        assert_eq!(served.join().unwrap(), was + 1, "said to be late");
+        assert_eq!(late(), was);
+        // left
+        let (ours, theirs) = pair();
+        let began = std::time::Instant::now();
+        let left = || began.elapsed() > Duration::from_millis(200);
+        assert!(whole_while(&ours, &iface::MeArgs::new(), &left).is_err());
+        assert_eq!(late(), was);
+        drop(theirs);
+        // the connection closing
+        let (ours, theirs) = pair();
+        let closing = std::thread::spawn(move || {
+            recv(&theirs).unwrap().unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+            drop(theirs);
+        });
+        let e = whole_on(&ours, &iface::MeArgs::new()).unwrap_err();
+        assert_eq!(e.why, "the service closed the connection");
+        assert_eq!(late(), was);
+        closing.join().unwrap();
+    }
+
+    /// A future dropped leaves what it asked: its thread ends, and others
+    /// asked meanwhile were not held up by it.
+    #[test]
+    fn who_goes_leaves_their_own() {
+        let (tx, ended) = std::sync::mpsc::channel();
+        use std::future::Future;
+        let ctx = gtk::glib::MainContext::new();
+        ctx.block_on(async move {
+            let waiting = off_thread(move |left| {
+                while !left() {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                tx.send(()).unwrap();
+            });
+            let waiting = Box::pin(waiting);
+            let mut others = 0;
+            let quick = async {
+                for _ in 0..40 {
+                    others += off_thread(|_| 1).await.unwrap();
+                }
+            };
+            let quick = Box::pin(quick);
+            // the first is begun, and dropped once the others are done
+            let mut waiting = waiting;
+            let mut quick = quick;
+            std::future::poll_fn(|cx| {
+                let _ = waiting.as_mut().poll(cx);
+                quick.as_mut().poll(cx)
+            })
+            .await;
+            drop(quick);
+            assert_eq!(others, 40);
+        });
+        ended.recv_timeout(Duration::from_secs(5)).expect("it ended");
+    }
+
+    /// At the real 30 s: a say answered after 33 s is sent once, and taken
+    /// (CARDINAL_SLOW=1).
+    #[test]
+    fn a_send_answered_after_more_than_thirty_seconds_is_sent_once() {
+        if std::env::var_os("CARDINAL_SLOW").is_none() {
+            return;
+        }
+        let (ours, theirs) = Socket::pair(Domain::UNIX, Type::SEQPACKET, None).unwrap();
+        ours.set_read_timeout(Some(TICK)).unwrap();
+        let served = std::thread::spawn(move || {
+            recv(&theirs).unwrap().unwrap();
+            std::thread::sleep(Duration::from_millis(29_000));
+            let before = late();
+            std::thread::sleep(Duration::from_millis(4_000));
+            let after = late();
+            let done = Record::new().with(0, 0u64).with(2, true);
+            send(&theirs, &done.encode()).unwrap();
+            (before, after, recv(&theirs).unwrap().is_none())
+        });
+        let said = crate::ui::say_args(crate::records::ChatId::Person([1; 8]), "the film", None, Vec::new());
+        assert_eq!(whole_on(&ours, &said).unwrap().reachable, Some(true));
+        drop(ours);
+        assert_eq!(served.join().unwrap(), (0, 1, true), "late, and asked once");
+        assert_eq!(late(), 0);
     }
 
     /// A refusal is said as the service said it; one that says nothing, in
@@ -1000,12 +1109,13 @@ fn back_from_newest(
 
 /// A connection to the service, as the crate's client carries a request's
 /// message on it and its reply's back (`client::Transport`).
-pub struct Link<'a>(pub &'a Socket);
+/// for as long as it takes or until whoever asked has left.
+pub struct Link<'a>(pub &'a Socket, pub &'a dyn Fn() -> bool);
 
 impl Transport for Link<'_> {
     type Error = api::Refused;
     fn exchange(&mut self, request: &[u8]) -> Result<Vec<u8>, api::Refused> {
-        exchange_bytes(self.0, request)
+        exchange_bytes(self.0, request, self.1)
     }
 }
 
@@ -1066,7 +1176,7 @@ type Read = Box<dyn std::any::Any + Send>;
 
 /// What the worker does for one request: asks it on the connection given,
 /// and reads its whole reply, or says why not in words for a person.
-type Job = Box<dyn FnOnce(&Socket) -> Result<Read, api::Refused> + Send>;
+type Job = Box<dyn FnOnce(&Socket, &dyn Fn() -> bool) -> Result<Read, api::Refused> + Send>;
 
 /// `args` as the worker asks them. What is written for each request is
 /// only its own: its message made, and its reply read ([`read_as`]); the
@@ -1076,10 +1186,10 @@ where
     A::Reply: Send + 'static,
 {
     if const { matches!(A::REQUEST.page, cardinal_interface::Page::Whole) } {
-        Box::new(move |s| answer(s, args.encode(), A::REQUEST.name, read_as::<A>))
+        Box::new(move |s, left| answer((s, left), args.encode(), A::REQUEST.name, read_as::<A>))
     } else {
-        Box::new(move |s| {
-            whole_on(s, &args)
+        Box::new(move |s, left| {
+            whole_while(s, &args, left)
                 .map(|reply| Box::new(reply) as Read)
                 .map_err(|r| api::Refused { why: said(&r), ..r })
         })
@@ -1101,13 +1211,13 @@ where
 /// comes whole, as [`whole_on`] asks it.
 #[inline(never)]
 fn answer(
-    s: &Socket,
+    (s, left): (&Socket, &dyn Fn() -> bool),
     msg: Result<Vec<u8>, Unencodable>,
     name: &'static str,
     read: Reader,
 ) -> Result<Read, api::Refused> {
     let asked = || -> Result<Read, api::Refused> {
-        let reply = exchange_bytes(s, &msg?)?;
+        let reply = exchange_bytes(s, &msg?, left)?;
         read(&reply)?.map_err(|failed| refusal(name, failed))
     };
     asked().map_err(|r| api::Refused { why: said(&r), ..r })
@@ -1121,14 +1231,29 @@ where
     *read.downcast().expect("a job reads the reply of its own request")
 }
 
-/// Runs a request's job on a blocking worker, on a connection of its own,
-/// without holding up the window: one worker, written once for every
-/// request.
+/// Runs `f` on a thread of its own, without holding up the window, nor
+/// whatever else it asks: a request may be waited for long, and the threads
+/// GLib keeps are few. `f` is given whether whoever waits for it has gone,
+/// the future having been dropped.
+async fn off_thread<T: Send + 'static>(
+    f: impl FnOnce(&dyn Fn() -> bool) -> T + Send + 'static,
+) -> Option<T> {
+    let (tx, rx) = async_channel::bounded(1);
+    let run = move || {
+        let left = tx.clone();
+        let _ = tx.send_blocking(f(&|| left.is_closed()));
+    };
+    std::thread::Builder::new().spawn(run).ok()?;
+    rx.recv().await.ok()
+}
+
+/// Runs a request's job on a thread, on a connection of its own, without
+/// holding up the window: written once for every request.
 #[inline(never)]
 async fn on_worker(job: Job) -> Result<Read, api::Refused> {
-    match gio::spawn_blocking(move || job(&opened()?)).await {
-        Ok(read) => read,
-        Err(_) => Err(api::Refused::new(1, "the request failed")),
+    match off_thread(move |left| job(&opened()?, left)).await {
+        Some(read) => read,
+        None => Err(api::Refused::new(1, "the request failed")),
     }
 }
 
@@ -1136,18 +1261,98 @@ async fn on_worker(job: Job) -> Result<Read, api::Refused> {
 fn opened() -> Result<Socket, api::Refused> {
     let gone = |e: io::Error| api::Refused::new(api::MALFORMED, e.to_string());
     let s = connect(&socket()).map_err(gone)?;
-    s.set_read_timeout(Some(ANSWER_WITHIN)).map_err(gone)?;
+    s.set_read_timeout(Some(TICK)).map_err(gone)?;
+    s.set_write_timeout(Some(TICK)).map_err(gone)?;
     Ok(s)
 }
 
-/// One message out and its reply back: written once, not for each request.
+/// How often a wait for a reply looks at whether it is late, or left.
+pub const TICK: Duration = Duration::from_millis(250);
+
+/// How many replies are late now, and whom to tell when that changes.
+static LATE: AtomicUsize = AtomicUsize::new(0);
+static LATE_TOLD: OnceLock<async_channel::Sender<usize>> = OnceLock::new();
+
+/// Tells how many replies are late, each time that changes.
+pub fn lates() -> async_channel::Receiver<usize> {
+    let (tx, rx) = async_channel::unbounded();
+    let _ = LATE_TOLD.set(tx);
+    rx
+}
+
+/// How many replies are late: asked for, and not here after
+/// [`ANSWER_WITHIN`].
+pub fn late() -> usize {
+    LATE.load(Ordering::SeqCst)
+}
+
+/// A reply that is late, until it came or its wait ended.
+struct Late;
+
+impl Late {
+    fn new() -> Late {
+        Late::told(LATE.fetch_add(1, Ordering::SeqCst) + 1);
+        Late
+    }
+
+    fn told(now: usize) {
+        if let Some(tx) = LATE_TOLD.get() {
+            let _ = tx.send_blocking(now);
+        }
+    }
+}
+
+impl Drop for Late {
+    fn drop(&mut self) {
+        Late::told(LATE.fetch_sub(1, Ordering::SeqCst) - 1);
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How long before a reply is late, on a test's thread.
+    static LATE_AFTER: std::cell::Cell<Duration> = const { std::cell::Cell::new(ANSWER_WITHIN) };
+}
+
+fn late_after() -> Duration {
+    #[cfg(test)]
+    return LATE_AFTER.get();
+    #[cfg(not(test))]
+    ANSWER_WITHIN
+}
+
+/// One message out and its reply back, waited for as long as it takes, or
+/// until `left`: written once, not for each request. One that is late is
+/// counted ([`late`]).
 #[inline(never)]
-fn exchange_bytes(s: &Socket, msg: &[u8]) -> Result<Vec<u8>, api::Refused> {
-    let gone = |e: io::Error| api::Refused::new(api::MALFORMED, e.to_string());
-    send(s, msg).map_err(gone)?;
-    recv(s)
-        .map_err(gone)?
-        .ok_or_else(|| api::Refused::new(api::MALFORMED, "the service closed the connection"))
+fn exchange_bytes(s: &Socket, msg: &[u8], left: &dyn Fn() -> bool) -> Result<Vec<u8>, api::Refused> {
+    let began = std::time::Instant::now();
+    let mut is_late: Option<Late> = None;
+    let mut wait = |e: io::Error| -> Result<(), api::Refused> {
+        use io::ErrorKind::{Interrupted, TimedOut, WouldBlock};
+        if !matches!(e.kind(), Interrupted | TimedOut | WouldBlock) {
+            return Err(api::Refused::new(api::MALFORMED, e.to_string()));
+        }
+        if left() {
+            return Err(api::Refused::new(api::MALFORMED, "left"));
+        }
+        if is_late.is_none() && began.elapsed() >= late_after() {
+            is_late = Some(Late::new());
+        }
+        Ok(())
+    };
+    while let Err(e) = send(s, msg) {
+        wait(e)?;
+    }
+    loop {
+        match recv(s) {
+            Ok(Some(reply)) => return Ok(reply),
+            Ok(None) => {
+                return Err(api::Refused::new(api::MALFORMED, "the service closed the connection"))
+            }
+            Err(e) => wait(e)?,
+        }
+    }
 }
 
 /// A typed request's whole answer on a connection, as the crate's client
@@ -1155,20 +1360,30 @@ fn exchange_bytes(s: &Socket, msg: &[u8]) -> Result<Vec<u8>, api::Refused> {
 /// unless its arguments ask for one page themselves; an item too large for
 /// a message on its own is left out and the rest shown, and how many were
 /// left out is said in the window's log.
-pub(crate) fn whole_on<A: Ask>(s: &Socket, args: &A) -> Result<A::Reply, api::Refused> {
+pub(crate) fn whole_while<A: Ask>(
+    s: &Socket,
+    args: &A,
+    left: &dyn Fn() -> bool,
+) -> Result<A::Reply, api::Refused> {
     // A reply that does not come in pages is the one message back, read
     // as the crate's pages would read it, with nothing to join; known when
     // the window is compiled, so that a request of either kind is compiled
     // with only its own way of asking.
     if const { matches!(A::REQUEST.page, cardinal_interface::Page::Whole) } {
-        let reply = exchange_bytes(s, &args.encode()?)?;
+        let reply = exchange_bytes(s, &args.encode()?, left)?;
         return cardinal_interface::typed::read_reply::<A>(&reply)?
             .map_err(|failed| refusal(A::REQUEST.name, failed));
     }
-    let whole = client::ask_past(&mut Link(s), args)?
+    let whole = client::ask_past(&mut Link(s, left), args)?
         .map_err(|failed| refusal(A::REQUEST.name, failed))?;
     left_out(A::REQUEST.name, whole.left_out.len());
     Ok(whole.reply)
+}
+
+/// [`whole_while`], for as long as it takes.
+#[cfg(test)]
+pub(crate) fn whole_on<A: Ask>(s: &Socket, args: &A) -> Result<A::Reply, api::Refused> {
+    whole_while(s, args, &|| false)
 }
 
 /// Says in the window's log how many of a reply's items were left out,
@@ -1187,28 +1402,31 @@ pub async fn newest_typed(
     limit: u64,
     enough: impl Fn(&[cardinal_interface::Message]) -> bool + Send + 'static,
 ) -> Result<(MessagesReply, bool), String> {
-    let back = move || back_from_newest_on(&opened()?, &args, limit, &enough);
-    match gio::spawn_blocking(back).await {
-        Ok(r) => r.map_err(|r| said(&r)),
-        Err(_) => Err("the request failed".to_owned()),
+    let back = move |left: &dyn Fn() -> bool| {
+        back_from_newest_while(&opened()?, &args, limit, &enough, left)
+    };
+    match off_thread(back).await {
+        Some(r) => r.map_err(|r| said(&r)),
+        None => Err("the request failed".to_owned()),
     }
 }
 
 /// [`newest_typed`], on a connection: the crate's pages, every one asked
 /// for (`limit` is how many each holds), past a message too large for a
 /// message on its own, until there are enough.
-pub(crate) fn back_from_newest_on(
+fn back_from_newest_while(
     s: &Socket,
     args: &MessagesArgs,
     limit: u64,
     enough: &dyn Fn(&[cardinal_interface::Message]) -> bool,
+    left: &dyn Fn() -> bool,
 ) -> Result<(MessagesReply, bool), api::Refused> {
     let asked = MessagesArgs {
         limit: Some(limit.max(1)),
         ..args.clone()
     };
     let mut pages = Pages::new(&asked).every_page().past_too_large();
-    let mut link = Link(s);
+    let mut link = Link(s, left);
     while let Some(msg) = pages.next()? {
         let reply = link.exchange(&msg)?;
         if !pages.took(&reply)? || pages.so_far().is_some_and(|r| enough(&r.messages)) {
@@ -1221,6 +1439,17 @@ pub(crate) fn back_from_newest_on(
         .map_err(|failed| refusal(MessagesArgs::REQUEST.name, failed))?;
     left_out(MessagesArgs::REQUEST.name, whole.left_out.len());
     Ok((whole.reply, more))
+}
+
+/// [`back_from_newest_while`], for as long as it takes.
+#[cfg(test)]
+pub(crate) fn back_from_newest_on(
+    s: &Socket,
+    args: &MessagesArgs,
+    limit: u64,
+    enough: &dyn Fn(&[cardinal_interface::Message]) -> bool,
+) -> Result<(MessagesReply, bool), api::Refused> {
+    back_from_newest_while(s, args, limit, enough, &|| false)
 }
 
 /// News from the service.
@@ -1284,9 +1513,13 @@ fn watch_at(path: &Path, w: &Watching, tx: &async_channel::Sender<News>) {
             *w.stream.lock().unwrap_or_else(|e| e.into_inner()) = s.try_clone().ok();
             // Shown or hidden while connecting: what is asked would be stale.
             // The reply comes first; then each event says something changed.
+            let patient = s.set_read_timeout(Some(TICK));
             if w.shown.load(Ordering::SeqCst) == window
-                && matches!(client::ask(&mut Link(&s), &watch_request(window)), Ok(Ok(_)))
+                && patient.is_ok()
+                && matches!(client::ask(&mut Link(&s, &|| false), &watch_request(window)), Ok(Ok(_)))
             {
+                // Then news comes when there is some.
+                let _ = s.set_read_timeout(None);
                 while let Ok(Some(msg)) = recv(&s) {
                     if !changed(&msg) {
                         continue;

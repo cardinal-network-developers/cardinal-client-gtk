@@ -660,6 +660,13 @@ struct Ui {
     not_saved: gtk::Label,
     stack: gtk::Stack,
     away: gtk::Label,
+    /// The page it is on, whose title says whether a service answers.
+    away_page: adw::StatusPage,
+    /// That the service is late with an answer.
+    late: gtk::Label,
+    /// The look at the service under way, and when it began: one that is
+    /// late is let go of when what it asks about is left ([`leave_look`]).
+    look: RefCell<Option<(glib::JoinHandle<()>, std::time::Instant)>>,
     chat: Chat,
     files: Files,
     devices: Devices,
@@ -3985,7 +3992,7 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
     away.set_selectable(true);
     let away_page = adw::StatusPage::builder()
         .icon_name("network-offline-symbolic")
-        .title("Cardinal isn't running")
+        .title(AWAY)
         .child(&away)
         .build();
 
@@ -4068,8 +4075,18 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
     whole.add_named(&away_view, Some("away"));
     whole.set_visible_child_name("main");
 
+    // Beneath everything while the service is late with an answer, which is
+    // still waited for.
+    let late = label(service::NO_ANSWER_YET, &["caption", "warning"]);
+    late.set_halign(gtk::Align::Center);
+    margins(&late, 6, 12);
+    late.set_visible(false);
+    whole.set_vexpand(true);
+    let over_late = column(0);
+    over_late.append(&whole);
+    over_late.append(&late);
     let toasts = adw::ToastOverlay::new();
-    toasts.set_child(Some(&whole));
+    toasts.set_child(Some(&over_late));
 
     let window = adw::ApplicationWindow::builder()
         .application(app)
@@ -4169,6 +4186,9 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
         not_saved,
         stack,
         away,
+        away_page,
+        late,
+        look: Default::default(),
         chat,
         files,
         devices,
@@ -4919,6 +4939,7 @@ fn follow_dark_preference() {
 const DEVICES_AGAIN: u32 = 5;
 
 fn listen(ui: Rc<Ui>) {
+    listen_late(&ui);
     let u = ui.clone();
     glib::timeout_add_seconds_local(DEVICES_AGAIN, move || {
         let shown = u.state.borrow().view == View::Devices;
@@ -4969,8 +4990,16 @@ async fn gone(ui: &Rc<Ui>) {
         ui.away
             .set_text(&model::away_words(store.as_ref(), status.as_deref()));
     }
+    ui.away_page.set_title(AWAY);
     ui.whole.set_visible_child_name("away");
 }
+
+/// The title of the page in place of everything where nothing answers.
+const AWAY: &str = "Cardinal isn't running";
+/// And where one is there and says nothing.
+const SILENT: &str = "Cardinal isn't answering";
+/// And where a service answers that this window cannot speak with.
+const ANOTHER_VERSION: &str = "Update Cardinal";
 
 /// Where this window notes the always-on devices it has seen for one
 /// person's data, so that it asks about a new one once.
@@ -5064,6 +5093,7 @@ fn show(ui: &Rc<Ui>, view: View) {
         open_prefs(ui);
         return;
     }
+    leave_look(ui);
     // What was written and not sent stays with its conversation.
     let leaving = who(ui);
     let coming = match &view {
@@ -5412,11 +5442,14 @@ fn refresh(ui: &Rc<Ui>) {
         }
         s.refreshing = true;
     }
-    let ui = ui.clone();
-    glib::spawn_future_local(async move {
+    let u = ui.clone();
+    let looking = glib::spawn_future_local(async move {
         loop {
-            load(&ui).await;
-            let mut s = ui.state.borrow_mut();
+            load(&u).await;
+            if let Some((_, began)) = u.look.borrow_mut().as_mut() {
+                *began = std::time::Instant::now();
+            }
+            let mut s = u.state.borrow_mut();
             if s.stale {
                 s.stale = false;
             } else {
@@ -5425,6 +5458,44 @@ fn refresh(ui: &Rc<Ui>) {
             }
         }
     });
+    *ui.look.borrow_mut() = Some((looking, std::time::Instant::now()));
+}
+
+/// The person left what a look asks about: one the service is late with is
+/// let go of, with its connection, so that the next asks about what is shown
+/// now.
+fn leave_look(ui: &Rc<Ui>) {
+    if !ui.state.borrow().refreshing || service::late() == 0 {
+        return;
+    }
+    let late = |l: &(glib::JoinHandle<()>, std::time::Instant)| l.1.elapsed() >= service::ANSWER_WITHIN;
+    if let Some((look, _)) = ui.look.borrow_mut().take_if(|l| late(l)) {
+        look.abort();
+        let mut s = ui.state.borrow_mut();
+        s.refreshing = false;
+        s.stale = false;
+    }
+}
+
+/// Says while the service is late with an answer, and no longer.
+fn listen_late(ui: &Rc<Ui>) {
+    let (u, lates) = (ui.clone(), service::lates());
+    glib::spawn_future_local(async move {
+        while let Ok(now) = lates.recv().await {
+            u.late.set_visible(now > 0);
+            if now > 0 && u.whole.visible_child_name().as_deref() == Some("away") {
+                u.away.set_text(service::NO_ANSWER_YET);
+                u.away_page.set_title(SILENT);
+            }
+        }
+    });
+}
+
+/// Where the person is: a file that comes late opens nothing in a place they
+/// have left.
+fn where_at(ui: &Ui) -> (Option<String>, Option<glib::GString>, String) {
+    let path = ui.state.borrow().path.clone();
+    (who(ui), ui.stack.visible_child_name(), path)
 }
 
 async fn load(ui: &Rc<Ui>) {
@@ -5436,6 +5507,7 @@ async fn load(ui: &Rc<Ui>) {
     if let Some(h) = hello.as_ref().ok().filter(|h| fits && !service::new_enough(&h.version)) {
         eprintln!("cardinal-gtk: the service is {}, older than {}", h.version, iface::MIN_SERVICE);
         ui.away.set_text(service::UPDATE_THE_SERVICE);
+        ui.away_page.set_title(ANOTHER_VERSION);
         ui.whole.set_visible_child_name("away");
         return;
     }
@@ -5453,7 +5525,9 @@ async fn load(ui: &Rc<Ui>) {
     if !fits {
         // A service too old to know `hello` answers, and that is not the same
         // as nothing being there.
-        ui.away.set_text(if service::running() {
+        let running = service::running();
+        ui.away_page.set_title(if running { ANOTHER_VERSION } else { AWAY });
+        ui.away.set_text(if running {
             "Cardinal on this computer is a different version. Update it with `cardinal update`."
         } else {
             "Cardinal is not running on this computer."
@@ -5512,18 +5586,18 @@ async fn load(ui: &Rc<Ui>) {
     if let Ok(c) = service::asked(iface::ClipArgs::new()).await {
         ui.notices.borrow_mut().clip(&c);
     }
-    if let Ok(v) = service::asked(iface::ConversationsArgs::new()).await {
+    // Both, or what was drawn stays: a service that goes between the two
+    // would otherwise take every group off the list, and close the one open.
+    let people = service::asked(iface::ConversationsArgs::new()).await;
+    let groups = service::asked(iface::GroupsArgs::new()).await;
+    if let (Ok(v), Ok(groups)) = (people, groups) {
         let mut list: Vec<Conversation> = v.conversations.iter().map(Into::into).collect();
-        let groups = service::asked(iface::GroupsArgs::new()).await.ok();
-        let groups = groups.as_ref();
-        let mut theirs: Vec<Conversation> =
-            groups.map_or_else(Vec::new, |g| g.groups.iter().map(Into::into).collect());
-        let mut offers: Vec<model::Offer> =
-            groups.map_or_else(Vec::new, |g| g.offers.iter().map(Into::into).collect());
+        let mut theirs: Vec<Conversation> = groups.groups.iter().map(Into::into).collect();
+        let mut offers: Vec<model::Offer> = groups.offers.iter().map(Into::into).collect();
         name_call_groups(ui, &mut theirs, &mut offers).await;
         list.extend(theirs);
         // Groups and people together, the most recent first.
-        list.sort_by_key(|c| std::cmp::Reverse(c.last.as_ref().and_then(|l| l.time)));
+        model::newest_first(&mut list, notices::now_ms());
         // An offered group made for a call is listed with calls.
         let (call_offers, offers): (Vec<model::Offer>, Vec<model::Offer>) =
             offers.into_iter().partition(|o| o.for_call);
@@ -5541,7 +5615,8 @@ async fn load(ui: &Rc<Ui>) {
         }
         ui.state.borrow_mut().hosting = hosting;
         let rejoin: Vec<model::Rejoin> = groups
-            .and_then(|g| g.rejoin.as_ref())
+            .rejoin
+            .as_ref()
             .map_or_else(Vec::new, |r| r.iter().map(Into::into).collect());
         draw_waiting(ui, &list, offers, intros);
         draw_calls(ui, &list, &call_offers);
@@ -7631,10 +7706,13 @@ async fn load_chat(ui: &Rc<Ui>, id: &str) {
                 let line = model::no_route_line(&c.name, &members).filter(|_| c.open());
                 ui.chat.no_route.set_text(line.as_deref().unwrap_or(""));
                 ui.chat.no_route.set_visible(line.is_some());
+                draw_members(ui, &c, &members);
             }
-            draw_members(ui, &c, &members);
         }
     } else if let Ok(v) = service::asked(iface::ContactsArgs::new()).await {
+        if who(ui).as_deref() != Some(id) {
+            return;
+        }
         let theirs = v
             .contacts
             .iter()
@@ -9743,6 +9821,12 @@ fn rejoin_group(ui: &Rc<Ui>, r: &model::Rejoin) {
 async fn load_files(ui: &Rc<Ui>, status: &iface::StatusReply) {
     let path = ui.state.borrow().path.clone();
     let listing = service::asked(files_in(&path)).await;
+    // Another folder was opened meanwhile, and is asked for next: this
+    // one's files are not drawn in it, where what is done to one would be
+    // done to its namesake there.
+    if ui.state.borrow().path != path {
+        return;
+    }
     let mounted = status.mounted.is_some();
     ui.files.open.set_visible(mounted);
     let Ok(v) = listing else {
@@ -9816,6 +9900,7 @@ fn draw_crumbs(ui: &Rc<Ui>, path: &str) {
         let (u, t) = (ui.clone(), to.clone());
         b.connect_clicked(move |_| {
             u.state.borrow_mut().path = t.clone();
+            leave_look(&u);
             u.files.search.set_text("");
             refresh(&u);
         });
@@ -9955,6 +10040,7 @@ fn open_shared(ui: &Rc<Ui>, who: &str) {
         };
         show(&u, View::Files);
         u.state.borrow_mut().path = path;
+        leave_look(&u);
         refresh(&u);
     });
 }
@@ -10436,6 +10522,7 @@ fn file_popover(
             "Open",
             Box::new(move |u| {
                 u.state.borrow_mut().path = p.clone();
+                leave_look(&u);
                 u.files.search.set_text("");
                 refresh(u);
             }),
@@ -10559,8 +10646,12 @@ fn open_file(ui: &Rc<Ui>, path: &str, name: &str) {
                 if let Some(dir) = to.parent() {
                     let _ = std::fs::create_dir_all(dir);
                 }
+                let at = where_at(&ui);
                 if let Err(e) = service::asked(save_out(&path, &to, None)).await {
                     return say(&ui, &e, None);
+                }
+                if where_at(&ui) != at {
+                    return;
                 }
                 to
             }
@@ -12381,6 +12472,7 @@ fn send(ui: &Rc<Ui>) {
     let replying = ui.chat.replying.borrow_mut().take();
     let edit = editing.as_ref().map(|m| edit_message(whose(ui, &id), m, &text));
     let said = say_args(chat_of(ui, &id), &text, replying, files.clone());
+    let says = ui.chat.doing_says.text();
     ui.chat.doing.set_visible(false);
     send_no_files(ui);
     ui.chat.entry.set_text("");
@@ -12392,12 +12484,7 @@ fn send(ui: &Rc<Ui>) {
             None => service::asked(said).await.map(drop),
         };
         if let Err(e) = sent {
-            ui.chat.entry.set_text(&text);
-            *ui.chat.editing.borrow_mut() = editing;
-            *ui.chat.replying.borrow_mut() = replying;
-            for f in &files {
-                add_file(&ui, f);
-            }
+            not_sent(&ui, &id, &text, editing, replying, says, &files);
             say(&ui, &e, None);
         } else if editing.is_none() {
             // A photo taken for the message is in Cardinal now.
@@ -12410,6 +12497,40 @@ fn send(ui: &Rc<Ui>) {
         }
         refresh(&ui);
     });
+}
+
+/// A message that was not sent, put back as it was in its own conversation:
+/// where that one is still shown, in the field, before whatever was written
+/// since; otherwise with that conversation's draft, never in another's.
+fn not_sent(
+    ui: &Rc<Ui>,
+    id: &str,
+    text: &str,
+    editing: Option<[u8; 16]>,
+    replying: Option<[u8; 16]>,
+    says: glib::GString,
+    files: &[String],
+) {
+    if who(ui).as_deref() != Some(id) {
+        let mut s = ui.state.borrow_mut();
+        let since = s.drafts.get(id).map_or("", String::as_str);
+        let kept = model::put_back(text, since);
+        s.drafts.insert(id.to_owned(), kept);
+        return;
+    }
+    let chat = &ui.chat;
+    chat.entry.set_text(&model::put_back(text, &chat.entry.text()));
+    chat.entry.to_end();
+    let begun = chat.editing.borrow().is_some() || chat.replying.borrow().is_some();
+    if !begun && (editing.is_some() || replying.is_some()) {
+        *chat.editing.borrow_mut() = editing;
+        *chat.replying.borrow_mut() = replying;
+        chat.doing_says.set_text(&says);
+        chat.doing.set_visible(true);
+    }
+    for f in files {
+        add_file(ui, f);
+    }
 }
 
 /// What sending a message says: its words, the message it answers, and the
@@ -14336,6 +14457,7 @@ fn connect(ui: &Rc<Ui>) {
             return open_file(&u, &path, &name);
         }
         u.state.borrow_mut().path = path;
+        leave_look(&u);
         u.files.search.set_text("");
         refresh(&u);
     });

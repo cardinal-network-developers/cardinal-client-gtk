@@ -581,12 +581,81 @@ impl Encoder {
     }
 }
 
+/// The longer side of the largest picture a call has, and how many pixels
+/// it holds: 1280 by 720, either way up, or a part of one (`basics/video.md`,
+/// Codec).
+const MOST_LONG: u32 = 1280;
+const MOST_PIXELS: u32 = 1280 * 720;
+
+/// What an RTP packet of a call's video starts.
+#[derive(Debug, PartialEq, Eq)]
+enum Starts {
+    /// It is no packet of VP8, or starts a picture without saying what it
+    /// is: not looked at further.
+    Nothing,
+    /// A key picture, and whether it is no larger than a call's are.
+    Key { fits: bool },
+    /// A picture that builds on the one before, or a packet in the midst of
+    /// one.
+    Other,
+}
+
+/// What a packet starts, read as the depayloader reads it (RFC 3550, RFC
+/// 7741), and for a key picture the size it says it has (RFC 6386, 9.1),
+/// which is what a decoder makes room for: up to 16,383 a side.
+fn starts(p: &[u8]) -> Starts {
+    vp8_payload(p).map_or(Starts::Nothing, |(start, vp8)| match (start, vp8) {
+        (false, _) => Starts::Other,
+        (true, [tag, ..]) if tag & 1 != 0 => Starts::Other,
+        (true, [_, _, _, _, _, _, w0, w1, h0, h1, ..]) => {
+            let side = |lo, hi| u32::from(u16::from_le_bytes([lo, hi]) & 0x3fff);
+            let (w, h) = (side(*w0, *w1), side(*h0, *h1));
+            Starts::Key {
+                fits: w.max(h) <= MOST_LONG && w * h <= MOST_PIXELS,
+            }
+        }
+        (true, _) => Starts::Nothing,
+    })
+}
+
+/// Whether an RTP packet of VP8 starts a picture, and its VP8 bytes.
+fn vp8_payload(p: &[u8]) -> Option<(bool, &[u8])> {
+    let first = *p.first()?;
+    if p.len() < 12 || first >> 6 != 2 || p[1] & 0x7f != 96 {
+        return None;
+    }
+    let mut end = p.len();
+    if first & 0x20 != 0 {
+        end = end.checked_sub(usize::from(p[end - 1]))?;
+    }
+    let mut at = 12 + 4 * usize::from(first & 0x0f);
+    if first & 0x10 != 0 {
+        let words = p.get(at + 2..at + 4)?;
+        at += 4 + 4 * usize::from(u16::from_be_bytes([words[0], words[1]]));
+    }
+    let payload = p.get(at..end)?;
+    let d = *payload.first()?;
+    let mut at = 1;
+    if d & 0x80 != 0 {
+        let x = *payload.get(at)?;
+        at += 1;
+        if x & 0x80 != 0 {
+            at += if payload.get(at)? & 0x80 != 0 { 2 } else { 1 };
+        }
+        at += usize::from(x & 0x40 != 0) + usize::from(x & 0x30 != 0);
+    }
+    Some((d & 0x17 == 0x10, payload.get(at..)?))
+}
+
 /// Video coming in on a call: RTP packets in, pictures out at the shape
 /// they were sent, which a sender may have cut to what its receivers keep.
 pub struct VideoIn {
     run: Running,
     source: Ptr,
     sink: Ptr,
+    /// A key picture too large came: what follows builds on it, until one
+    /// that fits.
+    refusing: std::cell::Cell<bool>,
 }
 
 unsafe impl Send for VideoIn {}
@@ -618,6 +687,7 @@ impl VideoIn {
                 },
                 source,
                 sink,
+                refusing: std::cell::Cell::new(false),
             };
             if source.is_null()
                 || sink.is_null()
@@ -629,8 +699,17 @@ impl VideoIn {
         }
     }
 
-    /// One packet as it came.
+    /// One packet as it came. A key picture larger than a call's is not
+    /// decoded, nor what builds on it.
     pub fn push(&self, packet: &[u8]) {
+        match starts(packet) {
+            Starts::Nothing => return,
+            Starts::Key { fits } => self.refusing.set(!fits),
+            Starts::Other => {}
+        }
+        if self.refusing.get() {
+            return;
+        }
         let Some(g) = gst() else { return };
         // SAFETY: the buffer is new, and appsrc takes it.
         unsafe {
@@ -738,6 +817,94 @@ mod video_tests {
         assert!(packets > 20, "{packets} packets");
         assert!(biggest <= 1000 + 64, "a packet of {biggest} bytes");
         assert_eq!(pictures, Some((208, 360)));
+    }
+
+    /// An RTP packet starting a picture whose VP8 begins with `vp8`, after
+    /// a descriptor `desc`.
+    fn rtp(desc: &[u8], vp8: &[u8]) -> Vec<u8> {
+        let mut p = vec![0x80, 0x80 | 96, 0, 1, 0, 0, 0, 1, 0, 0, 0, 9];
+        p.extend_from_slice(desc);
+        p.extend_from_slice(vp8);
+        p
+    }
+
+    fn key(w: u16, h: u16) -> Vec<u8> {
+        let mut f = vec![0x10, 0, 0, 0x9d, 1, 0x2a];
+        f.extend_from_slice(&w.to_le_bytes());
+        f.extend_from_slice(&h.to_le_bytes());
+        f
+    }
+
+    /// A key picture says its size in its first packet: one larger than a
+    /// call's, either way up, is told before anything is decoded.
+    #[test]
+    fn a_picture_larger_than_a_calls_is_told_by_what_it_says() {
+        let fits = |w, h| starts(&rtp(&[0x10], &key(w, h)));
+        for (w, h) in [(640, 360), (1280, 720), (720, 1280), (208, 360), (960, 960), (2, 2)] {
+            assert_eq!(fits(w, h), Starts::Key { fits: true }, "{w} by {h}");
+            // the two high bits of each are its scale, not its size
+            assert_eq!(fits(w | 0x4000, h | 0xc000), Starts::Key { fits: true });
+        }
+        for (w, h) in [(16383, 16383), (1281, 16), (16, 1281), (1280, 722), (1280, 1280), (16383, 1)] {
+            assert_eq!(fits(w, h), Starts::Key { fits: false }, "{w} by {h}");
+        }
+        // behind every descriptor, and the header's own extras
+        let large = key(16383, 16383);
+        for desc in [&[0x90, 0x80, 0x05][..], &[0x90, 0x80, 0x85, 1], &[0x90, 0x40, 1], &[0x90, 0xf0, 0x81, 2, 3, 4]] {
+            assert_eq!(starts(&rtp(desc, &large)), Starts::Key { fits: false }, "{desc:?}");
+        }
+        let mut more = rtp(&[], &[]);
+        more[0] |= 0x10 | 0x20 | 1;
+        more.extend_from_slice(&[0; 4]);
+        more.extend_from_slice(&[0xbe, 0xde, 0, 1, 0, 0, 0, 0]);
+        more.push(0x10);
+        more.extend_from_slice(&large);
+        more.extend_from_slice(&[0, 2]);
+        assert_eq!(starts(&more), Starts::Key { fits: false });
+        // in the midst of a picture, one that builds on another, and none
+        assert_eq!(starts(&rtp(&[0x00], &large)), Starts::Other);
+        assert_eq!(starts(&rtp(&[0x11], &large)), Starts::Other);
+        assert_eq!(starts(&rtp(&[0x10], &[0x11])), Starts::Other);
+        for none in [&rtp(&[0x10], &large[..9])[..], &rtp(&[0x10], &[]), &rtp(&[], &[]), &[], &[0x80; 11]] {
+            assert_eq!(starts(none), Starts::Nothing);
+        }
+        let mut padded = rtp(&[0x10], &large);
+        padded[0] |= 0x20;
+        *padded.last_mut().unwrap() = 255;
+        assert_eq!(starts(&padded), Starts::Nothing);
+    }
+
+    /// Real pictures: one too large is not shown, and the next that fits is.
+    #[test]
+    fn a_picture_too_large_is_not_decoded() {
+        std::env::set_var("CARDINAL_UI_CAMERA", "test");
+        if !video_present() {
+            eprintln!("skipping: no GStreamer with VP8 here");
+            return;
+        }
+        let camera = CallCamera::start(VIDEO_WIDTH, VIDEO_HEIGHT).expect("camera");
+        let back = VideoIn::start().expect("decoder");
+        let whole = crate::viewport::Crop::of(640.0 / 360.0, 640.0 / 360.0);
+        let mut seen = std::collections::BTreeSet::new();
+        let mut large = 0;
+        for (w, h) in [(1920, 1080), (640, 360)] {
+            let out = Encoder::start(w, h, 500_000, 30).expect("encoder");
+            let begin = Instant::now();
+            while begin.elapsed() < Duration::from_secs(3) {
+                if let Some(f) = camera.frame(Duration::from_millis(20)) {
+                    out.push(&crate::viewport::cut(&f, whole, w, h));
+                }
+                while let Some(p) = out.packet() {
+                    large += usize::from(starts(&p) == Starts::Key { fits: false });
+                    back.push(&p);
+                }
+                if let Some(f) = back.frame() {
+                    seen.insert((f.width, f.height));
+                }
+            }
+        }
+        assert!(large > 0, "no large picture was sent");
+        assert_eq!(seen.into_iter().collect::<Vec<_>>(), [(640, 360)]);
     }
 
     /// A sender whose shape changes mid-call starts a new stream: the same
