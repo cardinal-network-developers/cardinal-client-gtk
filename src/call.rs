@@ -1031,9 +1031,10 @@ fn run(
     let link = service::connect(&service::socket()).map_err(gone)?;
     // The service answers first, an error when no call is under way; then
     // the connection carries the call's frames both ways, one to a message.
-    link.set_read_timeout(Some(service::ANSWER_WITHIN))
+    link.set_read_timeout(Some(service::TICK))
         .map_err(gone)?;
-    match cardinal_interface::client::ask(&mut service::Link(&link), &CallMediaArgs::new()) {
+    let over = || stop.load(Ordering::Relaxed);
+    match cardinal_interface::client::ask(&mut service::Link(&link, &over), &CallMediaArgs::new()) {
         Ok(Ok(_)) => {}
         Ok(Err(failed)) => return Err(service::refusal(CallMediaArgs::REQUEST.name, failed).why),
         Err(e) if e.why == "the service closed the connection" => {

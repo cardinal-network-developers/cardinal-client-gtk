@@ -662,6 +662,11 @@ struct Ui {
     away: gtk::Label,
     /// The page it is on, whose title says whether a service answers.
     away_page: adw::StatusPage,
+    /// That the service is late with an answer.
+    late: gtk::Label,
+    /// The look at the service under way, and when it began: one that is
+    /// late is let go of when what it asks about is left ([`leave_look`]).
+    look: RefCell<Option<(glib::JoinHandle<()>, std::time::Instant)>>,
     chat: Chat,
     files: Files,
     devices: Devices,
@@ -4070,8 +4075,18 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
     whole.add_named(&away_view, Some("away"));
     whole.set_visible_child_name("main");
 
+    // Beneath everything while the service is late with an answer, which is
+    // still waited for.
+    let late = label(service::NO_ANSWER_YET, &["caption", "warning"]);
+    late.set_halign(gtk::Align::Center);
+    margins(&late, 6, 12);
+    late.set_visible(false);
+    whole.set_vexpand(true);
+    let over_late = column(0);
+    over_late.append(&whole);
+    over_late.append(&late);
     let toasts = adw::ToastOverlay::new();
-    toasts.set_child(Some(&whole));
+    toasts.set_child(Some(&over_late));
 
     let window = adw::ApplicationWindow::builder()
         .application(app)
@@ -4172,6 +4187,8 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
         stack,
         away,
         away_page,
+        late,
+        look: Default::default(),
         chat,
         files,
         devices,
@@ -4922,6 +4939,7 @@ fn follow_dark_preference() {
 const DEVICES_AGAIN: u32 = 5;
 
 fn listen(ui: Rc<Ui>) {
+    listen_late(&ui);
     let u = ui.clone();
     glib::timeout_add_seconds_local(DEVICES_AGAIN, move || {
         let shown = u.state.borrow().view == View::Devices;
@@ -5075,6 +5093,7 @@ fn show(ui: &Rc<Ui>, view: View) {
         open_prefs(ui);
         return;
     }
+    leave_look(ui);
     // What was written and not sent stays with its conversation.
     let leaving = who(ui);
     let coming = match &view {
@@ -5423,11 +5442,14 @@ fn refresh(ui: &Rc<Ui>) {
         }
         s.refreshing = true;
     }
-    let ui = ui.clone();
-    glib::spawn_future_local(async move {
+    let u = ui.clone();
+    let looking = glib::spawn_future_local(async move {
         loop {
-            load(&ui).await;
-            let mut s = ui.state.borrow_mut();
+            load(&u).await;
+            if let Some((_, began)) = u.look.borrow_mut().as_mut() {
+                *began = std::time::Instant::now();
+            }
+            let mut s = u.state.borrow_mut();
             if s.stale {
                 s.stale = false;
             } else {
@@ -5436,6 +5458,44 @@ fn refresh(ui: &Rc<Ui>) {
             }
         }
     });
+    *ui.look.borrow_mut() = Some((looking, std::time::Instant::now()));
+}
+
+/// The person left what a look asks about: one the service is late with is
+/// let go of, with its connection, so that the next asks about what is shown
+/// now.
+fn leave_look(ui: &Rc<Ui>) {
+    if !ui.state.borrow().refreshing || service::late() == 0 {
+        return;
+    }
+    let late = |l: &(glib::JoinHandle<()>, std::time::Instant)| l.1.elapsed() >= service::ANSWER_WITHIN;
+    if let Some((look, _)) = ui.look.borrow_mut().take_if(|l| late(l)) {
+        look.abort();
+        let mut s = ui.state.borrow_mut();
+        s.refreshing = false;
+        s.stale = false;
+    }
+}
+
+/// Says while the service is late with an answer, and no longer.
+fn listen_late(ui: &Rc<Ui>) {
+    let (u, lates) = (ui.clone(), service::lates());
+    glib::spawn_future_local(async move {
+        while let Ok(now) = lates.recv().await {
+            u.late.set_visible(now > 0);
+            if now > 0 && u.whole.visible_child_name().as_deref() == Some("away") {
+                u.away.set_text(service::NO_ANSWER_YET);
+                u.away_page.set_title(SILENT);
+            }
+        }
+    });
+}
+
+/// Where the person is: a file that comes late opens nothing in a place they
+/// have left.
+fn where_at(ui: &Ui) -> (Option<String>, Option<glib::GString>, String) {
+    let path = ui.state.borrow().path.clone();
+    (who(ui), ui.stack.visible_child_name(), path)
 }
 
 async fn load(ui: &Rc<Ui>) {
@@ -5461,12 +5521,6 @@ async fn load(ui: &Rc<Ui>) {
         {
             a.set_enabled(api >= service::API_CALL_GROUPS);
         }
-    }
-    if hello.as_ref().err().is_some_and(|e| e == service::NO_ANSWER_YET) {
-        ui.away.set_text(service::NO_ANSWER_YET);
-        ui.away_page.set_title(SILENT);
-        ui.whole.set_visible_child_name("away");
-        return;
     }
     if !fits {
         // A service too old to know `hello` answers, and that is not the same
@@ -9846,6 +9900,7 @@ fn draw_crumbs(ui: &Rc<Ui>, path: &str) {
         let (u, t) = (ui.clone(), to.clone());
         b.connect_clicked(move |_| {
             u.state.borrow_mut().path = t.clone();
+            leave_look(&u);
             u.files.search.set_text("");
             refresh(&u);
         });
@@ -9985,6 +10040,7 @@ fn open_shared(ui: &Rc<Ui>, who: &str) {
         };
         show(&u, View::Files);
         u.state.borrow_mut().path = path;
+        leave_look(&u);
         refresh(&u);
     });
 }
@@ -10466,6 +10522,7 @@ fn file_popover(
             "Open",
             Box::new(move |u| {
                 u.state.borrow_mut().path = p.clone();
+                leave_look(&u);
                 u.files.search.set_text("");
                 refresh(u);
             }),
@@ -10589,8 +10646,12 @@ fn open_file(ui: &Rc<Ui>, path: &str, name: &str) {
                 if let Some(dir) = to.parent() {
                     let _ = std::fs::create_dir_all(dir);
                 }
+                let at = where_at(&ui);
                 if let Err(e) = service::asked(save_out(&path, &to, None)).await {
                     return say(&ui, &e, None);
+                }
+                if where_at(&ui) != at {
+                    return;
                 }
                 to
             }
@@ -14396,6 +14457,7 @@ fn connect(ui: &Rc<Ui>) {
             return open_file(&u, &path, &name);
         }
         u.state.borrow_mut().path = path;
+        leave_look(&u);
         u.files.search.set_text("");
         refresh(&u);
     });
