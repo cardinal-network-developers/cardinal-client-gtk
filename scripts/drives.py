@@ -45,6 +45,7 @@ AREAS = ("basics", "files", "groups", "recovery", "contacts", "reach", "calls", 
 PARTS = [
     ("drive", ("basics", "contacts"), 300, ("read_qr",)),
     ("messages", ("basics",), 240, ()),
+    ("opening", ("basics",), 300, ()),
     ("writing", ("basics",), 180, ()),
     ("said", ("basics",), 180, ()),
     ("names", ("basics", "contacts"), 240, ()),

@@ -80,3 +80,69 @@ impl Fraction {
         f
     }
 }
+
+mod unmeasured {
+    use super::*;
+
+    #[derive(Default)]
+    pub struct Unmeasured;
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for Unmeasured {
+        const NAME: &'static str = "CardinalUnmeasuredLayout";
+        type Type = super::Unmeasured;
+        type ParentType = gtk::LayoutManager;
+    }
+
+    impl ObjectImpl for Unmeasured {}
+
+    impl LayoutManagerImpl for Unmeasured {
+        fn request_mode(&self, _: &gtk::Widget) -> gtk::SizeRequestMode {
+            gtk::SizeRequestMode::ConstantSize
+        }
+
+        fn measure(
+            &self,
+            w: &gtk::Widget,
+            orientation: gtk::Orientation,
+            _: i32,
+        ) -> (i32, i32, i32, i32) {
+            let Some(c) = w.first_child() else {
+                return (0, 0, -1, -1);
+            };
+            match orientation {
+                gtk::Orientation::Vertical => (super::LEAST, super::LEAST, -1, -1),
+                _ => {
+                    let (min, nat, _, _) = c.measure(orientation, -1);
+                    (min, nat, -1, -1)
+                }
+            }
+        }
+
+        fn allocate(&self, w: &gtk::Widget, width: i32, height: i32, _baseline: i32) {
+            if let Some(c) = w.first_child() {
+                c.size_allocate(&gtk::Allocation::new(0, 0, width, height), -1);
+            }
+        }
+    }
+}
+
+/// The least height of a conversation in view.
+const LEAST: i32 = 48;
+
+glib::wrapper! {
+    pub struct Unmeasured(ObjectSubclass<unmeasured::Unmeasured>)
+        @extends gtk::LayoutManager;
+}
+
+/// Holds a scrolled page whose height the window never has to ask: it takes
+/// what it is given. Asked, at each width the window tries as it is laid
+/// out, a page of long texts breaks every one of them into lines again, at
+/// widths it is never drawn at.
+pub fn unmeasured(scrolled: &gtk::ScrolledWindow) -> gtk::Widget {
+    let holder = adw::Bin::new();
+    adw::prelude::BinExt::set_child(&holder, Some(scrolled));
+    let layout: Unmeasured = glib::Object::new();
+    holder.set_layout_manager(Some(layout));
+    holder.upcast()
+}

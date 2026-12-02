@@ -25,6 +25,7 @@ mod same_bytes;
 mod same_reading;
 mod service;
 mod thumbs;
+mod times;
 mod ui;
 mod viewport;
 mod writing;
