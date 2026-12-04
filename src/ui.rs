@@ -95,6 +95,12 @@ struct State {
     /// by device and group: news draws the question again, and must not
     /// undo a tick.
     ticked: std::collections::HashMap<(String, [u8; 32]), bool>,
+    /// What the person picked in a program's question, by the question's
+    /// id, so that news drawing its card again keeps it: the space (D105),
+    /// whom to share with, and what they may do.
+    app_space: std::collections::HashMap<u64, [u8; 32]>,
+    app_people: std::collections::HashMap<u64, Vec<[u8; 8]>>,
+    app_role: std::collections::HashMap<u64, u32>,
     /// Whom this person hosts and who hosts them, and which of their
     /// devices can host someone (D87), as last listed; none from a service
     /// that cannot say.
@@ -278,8 +284,6 @@ struct Chat {
     video_call: gtk::Button,
     title: gtk::Label,
     standing: gtk::Label,
-    /// Under the name of a group anyone can read.
-    public: gtk::Label,
     /// Under the name of someone their guardians recovered, as the service
     /// says it.
     recovered: gtk::Label,
@@ -533,11 +537,21 @@ struct SettingsPage {
     hosting_list: gtk::Box,
     /// What the list was last drawn from.
     hosting_drawn: RefCell<Option<Option<model::HostingList>>>,
+    /// The programs the person allowed, by what each may see (D105).
+    approvals: adw::PreferencesGroup,
+    approvals_list: gtk::Box,
+    approvals_drawn: RefCell<Option<Vec<iface::ApprovalShown>>>,
     /// Text size in conversations, with its preview.
     text_size: Option<gtk::Scale>,
 }
 
 struct Add {
+    /// Whom the invitation is for, as the person calls them (D110): shown
+    /// to a service that keeps it.
+    meant_for: gtk::Entry,
+    meant_for_box: gtk::Box,
+    /// "Your invitation (for Bob) is ready."
+    ready: gtk::Label,
     hosts_only: gtk::CheckButton,
     address: gtk::Entry,
     make: gtk::Button,
@@ -1941,11 +1955,6 @@ fn build_chat() -> (adw::OverlaySplitView, Chat) {
             .build(),
     );
 
-    let public = label("", &["dim-label", "small"]);
-    public.set_margin_start(12);
-    public.set_margin_end(12);
-    public.set_margin_bottom(8);
-    public.set_visible(false);
     let recovered = label("", &["dim-label", "small"]);
     recovered.set_margin_start(12);
     recovered.set_margin_end(12);
@@ -1958,7 +1967,6 @@ fn build_chat() -> (adw::OverlaySplitView, Chat) {
     unreadable.set_visible(false);
 
     let body = column(0);
-    body.append(&public);
     body.append(&recovered);
     body.append(&unreadable);
     let moves = column(6);
@@ -2261,7 +2269,6 @@ fn build_chat() -> (adw::OverlaySplitView, Chat) {
         video_call,
         title,
         standing,
-        public,
         recovered,
         unreadable,
         no_route,
@@ -3360,7 +3367,19 @@ fn build_settings(
     storage.add(&storage_box);
     storage.set_visible(false);
     storage_page.add(&storage);
-    for page in [&general, &recovery_page, &storage_page, &helping, &net_page] {
+    // Programs: what each the person allowed may see, by what it is.
+    let programs_page = adw::PreferencesPage::builder()
+        .title("Programs")
+        .icon_name("application-x-executable-symbolic")
+        .build();
+    let approvals = adw::PreferencesGroup::builder()
+        .title("Programs you allowed")
+        .description(model::APPROVALS_WHY)
+        .build();
+    let approvals_list = column(8);
+    approvals.add(&approvals_list);
+    programs_page.add(&approvals);
+    for page in [&general, &recovery_page, &storage_page, &helping, &programs_page, &net_page] {
         dialog.add(page);
     }
     (
@@ -3391,6 +3410,9 @@ fn build_settings(
             hosting,
             hosting_list,
             hosting_drawn: RefCell::new(None),
+            approvals,
+            approvals_list,
+            approvals_drawn: RefCell::new(None),
             text_size: Some(text_size),
         },
     )
@@ -3405,6 +3427,17 @@ fn build_add() -> (gtk::ScrolledWindow, Add) {
 
     let invite = column(10);
     invite.append(&label("Invite someone", &["heading"]));
+    // Whom it is for: kept with the invitation, never sent, and the name
+    // they are given when they use it (D110).
+    let meant_for_box = column(4);
+    meant_for_box.append(&label(model::MEANT_FOR, &["dim-label"]));
+    let meant_for = gtk::Entry::new();
+    meant_for.set_placeholder_text(Some("Their name, as you call them"));
+    meant_for.update_property(&[Property::Label("Who the invitation is for")]);
+    meant_for.set_activates_default(false);
+    meant_for_box.append(&meant_for);
+    meant_for_box.set_visible(false);
+    invite.append(&meant_for_box);
     let make = gtk::Button::with_label("Invite someone");
     make.add_css_class("suggested-action");
     make.add_css_class("pill");
@@ -3432,11 +3465,8 @@ fn build_add() -> (gtk::ScrolledWindow, Add) {
     let code = label("", &["mono"]);
     code.set_selectable(true);
     code.set_visible(false);
-    made.append(&label(
-        "Your invitation is ready. Send it the way you would send a house key: whoever \
-         uses it becomes your contact.",
-        &[],
-    ));
+    let ready = label(&model::invitation_ready(None), &[]);
+    made.append(&ready);
     made.append(&label(
         "It works once, and stops working after 30 days.",
         &["dim-label", "small"],
@@ -3480,6 +3510,9 @@ fn build_add() -> (gtk::ScrolledWindow, Add) {
     (
         s.clone(),
         Add {
+            meant_for,
+            meant_for_box,
+            ready,
             hosts_only,
             address,
             make,
@@ -4249,6 +4282,9 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
             whose: String::new(),
             ended: None,
             ticked: Default::default(),
+            app_space: Default::default(),
+            app_people: Default::default(),
+            app_role: Default::default(),
             hosting: None,
             host_cards: Vec::new(),
             host_cards_whose: None,
@@ -4991,6 +5027,20 @@ fn listen(ui: Rc<Ui>) {
                     ui.sync.set_text("");
                     gone(&ui).await;
                 }
+                // What an invitation did, told once as it happens; the
+                // list says the rest as it changes.
+                News::Reached(name) => say(&ui, &model::reached_again(&name), None),
+                News::NewContact {
+                    suggested,
+                    meant_for,
+                    ..
+                } => {
+                    if let Some(line) =
+                        model::new_contact_line(meant_for.as_deref(), suggested.as_deref())
+                    {
+                        say(&ui, &line, None);
+                    }
+                }
             }
         }
     });
@@ -5567,6 +5617,7 @@ async fn load(ui: &Rc<Ui>) {
     if fits {
         let api = api_said.unwrap_or(service::API);
         ui.state.borrow_mut().api = api;
+        ui.add.meant_for_box.set_visible(api >= service::API_SIMPLIFIED);
         if let Some(a) = ui
             .app
             .lookup_action("new-group-call")
@@ -5658,6 +5709,11 @@ async fn load(ui: &Rc<Ui>) {
             .await
             .map(|r| r.introductions)
             .unwrap_or_default();
+        // What programs ask, waiting for the person.
+        let questions = service::asked(iface::AppQuestionsArgs::new())
+            .await
+            .map(|r| r.questions)
+            .unwrap_or_default();
         // A service that cannot host anyone says nothing of it.
         let hosting = service::asked(iface::HostingArgs::new())
             .await
@@ -5672,6 +5728,7 @@ async fn load(ui: &Rc<Ui>) {
             .as_ref()
             .map_or_else(Vec::new, |r| r.iter().map(Into::into).collect());
         draw_waiting(ui, &list, offers, intros);
+        draw_app_questions(ui, &list, questions);
         draw_calls(ui, &list, &call_offers);
         let drawing = times::start();
         draw_people(ui, list.clone());
@@ -5748,6 +5805,8 @@ async fn load(ui: &Rc<Ui>) {
             let usage = service::asked(iface::SpaceUsageArgs::new()).await.ok();
             draw_storage(ui, usage.as_ref());
             draw_hosting_list(ui);
+            let approvals = service::asked(iface::ApprovalsArgs::new()).await.ok();
+            draw_approvals(ui, approvals.map(|a| a.approvals));
         }
     }
 }
@@ -7934,8 +7993,6 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
     let calls_here = ui.state.borrow().api >= service::API_CALL_GROUPS;
     chat.keep
         .set_visible(calls_here && c.for_call && c.admin && c.open());
-    chat.public.set_visible(c.public);
-    chat.public.set_text(&model::public_line(&c.name));
     draw_moves(ui, c);
     // A group that ended here is kept to read, and nothing more.
     draw_writing(ui, c);
@@ -8364,7 +8421,7 @@ fn draw_moves(ui: &Rc<Ui>, c: &Conversation) {
         let says = label(&line, &["small"]);
         says.set_hexpand(true);
         waits.append(&says);
-        let again = gtk::Button::with_label(model::POST_AGAIN);
+        let again = gtk::Button::with_label(model::SEND_AGAIN);
         again.set_valign(gtk::Align::Center);
         let u = ui.clone();
         again.connect_clicked(move |b| {
@@ -9280,9 +9337,6 @@ fn draw_waiting(
     draw_new_devices(ui, groups);
     for o in &offers {
         let mut says = vec![o.line()];
-        if o.public {
-            says.push(model::public_line(&o.name));
-        }
         let join = |reach| Answer::Join(group_join(&o.group, reach));
         let no = ("No thanks", Answer::Decline(group_decline(&o.group)));
         // The service says when the person has to be asked, and of what.
@@ -9408,6 +9462,211 @@ impl Answer {
             Ok((waiting, named, Some(g))) => say_if_waiting(ui, waiting, named, &g),
             Ok(_) => {}
             Err(e) => say(ui, &e, None),
+        }
+    }
+}
+
+/// What programs ask of the person (`app-questions`), each a card after
+/// the rest waiting: the service's sentence and which program asks; for
+/// a space, the ones to pick from, one at most (D105); for a share, whom
+/// with and what they may do. The program waits for the answer. What was
+/// picked is kept while its question waits, so that news keeps it.
+fn draw_app_questions(ui: &Rc<Ui>, list: &[Conversation], questions: Vec<iface::AppQuestion>) {
+    {
+        let ids: std::collections::HashSet<u64> = questions.iter().map(|q| q.id).collect();
+        let mut s = ui.state.borrow_mut();
+        s.app_space.retain(|q, _| ids.contains(q));
+        s.app_people.retain(|q, _| ids.contains(q));
+        s.app_role.retain(|q, _| ids.contains(q));
+    }
+    for q in questions {
+        let id = q.id;
+        let card = column(6);
+        card.add_css_class("card");
+        margins(&card, 8, 10);
+        let (what, by) = model::app_question_lines(&q);
+        card.append(&label(&what, &[]));
+        let by = label(&by, &["dim-label", "small"]);
+        by.set_selectable(true);
+        card.append(&by);
+        let share = &*q.asks == "share";
+        let allow = gtk::Button::with_label(if share { model::APP_SHARE } else { model::APP_ALLOW });
+        allow.add_css_class("suggested-action");
+        // Yes only once what it needs is picked.
+        let ready: Rc<dyn Fn()> = {
+            let (u, q, allow) = (ui.clone(), q.clone(), allow.clone());
+            Rc::new(move || {
+                let s = u.state.borrow();
+                let space = model::app_space_picked(&q, s.app_space.get(&id).copied());
+                let people = s.app_people.get(&id).map_or(0, Vec::len);
+                allow.set_sensitive(model::app_yes_ready(&q, space.as_ref(), people));
+            })
+        };
+        match &*q.asks {
+            "space" => {
+                card.append(&label(model::APP_WHICH, &["heading"]));
+                let picked = model::app_space_picked(&q, ui.state.borrow().app_space.get(&id).copied());
+                let mut first: Option<gtk::CheckButton> = None;
+                for sp in q.spaces.iter().flatten() {
+                    let pick = gtk::CheckButton::with_label(&sp.name);
+                    match &first {
+                        Some(f) => pick.set_group(Some(f)),
+                        None => first = Some(pick.clone()),
+                    }
+                    pick.set_active(picked == Some(sp.space));
+                    let (u, space, ready) = (ui.clone(), sp.space, ready.clone());
+                    pick.connect_toggled(move |b| {
+                        if b.is_active() {
+                            u.state.borrow_mut().app_space.insert(id, space);
+                            ready();
+                        }
+                    });
+                    card.append(&pick);
+                }
+            }
+            "share" => {
+                card.append(&label(model::APP_WITH, &["heading"]));
+                let ticked = ui.state.borrow().app_people.get(&id).cloned().unwrap_or_default();
+                for c in list.iter().filter(|c| !c.is_group() && c.open()) {
+                    let ChatId::Person(p) = c.chat else {
+                        continue;
+                    };
+                    let tick = gtk::CheckButton::with_label(&c.name);
+                    tick.set_active(ticked.contains(&p));
+                    let (u, ready) = (ui.clone(), ready.clone());
+                    tick.connect_toggled(move |t| {
+                        {
+                            let mut s = u.state.borrow_mut();
+                            let people = s.app_people.entry(id).or_default();
+                            people.retain(|x| *x != p);
+                            if t.is_active() {
+                                people.push(p);
+                            }
+                        }
+                        ready();
+                    });
+                    card.append(&tick);
+                }
+                // What they may do: the program's suggestion first.
+                let at = ui.state.borrow().app_role.get(&id).copied();
+                let at = at.unwrap_or_else(|| model::app_role_at(q.role.as_deref()));
+                let mut first: Option<gtk::CheckButton> = None;
+                for (i, (_, words)) in model::APP_ROLES.iter().enumerate() {
+                    let role = gtk::CheckButton::with_label(words);
+                    match &first {
+                        Some(f) => role.set_group(Some(f)),
+                        None => first = Some(role.clone()),
+                    }
+                    role.set_active(i as u32 == at);
+                    let u = ui.clone();
+                    role.connect_toggled(move |b| {
+                        if b.is_active() {
+                            u.state.borrow_mut().app_role.insert(id, i as u32);
+                        }
+                    });
+                    card.append(&role);
+                }
+            }
+            _ => {}
+        }
+        ready();
+        let buttons = row(8);
+        let u = ui.clone();
+        let asked = q.clone();
+        allow.connect_clicked(move |b| {
+            b.set_sensitive(false);
+            let args = {
+                let s = u.state.borrow();
+                let space = model::app_space_picked(&asked, s.app_space.get(&id).copied());
+                let people = s.app_people.get(&id).cloned().unwrap_or_default();
+                let at = s.app_role.get(&id).copied();
+                let at = at.unwrap_or_else(|| model::app_role_at(asked.role.as_deref()));
+                let role = model::APP_ROLES.get(at as usize).map(|r| r.0);
+                app_answer(id, true, space.as_ref(), &people, role)
+            };
+            answer_app(&u, args);
+        });
+        let no = gtk::Button::with_label(model::APP_NO);
+        let u = ui.clone();
+        no.connect_clicked(move |b| {
+            b.set_sensitive(false);
+            answer_app(&u, app_answer(id, false, None, &[], None));
+        });
+        buttons.append(&allow);
+        buttons.append(&no);
+        card.append(&buttons);
+        ui.waiting.append(&card);
+    }
+}
+
+/// Sends the person's answer to a program's question, and says what the
+/// service said against it.
+fn answer_app(ui: &Rc<Ui>, args: iface::AppAnswerArgs) {
+    let u = ui.clone();
+    glib::spawn_future_local(async move {
+        if let Err(e) = service::asked(args).await {
+            say(&u, &e, None);
+        }
+        refresh(&u);
+    });
+}
+
+/// Preferences › Programs: every approval of the person's, on every
+/// device, under what it covers (D105), each with Revoke while it stands.
+/// Drawn again only when it changes. A service that cannot list them
+/// shows nothing.
+fn draw_approvals(ui: &Rc<Ui>, all: Option<Vec<iface::ApprovalShown>>) {
+    let p = &ui.settings;
+    p.approvals.set_visible(all.is_some());
+    let all = all.unwrap_or_default();
+    if p.approvals_drawn.borrow().as_ref() == Some(&all) {
+        return;
+    }
+    *p.approvals_drawn.borrow_mut() = Some(all.clone());
+    clear_unfocused(ui, &p.approvals_list);
+    if all.is_empty() {
+        let none = label(model::APPROVALS_NONE, &["dim-label"]);
+        none.set_selectable(true);
+        p.approvals_list.append(&none);
+    }
+    for (covers, approvals) in model::approvals_by_space(&all) {
+        let head = label(&covers, &["heading"]);
+        head.set_selectable(true);
+        p.approvals_list.append(&head);
+        for a in approvals {
+            let line = row(8);
+            let words = column(2);
+            words.set_hexpand(true);
+            words.append(&one_line(&a.name, &[]));
+            let may = label(&model::approval_line(a), &["dim-label", "small"]);
+            may.set_selectable(true);
+            words.append(&may);
+            let program = label(&a.program, &["dim-label", "caption"]);
+            program.set_selectable(true);
+            words.append(&program);
+            line.append(&words);
+            if !a.revoked {
+                let revoke = gtk::Button::with_label("Revoke");
+                revoke.add_css_class("flat");
+                revoke.set_valign(gtk::Align::Center);
+                revoke.update_property(&[Property::Label(&format!(
+                    "Revoke {} on {covers}",
+                    a.name
+                ))]);
+                let (u, id) = (ui.clone(), a.id);
+                revoke.connect_clicked(move |b| {
+                    b.set_sensitive(false);
+                    let u = u.clone();
+                    glib::spawn_future_local(async move {
+                        if let Err(e) = service::asked(approval_revoke(&id)).await {
+                            say(&u, &e, None);
+                        }
+                        refresh(&u);
+                    });
+                });
+                line.append(&revoke);
+            }
+            p.approvals_list.append(&line);
         }
     }
 }
@@ -12770,6 +13029,10 @@ fn draw_devices(ui: &Rc<Ui>, status: &iface::StatusReply) {
         if let Some(says) = &d.unreadable {
             words.append(&label(says, &["warning", "small"]));
         }
+        // It runs software this one cannot sync with (D113).
+        if d.old_software {
+            words.append(&label(model::OLD_SOFTWARE, &["warning", "small"]));
+        }
         inner.append(&words);
         let seen = if d.online { "Online" } else { "Offline" };
         inner.append(&one_line(seen, &["dim-label", "small"]));
@@ -12976,6 +13239,42 @@ pub(crate) fn invite(hosts_only: bool, address: &str) -> iface::InviteArgs {
         hosts_only: Some(hosts_only),
         address: (!address.is_empty()).then(|| address.to_owned()),
         ..iface::InviteArgs::new()
+    }
+}
+
+/// The same, meant for someone, by the name the person typed (D110): sent
+/// only where they typed one.
+pub(crate) fn invite_for(hosts_only: bool, address: &str, meant_for: &str) -> iface::InviteArgs {
+    let meant_for = meant_for.trim();
+    iface::InviteArgs {
+        meant_for: (!meant_for.is_empty()).then(|| meant_for.to_owned()),
+        ..invite(hosts_only, address)
+    }
+}
+
+/// The person's answer to a program's question: yes or no, and with a
+/// yes, the space picked (D105), whom to share with and what they may do.
+pub(crate) fn app_answer(
+    id: u64,
+    yes: bool,
+    space: Option<&[u8; 32]>,
+    people: &[[u8; 8]],
+    role: Option<&str>,
+) -> iface::AppAnswerArgs {
+    let sharing = yes && !people.is_empty();
+    iface::AppAnswerArgs {
+        id: Some(id),
+        yes: Some(yes),
+        people: sharing.then(|| people.iter().map(|p| records::id(p)).collect()),
+        role: role.filter(|_| sharing).map(str::to_owned),
+        space: space.filter(|_| yes).map(|s| records::id(s)),
+    }
+}
+
+/// An approval revoked, by its id as `approvals` gave it.
+pub(crate) fn approval_revoke(id: &[u8; 16]) -> iface::ApprovalRevokeArgs {
+    iface::ApprovalRevokeArgs {
+        id: Some(records::id(id)),
     }
 }
 
@@ -13798,12 +14097,21 @@ fn undo_refusal(ui: &Rc<Ui>) {
 fn make_invitation(ui: &Rc<Ui>) {
     let hosts_only = ui.add.hosts_only.is_active();
     let address = ui.add.address.text().trim().to_owned();
-    let req = invite(hosts_only, &address);
+    // Whom it is for, only to a service that keeps it.
+    let meant_for = if ui.state.borrow().api >= service::API_SIMPLIFIED {
+        ui.add.meant_for.text().trim().to_owned()
+    } else {
+        String::new()
+    };
+    let req = invite_for(hosts_only, &address, &meant_for);
     let ui = ui.clone();
     glib::spawn_future_local(async move {
         match service::asked(req).await {
             Ok(v) => {
                 let code = v.code;
+                let meant = (!meant_for.is_empty()).then_some(meant_for.as_str());
+                ui.add.ready.set_text(&model::invitation_ready(meant));
+                ui.add.meant_for.set_text("");
                 ui.add.code.set_text(&code);
                 ui.add.made.set_visible(true);
                 ui.add.copy.set_label("Copy");
@@ -13886,6 +14194,12 @@ fn use_invitation(ui: &Rc<Ui>) {
                     "That is the new device of someone you guard. Their recovery is under \
                      People you guard, in Preferences › Recovery.",
                 );
+                refresh(&ui);
+            }
+            // Someone already a contact: back in touch, nothing new (D109).
+            Ok(v) if v.again == Some(true) => {
+                ui.add.accept.set_text("");
+                ui.add.said.set_text(&model::reached_again(&v.name));
                 refresh(&ui);
             }
             Ok(_) => {
@@ -14849,6 +15163,8 @@ fn connect(ui: &Rc<Ui>) {
 
     let u = ui.clone();
     ui.add.make.connect_clicked(move |_| make_invitation(&u));
+    let u = ui.clone();
+    ui.add.meant_for.connect_activate(move |_| make_invitation(&u));
     let u = ui.clone();
     ui.add.copy.connect_clicked(move |b| {
         if let Some(code) = u.state.borrow().invitation.as_deref() {

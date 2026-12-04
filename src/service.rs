@@ -27,11 +27,17 @@ pub const API: u64 = 2;
 /// (D92 to D94): against an older service the window offers neither, since
 /// it would ignore their arguments.
 pub const API_CALL_GROUPS: u64 = 3;
+/// The simplified specification (D102 to D113): a program asks for one
+/// space, picked by the person (`spaces`, `space`); an invitation may say
+/// whom it is meant for (`meant_for`). Against an older service the window
+/// offers neither: it would ignore what it does not know.
+pub const API_SIMPLIFIED: u64 = 4;
 
 /// Whether this window speaks the interface a service says (`hello`'s
-/// `api`): the one it was written for, or the one with call groups.
+/// `api`): the one it was written for, the one with call groups, or the
+/// simplified one.
 pub fn fits(api: Option<u64>) -> bool {
-    api.is_some_and(|a| (API..=API_CALL_GROUPS).contains(&a))
+    api.is_some_and(|a| (API..=API_SIMPLIFIED).contains(&a))
 }
 /// What the window says, in place of everything, to a service older than
 /// the records it reads ([`new_enough`]): it cannot read what one says.
@@ -384,6 +390,27 @@ mod tests {
         send(&first, &Record::new().with(0, 0u64).encode()).unwrap();
         send(&first, &Record::new().with(0, 1u64).with(1, 1u64).encode()).unwrap();
         assert_eq!(rx.recv_blocking().unwrap(), News::Changed);
+        // What an invitation did is told as it comes (D109, D110), and an
+        // event this window does not know says nothing.
+        send(&first, &Record::new().with(0, 2u64).with(1, [7u8; 32]).with(2, "Ana").encode())
+            .unwrap();
+        assert_eq!(rx.recv_blocking().unwrap(), News::Reached("Ana".into()));
+        send(&first, &Record::new().with(0, 9u64).with(1, 1u64).encode()).unwrap();
+        let made = Record::new()
+            .with(0, 3u64)
+            .with(1, [8u8; 32])
+            .with(2, "Bob")
+            .with(3, "Thunder")
+            .with(4, "Bob");
+        send(&first, &made.encode()).unwrap();
+        assert_eq!(
+            rx.recv_blocking().unwrap(),
+            News::NewContact {
+                name: "Bob".into(),
+                suggested: Some("Thunder".into()),
+                meant_for: Some("Bob".into()),
+            }
+        );
         w.set_shown(true);
         let (_second, asked) = next();
         assert_eq!(asked, "{0: 3, 1: 1}");
@@ -1460,12 +1487,23 @@ pub(crate) fn back_from_newest_on(
 }
 
 /// News from the service.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum News {
     /// Something changed, or the service has just been found.
     Changed,
     /// The service went away.
     Gone,
+    /// An invitation put this person back in touch with a contact they
+    /// had (D109), by the name they see them by: told once, as it happens.
+    Reached(String),
+    /// An invitation made someone a contact (D110): the name recorded,
+    /// the one they suggest, and whom it was meant for, on the inviter's
+    /// device. Told once, as it happens.
+    NewContact {
+        name: String,
+        suggested: Option<String>,
+        meant_for: Option<String>,
+    },
 }
 
 /// Says on the watch connection whether the window is shown: the service
@@ -1497,10 +1535,20 @@ fn watch_request(window: bool) -> cardinal_interface::WatchArgs {
     }
 }
 
-/// Whether a `watch` event says something changed: the one event there is,
-/// whatever its count, read by its key 0.
-fn changed(msg: &[u8]) -> bool {
-    matches!(Event::read(msg), Ok(Some(Event::Changed(_))))
+/// What a `watch` event says, read by its key 0: that something changed,
+/// whatever its count, or what an invitation did (D109, D110). One this
+/// window does not know says nothing.
+fn news_of(msg: &[u8]) -> Option<News> {
+    match Event::read(msg) {
+        Ok(Some(Event::Changed(_))) => Some(News::Changed),
+        Ok(Some(Event::Reached(r))) => Some(News::Reached(r.name)),
+        Ok(Some(Event::NewContact(c))) => Some(News::NewContact {
+            name: c.name,
+            suggested: c.suggested,
+            meant_for: c.meant_for,
+        }),
+        _ => None,
+    }
 }
 
 /// Listens for news until the window is gone, saying whether it is shown.
@@ -1528,10 +1576,10 @@ fn watch_at(path: &Path, w: &Watching, tx: &async_channel::Sender<News>) {
                 // Then news comes when there is some.
                 let _ = s.set_read_timeout(None);
                 while let Ok(Some(msg)) = recv(&s) {
-                    if !changed(&msg) {
+                    let Some(news) = news_of(&msg) else {
                         continue;
-                    }
-                    if tx.send_blocking(News::Changed).is_err() {
+                    };
+                    if tx.send_blocking(news).is_err() {
                         break;
                     }
                 }

@@ -66,7 +66,16 @@ CARDINAL_OLD_BIN (v0.1.18, a release the later ones cannot read):
   (and one that is none), invitations made, taken up wrong, a code typed
   wrong, a new device showing a code to pair, named and not; and Ana's
   offer to host Bo after a message of hers, which he takes up and she
-  ends.
+  ends;
+- the simplified interface (api 4, node `simplify`): Ana's invitation
+  meant for Bo, which Bo, her contact already, takes up (`again`); one
+  meant for Evelyn, which Eve takes up, a new contact; programs asking:
+  the calendar (`cardinal-calendar`, beside CARDINAL_BIN) starts two
+  calendars of Ana's, she shares both with Bo, who joins both and allows
+  his calendar program to see one he picks (a `space` question with its
+  `spaces`), says no to it once, and revokes an approval; and, with
+  CARDINAL_OLD_BIN (v0.1.29 here), one of a person's devices on it after
+  the other is updated, which cannot sync with it (`old_software`).
 
 After each step every request the window makes that only reads is asked
 of each, as it is and with pages small enough to need `next` (`limit`);
@@ -1017,6 +1026,115 @@ def main():
             kept.ask(ana, {"cmd": "host-end", "who": ident(ana, bo)})
             look()
         step("settings as the window changes them", settings_changed)
+
+        def simplified():
+            at = f"127.0.0.1:{ana.port}"
+            # Bo, Ana's contact already, takes up an invitation of hers
+            # meant for him: they are back in touch (D109, D110).
+            code = kept.ask(ana, {"cmd": "invite", "address": at, "name": "Ana",
+                                  "meant_for": "Bo"})["code"]
+            kept.ask(bo, {"cmd": "accept", "code": code})
+            # Eve takes up one meant for Evelyn: a new contact of Ana's.
+            eve = fresh(root, "Eve")
+            people.append(eve)
+            code = kept.ask(ana, {"cmd": "invite", "address": at, "name": "Ana",
+                                  "meant_for": "Evelyn"})["code"]
+            kept.ask(eve, {"cmd": "accept", "code": code, "name": "Ana"})
+            until(lambda: (contact(ana, eve) or {}).get("connected"), "Ana meets Eve", 40)
+            kept.look(ana)
+            kept.look(eve)
+            # Programs: the calendar asks, as a person's window answers.
+            cal = Path(scene.BIN).with_name("cardinal-calendar")
+
+            def calendar(p, *args):
+                # beside the control socket, `s`, as the service puts it
+                env = {**p.env, "CARDINAL_APP_SOCKET": str(p.sock.with_name(p.sock.name + "-apps"))}
+                return subprocess.Popen([str(cal), *args], env=env, stdout=subprocess.PIPE,
+                                        stderr=subprocess.STDOUT, text=True)
+
+            def question(p):
+                got = []
+
+                def asked():
+                    got[:] = kept.ask(p, {"cmd": "app-questions"}).get("questions") or []
+                    return got
+                until(asked, f"{p.name} is asked", 40)
+                kept.ask(p, {"cmd": "app-questions", "limit": 1})
+                return got[0]
+
+            def done(prog):
+                out, _ = prog.communicate(timeout=60)
+                if prog.returncode:
+                    raise RuntimeError(f"cardinal-calendar: {out}")
+                return out
+
+            # Both started at once: two questions wait, more than a page
+            # of one.
+            started = [calendar(ana, "new", name) for name in ("Ana's calendar", "Choir dates")]
+            until(lambda: len(kept.ask(ana, {"cmd": "app-questions"}).get("questions") or []) == 2,
+                  "Ana is asked twice", 40)
+            kept.ask(ana, {"cmd": "app-questions", "limit": 1})
+            for q in kept.ask(ana, {"cmd": "app-questions"})["questions"]:
+                kept.ask(ana, {"cmd": "app-answer", "id": q["id"], "yes": True})
+            for s in started:
+                done(s)
+            for name in ("Ana's calendar", "Choir dates"):
+                sharing = calendar(ana, "share", name)
+                q = question(ana)
+                kept.ask(ana, {"cmd": "app-answer", "id": q["id"], "yes": True,
+                               "people": [ident(ana, bo)], "role": "reader"})
+                done(sharing)
+            offers = []
+
+            def both_offered():
+                offers[:] = bo.ask({"cmd": "app-offers"}).get("offers") or []
+                return len(offers) >= 2
+            until(both_offered, "Bo is offered both", 60)
+            for o in offers:
+                bo.ask({"cmd": "app-join", "space": bytes.fromhex(o["space"])})
+            # His calendar program asks to see one: no, then the second.
+            approving = calendar(bo, "approve")
+            q = question(bo)
+            kept.ask(bo, {"cmd": "app-answer", "id": q["id"], "yes": False})
+            approving.communicate(timeout=60)  # told no, it ends unsuccessful
+            approving = calendar(bo, "approve")
+            q = question(bo)
+            picked = bytes.fromhex(q["spaces"][-1]["space"])
+            kept.ask(bo, {"cmd": "app-answer", "id": q["id"], "yes": True, "space": picked})
+            done(approving)
+            for p in (ana, bo):
+                kept.ask(p, {"cmd": "approvals"})
+                kept.ask(p, {"cmd": "approvals", "limit": 1})
+            first = kept.ask(ana, {"cmd": "approvals"})["approvals"][0]
+            kept.ask(ana, {"cmd": "approval-revoke", "id": bytes.fromhex(first["id"])})
+            kept.ask(ana, {"cmd": "approvals"})
+            if OLD_BIN:
+                # One of a person's devices on the release before, the other
+                # updated: it runs software this one cannot sync with (D113).
+                olga, pia = fresh(root, "Olga", OLD_BIN), person(root, "Pia", OLD_BIN)
+                people.extend([olga, pia])
+                time.sleep(2)
+                shower, code, at = pair(pia, olga)
+                olga.cli("pair", code, "--at", at)
+                shower.wait(60)
+                time.sleep(3)
+                pia.stop()
+                pia.sock.unlink(missing_ok=True)
+                pia.bin = scene.BIN
+                pia.proc = subprocess.Popen(
+                    [scene.BIN, "daemon", "--no-discovery", "--listen", f"127.0.0.1:{pia.port}",
+                     "--mount", str(pia.mount)],
+                    env=pia.env, stdout=open(pia.home / "log-updated", "wb"), stderr=subprocess.STDOUT)
+                until(lambda: answers(pia, {"cmd": "status"}).get("mounted"), "Pia updated", 60)
+                (olga.mount / "after.txt").write_text("after\n")
+                olga.cli("flush")
+
+                def old():
+                    st = answers(pia, {"cmd": "status"})
+                    return any(d.get("old_software") for d in st.get("devices") or [])
+                until(old, "Olga's device runs older software", 150)
+                kept.look(pia)
+        step("the simplified interface", simplified)
     finally:
         for p in people:
             p.stop()

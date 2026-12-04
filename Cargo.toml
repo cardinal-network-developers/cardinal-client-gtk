@@ -20,7 +20,8 @@ cardinal-encoding = { path = "../node/crates/encoding" }
 # the service and every Rust client: asked and read with no tree of names
 # between, its fields of bytes of any length its own `Bytes`. Built and
 # tested against node main 4320b4e (which settled the client's paging, its
-# refusals and `new!`); TYPED.md says so where it moves.
+# refusals and `new!`); TYPED.md says so where it moves. Interface 4 (the
+# simplified specification): node `simplify` 7a68446.
 cardinal-interface = { path = "../node/crates/interface" }
 socket2 = { version = "0.6", features = ["all"] }
 serde = { version = "1", features = ["derive"] }

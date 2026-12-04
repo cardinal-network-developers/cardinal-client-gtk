@@ -41,8 +41,6 @@ pub struct Conversation {
     pub members: u64,
     /// This person may change who is in it.
     pub admin: bool,
-    /// Anyone can read a group that is public, not only the people in it.
-    pub public: bool,
     /// What a group's people are told of this person's always-on device;
     /// for a person, what they are told of this person's always-on
     /// devices (D75).
@@ -212,8 +210,6 @@ pub struct Reach {
     /// People added to the group who can see it now, of whom this device
     /// has not yet told its person.
     pub added: Vec<String>,
-    /// Anyone at all can read the group, whoever is in it.
-    pub public: bool,
     /// The person said yes, and this device keeps that until the always-on
     /// device can be reached.
     pub waiting: bool,
@@ -245,8 +241,8 @@ impl Reach {
     /// they have not connected with.
     pub fn question(&self) -> String {
         let what = self.what.join(", ");
-        // A group anyone can read asks even where the person has connected
-        // with everyone in it: then there is nobody to name.
+        // Where the person has connected with everyone in it there is
+        // nobody to name.
         if self.who.is_empty() {
             return format!(
                 "If you share your always-on device with this group, the people in it and \
@@ -701,7 +697,15 @@ pub struct DeviceShown {
     pub unreadable: Option<String>,
     pub online: bool,
     pub key: String,
+    /// It was seen running software from before this one's way of
+    /// syncing (D113): the two sync nothing until it is updated.
+    pub old_software: bool,
 }
+
+/// What is said of one of the person's devices that runs software the
+/// service cannot sync with (`old_software`, D113).
+pub const OLD_SOFTWARE: &str =
+    "Runs an older version, which cannot sync with this one: update it.";
 
 impl From<&iface::Device> for DeviceShown {
     fn from(d: &iface::Device) -> Self {
@@ -713,6 +717,7 @@ impl From<&iface::Device> for DeviceShown {
             unreadable: d.unreadable.as_ref().and_then(|u| said_text(Some(&u.says))),
             online: d.this || d.online,
             key: crate::records::hex(&d.key),
+            old_software: d.old_software == Some(true),
         }
     }
 }
@@ -1627,9 +1632,26 @@ impl Conversation {
         })
     }
 
-    /// Why a group ended here, and that it stays to read.
+    /// Whether the group moved on to something this software cannot
+    /// check (D112): closed here until Cardinal is updated, not ended.
+    pub fn needs_update(&self) -> bool {
+        self.ended
+            .as_deref()
+            .is_some_and(|e| e.trim().starts_with("Update to "))
+    }
+
+    /// Why a group ended here, and that it stays to read. One this
+    /// software cannot follow (D112) has not ended: the service says to
+    /// update ("Update to follow Garden club"), and it stays as it was
+    /// until then.
     pub fn ended_line(&self) -> Option<String> {
         let why = self.ended.as_deref()?.trim().trim_end_matches('.');
+        if self.needs_update() {
+            return Some(format!(
+                "{why}. Until then, what was written here stays, to read, and nothing new can \
+                 be written here."
+            ));
+        }
         Some(format!(
             "{} has ended: {why}. What was written here until then stays, to read. Nothing new \
              can be written here.",
@@ -1637,34 +1659,31 @@ impl Conversation {
         ))
     }
 
-    /// What this device wrote before the group moved on and holds back,
-    /// for the person to post again or not.
+    /// What this device wrote that the group's owner did not carry when
+    /// it moved on (D106): nothing is sent again on its own, so the person
+    /// may send it again, as new, or leave it.
     pub fn held_back_line(&self) -> Option<String> {
         let n = self.held_back;
         (n > 0 && self.open()).then(|| {
-            let (waits, it) = if n == 1 {
-                ("is", "it")
-            } else {
-                ("are", "them")
-            };
+            let (was, it) = if n == 1 { ("was", "it") } else { ("were", "them") };
             format!(
-                "{} you wrote before {} moved on {waits} waiting: someone is in it now who was \
-                 not when you wrote {it}. Post again, and they will see {it} too.",
+                "{} you wrote {was} not carried into {}. Send {it} again, and everyone in it \
+                 will see {it}.",
                 things(n),
                 self.name
             )
         })
     }
 
-    /// What this device wrote before the group moved on that was not
-    /// posted again, since this person's role there no longer allows it.
+    /// What this device wrote that was not carried when the group moved
+    /// on, and that this person's role there no longer lets them send.
     pub fn not_posted_line(&self) -> Option<String> {
         let n = self.not_posted;
         (n > 0 && self.open()).then(|| {
-            let was = if n == 1 { "was" } else { "were" };
+            let (was, it) = if n == 1 { ("was", "it") } else { ("were", "them") };
             format!(
-                "{} you wrote before {} moved on {was} not posted again: your role in it no \
-                 longer allows it.",
+                "{} you wrote {was} not carried into {}, and your role there no longer lets \
+                 you send {it} again.",
                 things(n),
                 self.name
             )
@@ -1841,8 +1860,8 @@ pub fn moved_to(list: &[Conversation], id: &str) -> Option<String> {
 /// Says the note of how a group moved on was seen (`group-moved-seen`).
 pub const MOVED_SEEN: &str = "OK";
 
-/// Posts again what waits ([`Conversation::held_back_line`]).
-pub const POST_AGAIN: &str = "Post again";
+/// Sends again what was not carried ([`Conversation::held_back_line`]).
+pub const SEND_AGAIN: &str = "Send again";
 
 /// The roles in a group, as the service names them, with what each is
 /// called and what it may do.
@@ -1961,11 +1980,6 @@ pub fn taken_out_members_line(members: &[iface::Member]) -> Option<String> {
     (!names.is_empty()).then(|| format!("Taken out of the group: {}", names.join(", ")))
 }
 
-/// What a group that anyone can read says of itself.
-pub fn public_line(group: &str) -> String {
-    format!("Anyone can read what is written in {group}, not only the people in it.")
-}
-
 /// What is said of data an earlier version of Cardinal wrote.
 pub const OLD_DATA: &str = "Cardinal's data on this device was written by an earlier version, \
     and this version cannot read it. Nothing was changed. Keep using the earlier version, or \
@@ -2072,7 +2086,9 @@ impl Conversation {
     /// connected"), how many for a group. How they are reached is said one
     /// level down, in Details › Connection ([`Conversation::connection`]).
     pub fn standing(&self) -> String {
-        if self.ended.is_some() {
+        if self.needs_update() {
+            "Update Cardinal to follow it".to_owned()
+        } else if self.ended.is_some() {
             "Ended".to_owned()
         } else if self.is_group() {
             people(self.members)
@@ -2124,7 +2140,6 @@ pub struct Offer {
     pub group: [u8; 32],
     pub name: String,
     pub from: String,
-    pub public: bool,
     pub reach: Reach,
     /// How many are in it.
     pub members: u64,
@@ -3634,6 +3649,145 @@ pub fn host_offer_told(name: &str, mail: bool) -> String {
 }
 
 pub const HOST_MORE: &str = "More info";
+
+/// What is said when an invitation put this person back in touch with
+/// someone they had as a contact (D109): nothing new was made.
+pub fn reached_again(name: &str) -> String {
+    format!("Reached {name} again.")
+}
+
+/// What is said when an invitation made someone a contact (D110): where
+/// it was meant for someone and the name they give themselves differs,
+/// both, so that the person sees whom they expected beside whom they
+/// reached; otherwise nothing, since the new contact is in the list.
+pub fn new_contact_line(meant_for: Option<&str>, suggested: Option<&str>) -> Option<String> {
+    let meant = meant_for.map(str::trim).filter(|m| !m.is_empty())?;
+    let theirs = suggested.map(str::trim).filter(|s| !s.is_empty())?;
+    (meant != theirs).then(|| format!("You meant this for {meant}. They call themselves {theirs}."))
+}
+
+/// Under Invite someone: whom this invitation is for, as the person calls
+/// them, kept with it and offered as their name when it is used (D110).
+pub const MEANT_FOR: &str = "Who is it for? (optional)";
+
+/// What Invite someone says once the invitation is made, of whom it is for
+/// where the person said.
+pub fn invitation_ready(meant_for: Option<&str>) -> String {
+    match meant_for.map(str::trim).filter(|m| !m.is_empty()) {
+        Some(m) => format!(
+            "Your invitation for {m} is ready. Send it the way you would send a house key: \
+             whoever uses it becomes your contact."
+        ),
+        None => "Your invitation is ready. Send it the way you would send a house key: whoever \
+                 uses it becomes your contact."
+            .to_owned(),
+    }
+}
+
+/// What a program asks of the person (`app-questions`), as a card shows
+/// it: the service's sentence, then which program asks.
+pub fn app_question_lines(q: &iface::AppQuestion) -> (String, String) {
+    (q.what.trim().to_owned(), format!("Asked by {}", q.program))
+}
+
+/// The answers to a program's question.
+pub const APP_ALLOW: &str = "Allow";
+pub const APP_SHARE: &str = "Share";
+pub const APP_NO: &str = "Don't allow";
+/// Above the spaces a program may be allowed to see, one to pick (D105).
+pub const APP_WHICH: &str = "Which one?";
+/// Above the people a program's space may be shared with.
+pub const APP_WITH: &str = "Share with:";
+/// What those it is shared with may do, as a program's question offers it.
+pub const APP_ROLES: [(&str, &str); 2] = [
+    ("reader", "They can see it"),
+    ("writer", "They can see and change it"),
+];
+
+/// The role offered first for a share: the program's, or else to see it.
+pub fn app_role_at(role: Option<&str>) -> u32 {
+    APP_ROLES
+        .iter()
+        .position(|(r, _)| Some(*r) == role)
+        .unwrap_or(0) as u32
+}
+
+/// Whether a program's question can be answered yes with what is picked:
+/// a space question names one of the spaces it lists (none listed, none
+/// can be picked), a share names someone, anything else needs nothing.
+pub fn app_yes_ready(q: &iface::AppQuestion, space: Option<&[u8; 32]>, people: usize) -> bool {
+    match &*q.asks {
+        "space" => {
+            let listed = q.spaces.as_deref().unwrap_or_default();
+            space.is_some_and(|s| listed.iter().any(|l| &l.space == s))
+        }
+        "share" => people > 0,
+        _ => true,
+    }
+}
+
+/// The space picked for a space question: the person's pick where it is
+/// still listed, or the only one listed.
+pub fn app_space_picked(q: &iface::AppQuestion, picked: Option<[u8; 32]>) -> Option<[u8; 32]> {
+    let listed = q.spaces.as_deref().unwrap_or_default();
+    match picked {
+        Some(p) if listed.iter().any(|l| l.space == p) => Some(p),
+        _ if listed.len() == 1 => Some(listed[0].space),
+        _ => None,
+    }
+}
+
+/// The approvals of the person's, on every device, by the space each
+/// covers (D105), in the order the service lists them; those made before
+/// approvals were for one space, which cover nothing, last.
+pub fn approvals_by_space(all: &[iface::ApprovalShown]) -> Vec<(String, Vec<&iface::ApprovalShown>)> {
+    let mut by: Vec<(Option<[u8; 32]>, String, Vec<&iface::ApprovalShown>)> = Vec::new();
+    for a in all {
+        let heading = match a.space {
+            Some(_) => a.covers.clone(),
+            None => OLD_APPROVALS.to_owned(),
+        };
+        match by.iter_mut().find(|(s, h, _)| *s == a.space && (s.is_some() || *h == heading)) {
+            Some((_, _, list)) => list.push(a),
+            None => by.push((a.space, heading, vec![a])),
+        }
+    }
+    by.sort_by_key(|(s, _, _)| s.is_none());
+    by.into_iter().map(|(_, h, l)| (h, l)).collect()
+}
+
+/// The heading of approvals that cover nothing now (D105).
+pub const OLD_APPROVALS: &str =
+    "Allowed before a program was given one thing at a time: these cover nothing now";
+
+/// An approval, as Applications lists it under its space: what the
+/// program may do and on which device, or that it was revoked.
+pub fn approval_line(a: &iface::ApprovalShown) -> String {
+    let may = match (a.space.is_some(), a.change) {
+        (false, _) => "Covers nothing".to_owned(),
+        (true, true) => "May see and change it".to_owned(),
+        (true, false) => "May see it".to_owned(),
+    };
+    let on = if a.this_device {
+        "on this device".to_owned()
+    } else {
+        match a.device.as_deref().filter(|d| !d.is_empty()) {
+            Some(d) => format!("on {d}"),
+            None => "on another of your devices".to_owned(),
+        }
+    };
+    if a.revoked {
+        format!("Revoked: {}, {on}", may.to_lowercase())
+    } else {
+        format!("{may}, {on}")
+    }
+}
+
+/// Above the approvals.
+pub const APPROVALS_WHY: &str = "Programs on your devices you have allowed to see or change \
+     something of yours, under what each may see. Revoke one, and it sees nothing more there.";
+/// Where there are none.
+pub const APPROVALS_NONE: &str = "You have not allowed any program to see anything of yours.";
 
 /// What Use an invitation says when it fails: a sentence that says what to
 /// do (design language §1), the same in all three clients. The service's
@@ -5277,7 +5431,7 @@ mod tests {
         });
         let offers: Vec<Offer> = api::from_value(all["offers"].clone()).unwrap();
         let o = &offers[0];
-        assert!(o.reach.ask && o.public);
+        assert!(o.reach.ask);
         assert_eq!(
             o.reach.question(),
             "You have not connected with Bo, Dee. If you share your always-on device with \
@@ -5285,7 +5439,6 @@ mod tests {
         );
         let everyone_known = Reach {
             what: vec!["203.0.113.9:7171".into()],
-            public: true,
             ..Reach::default()
         };
         assert_eq!(
@@ -5293,13 +5446,9 @@ mod tests {
             "If you share your always-on device with this group, the people in it and anyone \
              added later can see its address, 203.0.113.9:7171."
         );
-        assert_eq!(
-            public_line(&o.name),
-            "Anyone can read what is written in Club, not only the people in it."
-        );
         let groups: Vec<Conversation> = api::from_value(all["groups"].clone()).unwrap();
         let g = &groups[0];
-        assert!(g.reach.shared && !g.reach.ask && !g.public);
+        assert!(g.reach.shared && !g.reach.ask);
         assert_eq!(
             g.reach.told(&g.name),
             [
@@ -5388,11 +5537,10 @@ mod tests {
         // An older service says nothing of it, and nothing is asked.
         let old: Offer =
             api::from_value(named!({"group": gid(0xab), "name": "Club", "from": "Ana"})).unwrap();
-        assert!(!old.reach.ask && !old.public && old.reach.added.is_empty());
+        assert!(!old.reach.ask && old.reach.added.is_empty());
         let said = [
             o.reach.question(),
             g.reach.told(&g.name).concat(),
-            public_line("Club"),
             OLD_DATA.to_owned(),
             LATER_DATA.to_owned(),
             OTHER_DATA.to_owned(),
@@ -5862,13 +6010,13 @@ mod tests {
         );
         assert_eq!(
             choir.held_back_line().unwrap(),
-            "2 things you wrote before Choir moved on are waiting: someone is in it now who was \
-             not when you wrote them. Post again, and they will see them too."
+            "2 things you wrote were not carried into Choir. Send them again, and everyone in it \
+             will see them."
         );
         assert_eq!(
             choir.not_posted_line().unwrap(),
-            "1 thing you wrote before Choir moved on was not posted again: your role in it no \
-             longer allows it."
+            "1 thing you wrote was not carried into Choir, and your role there no longer lets \
+             you send it again."
         );
         assert!(choir
             .did_not_stand_line()
@@ -5883,6 +6031,20 @@ mod tests {
         );
         assert_eq!(club.standing(), "Ended");
         assert!(club.moved_line().is_none());
+        // A successor this software cannot follow (D112): the service's
+        // sentence, said once, and not as an ending.
+        let newer = Conversation {
+            name: "Family".into(),
+            ended: Some("Update to follow Family".into()),
+            ..club.clone()
+        };
+        assert_eq!(
+            newer.ended_line().unwrap(),
+            "Update to follow Family. Until then, what was written here stays, to read, and \
+             nothing new can be written here."
+        );
+        assert_eq!(newer.standing(), "Update Cardinal to follow it");
+        assert!(!newer.open());
         // A service that says none of it says nothing.
         for line in [
             band.moved_line(),
@@ -5906,10 +6068,11 @@ mod tests {
             did_not_stand: vec![[0xa; 32], [0xb; 32]],
             ..band.clone()
         };
-        assert!(one
-            .held_back_line()
-            .unwrap()
-            .starts_with("1 thing you wrote before Band moved on is"));
+        assert_eq!(
+            one.held_back_line().unwrap(),
+            "1 thing you wrote was not carried into Band. Send it again, and everyone in it will \
+             see it."
+        );
         assert!(one
             .did_not_stand_line()
             .unwrap()

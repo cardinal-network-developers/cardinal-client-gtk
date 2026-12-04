@@ -751,6 +751,7 @@ pub mod old {
             unreadable: model::said(&d["unreadable"]["says"]),
             online: d["this"] == true || d["online"] == true,
             key: d["key"].as_str().unwrap_or_default().to_owned(),
+            old_software: d["old_software"] == true,
         }
     }
 
@@ -2637,6 +2638,79 @@ fn settings_and_hosting_read_the_same() {
     assert!(seen.iter().all(|n| *n > 0), "{seen:?}");
 }
 
+/// What the simplified interface (api 4) says, read both ways and shown in
+/// the window's words: a program's questions, a space question's choices
+/// (D105) and the one picked; the approvals by what each covers; an
+/// invitation that put two contacts back in touch (D109); and one of the
+/// person's devices on software this one cannot sync with (D113).
+#[test]
+fn what_the_simplified_interface_says_reads_the_same() {
+    let mut seen = [0usize; 5];
+    both_ways::<iface::AppQuestionsArgs>(|c, v, r| {
+        let old = v["questions"].as_array().cloned().unwrap_or_default();
+        assert_eq!(old.len(), r.questions.len(), "{}", c.at);
+        for (o, q) in old.iter().zip(&r.questions) {
+            assert_eq!(o["what"].as_str(), Some(q.what.as_str()), "{}", c.at);
+            assert_eq!(o["asks"].as_str(), Some(&*q.asks), "{}", c.at);
+            let (what, by) = model::app_question_lines(q);
+            assert!(!what.is_empty() && by.ends_with(&q.program), "{}", c.at);
+            let names: Vec<&str> = o["spaces"]
+                .as_array()
+                .map(|l| l.iter().filter_map(|s| s["name"].as_str()).collect())
+                .unwrap_or_default();
+            let typed: Vec<&str> = q.spaces.iter().flatten().map(|s| s.name.as_str()).collect();
+            assert_eq!(names, typed, "{}", c.at);
+            if &*q.asks == "space" {
+                seen[0] += 1;
+                // Nothing picked: a yes waits for a pick where there are
+                // several, and takes the only one where there is one.
+                let listed = q.spaces.as_deref().unwrap_or_default();
+                let only = model::app_space_picked(q, None);
+                assert_eq!(only.is_some(), listed.len() == 1, "{}", c.at);
+                if let Some(last) = listed.last() {
+                    let picked = model::app_space_picked(q, Some(last.space));
+                    assert_eq!(picked, Some(last.space));
+                    assert!(model::app_yes_ready(q, picked.as_ref(), 0));
+                }
+            }
+        }
+    });
+    both_ways::<iface::ApprovalsArgs>(|c, v, r| {
+        let old = v["approvals"].as_array().cloned().unwrap_or_default();
+        assert_eq!(old.len(), r.approvals.len(), "{}", c.at);
+        for (o, a) in old.iter().zip(&r.approvals) {
+            assert_eq!(o["covers"].as_str(), Some(a.covers.as_str()), "{}", c.at);
+            assert_eq!(o["space"].as_str().is_some(), a.space.is_some(), "{}", c.at);
+        }
+        let by = model::approvals_by_space(&r.approvals);
+        assert_eq!(by.iter().map(|b| b.1.len()).sum::<usize>(), r.approvals.len());
+        if r.approvals.iter().any(|a| a.space.is_some()) {
+            seen[1] += 1;
+        }
+    });
+    both_ways::<iface::AcceptArgs>(|c, v, r| {
+        assert_eq!(v["again"].as_bool() == Some(true), r.again == Some(true), "{}", c.at);
+        if r.again == Some(true) {
+            seen[2] += 1;
+            assert_eq!(model::reached_again(&r.name), format!("Reached {} again.", r.name));
+        }
+    });
+    both_ways::<iface::StatusArgs>(|c, v, st| {
+        let old = v["devices"].as_array().cloned().unwrap_or_default();
+        for (o, d) in old.iter().zip(&st.devices) {
+            let shown = model::DeviceShown::from(d);
+            assert_eq!(old::device_shown(o), shown, "{}", c.at);
+            if shown.old_software {
+                seen[3] += 1;
+            }
+        }
+    });
+    let (revoked, _) = refused_the_same::<iface::ApprovalRevokeArgs>();
+    let (answered, _) = refused_the_same::<iface::AppAnswerArgs>();
+    seen[4] = revoked.min(answered);
+    assert!(seen.iter().all(|n| *n > 0), "{seen:?}");
+}
+
 /// The requests the window reads typed: every optional field of their
 /// replies, and of the records in them, is to be seen present in some
 /// reply captured from a real service (`scripts/capture_states.py` brings
@@ -2658,7 +2732,7 @@ const READ_TYPED: &[&str] = &[
     "guarding-confirm", "setup-begin", "setup-finish", "clip", "clip-copy", "me", "read-markers",
     "bluetooth", "router", "network", "hosting", "host-offer", "host-accept", "host-end",
     "space-usage", "history-empty", "keep-old", "device-rename", "invite", "accept", "pair-show",
-    "pair-status", "pair-type",
+    "pair-status", "pair-type", "app-questions", "app-answer", "approvals", "approval-revoke",
 ];
 
 /// Optional fields no real service sends in what [`READ_TYPED`] asks, with

@@ -227,6 +227,17 @@ people, what could not be saved, the copies and Your devices
 switches, Bluetooth where its own request is not answered (the window's
 `Network`, `Routers` and `Bluetooth` made from the records), where the
 folder is mounted, retention, the device's name, a metered link.
+**Interface 4** (node `simplify` 7a68446, the simplified specification):
+what is new is asked and read typed from the start, with no way by name
+before it: app-questions (`spaces`), app-answer (`space`), approvals
+(`space`), approval-revoke, invite's `meant_for`, accept's `again`,
+`watch`'s `reached` and `new contact` (`service::news_of`), a device's
+`old_software`. `same_reading` reads their captures both ways all the same
+(the crate's tables by name know them), in
+`what_the_simplified_interface_says_reads_the_same`; the captures are
+`tests/replies/states-simplified-2026-12-03.txt`
+(`CAPTURE_ONLY=simplified scripts/capture_states.py`, with the calendar
+beside `CARDINAL_BIN` and v0.1.29 as `CARDINAL_OLD_BIN`).
 
 ## What is left, and in what order
 

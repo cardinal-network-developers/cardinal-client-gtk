@@ -127,7 +127,6 @@ impl From<&iface::GroupReach> for model::Reach {
             who: r.who.clone(),
             what: r.what.clone(),
             added: r.added.clone(),
-            public: r.public,
             waiting: r.waiting,
             said_no: r.said_no,
             ..model::Reach::default()
@@ -212,7 +211,6 @@ impl From<&iface::Offer> for model::Offer {
             group: o.group,
             name: o.name.clone(),
             from: o.from.clone(),
-            public: o.public,
             reach: (&o.reach).into(),
             members: o.members,
             for_call: o.for_call.unwrap_or(false),
@@ -280,7 +278,6 @@ impl From<&iface::Group> for Conversation {
             group: Some(g.group),
             members: g.members,
             admin: g.admin,
-            public: g.public,
             reach: (&g.reach).into(),
             was: g.was,
             ended: g.ended.clone(),
