@@ -9,7 +9,14 @@ the window here, not a service, with records whole, as a service of
 0.1.27 or later sends them, and nothing is judged: the screenshots are for
 a person to read. One thing is: a stand-in older than 0.1.27, whose replies
 this window cannot read, is told plainly to update the service, and asked
-nothing more. Same isolation as scene.py.
+nothing more. And a stand-in of the simplified interface (api 4): a group
+that moved on to something this software cannot follow ("Update to
+follow Garden club", D112), a contact whose identity it cannot check, a
+device of the person's on software it cannot sync with (D113), a
+program asking to see one of two calendars (D105), the approvals by what
+each covers, an old one covering nothing among them, and what `watch`
+tells of invitations (D109, D110), which the window is judged to say.
+Same isolation as scene.py.
 
     scripts/said.py [shots-directory]
 """
@@ -28,7 +35,9 @@ sys.path.insert(0, str(Path(__file__).parent))
 out_arg = sys.argv[1] if len(sys.argv) > 1 else None
 sys.argv = sys.argv[:1]
 import drive
+import guardians
 from drive import shot, xdo
+from words import Win
 import scene
 from scene import CLIENT
 import api
@@ -79,7 +88,50 @@ SAYS = {
 }
 
 
-def serve(listener, says=SAYS):
+# The simplified interface (api 4), on the same stand-in.
+GARDEN = dict(CHOIR, group="9a2d" * 16, name="Garden club", ended="Update to follow Garden club")
+BEN_ID = "be11" * 16
+BEN = {"identity": BEN_ID, "name": "Ben", "own": True, "trusted": True, "introductions": True,
+       "connected": False, "relayed": False, "nearby": False, "refused": False, "category": "",
+       "unreadable": "Update to check Ben's identity"}
+BEN_CHAT = dict(SAM, id=BEN_ID[:16], name="Ben", connected=False, nearby=False, own=True)
+THIS = {"key": "7415" * 4, "name": "laptop", "online": True, "power": "root", "this": True}
+PHONE = {"key": "9405" * 4, "name": "phone", "online": True, "power": "admin", "this": False,
+         "old_software": True}
+CHOIR_DATES, SHIFTS = "c401" * 16, "5417" * 16
+QUESTION = {"asks": "space", "id": 7, "name": "Calendar", "program": "/usr/bin/cardinal-calendar",
+            "what": "Calendar wants to see a calendar: Choir dates, Ben's shifts. Only the one you "
+                    "pick.",
+            "spaces": [{"name": "Choir dates", "space": CHOIR_DATES},
+                       {"name": "Ben's shifts", "space": SHIFTS}]}
+APPROVAL = {"change": True, "covers": "Garden", "family": "6a2d" * 16, "id": "a001" * 8,
+            "name": "Calendar", "program": "/usr/bin/cardinal-calendar", "revoked": False,
+            "this_device": True, "space": "6a2d" * 16}
+APPROVALS = [APPROVAL,
+             dict(APPROVAL, change=False, covers="Choir dates", family=CHOIR_DATES, id="a002" * 8,
+                  space=CHOIR_DATES, this_device=False, device="phone"),
+             dict(APPROVAL, change=False, covers="Choir dates", family=CHOIR_DATES, id="a003" * 8,
+                  space=CHOIR_DATES, name="Planner", program="/usr/bin/planner", revoked=True),
+             {k: v for k, v in dict(APPROVAL, covers="nothing: it was made for every space of an "
+                                    "application, and covers none now", family="ca1e" * 16,
+                                    id="a004" * 8).items() if k != "space"}]
+SAYS_4 = dict(
+    SAYS,
+    hello={"api": 4, "version": "0.1.29"},
+    status=dict(SAYS["status"], devices=[THIS, PHONE]),
+    devices={"devices": [THIS, PHONE], "more": False},
+    conversations={"conversations": [SAM, BEN_CHAT], "more": False},
+    contacts={"contacts": [BEN], "more": False},
+    groups={"groups": [CHOIR, GARDEN], "offers": [], "more": False},
+    **{"app-questions": {"questions": [QUESTION], "more": False},
+       "approvals": {"approvals": APPROVALS, "more": False}},
+)
+# What `watch` tells of invitations, after its first event (D109, D110).
+TOLD = [api.encode({0: 2, 1: bytes.fromhex("a0a0" * 16), 2: "Ana"}),
+        api.encode({0: 3, 1: bytes.fromhex("b0b0" * 16), 2: "Bob", 3: "Thunder", 4: "Bob"})]
+
+
+def serve(listener, says=SAYS, told=()):
     def one(conn):
         with conn:
             while True:
@@ -94,6 +146,9 @@ def serve(listener, says=SAYS):
                 if cmd == "watch":
                     conn.send(api.encode_reply(cmd, {}))
                     conn.send(api.event(1))
+                    for event in told:
+                        time.sleep(1)
+                        conn.send(event)
                     time.sleep(3600)
                     return
                 conn.send(api.encode_reply(cmd, says.get(cmd, {})))
@@ -104,6 +159,46 @@ def serve(listener, says=SAYS):
         except OSError:
             return
         threading.Thread(target=one, args=(conn,), daemon=True).start()
+
+
+def simplified(root, env):
+    """The stand-in of api 4: pictures of each, and what the window says
+    of what `watch` told."""
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+    listener.bind(str(root / "s4"))
+    listener.listen()
+    threading.Thread(target=serve, args=(listener, SAYS_4, TOLD), daemon=True).start()
+    log = root / "said-4"
+    places = root / "places-4.json"
+    env = {**env, "CARDINAL_SOCKET": str(root / "s4"), "CARDINAL_UI_SAID": str(log),
+           "CARDINAL_UI_PLACES": str(places)}
+    checks = []
+    try:
+        for opening, picture in (("person:Garden club", "said-4-update-to-follow.png"),
+                                 ("about:Ben", "said-4-update-to-check.png"),
+                                 ("devices", "said-4-older-device.png"),
+                                 ("settings", "said-4-programs.png")):
+            client = subprocess.Popen([CLIENT], env={**env, "CARDINAL_UI_OPEN": opening},
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                time.sleep(3)
+                if opening == "settings":
+                    guardians.tap(Win(drive.DISPLAY, places, drive.xdo, OUT), "Programs")
+                    time.sleep(1)
+                shot(OUT / picture)
+                print(OUT / picture)
+                checks.append((f"the window stays up for {picture}", client.poll() is None))
+            finally:
+                client.terminate()
+                client.wait(5)
+        said = log.read_text().splitlines() if log.exists() else []
+        checks.append(("what watch tells of an invitation to a contact is said (D109)",
+                       "Reached Ana again." in said))
+        checks.append(("and of one meant for someone else's name (D110)",
+                       "You meant this for Bob. They call themselves Thunder." in said))
+        return checks
+    finally:
+        listener.close()
 
 
 def told_to_update(root, env):
@@ -197,6 +292,7 @@ def main():
         checks = [("the window stayed up for every picture", ok)]
         checks.append(("a service older than 0.1.27 is told to update",
                        told_to_update(root, env)))
+        checks.extend(simplified(root, env))
         for words, good in checks:
             print(f"{'ok  ' if good else 'FAIL'} {words}")
         failed = sum(1 for _, good in checks if not good)

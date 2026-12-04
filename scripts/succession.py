@@ -16,15 +16,15 @@ by what the services hold. Same isolation as scene.py.
 SUCCESSION_PROBE stops it at a screenshot, for finding where things are:
 `members` at About the group, `menu` at what can be done about Bo,
 `dialog` at the dialog that asks first, `role` at the roles to choose from,
-`held` at what waits to be posted again, `ok` at the note of how Choir
+`held` at what was not carried, to send again, `ok` at the note of how Choir
 moved on, in Cy's window, `confirm` at the same note, asking for an OK, in
 the window of Ana's second device.
 
-SUCCESSION_HELD=1 adds what is held back: Cy writes in Band while nobody
-else's device runs, Ana takes Bo out and adds Dee, and Cy's window offers
-Post again. It is not run by default: Cy's device can follow, and post
-again, before it has heard that Dee was added, and then nothing is held
-back (the service's to settle).
+SUCCESSION_HELD=1 adds what was not carried (D106): Cy writes in Band
+while nobody else's device runs, Ana takes Bo out and adds Dee, and what
+took Band's place does not carry what Cy wrote, which Ana never had. Cy's
+window says so, with Send again, which sends it as new, and Dee then has
+it. Nothing is sent again on its own. It is not run by default.
 """
 import os
 import shutil
@@ -54,8 +54,6 @@ READER_CHOICE = "Reader: Can read, and cannot write"
 NOTE_OK = "OK"
 FIRST_ROW = (150, 140)
 SECOND_ROW = (150, 194)
-# Post again, beside what waits under a group's name.
-POST_AGAIN = (1054, 168)
 ABOUT = (1085, 79)
 # OK beside the note of how a group moved on, under its name.
 MOVED_OK = (1077, 124)
@@ -195,11 +193,12 @@ def restart(p):
     until(answers, f"{p.name} starts again", 30)
 
 
-def held_back(root, ana, bo, cy, people):
+def held_back(root, ana, bo, cy, people, laptop):
     """Cy writes in Band while nobody else's device is running. Ana then
     takes Bo out and adds Dee to what took its place. Cy's device follows,
-    and holds back what it wrote, since Dee was not there then; his window
-    says so, and Post again posts it, which Dee then has."""
+    and what took Band's place does not carry what he wrote, which Ana
+    never had (D106); his window says so, and Send again sends it, which
+    Dee then has."""
     dee = Person(root, "Dee")
     people.append(dee)
     dee.cli("init", "--yes", "--name", "Dee")
@@ -212,13 +211,22 @@ def held_back(root, ana, bo, cy, people):
         p.ask({"cmd": "group-join", "group": band})
     ana.ask({"cmd": "say", "group": band, "text": "band starts"})
     until(lambda: ("Ana", "band starts") in said(cy, band), "cy has it", 30)
+    # Nothing of Ana's runs while Cy writes; her laptop comes back with
+    # her phone, so that one of her devices is in touch for the move, and
+    # neither has what he wrote.
     ana.stop()
+    laptop.stop()
     bo.stop()
     cy.ask({"cmd": "say", "group": band, "text": "written while away"})
     cy.stop()
+    restart(laptop)
     restart(ana)
+    until(lambda: any(d.get("online") and not d.get("this")
+                      for d in ana.ask({"cmd": "status"}).get("devices") or []),
+          "ana's laptop is in touch", 30)
     out = ana.ask({"cmd": "group-remove", "group": band, "who": "Bo"})
-    check("the owner takes someone out with nobody else in touch", out.get("ok") is not False)
+    check("the owner takes someone out with nobody else in touch", out.get("ok") is not False
+          or print("  group-remove:", out))
     now = out["group"]
     ana.ask({"cmd": "group-add", "group": now, "people": ["Dee"]})
     until(lambda: any(o["group"] == now for o in dee.ask({"cmd": "groups"})["offers"]), "dee is offered Band", 30)
@@ -226,11 +234,11 @@ def held_back(root, ana, bo, cy, people):
     restart(cy)
     band_of = lambda p: next((g for g in p.ask({"cmd": "groups"})["groups"] if g["name"] == "Band"), {})
     try:
-        until(lambda: band_of(cy).get("held_back"), "cy's device holds back what it wrote", 60)
+        until(lambda: band_of(cy).get("held_back"), "cy's device counts what was not carried", 60)
     except SystemExit:
         print("  cy:", band_of(cy), said(cy, now), "\n  ana:", band_of(ana), said(ana, now))
         raise
-    check("what Cy wrote waits, since Dee was not there when he wrote it",
+    check("what Cy wrote was not carried, and is not sent again on its own",
           band_of(cy)["held_back"] == 1 and ("Ana", "written while away") not in said(ana, now)
           and band_of(cy)["group"] == now)
     window = Window(root, cy, root / "cy-said-2")
@@ -240,9 +248,12 @@ def held_back(root, ana, bo, cy, people):
     shot(OUT / "succession-9-held-back.png")
     if PROBE == "held":
         return window
-    tap("Post again")
+    check("his window says so", guardians.until_true(
+        lambda: "1 thing you wrote was not carried into Band. Send it again, and everyone in it "
+                "will see it." in guardians.lines(drive.W, "Cardinal"), 15))
+    tap("Send again")
     until(lambda: any(t == "written while away" for _, t in said(dee, now)), "dee has it", 30)
-    check("Post again posts it, and Dee has it", band_of(cy).get("held_back") == 0)
+    check("Send again sends it, and Dee has it", band_of(cy).get("held_back") == 0)
     time.sleep(1.5)
     shot(OUT / "succession-10-posted.png")
     check("Cy's window stays up", window.close())
@@ -430,7 +441,7 @@ def main():
         check("the laptop's window stays up", window.close())
         window = None
         if os.environ.get("SUCCESSION_HELD") == "1":
-            window = held_back(root, ana, bo, cy, people)
+            window = held_back(root, ana, bo, cy, people, laptop)
     finally:
         if window:
             window.close()

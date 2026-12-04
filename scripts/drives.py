@@ -49,6 +49,7 @@ PARTS = [
     ("writing", ("basics",), 180, ()),
     ("said", ("basics",), 180, ()),
     ("names", ("basics", "contacts"), 240, ()),
+    ("simplified", ("contacts", "apps", "settings"), 400, ()),
     ("notify", ("basics",), 240, ("gi",)),
     ("clipboard", ("basics",), 180, ()),
     ("refused", ("basics",), 240, ("gi",)),

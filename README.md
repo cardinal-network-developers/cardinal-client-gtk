@@ -207,10 +207,15 @@ left, and `to`, where each went, exactly those shown; one that arrives
 after the note is drawn is asked about again); a service that gives no `moved` and no `role` gets a
 line that says only that it moved on (not to its owner). That it has
 ended here, with the service's reason (`ended`), when the person was taken
-out, and is then kept to read, with no field to write in and no call; what
-this device held back from it (`held_back`), with Post again
-(`group-post-again`); what was not posted again since the person's role no
-longer allows it (`not_posted`); and each of the person's own changes that
+out, and is then kept to read, with no field to write in and no call; a
+group that moved on to something this version cannot check (D112) says
+the service's sentence, "Update to follow Garden club", that what was
+written stays to read until then, and "Update Cardinal to follow it" in
+the list, not "Ended"; what this device wrote that what took the group's
+place did not carry (`held_back`, D106): "2 things you wrote were not
+carried into Garden club", with Send again (`group-post-again`), nothing
+being sent again on its own; what was not carried and the person's role
+no longer lets them send (`not_posted`); and each of the person's own changes that
 did not take, one line each (`did_not_stand_changes`, or one line for
 `did_not_stand` from an older service). A reader (`role` in `groups`) sees,
 in place of the field, that they can read the group and not write in it.
@@ -278,7 +283,42 @@ cannot read is said plainly, in the service's sentence, as a warning: under
 its name on Your devices (`unreadable` `says`), and under a contact's name
 (`unreadable`): "alpha speaks a Cardinal this one (0.1.19) cannot read: it
 runs another release. Update the older of the two to sync." It clears by
-itself once they sync.
+itself once they sync. A contact whose identity moved to something this
+version cannot check is said so too, in the service's words: "Update to
+check Ben's identity" (D112). One of the person's devices seen running a
+release that cannot sync with this one (`old_software`, D113) says, under
+its name on Your devices, "Runs an older version, which cannot sync with
+this one: update it."
+
+## Invitations and programs (interface 4)
+
+A service of `api` 4 (the simplified specification, D102 to D113) is
+offered more. Invite someone asks, optionally, who it is for: the name
+goes with the invitation as `meant_for`, is never sent, and is what the
+person's service calls whoever uses it; the window then says "Your
+invitation for Bob is ready." When it is used by someone who calls
+themselves otherwise, `watch` tells `new contact`, and the window says
+"You meant this for Bob. They call themselves Thunder." An invitation
+between two people who are each other's contacts already puts them back
+in touch and makes nothing (D109): Use an invitation then says "Reached
+Ana again." (`accept`'s `again`), and the inviter's window says the same
+when `watch` tells `reached`. Neither event is kept: a window not
+watching then is not told. Groups are no longer public (D102): nothing
+is said of `public`, which the service still sends.
+
+What programs ask of the person (`app-questions`, through the
+application interface) waits as a card under the chats, in the service's
+words, with which program asks: to start something of theirs, Allow or
+Don't allow; to see or change one of the person's spaces of its kind,
+the ones to pick from (`spaces`), one at most, and Allow only once one is
+picked, which goes back as `space` (D105); to share one, the person's
+contacts to tick and whether they can see it or see and change it, the
+program's suggestion first, with Share. The program waits for the
+answer. Preferences › Programs lists every approval of the person's, on
+every device, under what it covers (the space's name; `approvals`), what
+the program may do there and on which device, with Revoke
+(`approval-revoke`); one made before approvals were for one space covers
+nothing now and is listed apart, as such.
 
 On a new device, "I lost my devices, and my guardians can help" takes a
 guardian's invitation, or, for a guardian who is there, makes one at once
@@ -447,7 +487,9 @@ every group's members show Owner, Admin or Reader, with Make admin.
     scripts/said.py        # a stand-in service: changes that could not be saved, and a yes
                            # that waits for the always-on device; someone nearby, with an
                            # always-on device named to them; settings with read markers off;
-                           # screenshots, nothing judged
+                           # and of interface 4: Update to follow, Update to check, a device
+                           # on older software, a space to pick, Programs with an old
+                           # approval; screenshots, and what watch tells said
     scripts/settings.py    # "Is this your network?" answered No and Yes; Settings from the
                            # menu: the network marked and unmarked, routers off and on for all
                            # devices and this one, read markers off (not seen as read) and on;
@@ -456,6 +498,12 @@ every group's members show Owner, Admin or Reader, with Make admin.
                            # simulated radio too old, said plainly, its switch staying off;
                            # storage: each space's Files, history, log as the service counts
                            # them, and Empty now on this device emptying the history
+    scripts/simplified.py  # interface 4: an invitation meant for Bob, used by Thunder, both
+                           # said; reached again both ways, nothing made; the calendar asks
+                           # to start one (Allow), to share it (Ben ticked, see and change)
+                           # and to see one of two (picked, the other not approved), and
+                           # is told no; Programs by space, Revoke; with CARDINAL_OLD_BIN
+                           # (v0.1.29) a device of the person's on it, told to update
     scripts/names.py       # set up with a person's name, the device named after the machine;
                            # your name changed in Preferences' Profile; a contact's name cleared
                            # to theirs; a picture from the conversation, and one from Files,
