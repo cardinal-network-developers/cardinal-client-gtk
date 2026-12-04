@@ -90,11 +90,11 @@ SAYS = {
 
 # The simplified interface (api 4), on the same stand-in.
 GARDEN = dict(CHOIR, group="9a2d" * 16, name="Garden club", ended="Update to follow Garden club")
-BEN_ID = "be11" * 16
+BEN_ID = "be11" * 4
 BEN = {"identity": BEN_ID, "name": "Ben", "own": True, "trusted": True, "introductions": True,
        "connected": False, "relayed": False, "nearby": False, "refused": False, "category": "",
        "unreadable": "Update to check Ben's identity"}
-BEN_CHAT = dict(SAM, id=BEN_ID[:16], name="Ben", connected=False, nearby=False, own=True)
+BEN_CHAT = dict(SAM, id=BEN_ID, name="Ben", connected=False, nearby=False, own=True)
 THIS = {"key": "7415" * 4, "name": "laptop", "online": True, "power": "root", "this": True}
 PHONE = {"key": "9405" * 4, "name": "phone", "online": True, "power": "admin", "this": False,
          "old_software": True}

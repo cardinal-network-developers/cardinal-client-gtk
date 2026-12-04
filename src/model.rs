@@ -3741,7 +3741,9 @@ pub fn app_space_picked(q: &iface::AppQuestion, picked: Option<[u8; 32]>) -> Opt
 /// covers (D105), in the order the service lists them; those made before
 /// approvals were for one space, which cover nothing, last.
 pub fn approvals_by_space(all: &[iface::ApprovalShown]) -> Vec<(String, Vec<&iface::ApprovalShown>)> {
-    let mut by: Vec<(Option<[u8; 32]>, String, Vec<&iface::ApprovalShown>)> = Vec::new();
+    // the space, its heading, and the approvals under it
+    type Under<'a> = (Option<[u8; 32]>, String, Vec<&'a iface::ApprovalShown>);
+    let mut by: Vec<Under> = Vec::new();
     for a in all {
         let heading = match a.space {
             Some(_) => a.covers.clone(),
