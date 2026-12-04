@@ -235,9 +235,12 @@ before it: app-questions (`spaces`), app-answer (`space`), approvals
 `old_software`. `same_reading` reads their captures both ways all the same
 (the crate's tables by name know them), in
 `what_the_simplified_interface_says_reads_the_same`; the captures are
-`tests/replies/states-simplified-2026-12-03.txt`
+`tests/replies/states-simplified-2026-12-04.txt`
 (`CAPTURE_ONLY=simplified scripts/capture_states.py`, with the calendar
-beside `CARDINAL_BIN` and v0.1.29 as `CARDINAL_OLD_BIN`).
+beside `CARDINAL_BIN` and v0.1.29 as `CARDINAL_OLD_BIN`), from node
+`simplify` 0d54260 (0.1.30): what is no longer used (`public`, an approval's
+`family`, the policy's fields) no longer sent, and the programs' questions
+saying "this device" and "a calendar".
 
 ## What is left, and in what order
 

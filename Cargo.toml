@@ -21,7 +21,9 @@ cardinal-encoding = { path = "../node/crates/encoding" }
 # between, its fields of bytes of any length its own `Bytes`. Built and
 # tested against node main 4320b4e (which settled the client's paging, its
 # refusals and `new!`); TYPED.md says so where it moves. Interface 4 (the
-# simplified specification): node `simplify` 7a68446.
+# simplified specification): node `simplify` 7a68446; as 0.1.30 sends it
+# (watch's events naming a contact as the lists do, what is no longer used
+# no longer sent), node `simplify` 0d54260.
 cardinal-interface = { path = "../node/crates/interface" }
 socket2 = { version = "0.6", features = ["all"] }
 serde = { version = "1", features = ["derive"] }

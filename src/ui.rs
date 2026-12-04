@@ -5029,8 +5029,13 @@ fn listen(ui: Rc<Ui>) {
                 }
                 // What an invitation did, told once as it happens; the
                 // list says the rest as it changes.
-                News::Reached(name) => say(&ui, &model::reached_again(&name), None),
+                // Each names the contact by the start of their identity,
+                // as the list does: Open goes to the conversation with them.
+                News::Reached { identity, name } => {
+                    say_open(&ui, &model::reached_again(&name), &identity)
+                }
                 News::NewContact {
+                    identity,
                     suggested,
                     meant_for,
                     ..
@@ -5038,7 +5043,7 @@ fn listen(ui: Rc<Ui>) {
                     if let Some(line) =
                         model::new_contact_line(meant_for.as_deref(), suggested.as_deref())
                     {
-                        say(&ui, &line, None);
+                        say_open(&ui, &line, &identity);
                     }
                 }
             }
@@ -5276,6 +5281,26 @@ fn select_place(ui: &Ui, view: &View) {
 
 /// Shows a note for a moment, with a way back if there is one.
 fn say(ui: &Rc<Ui>, text: &str, undo: Option<String>) {
+    let button = undo.is_some().then(|| {
+        let u = ui.clone();
+        ("Undo", Box::new(move || undo_refusal(&u)) as Box<dyn Fn()>)
+    });
+    note(ui, text, undo, button);
+}
+
+/// Says something in a passing note with Open, which opens the
+/// conversation with the contact the service named by `identity`, the
+/// start of it that `conversations` lists them by.
+fn say_open(ui: &Rc<Ui>, text: &str, identity: &[u8; 8]) {
+    let (u, id) = (ui.clone(), ChatId::Person(*identity).key());
+    note(ui, text, None, Some(("Open", Box::new(move || open_conversation(&u, &id)))));
+}
+
+/// A note's one button: its words, and what it does.
+type NoteButton<'a> = (&'a str, Box<dyn Fn()>);
+
+/// A passing note, with at most one button.
+fn note(ui: &Rc<Ui>, text: &str, undo: Option<String>, button: Option<NoteButton>) {
     // `CARDINAL_UI_SAID` names a file each note is added to, for tests.
     if let Some(log) = std::env::var_os("CARDINAL_UI_SAID") {
         use std::io::Write;
@@ -5287,15 +5312,14 @@ fn say(ui: &Rc<Ui>, text: &str, undo: Option<String>) {
             let _ = writeln!(f, "{text}");
         }
     }
-    ui.state.borrow_mut().undo = undo.clone();
+    ui.state.borrow_mut().undo = undo;
     let toast = adw::Toast::builder()
         .title(text)
         .timeout(NOTE_FOR as u32)
         .build();
-    if undo.is_some() {
-        toast.set_button_label(Some("Undo"));
-        let u = ui.clone();
-        toast.connect_button_clicked(move |_| undo_refusal(&u));
+    if let Some((words, then)) = button {
+        toast.set_button_label(Some(words));
+        toast.connect_button_clicked(move |_| then());
     }
     if let Some(old) = ui.toast.replace(Some(toast.clone())) {
         old.dismiss();

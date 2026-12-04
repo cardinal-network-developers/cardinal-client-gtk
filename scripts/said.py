@@ -15,7 +15,8 @@ follow Garden club", D112), a contact whose identity it cannot check, a
 device of the person's on software it cannot sync with (D113), a
 program asking to see one of two calendars (D105), the approvals by what
 each covers, an old one covering nothing among them, and what `watch`
-tells of invitations (D109, D110), which the window is judged to say.
+tells of invitations (D109, D110), which the window is judged to say,
+and whose Open is judged to open the conversation the event names.
 Same isolation as scene.py.
 
     scripts/said.py [shots-directory]
@@ -43,11 +44,14 @@ from scene import CLIENT
 import api
 
 OUT = Path(out_arg or scene.HERE / "shots")
-CHOIR = {"group": "cd34" * 16, "name": "Choir", "members": 3, "public": False, "admin": False,
+# What is no longer used is no longer sent (node 554f174), and the tables
+# the stand-in speaks by say so: no `public` on a group or its reach (D102),
+# and no `family` on an approval (D105).
+CHOIR = {"group": "cd34" * 16, "name": "Choir", "members": 3, "admin": False,
          "introductions": False, "unread": 0, "last": None, "did_not_stand": [],
          "did_not_stand_changes": [], "held_back": 0, "not_posted": 0,
          "reach": {"shared": False, "ask": False, "who": ["Eve"], "what": ["203.0.113.9:7171"],
-                   "added": [], "public": False, "waiting": True, "said_no": False, "set": False}}
+                   "added": [], "waiting": True, "said_no": False, "set": False}}
 SAM = {"id": "5a11" * 4, "name": "Sam", "trusted": True, "introductions": True, "connected": True,
        "relayed": False, "nearby": True, "unread": 0, "last": None, "own": False,
        "reach": {"shared": True, "said_no": False, "waiting": False, "named": ["Attic"]}}
@@ -101,19 +105,19 @@ PHONE = {"key": "9405" * 4, "name": "phone", "online": True, "power": "admin", "
 CHOIR_DATES, SHIFTS = "c401" * 16, "5417" * 16
 QUESTION = {"asks": "space", "id": 7, "name": "Calendar", "program": "/usr/bin/cardinal-calendar",
             "what": "Calendar wants to see a calendar: Choir dates, Ben's shifts. Only the one you "
-                    "pick.",
+                    "pick. Any program on this device could read all of your Cardinal data.",
             "spaces": [{"name": "Choir dates", "space": CHOIR_DATES},
                        {"name": "Ben's shifts", "space": SHIFTS}]}
-APPROVAL = {"change": True, "covers": "Garden", "family": "6a2d" * 16, "id": "a001" * 8,
+APPROVAL = {"change": True, "covers": "Garden", "id": "a001" * 8,
             "name": "Calendar", "program": "/usr/bin/cardinal-calendar", "revoked": False,
             "this_device": True, "space": "6a2d" * 16}
 APPROVALS = [APPROVAL,
-             dict(APPROVAL, change=False, covers="Choir dates", family=CHOIR_DATES, id="a002" * 8,
+             dict(APPROVAL, change=False, covers="Choir dates", id="a002" * 8,
                   space=CHOIR_DATES, this_device=False, device="phone"),
-             dict(APPROVAL, change=False, covers="Choir dates", family=CHOIR_DATES, id="a003" * 8,
+             dict(APPROVAL, change=False, covers="Choir dates", id="a003" * 8,
                   space=CHOIR_DATES, name="Planner", program="/usr/bin/planner", revoked=True),
              {k: v for k, v in dict(APPROVAL, covers="nothing: it was made for every space of an "
-                                    "application, and covers none now", family="ca1e" * 16,
+                                    "application, and covers none now",
                                     id="a004" * 8).items() if k != "space"}]
 SAYS_4 = dict(
     SAYS,
@@ -126,9 +130,11 @@ SAYS_4 = dict(
     **{"app-questions": {"questions": [QUESTION], "more": False},
        "approvals": {"approvals": APPROVALS, "more": False}},
 )
-# What `watch` tells of invitations, after its first event (D109, D110).
-TOLD = [api.encode({0: 2, 1: bytes.fromhex("a0a0" * 16), 2: "Ana"}),
-        api.encode({0: 3, 1: bytes.fromhex("b0b0" * 16), 2: "Bob", 3: "Thunder", 4: "Bob"})]
+# What `watch` tells of invitations, after its first event (D109, D110),
+# each naming the contact by the start of their identity, as the lists do:
+# Sam reached again, and Ben, new, who calls himself Benny.
+TOLD = [api.encode({0: 2, 1: bytes.fromhex(SAM["id"]), 2: "Sam"}),
+        api.encode({0: 3, 1: bytes.fromhex(BEN_ID), 2: "Ben", 3: "Benny", 4: "Ben"})]
 
 
 def serve(listener, says=SAYS, told=()):
@@ -193,12 +199,45 @@ def simplified(root, env):
                 client.wait(5)
         said = log.read_text().splitlines() if log.exists() else []
         checks.append(("what watch tells of an invitation to a contact is said (D109)",
-                       "Reached Ana again." in said))
+                       "Reached Sam again." in said))
         checks.append(("and of one meant for someone else's name (D110)",
-                       "You meant this for Bob. They call themselves Thunder." in said))
+                       "You meant this for Ben. They call themselves Benny." in said))
+        checks.append(("Open, on what watch told, opens the conversation it names, matched "
+                       "by the start of the identity as the lists give it",
+                       opens_told(env, places)))
         return checks
     finally:
         listener.close()
+
+
+def opens_told(env, places):
+    """The window on the chats, where nothing is open: Open on the note of
+    the new contact (told last) opens the conversation with Ben."""
+    places.unlink(missing_ok=True)
+    client = subprocess.Popen([CLIENT], env={**env, "CARDINAL_UI_OPEN": ""},
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    w = Win(drive.DISPLAY, places, drive.xdo, OUT)
+    try:
+        if not guardians.until_true(lambda: guardians.found(w, "New chat", "Cardinal"), 20):
+            return False
+        nothing_open = not guardians.found(w, "Details", "Cardinal")
+        meant = "You meant this for Ben. They call themselves Benny."
+        if not guardians.until_true(lambda: meant in guardians.lines(w, "Cardinal"), 10):
+            print("  no note of the new contact; the window said:", guardians.lines(w, "Cardinal"))
+            return False
+        guardians.tap(w, "Open", "Cardinal", secs=5)
+        opened = guardians.until_true(lambda: guardians.found(w, "Details", "Cardinal"), 10)
+        time.sleep(0.5)
+        shot(OUT / "said-4-opened-from-note.png")
+        print(OUT / "said-4-opened-from-note.png")
+        shown = guardians.lines(w, "Cardinal")
+        ben = "Ben" in shown and "Not connected" in shown
+        if not (nothing_open and opened and ben):
+            print("  nothing open first:", nothing_open, "opened:", opened, "shows:", shown)
+        return nothing_open and opened and ben and client.poll() is None
+    finally:
+        client.terminate()
+        client.wait(5)
 
 
 def told_to_update(root, env):

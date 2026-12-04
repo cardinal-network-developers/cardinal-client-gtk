@@ -4,7 +4,9 @@ by what the services hold, with screenshots to read:
 
 - an invitation made in the window for someone, "Bob" (D110), which
   Thunder takes up: the window says "You meant this for Bob. They call
-  themselves Thunder.", and Ana's service calls him Bob;
+  themselves Thunder.", and Ana's service calls him Bob; and one he takes
+  up while no window is open, which the next window says, its Open
+  opening the conversation with him;
 - Thunder's invitation, pasted in the window by Ana, his contact already
   (D109): "Reached Bob again.", and nothing new made; and one of hers
   that he takes up, which her window tells of as it happens;
@@ -15,7 +17,10 @@ by what the services hold, with screenshots to read:
   by what it is, and Revoke revokes one;
 - with CARDINAL_OLD_BIN (v0.1.29): Olga's laptop, updated, and her phone
   left on the release before, which cannot sync with it (D113): Your
-  devices says to update the phone. Without it, that part says SKIP.
+  devices says to update the phone; and Pat's laptop, on this software,
+  adding a phone on the release before, which Your devices says to update
+  from the pairing on, and still after the laptop's service restarts.
+  Without it, that part says SKIP.
 
 Same isolation as scene.py.
 
@@ -267,6 +272,40 @@ def invitations(root, ana, thunder, log):
     check("one way or the other, the two were back in touch, as the window says", back)
 
 
+def kept_for_next(root, ana, thunder):
+    """With no window open, Thunder takes up another invitation of Ana's:
+    her service keeps what `watch` would have told (node 921d61b), and the
+    next window says it as it would have then, with Open, which opens the
+    conversation with him."""
+    code = ana.ask({"cmd": "invite", "address": f"127.0.0.1:{ana.port}"})["code"]
+    r = subprocess.run([thunder.bin, "accept", code], env=thunder.env, capture_output=True,
+                       text=True, timeout=60)
+    if r.returncode and "replaced by a newer session" in r.stdout + r.stderr:
+        known.append("Thunder takes up Ana's invitation with no window: replaced by a newer session")
+        print("KNOWN Thunder takes up Ana's invitation, and his service says it could not reach "
+              "her (session closed: replaced by a newer session)", flush=True)
+        return None
+    check("with no window open, Thunder's command line says it reached Ana again",
+          "Reached Ana again" in r.stdout)
+    log = root / "said-kept"
+    client = window(root, ana.sock, log)
+    check("the next window says what no window heard (watch's reached, kept)",
+          guardians.until_true(lambda: "Reached Bob again." in said(log), 20))
+    check("once", said(log).count("Reached Bob again.") == 1)
+    if guardians.until_true(lambda: guardians.found(W, "Open", "Cardinal"), 5):
+        print("  a conversation open before Open:", bool(guardians.found(W, "Details", "Cardinal")),
+              flush=True)
+        tap("Open", secs=5)
+        check("and its Open opens the conversation with him",
+              guardians.until_true(lambda: guardians.found(W, "Details", "Cardinal"), 10)
+              and "Bob" in lines())
+        time.sleep(0.5)
+        shot("simplified-3b-kept-for-the-next-window.png")
+    else:
+        check("its note has Open", False)
+    return client
+
+
 def programs(root, ana, ben):
     """The calendar asks; Ana answers in the window."""
     if not CALENDAR.exists():
@@ -428,6 +467,37 @@ def older_device(root, out):
     return phone, laptop
 
 
+def restart(p):
+    """`p`'s service stopped and started again, on CARDINAL_BIN."""
+    p.stop()
+    p.sock.unlink(missing_ok=True)
+    p.bin = scene.BIN
+    p.proc = subprocess.Popen(
+        [scene.BIN, "daemon", "--no-discovery", "--listen", f"127.0.0.1:{p.port}",
+         "--mount", str(p.mount)],
+        env=p.env, stdout=open(p.home / "log-again", "wb"), stderr=subprocess.STDOUT)
+    until(lambda: answers(p, {"cmd": "status"}).get("mounted"), f"{p.name} starts again", 60)
+
+
+def older_pairs(root):
+    """Pat's laptop, on this software, adds his phone on the release before
+    (node e3ed1c3): from the pairing on, `devices` says the phone runs
+    older software, which it never joins with; the people and the shower
+    of the code are given back to be stopped."""
+    laptop = fresh(root, "Pat")
+    phone = fresh(root, "PatPhone", OLD_BIN, init=False)
+    time.sleep(2)
+    shower, code, at = pair(phone, laptop)
+    laptop.cli("pair", code, "--at", at)
+
+    def old():
+        st = answers(laptop, {"cmd": "devices"})
+        return any(d.get("old_software") for d in st.get("devices") or [])
+    check("an updated device says that one on the release before that pairs with it runs "
+          "older software", guardians.until_true(old, 90))
+    return laptop, phone, shower
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix="cz", dir=scene.TMP))
@@ -454,6 +524,8 @@ def main():
         invitations(root, ana, thunder, log)
         programs(root, ana, ben)
         stop(client)
+        client = kept_for_next(root, ana, thunder)
+        stop(client)
         client = None
 
         olga = older_device(root, OUT)
@@ -466,6 +538,35 @@ def main():
                                        "one: update it." in lines(), 30))
             time.sleep(0.8)
             shot("simplified-10-older-device.png")
+            check("the window stays up", client.poll() is None)
+            stop(client)
+            client = None
+            for p in olga:
+                p.stop()
+
+            # Paired from this software, and said so across a restart.
+            laptop, phone, shower = older_pairs(root)
+            people.extend([laptop, phone])
+            client = window(root, laptop.sock, root / "said-pat")
+            tap("Your devices")
+            sentence = "Runs an older version, which cannot sync with this one: update it."
+            check("Your devices says to update the phone that paired",
+                  guardians.until_true(lambda: sentence in lines(), 30))
+            time.sleep(0.8)
+            shot("simplified-11-older-device-paired.png")
+            check("the window stays up", client.poll() is None)
+            stop(client)
+            client = None
+            phone.stop()
+            shower.kill()
+            shower.wait(10)
+            restart(laptop)
+            client = window(root, laptop.sock, root / "said-pat-2")
+            tap("Your devices")
+            check("and still does after the laptop's service restarts, the phone not seen since",
+                  guardians.until_true(lambda: sentence in lines(), 30))
+            time.sleep(0.8)
+            shot("simplified-12-older-device-after-restart.png")
         check("the window stays up", client is None or client.poll() is None)
     finally:
         stop(client)

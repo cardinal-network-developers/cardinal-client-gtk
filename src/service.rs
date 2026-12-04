@@ -371,7 +371,9 @@ mod tests {
 
     /// The watch says `window` while the window is shown, and watches
     /// again at once when it is shown or hidden, with no news that the
-    /// service went away. Its reply comes first, then the events.
+    /// service went away. Its reply comes first, then the events. What an
+    /// invitation did is told only while shown: hidden, the service keeps
+    /// it for the next watch with `window`, which hears it after the reply.
     #[test]
     fn the_watch_says_whether_the_window_is_shown() {
         let (path, listener) = listening("watch");
@@ -390,30 +392,49 @@ mod tests {
         send(&first, &Record::new().with(0, 0u64).encode()).unwrap();
         send(&first, &Record::new().with(0, 1u64).with(1, 1u64).encode()).unwrap();
         assert_eq!(rx.recv_blocking().unwrap(), News::Changed);
-        // What an invitation did is told as it comes (D109, D110), and an
-        // event this window does not know says nothing.
-        send(&first, &Record::new().with(0, 2u64).with(1, [7u8; 32]).with(2, "Ana").encode())
+        // Hidden, what an invitation did is not told: it waits for the
+        // window to be shown.
+        send(&first, &Record::new().with(0, 2u64).with(1, [5u8; 8]).with(2, "Cy").encode())
             .unwrap();
-        assert_eq!(rx.recv_blocking().unwrap(), News::Reached("Ana".into()));
-        send(&first, &Record::new().with(0, 9u64).with(1, 1u64).encode()).unwrap();
+        send(&first, &Record::new().with(0, 1u64).with(1, 2u64).encode()).unwrap();
+        assert_eq!(rx.recv_blocking().unwrap(), News::Changed);
+        w.set_shown(true);
+        let (shown, asked) = next();
+        assert_eq!(asked, "{0: 3, 1: 1}");
+        send(&shown, &Record::new().with(0, 0u64).encode()).unwrap();
+        // What an invitation did is told as it comes (D109, D110), or as it
+        // was kept, after the reply; and an event this window does not
+        // know says nothing. Each names the contact by the start of their
+        // identity, the 8 bytes `contacts` gives; the whole of it is not
+        // theirs to read.
+        send(&shown, &Record::new().with(0, 2u64).with(1, [6u8; 32]).with(2, "Ana").encode())
+            .unwrap();
+        send(&shown, &Record::new().with(0, 2u64).with(1, [7u8; 8]).with(2, "Ana").encode())
+            .unwrap();
+        assert_eq!(
+            rx.recv_blocking().unwrap(),
+            News::Reached {
+                identity: [7; 8],
+                name: "Ana".into()
+            }
+        );
+        send(&shown, &Record::new().with(0, 9u64).with(1, 1u64).encode()).unwrap();
         let made = Record::new()
             .with(0, 3u64)
-            .with(1, [8u8; 32])
+            .with(1, [8u8; 8])
             .with(2, "Bob")
             .with(3, "Thunder")
             .with(4, "Bob");
-        send(&first, &made.encode()).unwrap();
+        send(&shown, &made.encode()).unwrap();
         assert_eq!(
             rx.recv_blocking().unwrap(),
             News::NewContact {
+                identity: [8; 8],
                 name: "Bob".into(),
                 suggested: Some("Thunder".into()),
                 meant_for: Some("Bob".into()),
             }
         );
-        w.set_shown(true);
-        let (_second, asked) = next();
-        assert_eq!(asked, "{0: 3, 1: 1}");
         // The same again changes nothing.
         w.set_shown(true);
         w.set_shown(false);
@@ -1494,12 +1515,17 @@ pub enum News {
     /// The service went away.
     Gone,
     /// An invitation put this person back in touch with a contact they
-    /// had (D109), by the name they see them by: told once, as it happens.
-    Reached(String),
-    /// An invitation made someone a contact (D110): the name recorded,
-    /// the one they suggest, and whom it was meant for, on the inviter's
-    /// device. Told once, as it happens.
+    /// had (D109): the start of their identity, as `contacts` and
+    /// `conversations` give it, and the name they see them by. Told once,
+    /// as it happens, or, where no window was watching then, to the next
+    /// that watches with `window`.
+    Reached { identity: [u8; 8], name: String },
+    /// An invitation made someone a contact (D110): the start of their
+    /// identity, as the lists give it, the name recorded, the one they
+    /// suggest, and whom it was meant for, on the inviter's device. Told
+    /// once, as `Reached` is.
     NewContact {
+        identity: [u8; 8],
         name: String,
         suggested: Option<String>,
         meant_for: Option<String>,
@@ -1541,8 +1567,12 @@ fn watch_request(window: bool) -> cardinal_interface::WatchArgs {
 fn news_of(msg: &[u8]) -> Option<News> {
     match Event::read(msg) {
         Ok(Some(Event::Changed(_))) => Some(News::Changed),
-        Ok(Some(Event::Reached(r))) => Some(News::Reached(r.name)),
+        Ok(Some(Event::Reached(r))) => Some(News::Reached {
+            identity: r.identity,
+            name: r.name,
+        }),
         Ok(Some(Event::NewContact(c))) => Some(News::NewContact {
+            identity: c.identity,
             name: c.name,
             suggested: c.suggested,
             meant_for: c.meant_for,
@@ -1579,6 +1609,12 @@ fn watch_at(path: &Path, w: &Watching, tx: &async_channel::Sender<News>) {
                     let Some(news) = news_of(&msg) else {
                         continue;
                     };
+                    // What an invitation did is the person's to see: while
+                    // the window is hidden the service keeps it for the next
+                    // watch with `window`, and it is told then.
+                    if !window && !matches!(news, News::Changed) {
+                        continue;
+                    }
                     if tx.send_blocking(news).is_err() {
                         break;
                     }

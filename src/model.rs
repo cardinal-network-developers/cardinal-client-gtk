@@ -5421,12 +5421,12 @@ mod tests {
     fn a_group_asks_before_it_shows_where_the_always_on_device_is() {
         let all = named!({
             "groups": [{
-                "group": gid(0xcd), "name": "Choir", "members": 3, "public": false,
+                "group": gid(0xcd), "name": "Choir", "members": 3,
                 "reach": {"shared": true, "ask": false, "who": ["Cy"],
                           "what": ["203.0.113.9:7171"], "added": ["Cy"]}
             }],
             "offers": [{
-                "group": gid(0xab), "name": "Club", "from": "Ana", "members": 3, "public": true,
+                "group": gid(0xab), "name": "Club", "from": "Ana", "members": 3,
                 "reach": {"shared": false, "ask": true, "who": ["Bo", "Dee"],
                           "what": ["203.0.113.9:7171"], "added": []}
             }]
@@ -7113,7 +7113,6 @@ mod tests {
         let reach = iface::new!(iface::GroupReach {
             added: Vec::new(),
             ask: true,
-            public: false,
             said_no: false,
             set: false,
             shared: false,

@@ -302,9 +302,14 @@ themselves otherwise, `watch` tells `new contact`, and the window says
 between two people who are each other's contacts already puts them back
 in touch and makes nothing (D109): Use an invitation then says "Reached
 Ana again." (`accept`'s `again`), and the inviter's window says the same
-when `watch` tells `reached`. Neither event is kept: a window not
-watching then is not told. Groups are no longer public (D102): nothing
-is said of `public`, which the service still sends.
+when `watch` tells `reached`. Each event names the contact by the start
+of their identity, as `contacts` and `conversations` do, and its note has
+Open, which opens the conversation with them. They are said only while
+the window is shown: one no shown window was watching for is kept by the
+service and told to the next watch with `window`, after the reply, and
+the window says it then as it would have as it happened. Groups are no longer public (D102), and nothing is
+said of it: the service no longer sends `public`, nor an approval's
+`family` (D105).
 
 What programs ask of the person (`app-questions`, through the
 application interface) waits as a card under the chats, in the service's
@@ -503,7 +508,9 @@ every group's members show Owner, Admin or Reader, with Make admin.
                            # to start one (Allow), to share it (Ben ticked, see and change)
                            # and to see one of two (picked, the other not approved), and
                            # is told no; Programs by space, Revoke; with CARDINAL_OLD_BIN
-                           # (v0.1.29) a device of the person's on it, told to update
+                           # (v0.1.29) a device of the person's on it, told to update, and
+                           # one on it that pairs with an updated one, told to update from
+                           # the pairing on and after the service restarts
     scripts/names.py       # set up with a person's name, the device named after the machine;
                            # your name changed in Preferences' Profile; a contact's name cleared
                            # to theirs; a picture from the conversation, and one from Files,
