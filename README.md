@@ -508,9 +508,12 @@ every group's members show Owner, Admin or Reader, with Make admin.
                            # to start one (Allow), to share it (Ben ticked, see and change)
                            # and to see one of two (picked, the other not approved), and
                            # is told no; Programs by space, Revoke; with CARDINAL_OLD_BIN
-                           # (v0.1.29) a device of the person's on it, told to update, and
-                           # one on it that pairs with an updated one, told to update from
-                           # the pairing on and after the service restarts
+                           # from after D113 (v0.1.30 on) a device of the person's on it that
+                           # goes on syncing with an updated one, nothing said of it; with
+                           # software from before D113 (CARDINAL_PRE_D113_BIN, v0.1.29, or
+                           # CARDINAL_OLD_BIN if that old) a device of the person's on it,
+                           # told to update, and one on it that pairs with an updated one,
+                           # told to update from the pairing on and after the service restarts
     scripts/names.py       # set up with a person's name, the device named after the machine;
                            # your name changed in Preferences' Profile; a contact's name cleared
                            # to theirs; a picture from the conversation, and one from Files,

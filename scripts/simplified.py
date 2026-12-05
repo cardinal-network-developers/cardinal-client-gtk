@@ -15,12 +15,17 @@ by what the services hold, with screenshots to read:
   it with Ben, and asks to see one of the two of Ben's she has joined,
   which she picks; Preferences › Programs lists what each program may see
   by what it is, and Revoke revokes one;
-- with CARDINAL_OLD_BIN (v0.1.29): Olga's laptop, updated, and her phone
-  left on the release before, which cannot sync with it (D113): Your
-  devices says to update the phone; and Pat's laptop, on this software,
-  adding a phone on the release before, which Your devices says to update
-  from the pairing on, and still after the laptop's service restarts.
-  Without it, that part says SKIP.
+- with CARDINAL_OLD_BIN, the release before: if it is from after D113
+  (0.1.30 on), Quinn's laptop, updated, and her phone left on it: what
+  either writes reaches the other, and neither is said to run older
+  software, by the service or in Your devices;
+- with software from before D113 (0.1.29 and earlier: CARDINAL_PRE_D113_BIN,
+  or CARDINAL_OLD_BIN if it is that old): Olga's laptop, updated, and her
+  phone left on it, which cannot sync with it (D113): Your devices says to
+  update the phone; and Pat's laptop, on this software, adding a phone on
+  it, which Your devices says to update from the pairing on, and still
+  after the laptop's service restarts.
+  Without either, that part says SKIP.
 
 Same isolation as scene.py.
 
@@ -47,6 +52,26 @@ TOOLS = scene.HERE.parent / ".tools/root"
 OUT = Path(out_arg or scene.HERE / "shots")
 DISPLAY = scene.xdisplay(":87")
 OLD_BIN = os.environ.get("CARDINAL_OLD_BIN")
+
+
+def version(bin_):
+    """What `bin_ --version` says, as numbers: (0, 1, 30) for "cardinal 0.1.30"."""
+    out = subprocess.run([bin_, "--version"], capture_output=True, text=True, timeout=20).stdout
+    m = re.fullmatch(r"cardinal (\d+)\.(\d+)\.(\d+)", out.strip())
+    if not m:
+        raise SystemExit(f"{bin_} --version: {out!r}, not cardinal and a version")
+    return tuple(map(int, m.groups()))
+
+
+# D113 (0.1.30) changed how devices compare what they hold: software from
+# before it cannot sync with this, and the service says so (old_software).
+D113 = (0, 1, 30)
+OLD_VERSION = version(OLD_BIN) if OLD_BIN else None
+PRE_D113_BIN = os.environ.get("CARDINAL_PRE_D113_BIN")
+if PRE_D113_BIN and version(PRE_D113_BIN) >= D113:
+    raise SystemExit(f"CARDINAL_PRE_D113_BIN is {version(PRE_D113_BIN)}, not from before D113")
+if not PRE_D113_BIN and OLD_VERSION and OLD_VERSION < D113:
+    PRE_D113_BIN = OLD_BIN
 CALENDAR = Path(scene.BIN).with_name("cardinal-calendar")
 results = []
 skipped = []
@@ -437,12 +462,12 @@ def pair(new, old):
 def older_device(root, out):
     """Olga's phone and laptop on the release before; the laptop updated."""
     global W
-    if not OLD_BIN:
-        skipped.append("older device: CARDINAL_OLD_BIN is not set")
-        print("SKIP older device: CARDINAL_OLD_BIN is not set (v0.1.29)")
+    if not PRE_D113_BIN:
+        skipped.append("older device: no software from before D113 (CARDINAL_PRE_D113_BIN)")
+        print("SKIP older device: no software from before D113 (CARDINAL_PRE_D113_BIN, v0.1.29)")
         return None
-    phone = fresh(root, "Olga", OLD_BIN)
-    laptop = fresh(root, "Laptop", OLD_BIN, init=False)
+    phone = fresh(root, "Olga", PRE_D113_BIN)
+    laptop = fresh(root, "Laptop", PRE_D113_BIN, init=False)
     time.sleep(2)
     shower, code, at = pair(laptop, phone)
     phone.cli("pair", code, "--at", at)
@@ -467,6 +492,39 @@ def older_device(root, out):
     return phone, laptop
 
 
+def holds(p, name, text):
+    try:
+        return (p.mount / name).read_text() == text
+    except OSError:
+        return False
+
+
+def release_before(root):
+    """Quinn's phone and laptop on the release before (CARDINAL_OLD_BIN,
+    from after D113); the laptop updated. They go on syncing both ways,
+    and neither is said to run older software."""
+    phone = fresh(root, "Quinn", OLD_BIN)
+    laptop = fresh(root, "QuinnLaptop", OLD_BIN, init=False)
+    time.sleep(2)
+    shower, code, at = pair(laptop, phone)
+    phone.cli("pair", code, "--at", at)
+    shower.wait(60)
+    time.sleep(3)
+    restart(laptop)
+    (phone.mount / "from-phone.txt").write_text("written on the phone\n")
+    phone.cli("flush")
+    check(f"what the phone on {OLD_VERSION} writes reaches the laptop, updated",
+          guardians.until_true(lambda: holds(laptop, "from-phone.txt", "written on the phone\n"), 120))
+    (laptop.mount / "from-laptop.txt").write_text("written on the laptop\n")
+    laptop.cli("flush")
+    check("and what the updated laptop writes reaches the phone",
+          guardians.until_true(lambda: holds(phone, "from-laptop.txt", "written on the laptop\n"), 120))
+    devices = answers(laptop, {"cmd": "status"}).get("devices") or []
+    check("the laptop's service lists both, neither said to run older software",
+          len(devices) == 2 and not any(d.get("old_software") for d in devices))
+    return phone, laptop
+
+
 def restart(p):
     """`p`'s service stopped and started again, on CARDINAL_BIN."""
     p.stop()
@@ -485,7 +543,7 @@ def older_pairs(root):
     older software, which it never joins with; the people and the shower
     of the code are given back to be stopped."""
     laptop = fresh(root, "Pat")
-    phone = fresh(root, "PatPhone", OLD_BIN, init=False)
+    phone = fresh(root, "PatPhone", PRE_D113_BIN, init=False)
     time.sleep(2)
     shower, code, at = pair(phone, laptop)
     laptop.cli("pair", code, "--at", at)
@@ -527,6 +585,23 @@ def main():
         client = kept_for_next(root, ana, thunder)
         stop(client)
         client = None
+
+        if OLD_VERSION and OLD_VERSION >= D113:
+            quinn = release_before(root)
+            people.extend(quinn)
+            client = window(root, quinn[1].sock, root / "said-quinn")
+            tap("Your devices")
+            check("Your devices lists the phone",
+                  guardians.until_true(lambda: "Manages your other devices" in lines(), 30))
+            time.sleep(2)
+            check("and says nothing of an older version",
+                  not any("older version" in l for l in lines()))
+            shot("simplified-10a-release-before.png")
+            check("the window stays up", client.poll() is None)
+            stop(client)
+            client = None
+            for p in quinn:
+                p.stop()
 
         olga = older_device(root, OUT)
         if olga:
