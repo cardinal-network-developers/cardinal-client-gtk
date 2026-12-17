@@ -167,6 +167,7 @@ impl From<&iface::GroupChange> for model::Change {
             taken_out: c.taken_out.clone(),
             roles: roles(&c.roles),
             device: c.device.clone(),
+            lost: c.lost == Some(true),
         }
     }
 }
@@ -315,6 +316,7 @@ impl From<&iface::Group> for Conversation {
             refused_added: g.refused_added,
             moved_by_frozen: g.moved_by_frozen == Some(true),
             carried_by: g.carried_by.clone(),
+            suite: g.suite,
             ..Conversation::default()
         }
     }

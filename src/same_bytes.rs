@@ -834,3 +834,32 @@ fn settings_hosting_and_pairing_say_what_they_said_by_name() {
     same(named!({"cmd": "pair-show"}), ui::pair_show(""));
     same(named!({"cmd": "pair-show", "device": "Ana's laptop"}), ui::pair_show("Ana's laptop"));
 }
+
+/// Piece 7 and 8 (D206, D147, D249): a move to a stronger suite, of a
+/// person's conversation and of a group, by id; starting before anyone
+/// signs in, said and asked; the journal started afresh.
+#[test]
+fn moves_and_this_devices_settings_are_the_same_both_ways() {
+    same(
+        named!({"cmd": "contact-move", "who": api::id(P), "suite": 2u64}),
+        ui::contact_move(&p(), 2),
+    );
+    same(
+        named!({"cmd": "group-move", "group": api::id(&g()), "suite": 2u64}),
+        ui::group_move(&gb(), 2),
+    );
+    for on in [true, false] {
+        same(
+            named!({"cmd": "starts-at-boot", "on": on}),
+            ui::starts_at_boot(on),
+        );
+    }
+    same(
+        named!({"cmd": "starts-at-boot"}),
+        iface::StartsAtBootArgs::new(),
+    );
+    same(
+        named!({"cmd": "journal-replace"}),
+        iface::JournalReplaceArgs::new(),
+    );
+}

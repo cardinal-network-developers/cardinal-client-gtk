@@ -245,8 +245,9 @@ def again(ana, bo, cy, window, root):
     until(lambda: cy.ask({"cmd": "introductions"})["introductions"], "Cy hears of it", 30)
     contacts = len(cy.ask({"cmd": "contacts"})["contacts"])
     window(cy)
-    line = "wants to reach you again. They are your contact already."
-    check("Cy's window says Bo wants to reach him again, a contact already (D257)",
+    # D257's sentence whole: what Cy calls Bo, as node a715ea0 says it (D282).
+    line = "wants to reach you again. This is your contact Bo."
+    check("Cy's window says Bo wants to reach him again, his contact Bo (D257)",
           guardians.until_true(lambda: any(l.startswith("Ana says") and l.endswith(line)
                                            for l in lines("Cardinal")), 20))
     time.sleep(0.5)

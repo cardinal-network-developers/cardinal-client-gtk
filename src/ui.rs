@@ -161,6 +161,9 @@ struct State {
     locked_notices: Option<u64>,
     /// After a loss: what the review and the removal of a device need.
     after_loss: AfterLoss,
+    /// Each space held here by the start of its id, and its kind, as
+    /// `status` last said: Storage names the person's own by them.
+    space_kinds: Vec<([u8; 8], String)>,
 }
 
 /// The page a call takes over.
@@ -412,6 +415,17 @@ struct Chat {
     details_nav: adw::NavigationView,
     connection_row: adw::ActionRow,
     conn_state: gtk::Label,
+    /// The space suite of a person's conversation, beneath Connection,
+    /// and of a group, with Move to a stronger suite… where one is
+    /// offered (D206).
+    suite_row: adw::ActionRow,
+    move_suite: gtk::Button,
+    group_suite_row: adw::ActionRow,
+    group_move_suite: gtk::Button,
+    /// Where a moved conversation's parts meet (D225): the dividers of
+    /// the conversation on show, and those after its last message.
+    dividers: RefCell<Vec<model::PartDivider>>,
+    moved_end: gtk::Box,
     /// Back to the name they gave themselves.
     clear_name: gtk::Button,
     /// The picture this person sees for them, and what changes it.
@@ -561,6 +575,12 @@ struct Devices {
 struct SettingsPage {
     /// The page of guardians, for a test or a link to open on.
     recovery_page: adw::PreferencesPage,
+    /// Starts before anyone signs in (`starts-at-boot`), and how its
+    /// secrets are kept, as the reply says; hidden where the service
+    /// does not answer it.
+    boot_row: adw::ActionRow,
+    boot: gtk::Switch,
+    boot_said: gtk::Label,
     network: gtk::Label,
     router: gtk::Label,
     mine_row: adw::ActionRow,
@@ -1139,6 +1159,10 @@ fn message_widget(
     let outer = column(2);
     outer.set_widget_name(&hex(&m.id));
     outer.add_css_class("message-row");
+    // Where a moved conversation's next part begins (D225).
+    if let Some(d) = divider_above(ui, m) {
+        outer.append(&divider_widget(&d));
+    }
     if let Some(day) = &at.new_day {
         let d = label(day, &["day-separator"]);
         d.set_xalign(0.5);
@@ -1410,6 +1434,20 @@ fn fraction_of(child: &impl IsA<gtk::Widget>, end: bool, fraction: f64) -> gtk::
     let layout = crate::fraction::Fraction::new(fraction, end);
     holder.set_layout_manager(Some(layout));
     holder.upcast()
+}
+
+/// The divider drawn above `m`, where a later part of a moved
+/// conversation begins with it (D225).
+fn divider_above(ui: &Rc<Ui>, m: &Message) -> Option<model::PartDivider> {
+    let all = ui.chat.dividers.borrow();
+    let mut here = all.iter().filter(|d| d.before == Some(m.id));
+    let first = here.next()?.clone();
+    // Two moves with nothing said between: one line, the later's suite.
+    Some(here.fold(first, |a, b| model::PartDivider {
+        title: b.title.clone(),
+        cut: b.cut.clone().or(a.cut),
+        ..a
+    }))
 }
 
 /// What a message widget was drawn from: drawn again only when it changes.
@@ -2018,6 +2056,11 @@ fn build_chat() -> (adw::OverlaySplitView, Chat) {
     let inner = column(0);
     inner.append(&empty);
     inner.append(&messages);
+    // A move whose new part has no message yet: its divider, last.
+    let moved_end = column(0);
+    margins(&moved_end, 0, 12);
+    moved_end.set_visible(false);
+    inner.append(&moved_end);
     // The conversation's column is 720 px at most (design language §4).
     let clamp = adw::Clamp::builder()
         .maximum_size(720)
@@ -2277,6 +2320,8 @@ fn build_chat() -> (adw::OverlaySplitView, Chat) {
         .build();
     connection_row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
     more.append(&connection_row);
+    let (suite_row, move_suite) = new_suite_row();
+    more.append(&suite_row);
     person.append(&more);
 
     // Refuse, last, in red, confirmed.
@@ -2380,6 +2425,8 @@ fn build_chat() -> (adw::OverlaySplitView, Chat) {
     let unasked_list = boxed(&introduce_unasked);
     unasked_list.set_visible(false);
     group.append(&unasked_list);
+    let (group_suite_row, group_move_suite) = new_suite_row();
+    group.append(&boxed(&group_suite_row));
     // Last, in red text; the fill is the confirmation's own (§3, §7).
     let leave = gtk::Button::with_label("Leave group…");
     leave.add_css_class("flat");
@@ -2491,6 +2538,12 @@ fn build_chat() -> (adw::OverlaySplitView, Chat) {
         details_nav,
         connection_row,
         conn_state,
+        suite_row,
+        move_suite,
+        group_suite_row,
+        group_move_suite,
+        dividers: RefCell::default(),
+        moved_end,
         clear_name,
         picture,
         set_picture,
@@ -3439,6 +3492,14 @@ fn build_settings(
         r.add_suffix(&switch);
         on_computer.add(&r);
     }
+    let (boot_row, boot) = switch_row(model::STARTS_AT_BOOT, model::STARTS_AT_BOOT_WHY);
+    boot_row.set_visible(false);
+    on_computer.add(&boot_row);
+    let boot_said = label("", &["dim-label", "caption"]);
+    boot_said.set_selectable(true);
+    boot_said.set_margin_top(6);
+    boot_said.set_visible(false);
+    on_computer.add(&boot_said);
     general.add(&on_computer);
     let about_group = adw::PreferencesGroup::new();
     let about_row = adw::ActionRow::builder()
@@ -3575,6 +3636,9 @@ fn build_settings(
         dialog,
         SettingsPage {
             recovery_page,
+            boot_row,
+            boot,
+            boot_said,
             network,
             router,
             mine_row,
@@ -4489,6 +4553,7 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
             locked_asked: None,
             locked_notices: None,
             after_loss: AfterLoss::default(),
+            space_kinds: Vec::new(),
         }),
     });
     connect(&ui);
@@ -5957,6 +6022,7 @@ async fn load(ui: &Rc<Ui>) {
                         c.met_device_removed = x.met_device_removed == Some(true);
                         c.public_name = x.public_name.clone();
                         c.same_name = x.same_name.clone().unwrap_or_default();
+                        c.suite = x.suite;
                     }
                 }
             }
@@ -6084,6 +6150,13 @@ async fn load(ui: &Rc<Ui>) {
                 Err(_) => model::Bluetooth::from(&status.bluetooth),
             };
             draw_settings(ui, &status, markers.as_ref(), Some(&bluetooth));
+            let boot = service::asked(iface::StartsAtBootArgs::new()).await.ok();
+            draw_starts_at_boot(ui, boot.as_ref());
+            ui.state.borrow_mut().space_kinds = status
+                .spaces
+                .iter()
+                .map(|s| (s.id, s.kind.to_string()))
+                .collect();
             let usage = service::asked(iface::SpaceUsageArgs::new()).await.ok();
             draw_storage(ui, usage.as_ref());
             draw_hosting_list(ui);
@@ -6319,20 +6392,47 @@ fn draw_storage(ui: &Rc<Ui>, usage: Option<&iface::SpaceUsageReply>) {
             p.keep_days.set_value(n as f64);
         }
     }
+    let kinds = ui.state.borrow().space_kinds.clone();
     for u in &all {
         let line = row(12);
         line.add_css_class("rule");
         let says = column(2);
         says.set_hexpand(true);
-        let name = match u.name.trim() {
-            "" => format!("A space ({})", hex(&u.space[..4])),
-            n => n.to_owned(),
-        };
+        let kind = kinds.iter().find(|(id, _)| u.space.starts_with(id));
+        let kind = kind.map(|(_, k)| k.as_str());
+        let name = model::storage_name(u, kind);
         says.append(&one_line(&name, &[]));
+        let journal = kind == Some("journal");
+        if journal {
+            says.append(&label(model::JOURNAL_WHY, &["dim-label", "small"]));
+        }
         let used = label(&u.line(), &["dim-label", "small"]);
         used.set_selectable(true);
         says.append(&used);
         line.append(&says);
+        // Started afresh on the person's word (`journal-replace`, D249).
+        if journal {
+            let b = gtk::Button::with_label(model::JOURNAL_AFRESH);
+            b.add_css_class("flat");
+            b.set_valign(gtk::Align::Center);
+            b.set_tooltip_text(Some(model::JOURNAL_AFRESH_WHY));
+            b.update_property(&[Property::Label(model::JOURNAL_AFRESH_WHY)]);
+            let ui = ui.clone();
+            b.connect_clicked(move |b| {
+                b.set_sensitive(false);
+                let ui = ui.clone();
+                glib::spawn_future_local(async move {
+                    let said = match service::asked(iface::JournalReplaceArgs::new()).await {
+                        Ok(_) => model::JOURNAL_AFRESH_DONE.to_owned(),
+                        Err(e) => e,
+                    };
+                    ui.settings.storage_said.set_text(&said);
+                    ui.settings.storage_said.set_visible(true);
+                    refresh(&ui);
+                });
+            });
+            line.append(&b);
+        }
         if u.history_bytes > 0 {
             let b = gtk::Button::with_label("Empty now");
             b.add_css_class("flat");
@@ -6349,6 +6449,25 @@ fn draw_storage(ui: &Rc<Ui>, usage: Option<&iface::SpaceUsageReply>) {
         }
         p.storage_spaces.append(&line);
     }
+}
+
+/// Whether this device starts before anyone signs in, and how its secrets
+/// are kept, from `starts-at-boot` (D147); hidden where the service does
+/// not answer it.
+fn draw_starts_at_boot(ui: &Rc<Ui>, boot: Option<&iface::StartsAtBootReply>) {
+    let p = &ui.settings;
+    p.boot_row.set_visible(boot.is_some());
+    let Some(boot) = boot else {
+        p.boot_said.set_visible(false);
+        return;
+    };
+    ui.state.borrow_mut().drawing = true;
+    p.boot.set_active(boot.on);
+    ui.state.borrow_mut().drawing = false;
+    let said = model::secrets_line(boot.secrets.as_ref());
+    p.boot_said
+        .set_text(said.as_ref().map_or("", |s| s.0.as_str()));
+    p.boot_said.set_visible(said.is_some());
 }
 
 /// "Empty now", for one space or (`None`) all, on this device alone.
@@ -8270,6 +8389,7 @@ async fn load_messages(ui: &Rc<Ui>, id: &str) -> bool {
     else {
         return false;
     };
+    let parts = v.parts.unwrap_or_default();
     let said: Vec<Message> = v.messages;
     // In a group, who wrote each message is said by the name the group
     // shows them by, so its members are asked first (clients.md).
@@ -8308,6 +8428,8 @@ async fn load_messages(ui: &Rc<Ui>, id: &str) -> bool {
     let newest = said.len().saturating_sub(MESSAGES_PAGE);
     let page = (said[newest..].to_vec(), older || newest > 0);
     ui.chat.kept.borrow_mut().insert(id.to_owned(), page);
+    let now = glib::DateTime::now_local().expect("the time");
+    *ui.chat.dividers.borrow_mut() = model::part_dividers(&parts, &now);
     let (drawing, n) = (times::start(), said.len());
     draw_chat(ui, &c, said);
     drawing.done(|| format!("draw-chat {n}"));
@@ -8492,6 +8614,8 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
     chat.add_people.set_visible(c.admin && c.open());
     chat.keep.set_visible(c.for_call && c.admin && c.open());
     draw_moves(ui, c);
+    draw_suite(&chat.suite_row, &chat.move_suite, c);
+    draw_suite(&chat.group_suite_row, &chat.group_move_suite, c);
     // A group that ended here is kept to read, and nothing more.
     draw_writing(ui, c);
     // In the header only while the conversation is the page on show.
@@ -8598,11 +8722,14 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
         let mut child = chat.messages.first_child();
         for (i, m) in said.iter().enumerate().skip(from) {
             let key = format!(
-                "{}{:?}",
+                "{}{:?}{:?}",
                 message_key(&said, i, &c.name, size),
-                writer_of(ui, m)
+                writer_of(ui, m),
+                divider_above(ui, m)
             );
-            let same = child.as_ref().is_some_and(|w| w.widget_name() == hex(&m.id));
+            let same = child
+                .as_ref()
+                .is_some_and(|w| w.widget_name() == hex(&m.id));
             if same && child.as_ref().is_some_and(|w| widget_key(w) == key) {
                 child = child.and_then(|w| w.next_sibling());
                 continue;
@@ -8635,6 +8762,19 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
         older_came = from > chat.undrawn.replace(from);
         came = true;
     }
+    // A later part with no message shown yet: its divider after the last.
+    clear(&chat.moved_end);
+    let after: Vec<model::PartDivider> = chat
+        .dividers
+        .borrow()
+        .iter()
+        .filter(|d| d.before.is_none())
+        .cloned()
+        .collect();
+    for d in &after {
+        chat.moved_end.append(&divider_widget(d));
+    }
+    chat.moved_end.set_visible(!after.is_empty());
     if !c.is_group() {
         draw_host_cards(ui, c);
     }
@@ -10426,7 +10566,7 @@ fn draw_app_questions(ui: &Rc<Ui>, list: &[Conversation], questions: Vec<iface::
                     }
                 };
                 let note = label(
-                    &model::app_history_note(&names_of(&ticked)),
+                    &model::app_history_note(&names_of(&ticked), q.space_name.as_deref()),
                     &["dim-label", "small"],
                 );
                 note.set_xalign(0.0);
@@ -10435,6 +10575,7 @@ fn draw_app_questions(ui: &Rc<Ui>, list: &[Conversation], questions: Vec<iface::
                     tick.set_active(ticked.contains(&p));
                     let (u, ready, note) = (ui.clone(), ready.clone(), note.clone());
                     let names_of = names_of.clone();
+                    let space_name = q.space_name.clone();
                     tick.connect_toggled(move |t| {
                         let now = {
                             let mut s = u.state.borrow_mut();
@@ -10445,7 +10586,10 @@ fn draw_app_questions(ui: &Rc<Ui>, list: &[Conversation], questions: Vec<iface::
                             }
                             people.clone()
                         };
-                        note.set_text(&model::app_history_note(&names_of(&now)));
+                        note.set_text(&model::app_history_note(
+                            &names_of(&now),
+                            space_name.as_deref(),
+                        ));
                         ready();
                     });
                     card.append(&tick);
@@ -10544,7 +10688,9 @@ fn draw_requests(ui: &Rc<Ui>, requests: &[iface::IntroductionRequest]) {
     };
     for r in requests {
         let mut says = model::request_lines(r);
-        if introduced.contains(&r.id) {
+        // Introduced by this person, here or on another of their devices,
+        // as the service says (D282), or by this window.
+        if model::request_introduced(r, introduced.contains(&r.id)) {
             says.push(model::request_introduced_line(r));
             waiting_card(ui, &says, Vec::new());
             continue;
@@ -11941,6 +12087,109 @@ fn shared_files_row() -> adw::ActionRow {
     r.add_prefix(&gtk::Image::from_icon_name("folder-symbolic"));
     r.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
     r
+}
+
+/// Details' row of a space suite (D206), with Move to a stronger suite…
+/// beneath its words, hidden until a suite is said.
+fn new_suite_row() -> (adw::ActionRow, gtk::Button) {
+    let r = adw::ActionRow::builder().title("Suite").build();
+    r.set_subtitle_selectable(true);
+    let b = gtk::Button::with_label(model::MOVE_TO_STRONGER);
+    b.add_css_class("flat");
+    b.set_valign(gtk::Align::Center);
+    b.set_visible(false);
+    r.add_suffix(&b);
+    r.set_visible(false);
+    (r, b)
+}
+
+/// Draws a suite row for `c`: its suite in words, and the move where one
+/// is offered.
+fn draw_suite(row: &adw::ActionRow, button: &gtk::Button, c: &Conversation) {
+    let Some(suite) = c.suite else {
+        row.set_visible(false);
+        return;
+    };
+    let (title, holds) = model::suite_words(suite);
+    row.set_title(&title);
+    row.set_subtitle(holds.unwrap_or(""));
+    row.set_visible(true);
+    button.set_visible(model::move_offered(c).is_some());
+}
+
+/// One divider where a moved conversation's parts meet (D225).
+fn divider_widget(d: &model::PartDivider) -> gtk::Box {
+    let b = column(2);
+    b.add_css_class("part-divider");
+    b.set_margin_top(14);
+    b.set_margin_bottom(8);
+    b.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    let t = label(&d.title, &["caption-heading"]);
+    t.set_xalign(0.5);
+    t.set_justify(gtk::Justification::Center);
+    t.set_margin_top(6);
+    b.append(&t);
+    if let Some(cut) = &d.cut {
+        let c = label(cut, &["caption", "dim-label"]);
+        c.set_xalign(0.5);
+        c.set_justify(gtk::Justification::Center);
+        b.append(&c);
+    }
+    b
+}
+
+/// Asks before moving the conversation on show to a stronger suite, and
+/// moves it on the person's word alone (`contact-move`, `group-move`: a
+/// window MUST NOT send either without it).
+fn ask_move(ui: &Rc<Ui>) {
+    let Some(c) = who(ui).and_then(|id| person(ui, &id)) else {
+        return;
+    };
+    let Some(to) = model::move_offered(&c) else {
+        return;
+    };
+    let (title, says, answer) = model::move_question(&c, to);
+    let u = ui.clone();
+    asking(ui, &title, &says, None, &answer, false, move || {
+        let (u, c) = (u.clone(), c.clone());
+        glib::spawn_future_local(async move {
+            let done = match (c.chat, c.group) {
+                (_, Some(group)) => service::asked(group_move(&group, to))
+                    .await
+                    .map(|_| model::moved_line(&c, to, None)),
+                (ChatId::Person(id), None) => service::asked(contact_move(&id, to))
+                    .await
+                    .map(|r| model::moved_line(&c, to, Some(r.sent))),
+                _ => return,
+            };
+            match done {
+                Ok(said) => say(&u, &said, None),
+                Err(e) => say(&u, &e, None),
+            }
+            refresh(&u);
+        });
+    });
+}
+
+/// `starts-at-boot`, set: this device starts before anyone signs in.
+pub(crate) fn starts_at_boot(on: bool) -> iface::StartsAtBootArgs {
+    iface::StartsAtBootArgs { on: Some(on) }
+}
+
+/// `contact-move`, the person's conversation with `who` to `suite`.
+pub(crate) fn contact_move(who: &[u8; 8], suite: u64) -> iface::ContactMoveArgs {
+    iface::ContactMoveArgs {
+        who: Some(cardinal_interface::typed::Reference::Id(who.to_vec())),
+        suite: Some(suite),
+    }
+}
+
+/// `group-move`, the group `group` to `suite`.
+pub(crate) fn group_move(group: &[u8; 32], suite: u64) -> iface::GroupMoveArgs {
+    iface::GroupMoveArgs {
+        group: Some(cardinal_interface::typed::Reference::Id(group.to_vec())),
+        suite: Some(suite),
+    }
 }
 
 /// One row in a boxed list of its own.
@@ -16578,6 +16827,10 @@ fn connect(ui: &Rc<Ui>) {
     ui.settings.read_markers.connect_active_notify(move |s| {
         set_switch(&u, iface::ReadMarkersArgs { on: Some(s.is_active()) })
     });
+    let u = ui.clone();
+    ui.settings
+        .boot
+        .connect_active_notify(move |s| set_switch(&u, starts_at_boot(s.is_active())));
     // Bluetooth's two switches make one of three modes (D74).
     let u = ui.clone();
     ui.settings.nearby.connect_active_notify(move |s| {
@@ -16618,6 +16871,10 @@ fn connect(ui: &Rc<Ui>) {
     let u = ui.clone();
     chat.connection_row
         .connect_activated(move |_| u.chat.details_nav.push_by_tag("connection"));
+    for b in [&ui.chat.move_suite, &ui.chat.group_move_suite] {
+        let u = ui.clone();
+        b.connect_clicked(move |_| ask_move(&u));
+    }
     let u = ui.clone();
     chat.hero_call
         .connect_clicked(move |_| u.chat.call.emit_clicked());

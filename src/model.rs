@@ -182,6 +182,9 @@ pub struct Conversation {
     /// For a group opened on a state this device could not check: who
     /// wrote it.
     pub carried_by: Option<String>,
+    /// Its space suite, by the number of its document in `suites/`
+    /// (D206): a group's from `groups`, a person's from `contacts`.
+    pub suite: Option<u64>,
 }
 
 /// A call that ended on this device, as the service says it (*call
@@ -205,6 +208,9 @@ pub struct Change {
     pub roles: Vec<RoleChange>,
     /// The person's device that made it, by name, where the service says.
     pub device: Option<String>,
+    /// Of a change that did not stand: the device that made it was removed
+    /// as lost or by a recovery, as the service says (D282).
+    pub lost: bool,
 }
 
 /// One member's role before and after.
@@ -431,13 +437,17 @@ pub fn history_note(names: &[String], space: &str, new: bool) -> String {
 /// question names the space in the program's sentence above it, and gives
 /// only the program's name besides, so the note says "its": what it holds
 /// is the program's, so it is not named either.
-pub fn app_history_note(names: &[String]) -> String {
+pub fn app_history_note(names: &[String], space: Option<&str>) -> String {
     let who = if names.is_empty() {
         "Whoever you share it with".to_owned()
     } else {
         and_list(names)
     };
-    format!("{who} will see its whole history, current and deleted.")
+    // The person's name for it, where the question gives one (D282).
+    match space.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(s) => format!("{who} will see {s}'s whole history, current and deleted."),
+        None => format!("{who} will see its whole history, current and deleted."),
+    }
 }
 
 /// A program's space offered to the person (`app-offers`): who shared
@@ -2274,7 +2284,9 @@ impl Conversation {
         self.did_not_stand_changes
             .iter()
             .map(|c| {
-                if let Some(device) = c.device.as_deref().filter(|d| gone(d)) {
+                // The service says so (D282); before it did, the window
+                // looked for the device among the person's.
+                if let Some(device) = c.device.as_deref().filter(|d| c.lost || gone(d)) {
                     return fell_line(device, c, &self.name);
                 }
                 let doing = changes(&c.taken_out, &c.roles, &self.name, true);
@@ -3301,10 +3313,19 @@ pub fn reintroduction_line(i: &iface::Introduction) -> Option<String> {
     } else {
         i.name.clone()
     };
-    Some(format!(
-        "{} says {name} wants to reach you again. They are your contact already.",
-        i.from
-    ))
+    // D257's sentence whole, where the service says what this person calls
+    // them (D282): their own name for them plain, else theirs, quoted.
+    let contact = match i
+        .contact_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+    {
+        Some(n) if i.contact_own == Some(false) => format!("This is your contact “{n}”."),
+        Some(n) => format!("This is your contact {n}."),
+        None => "They are your contact already.".to_owned(),
+    };
+    Some(format!("{} says {name} wants to reach you again. {contact}", i.from))
 }
 
 /// A request waiting for this person to introduce someone (`introductions`'
@@ -3349,6 +3370,13 @@ pub fn request_lines(r: &iface::IntroductionRequest) -> Vec<String> {
 /// The yes to a request: an introduction made by hand, offered only where
 /// whom it names is a contact.
 pub const INTRODUCE_THEM: &str = "Introduce them";
+
+/// Whether this person introduced them already and the other has not
+/// answered: by this window (`here`), or as the service says, on any of
+/// their devices (D282). Introduce them is then not offered again.
+pub fn request_introduced(r: &iface::IntroductionRequest, here: bool) -> bool {
+    here || r.introduced == Some(true)
+}
 
 /// Said of a request this person has answered with an introduction, while
 /// the other has not said yes yet: the service lists it until they do.
@@ -3929,6 +3957,37 @@ impl SpaceUsage {
         )
     }
 }
+
+/// What Storage calls a space this device holds: the person's own by
+/// their kind, as `status`' `spaces` says it (`account`, `journal`,
+/// `files`), the journal named as such (D235); any other by what the
+/// service calls it, or by the start of its id.
+pub fn storage_name(u: &SpaceUsage, kind: Option<&str>) -> String {
+    match (kind, u.name.trim()) {
+        (Some("journal"), _) => "Your journal".to_owned(),
+        (Some("account"), _) | (_, "account") => "Your account".to_owned(),
+        (Some("files"), _) | (_, "files") => "Your files".to_owned(),
+        (_, "") => format!("A space ({})", crate::records::hex(&u.space[..4])),
+        (_, n) => n.to_owned(),
+    }
+}
+
+/// What the journal is, beneath its name in Storage (D235, D237).
+pub const JOURNAL_WHY: &str =
+    "What your devices note for you alone: whom you have seen, and how far you have read.";
+
+/// Starting the journal again (`journal-replace`, D249): the button, and
+/// what is said once it is done.
+pub const JOURNAL_AFRESH: &str = "Start afresh";
+pub const JOURNAL_AFRESH_WHY: &str =
+    "Start your journal afresh: it keeps what it notes now, and drops how it got there.";
+pub const JOURNAL_AFRESH_DONE: &str =
+    "Your journal started afresh. It keeps what it noted, in less room.";
+
+/// Whether this device starts before anyone signs in (`starts-at-boot`,
+/// D147): the switch, and why it matters to the secrets.
+pub const STARTS_AT_BOOT: &str = "Starts before anyone signs in";
+pub const STARTS_AT_BOOT_WHY: &str = "Turn this on where this computer starts Cardinal when it      starts, before anyone signs in. No keyring is open then, so this device's secrets are kept      in files only your account can read.";
 
 /// The spaces a `space-usage` reply lists, the largest first, as it gives them.
 pub fn usage(r: &iface::SpaceUsageReply) -> Vec<SpaceUsage> {
@@ -6092,6 +6151,133 @@ pub fn moved_at_once_line(name: &str) -> String {
     )
 }
 
+/// A space suite, by the number of its document in `suites/` (D206), as
+/// Details says it: its name, and what it holds against. Which mark a
+/// suite earns is the window's (suites/space-2.md, "What a client shows").
+pub fn suite_words(suite: u64) -> (String, Option<&'static str>) {
+    let holds = match suite {
+        1 => Some("Signed in a way that holds against today's computers."),
+        2 => Some("Signed in a way that holds against quantum computers too."),
+        _ => None,
+    };
+    (format!("Suite {suite}"), holds)
+}
+
+/// The suite a conversation or group in `suite` may move to: one whose
+/// document lists it among those it replaces (suites/space-2.md replaces
+/// space suite 1). None where the service says no suite, or none replaces
+/// it.
+pub fn stronger_suite(suite: Option<u64>) -> Option<u64> {
+    match suite? {
+        1 => Some(2),
+        _ => None,
+    }
+}
+
+/// Whether Details offers "Move to a stronger suite…", and to which: a
+/// person's conversation, or a group this person owns, that is open, and
+/// in a suite another replaces (`contact-move`, `group-move`). A move is
+/// sent only on the person's word, from the question [`move_question`]
+/// asks.
+pub fn move_offered(c: &Conversation) -> Option<u64> {
+    let mine = !c.is_group() || c.role.as_deref() == Some("owner");
+    (mine && c.open() && c.ended.is_none())
+        .then(|| stronger_suite(c.suite))
+        .flatten()
+}
+
+/// What Details' button says, and the question it asks before a move:
+/// its heading, its body and its answer.
+pub const MOVE_TO_STRONGER: &str = "Move to a stronger suite…";
+
+pub fn move_question(c: &Conversation, to: u64) -> (String, String, String) {
+    let (suite, holds) = (format!("suite {to}"), suite_words(to).1);
+    let holds = holds.map(|h| format!(" {h}")).unwrap_or_default();
+    let body = if c.is_group() {
+        format!(
+            "{name} moves to {suite}.{holds} Everyone in it moves with it, as when a group moves \
+             on; what was written before stays above a line, as it was.",
+            name = c.name
+        )
+    } else {
+        format!(
+            "Your conversation with {name} moves to {suite}.{holds} {name}'s devices move with \
+             it once they hear from yours, if their app has {suite}; otherwise nothing changes. \
+             What you wrote before stays above a line, as it was.",
+            name = c.name
+        )
+    };
+    (
+        format!("Move {} to {suite}?", c.name),
+        body,
+        "Move".to_owned(),
+    )
+}
+
+/// What is said once a move is made: `sent`, of a person's, whether the
+/// invitation went in the conversation, or waits to be sent.
+pub fn moved_line(c: &Conversation, to: u64, sent: Option<bool>) -> String {
+    let suite = format!("suite {to}");
+    match (c.is_group(), sent) {
+        (true, _) => format!("{} moved to {suite}.", c.name),
+        (false, Some(false)) => format!(
+            "Moved to {suite}. It is told to {} once your devices can reach theirs.",
+            c.name
+        ),
+        (false, _) => format!(
+            "Moved to {suite}. {}'s devices move too, on their own.",
+            c.name
+        ),
+    }
+}
+
+/// Where a moved conversation's parts meet (D225): the line drawn above
+/// `before`, the first message shown of a later part, or after the last
+/// message where no later part has one yet; what changed, and the earlier
+/// part's cut.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PartDivider {
+    pub before: Option<[u8; 16]>,
+    pub title: String,
+    pub cut: Option<String>,
+}
+
+/// The dividers of a conversation's `parts` (`messages`' `parts`,
+/// oldest first): one where each part ends and the next begins, saying
+/// the suite it moved to and when nothing more of the earlier part is
+/// shown. A conversation that never moved has none.
+pub fn part_dividers(parts: &[iface::ConversationPart], now: &glib::DateTime) -> Vec<PartDivider> {
+    parts
+        .windows(2)
+        .enumerate()
+        .map(|(i, w)| {
+            let (old, new) = (&w[0], &w[1]);
+            let title = match (old.suite, new.suite) {
+                (Some(a), Some(b)) if a != b => format!("Moved from suite {a} to suite {b}"),
+                (_, Some(b)) => format!("Moved to suite {b}"),
+                _ => "Moved".to_owned(),
+            };
+            let holds = new.suite.and_then(|s| suite_words(s).1);
+            let title = match holds {
+                Some(h) => format!("{title}. {h}"),
+                None => format!("{title}."),
+            };
+            let cut = old
+                .cut
+                .map(|t| when(t, now))
+                .filter(|t| !t.is_empty())
+                .map(|t| {
+                    format!("Anything that reached the conversation above after {t} is not shown.")
+                });
+            PartDivider {
+                before: parts[i + 1..].iter().find_map(|p| p.first),
+                title,
+                cut,
+            }
+        })
+        .collect()
+}
+
 /// Says the person has read what an event told.
 pub const TOLD_SEEN: &str = "OK";
 
@@ -6237,17 +6423,22 @@ mod tests {
              messages and files, current and deleted."
         );
         assert_eq!(
-            app_history_note(&names(&["Susan"])),
+            app_history_note(&names(&["Susan"]), None),
             "Susan will see its whole history, current and deleted."
         );
         assert_eq!(
-            app_history_note(&[]),
+            app_history_note(&[], Some(" ")),
             "Whoever you share it with will see its whole history, current and deleted."
+        );
+        // The person's name for the space, where the question gives it (D282).
+        assert_eq!(
+            app_history_note(&names(&["Susan"]), Some("Kitchen")),
+            "Susan will see Kitchen's whole history, current and deleted."
         );
         // A note, never a question: nothing in it asks.
         for n in [
             history_note(&[], "Choir", true),
-            app_history_note(&[]),
+            app_history_note(&[], None),
             add_to_call_says(&names(&["Dee"]), "Choir"),
         ] {
             assert!(!n.contains('?'), "{n}");
@@ -10162,5 +10353,204 @@ mod tests {
         c.own = Some(false);
         c.name = "Ana B".into();
         assert_eq!(suggested_name(&c), "Ana B");
+    }
+
+    /// Node a715ea0 (D282, gtk2-6's rows): D257's sentence names the
+    /// contact as this person calls them; a request introduced on another
+    /// device is not offered again; a lost device's change that fell is
+    /// said so by the service's word alone.
+    #[test]
+    fn what_node_a715ea0_says_is_read() {
+        let mut i = iface::new!(iface::Introduction {
+            from: "Carol".into(),
+            id: [1; 16],
+            kind: "meet".into(),
+            name: "Ana".into()
+        });
+        i.contact = Some(true);
+        i.contact_name = Some("Mum".into());
+        i.contact_own = Some(true);
+        assert_eq!(
+            reintroduction_line(&i).as_deref(),
+            Some("Carol says Ana wants to reach you again. This is your contact Mum.")
+        );
+        i.contact_own = Some(false);
+        assert_eq!(
+            reintroduction_line(&i).as_deref(),
+            Some("Carol says Ana wants to reach you again. This is your contact “Mum”.")
+        );
+        let mut r = iface::new!(iface::IntroductionRequest {
+            from: "Ana".into(),
+            id: [2; 16],
+            asked_for: "Jo".into(),
+            identity: [3; 8],
+            name: "Jo".into(),
+            own: true,
+            contact: true
+        });
+        assert!(!request_introduced(&r, false));
+        assert!(request_introduced(&r, true));
+        r.introduced = Some(true);
+        assert!(request_introduced(&r, false));
+        let typed = iface::GroupChange {
+            device: Some("phone".into()),
+            lost: Some(true),
+            taken_out: vec!["Cy".into()],
+            ..iface::new!(iface::GroupChange {
+                roles: Vec::new(),
+                taken_out: Vec::new()
+            })
+        };
+        let g = Conversation {
+            name: "Garden club".into(),
+            did_not_stand: vec![[0xc1; 32]],
+            did_not_stand_changes: vec![(&typed).into()],
+            ..Conversation::default()
+        };
+        assert_eq!(
+            g.did_not_stand_lines(&|_| false),
+            ["Your lost phone removed Cy from Garden club. That was undone."]
+        );
+    }
+
+    /// D206, D225: a suite in Details, the move offered only where a suite
+    /// replaces it and the person may move it, asked first; and where a
+    /// moved conversation's parts meet, a divider with the suite it moved
+    /// to and the earlier part's cut.
+    #[test]
+    fn suites_and_the_parts_of_a_moved_conversation_are_said() {
+        assert_eq!(
+            suite_words(2),
+            (
+                "Suite 2".to_owned(),
+                Some("Signed in a way that holds against quantum computers too.")
+            )
+        );
+        assert_eq!(suite_words(7), ("Suite 7".to_owned(), None));
+        let bo = Conversation {
+            name: "Bo".into(),
+            chat: ChatId::Person([9; 8]),
+            suite: Some(1),
+            ..Conversation::default()
+        };
+        assert!(bo.open(), "a person's conversation is open");
+        assert_eq!(move_offered(&bo), Some(2));
+        assert_eq!(
+            move_offered(&Conversation {
+                suite: Some(2),
+                ..bo.clone()
+            }),
+            None
+        );
+        assert_eq!(
+            move_offered(&Conversation {
+                suite: None,
+                ..bo.clone()
+            }),
+            None
+        );
+        let choir = Conversation {
+            name: "Choir".into(),
+            chat: ChatId::Group([7; 32]),
+            group: Some([7; 32]),
+            suite: Some(1),
+            role: Some("admin".into()),
+            ..Conversation::default()
+        };
+        // Only its owner moves a group.
+        assert_eq!(move_offered(&choir), None);
+        let owned = Conversation {
+            role: Some("owner".into()),
+            ..choir.clone()
+        };
+        assert_eq!(move_offered(&owned), Some(2));
+        assert_eq!(
+            move_offered(&Conversation {
+                ended: Some("gone".into()),
+                ..owned.clone()
+            }),
+            None
+        );
+        let (title, body, yes) = move_question(&bo, 2);
+        assert_eq!(title, "Move Bo to suite 2?");
+        assert!(
+            body.starts_with("Your conversation with Bo moves to suite 2."),
+            "{body}"
+        );
+        assert_eq!(yes, "Move");
+        assert!(move_question(&owned, 2)
+            .1
+            .contains("Everyone in it moves with it"));
+        assert_eq!(
+            moved_line(&bo, 2, Some(false)),
+            "Moved to suite 2. It is told to Bo once your devices can reach theirs."
+        );
+        assert_eq!(moved_line(&owned, 2, None), "Choir moved to suite 2.");
+
+        let now = glib::DateTime::now_local().unwrap();
+        let cut = now.add_minutes(-5).unwrap().to_unix() as u64 * 1000;
+        let part =
+            |space: u8, suite: u64, first: Option<u8>, cut: Option<u64>| iface::ConversationPart {
+                space: [space; 32],
+                suite: Some(suite),
+                first: first.map(|f| [f; 16]),
+                cut,
+            };
+        // Never moved: no divider.
+        assert!(part_dividers(&[part(1, 1, Some(1), None)], &now).is_empty());
+        // Moved once: above the first message of the new part.
+        let once = part_dividers(
+            &[part(1, 1, Some(1), Some(cut)), part(2, 2, Some(5), None)],
+            &now,
+        );
+        assert_eq!(once.len(), 1);
+        assert_eq!(once[0].before, Some([5; 16]));
+        assert_eq!(
+            once[0].title,
+            "Moved from suite 1 to suite 2. Signed in a way that holds against quantum \
+             computers too."
+        );
+        let said = once[0].cut.as_deref().unwrap();
+        assert!(
+            said.starts_with("Anything that reached the conversation above after "),
+            "{said}"
+        );
+        assert!(said.ends_with(" is not shown."), "{said}");
+        // Nothing said in the new part yet: after the last message.
+        let none_yet = part_dividers(&[part(1, 1, Some(1), None), part(2, 2, None, None)], &now);
+        assert_eq!(none_yet[0].before, None);
+        assert_eq!(none_yet[0].cut, None);
+        // Moved twice, nothing said between: both above the same message.
+        let twice = part_dividers(
+            &[
+                part(1, 1, Some(1), Some(cut)),
+                part(2, 2, None, Some(cut)),
+                part(3, 3, Some(8), None),
+            ],
+            &now,
+        );
+        assert_eq!(
+            twice.iter().map(|d| d.before).collect::<Vec<_>>(),
+            [Some([8; 16]); 2]
+        );
+        assert_eq!(twice[1].title, "Moved from suite 2 to suite 3.");
+    }
+
+    /// Piece 8: Storage names the person's own spaces by their kind, the
+    /// journal among them (D235); any other as the service names it.
+    #[test]
+    fn storage_names_the_journal_by_its_kind() {
+        let u = |name: &str| SpaceUsage {
+            space: [0xab; 32],
+            name: name.into(),
+            ..SpaceUsage::default()
+        };
+        assert_eq!(storage_name(&u(""), Some("journal")), "Your journal");
+        assert_eq!(storage_name(&u("account"), None), "Your account");
+        assert_eq!(storage_name(&u(""), Some("account")), "Your account");
+        assert_eq!(storage_name(&u("files"), Some("files")), "Your files");
+        assert_eq!(storage_name(&u("Choir"), Some("other")), "Choir");
+        assert_eq!(storage_name(&u(" "), Some("other")), "A space (abababab)");
+        assert!(STARTS_AT_BOOT_WHY.contains("secrets"));
     }
 }
