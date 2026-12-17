@@ -65,6 +65,12 @@ given, two of CARDINAL_OLD_BIN (a release the later ones cannot read; the
 - someone refused added to a group: Bo makes Duet with Ana, who refuses
   Cy, and then adds Cy; Ana's device says so until she has seen it
   (`group-refused-seen`, D179);
+- a lost device removed and reviewed: Kim's phone writes to Bo while her
+  laptop is away, and is lost; the laptop removes it (`remove-device`,
+  lost), says whom she guards (`lost_held`) and how many spaces wait
+  (`reviews_waiting`); the review, Not me from here and Keep all
+  (`review-keep`); Bo's messages unconfirmed, then not hers (D212, D243,
+  D247);
 - settings as the window changes them: Ana's name, read markers, her
   network, a copy for her devices, history emptied (of all, of one space,
   of none) and kept for a while (and not, and wrong), her device renamed
@@ -960,6 +966,10 @@ def main():
             kept.ask(new, {"cmd": "recover-kept-seen", "to": []})
             kept.ask(new, {"cmd": "recover-kept-seen", "to": [bytes.fromhex(g2)]})
             kept.look(new)
+            # What the review asks (piece 3): the spaces to review, and the
+            # people seen, those only the old journal noted marked (D258).
+            kept.ask(new, {"cmd": "review"})
+            kept.ask(new, {"cmd": "contacts", "seen": True})
         step("guardians and a recovery", guardians_and_recovery)
 
         def setting_up():
@@ -1000,6 +1010,78 @@ def main():
             kept.look(ana)
             kept.ask(ana, {"cmd": "contact", "who": cy_id, "setting": "unrefuse"})
         step("someone refused added to a group", refused_added)
+
+        def lost_and_reviewed():
+            # Kim has a laptop and a phone, knows Bo and guards Lu. While the
+            # laptop is away the phone writes to Bo; then it is lost, and
+            # the laptop removes it before it hears of that: whom she guards
+            # (lost_held), the count (reviews_waiting), the review, Not me
+            # from here and Keep all, and Bo's messages unconfirmed, then
+            # not hers (D212, D243, D247).
+            kim = fresh(root, "Kim")
+            kim_bo, lu = fresh(root, "KimBo"), fresh(root, "Lu")
+            phone = person(root, "KimPhone")
+            people.extend([kim, kim_bo, lu, phone])
+            copies.pair(kim, phone)
+            until(lambda: phone.ask({"cmd": "status"}).get("mounted"), "Kim's phone joins", 60)
+            meet(kept, kim, kim_bo)
+            meet(kept, kim, lu)
+            bo_name = contact(kim, kim_bo)["name"]
+            kim_name = contact(kim_bo, kim)["name"]
+            kept.ask(lu, {"cmd": "guardians-ask", "who": contact(lu, kim)["name"]})
+            until(lambda: kim.ask({"cmd": "guarding"})["asked"], "Kim is asked by Lu", 40)
+            kept.ask(kim, {"cmd": "guarding-accept", "who": contact(kim, lu)["name"]})
+            until(lambda: phone.ask({"cmd": "say", "who": bo_name, "text": "from the phone"}).get("ok"),
+                  "the phone talks to Bo", 60)
+            kept.ask(kim_bo, {"cmd": "say", "who": kim_name, "text": "hi"})
+            texts = lambda p, who: [m["text"] for m in p.ask({"cmd": "messages", "who": who})["messages"]]  # noqa: E731
+            until(lambda: "from the phone" in texts(kim_bo, kim_name) and "hi" in texts(phone, bo_name),
+                  "each knows the other's device", 60)
+            kim.stop()
+            phone.stop()
+            phone.sock.unlink(missing_ok=True)
+            copies.start(phone)
+            for t in ("mine", "not mine"):
+                phone.ask({"cmd": "say", "who": bo_name, "text": t})
+            at = f"127.0.0.1:{kim_bo.port}"
+            until(lambda: (subprocess.run([phone.bin, "contacts", bo_name, "--look", "--at", at], env=phone.env,
+                                          capture_output=True, timeout=30), "not mine" in texts(kim_bo, kim_name))[1],
+                  "Bo has what the phone wrote", 120)
+            phone.stop()
+            kim_bo.stop()
+            kim.sock.unlink(missing_ok=True)
+            copies.start(kim)
+            key = next(d["key"] for d in kim.ask({"cmd": "status"})["devices"] if not d.get("this"))
+            kept.ask(kim, {"cmd": "remove-device", "who": bytes.fromhex(key), "lost": True})
+            kept.look(kim)
+            kim_bo.sock.unlink(missing_ok=True)
+            copies.start(kim_bo)
+            look_bo = lambda: subprocess.run([kim.bin, "contacts", bo_name, "--look", "--at", at],  # noqa: E731
+                                             env=kim.env, capture_output=True, timeout=30)
+            listed = lambda: next((s for s in kim.ask({"cmd": "review"})["spaces"]  # noqa: E731
+                                   if any(m["text"] == "not mine" for m in s["latest"])), None)
+            until(lambda: (look_bo(), listed())[1], "the review lists what the phone wrote", 120)
+            until(lambda: all(m.get("unconfirmed") for m in kim_bo.ask({"cmd": "messages", "who": kim_name})["messages"]
+                              if m["text"] in ("mine", "not mine")), "Bo sees them unconfirmed", 90)
+            for p in (kim, kim_bo):
+                kept.look(p)
+            kept.ask(kim, {"cmd": "review"})
+            kept.ask(kim, {"cmd": "review", "limit": 1})
+            space = listed()
+            not_mine = next(m["id"] for m in space["latest"] if m["text"] == "not mine")
+            kept.ask(kim, {"cmd": "review-keep", "space": bytes.fromhex(space["space"]),
+                           "not_me": [bytes.fromhex(not_mine)]})
+            # what was reviewed once is not again, and the rest kept whole
+            kept.ask(kim, {"cmd": "review-keep", "space": bytes.fromhex(space["space"])})
+            for s in kim.ask({"cmd": "review"})["spaces"]:
+                if s["held"]:
+                    kept.ask(kim, {"cmd": "review-keep", "space": bytes.fromhex(s["space"])})
+            kept.ask(kim, {"cmd": "review"})
+            until(lambda: (look_bo(), any(m.get("not_theirs") for m in kim_bo.ask(
+                {"cmd": "messages", "who": kim_name})["messages"]))[1], "Bo sees not mine is not hers", 90)
+            for p in (kim, kim_bo):
+                kept.look(p)
+        step("a lost device removed and reviewed", lost_and_reviewed)
 
         def settings_changed():
             # What the window asks of the service's settings, as it asks it.
