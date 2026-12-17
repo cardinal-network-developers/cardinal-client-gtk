@@ -417,20 +417,17 @@ pub fn history_note(names: &[String], space: &str, new: bool) -> String {
     }
 }
 
-/// The same note for a program's space shared with people (D241): what it
-/// holds is the program's, so it is not named.
-pub fn app_history_note(names: &[String], space: &str) -> String {
+/// The same note for a program's space shared with people (D241). The
+/// question names the space in the program's sentence above it, and gives
+/// only the program's name besides, so the note says "its": what it holds
+/// is the program's, so it is not named either.
+pub fn app_history_note(names: &[String]) -> String {
     let who = if names.is_empty() {
         "Whoever you share it with".to_owned()
     } else {
         and_list(names)
     };
-    let whose = if space.trim().is_empty() {
-        "its".to_owned()
-    } else {
-        format!("{space}'s")
-    };
-    format!("{who} will see {whose} whole history, current and deleted.")
+    format!("{who} will see its whole history, current and deleted.")
 }
 
 /// A program's space offered to the person (`app-offers`): who shared
@@ -5322,17 +5319,17 @@ mod tests {
              messages and files, current and deleted."
         );
         assert_eq!(
-            app_history_note(&names(&["Susan"]), "Our calendar"),
-            "Susan will see Our calendar's whole history, current and deleted."
+            app_history_note(&names(&["Susan"])),
+            "Susan will see its whole history, current and deleted."
         );
         assert_eq!(
-            app_history_note(&[], ""),
+            app_history_note(&[]),
             "Whoever you share it with will see its whole history, current and deleted."
         );
         // A note, never a question: nothing in it asks.
         for n in [
             history_note(&[], "Choir", true),
-            app_history_note(&[], "Choir"),
+            app_history_note(&[]),
             add_to_call_says(&names(&["Dee"]), "Choir"),
         ] {
             assert!(!n.contains('?'), "{n}");

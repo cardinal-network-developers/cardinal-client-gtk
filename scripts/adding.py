@@ -312,7 +312,7 @@ def programs(ana, bo, root):
     until(lambda: questions(ana), "Ana is asked whom with", 30)
     tap("Bo")
     check("the share question says Bo will see the calendar's whole history (D241)",
-          shows("Bo will see Kitchen's whole history, current and deleted."))
+          shows("Bo will see its whole history, current and deleted."))
     shot(OUT / "adding-8-share-note.png")
     tap("Share")
     finished(sharing, "and Share shares it")

@@ -9917,15 +9917,14 @@ fn draw_app_questions(ui: &Rc<Ui>, list: &[Conversation], questions: Vec<iface::
                     }
                 };
                 let note = label(
-                    &model::app_history_note(&names_of(&ticked), &q.name),
+                    &model::app_history_note(&names_of(&ticked)),
                     &["dim-label", "small"],
                 );
                 note.set_xalign(0.0);
                 for (p, name) in listed.iter().cloned() {
                     let tick = gtk::CheckButton::with_label(&name);
                     tick.set_active(ticked.contains(&p));
-                    let (u, ready, note, space) =
-                        (ui.clone(), ready.clone(), note.clone(), q.name.clone());
+                    let (u, ready, note) = (ui.clone(), ready.clone(), note.clone());
                     let names_of = names_of.clone();
                     tick.connect_toggled(move |t| {
                         let now = {
@@ -9937,7 +9936,7 @@ fn draw_app_questions(ui: &Rc<Ui>, list: &[Conversation], questions: Vec<iface::
                             }
                             people.clone()
                         };
-                        note.set_text(&model::app_history_note(&names_of(&now), &space));
+                        note.set_text(&model::app_history_note(&names_of(&now)));
                         ready();
                     });
                     card.append(&tick);

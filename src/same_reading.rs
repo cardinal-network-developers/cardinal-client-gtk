@@ -2303,15 +2303,131 @@ fn reaching_a_contact_shows_the_same() {
     assert!(seen.iter().all(|n| *n > 0), "{seen:?}");
 }
 
+/// Piece 6 from what real services sent (`states-hosts-2026-12-17.txt`):
+/// a request in a group and one to be put back in touch, each said with
+/// whom it names; the reintroduction of a contact (D257); rejoining with
+/// how the group stands for the always-on device (D278); and a program's
+/// space offered, by who shared it in which program.
+#[test]
+fn groups_hosts_and_adding_are_said_from_what_services_send() {
+    let ok = |c: &Captured| {
+        Record::decode(&c.reply)
+            .unwrap()
+            .get(0)
+            .and_then(Wire::as_uint)
+            == Some(iface::status::OK)
+    };
+    let (mut in_group, mut back, mut again) = (0, 0, 0);
+    for c in captured("introductions").filter(|c| ok(c)) {
+        let r = iface::typed::read_reply::<iface::IntroductionsArgs>(&c.reply)
+            .unwrap()
+            .unwrap();
+        for q in r.requests.iter().flatten() {
+            let lines = model::request_lines(q);
+            // Their own name for them plain; one they give themselves quoted (D141).
+            let named = if q.own {
+                q.name.clone()
+            } else {
+                format!("“{}”", q.name)
+            };
+            assert_eq!(
+                lines[1],
+                format!("That is your contact {named}."),
+                "{}",
+                c.at
+            );
+            match &q.group {
+                Some(g) => {
+                    assert!(
+                        lines[0].ends_with(&format!(", in {g}.")),
+                        "{}: {lines:?}",
+                        c.at
+                    );
+                    in_group += 1;
+                }
+                None => {
+                    assert!(
+                        lines[0].contains("put them back in touch"),
+                        "{}: {lines:?}",
+                        c.at
+                    );
+                    back += 1;
+                }
+            }
+        }
+        for i in r
+            .introductions
+            .iter()
+            .filter(|i| i.contact == Some(true) && i.kind == "meet")
+        {
+            let line = model::reintroduction_line(i).unwrap();
+            assert!(
+                line.ends_with("wants to reach you again. They are your contact already."),
+                "{line}"
+            );
+            assert_eq!(model::introduction_yes(i), "Meet again");
+            again += 1;
+        }
+    }
+    assert!(
+        in_group > 0 && back > 0 && again > 0,
+        "{in_group} {back} {again}"
+    );
+    let rejoined: Vec<String> = captured("group-rejoin")
+        .filter(|c| ok(c))
+        .map(|c| {
+            iface::typed::read_reply::<iface::GroupRejoinArgs>(&c.reply)
+                .unwrap()
+                .unwrap()
+        })
+        .filter(|r| r.shared.is_some())
+        .map(|r| model::rejoined_line(&r.name, r.shared, r.waiting))
+        .collect();
+    // Node d81014b: Orchard, shared as it was made, is not shared once
+    // left and rejoined, as Shed, which was not: both say so.
+    assert_eq!(rejoined.len(), 2, "{rejoined:?}");
+    assert!(
+        rejoined.iter().all(|l| l.contains("is not shared with it")),
+        "{rejoined:?}"
+    );
+    let offered: Vec<Vec<String>> = captured("app-offers")
+        .filter(|c| ok(c))
+        .flat_map(|c| {
+            iface::typed::read_reply::<iface::AppOffersArgs>(&c.reply)
+                .unwrap()
+                .unwrap()
+                .offers
+        })
+        .map(|o| model::app_offer_lines(&o))
+        .collect();
+    assert!(
+        offered
+            .iter()
+            .any(|l| l[0].starts_with("Ivo shared Picking days with you")),
+        "{offered:?}"
+    );
+}
+
 /// The introductions waiting for this person, as what waits shows them.
 #[test]
 fn introductions_show_the_same() {
     type Shown = (String, String, &'static str, Option<String>, Option<String>);
     let mut seen = 0;
     both_ways::<iface::IntroductionsArgs>(|c, v, r| {
-        let old: Vec<old::Introduction> = api::from_value(v["introductions"].clone()).unwrap_or_default();
-        let old: Vec<Shown> =
-            old.iter().map(|i| (i.id.clone(), i.line(), i.yes(), i.note.clone(), i.group.clone())).collect();
+        let old: Vec<old::Introduction> =
+            api::from_value(v["introductions"].clone()).unwrap_or_default();
+        let old: Vec<Shown> = old
+            .iter()
+            .map(|i| {
+                (
+                    i.id.clone(),
+                    i.line(),
+                    i.yes(),
+                    i.note.clone(),
+                    i.group.clone(),
+                )
+            })
+            .collect();
         let new: Vec<Shown> = r
             .introductions
             .iter()
@@ -2770,6 +2886,7 @@ const READ_TYPED: &[&str] = &[
     "bluetooth", "router", "network", "hosting", "host-offer", "host-accept", "host-end",
     "space-usage", "history-empty", "keep-old", "device-rename", "invite", "accept", "pair-show",
     "pair-status", "pair-type", "app-questions", "app-answer", "approvals", "approval-revoke",
+    "app-offers", "app-join",
 ];
 
 /// Optional fields no real service sends in what [`READ_TYPED`] asks, with
@@ -2792,6 +2909,11 @@ const NEVER_SENT: &[(&str, &str)] = &[
 /// be absent from every reply captured, so that one captured is moved off
 /// this list.
 const NOT_CAPTURED: &[(&str, &str)] = &[
+    (
+        "app-offers reply.next",
+        "more than a page of programs' spaces offered; the capture offers one, and the window \
+         asks with no limit",
+    ),
     ("bluetooth.error", "what stopped a radio; no capture opens a radio"),
     (
         "conflicts reply.next",
@@ -2809,10 +2931,6 @@ const NOT_CAPTURED: &[(&str, &str)] = &[
     (
         "introduction-accept reply.recovery_of",
         "an introduction a guardian made for someone recovering; the captures recover no one",
-    ),
-    (
-        "reach seen.device",
-        "a host in a contact's reach node that is one of their own devices; the captures' have none",
     ),
     ("bluetooth.psm", "the channel a radio listens on; no capture opens a radio"),
     ("bluetooth reply.error", "as bluetooth.error"),
@@ -2935,11 +3053,6 @@ const KNOWN_UNREAD: &[(&str, &str)] = &[
     ("seen in.name", "piece 5 (names): as contact.heard"),
     ("contact.old_devices", "piece 5 (names): noted only by the old devices after a recovery (D258, node only)"),
     ("past name.old_devices", "piece 5 (names): as contact.old_devices"),
-    // piece 6 (groups, hosts and adding)
-    ("group-create reply.shared", "piece 6 (groups, hosts and adding): the creator's answer about their host (D166, D182)"),
-    ("group-create reply.waiting", "piece 6 (groups, hosts and adding): as group-create reply.shared"),
-    ("group-rejoin reply.shared", "piece 6 (groups, hosts and adding): as group-create reply.shared"),
-    ("group-rejoin reply.waiting", "piece 6 (groups, hosts and adding): as group-create reply.shared"),
     // piece 7 (suites and moved conversations)
     ("conversation part.cut", "piece 7 (suites and moved conversations): where nothing arriving after is shown (D225)"),
 ];
