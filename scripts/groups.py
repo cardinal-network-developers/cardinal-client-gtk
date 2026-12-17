@@ -147,20 +147,27 @@ def always_on(ana, bo, root, people):
         time.sleep(1.5)
         return made["group"]
 
-    club = offered("Club")
+    offered("Club")
     r = reach(ana, "Club")
     check("the service says to ask, of whom, and of what", r["who"] == ["Eve"] and r["what"] == [at])
     shot(OUT / "groups-7-asks.png")
     if PROBE == "asks":
         raise SystemExit(0)
-    plain = ana.ask({"cmd": "group-join", "group": club})
-    check("without an answer nothing joins", plain.get("ok") is False and not joined(ana, "Club"))
     tap("Join without sharing it")
     until(lambda: joined(ana, "Club"), "ana joins Club", 20)
     time.sleep(1)
     r = reach(ana, "Club")
     check("Join without sharing it joins, and the group is not shown the address",
           r["shared"] is False and r["ask"] is False)
+
+    # Joined with no answer, the service takes it as a no (D166): joined,
+    # and the group is not shown the address.
+    quiet = offered("Quiet")
+    plain = ana.ask({"cmd": "group-join", "group": quiet})
+    until(lambda: joined(ana, "Quiet"), "ana joins Quiet with no answer", 20)
+    r = reach(ana, "Quiet")
+    check("joined with no answer, the answer is a no (D166): not shown the address",
+          plain.get("ok") is not False and r["shared"] is False and r["ask"] is False)
 
     offered("Choir")
     tap("Join and share it")

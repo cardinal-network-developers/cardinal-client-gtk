@@ -319,6 +319,9 @@ struct Chat {
     /// an answer later than a newer one is not drawn over it.
     asked: Cell<u64>,
     drawn: Cell<u64>,
+    /// What each conversation was marked read at: its count of unread and
+    /// its last message, as the list said them then ([`model::mark_again`]).
+    marked: RefCell<std::collections::HashMap<String, model::MarkedAt>>,
     /// The hosting cards among the messages, and what they were drawn from.
     host_cards: RefCell<Vec<gtk::Widget>>,
     host_cards_drawn: RefCell<Option<(String, Vec<model::HostCard>, Vec<String>)>>,
@@ -2338,6 +2341,7 @@ fn build_chat() -> (adw::OverlaySplitView, Chat) {
         kept: RefCell::default(),
         asked: Cell::new(0),
         drawn: Cell::new(0),
+        marked: RefCell::default(),
         older: Cell::new(false),
         doing,
         doing_says,
@@ -7918,7 +7922,10 @@ async fn load_chat(ui: &Rc<Ui>, id: &str) {
             draw_reach_now(ui, &c, status.as_ref());
         }
     }
-    if c.unread > 0 && focused(ui).as_deref() == Some(id) {
+    let at = model::MarkedAt::of(&c);
+    let again = model::mark_again(ui.chat.marked.borrow().get(id), &at);
+    if again && focused(ui).as_deref() == Some(id) {
+        ui.chat.marked.borrow_mut().insert(id.to_owned(), at);
         let _ = service::asked(mark_read(c.chat)).await;
     }
 }

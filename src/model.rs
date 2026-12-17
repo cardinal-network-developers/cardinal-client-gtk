@@ -20,6 +20,33 @@ pub struct Last {
     pub from: Option<String>,
 }
 
+/// What a conversation was marked read at: its count of unread and its
+/// last message, as the list said them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MarkedAt {
+    pub unread: u64,
+    pub last: Option<Last>,
+}
+
+impl MarkedAt {
+    pub fn of(c: &Conversation) -> MarkedAt {
+        MarkedAt {
+            unread: c.unread,
+            last: c.last.clone(),
+        }
+    }
+}
+
+/// Whether a conversation open in front is to be marked read: something in
+/// it is unread, and it is not as it was when this window last marked it.
+/// Marked once, it is not marked again for the same unread: a service that
+/// goes on counting something unread after it was marked (as node 984613c
+/// does in a group) would otherwise be asked again on every change, each
+/// asking itself a change, and the window would redraw for ever.
+pub fn mark_again(before: Option<&MarkedAt>, now: &MarkedAt) -> bool {
+    now.unread > 0 && before != Some(now)
+}
+
 /// One person this person talks to, or a group.
 #[derive(Clone, Debug, Default, PartialEq)]
 #[cfg_attr(test, derive(Deserialize), serde(default))]
@@ -4577,6 +4604,30 @@ pub fn may_make_admin(mine: &str, theirs: &str, them_you: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// A conversation in front is marked read once for what is unread in
+    /// it, and again only once something new comes or the count changes:
+    /// never again and again for a count the service keeps (node 984613c
+    /// counts one message of a group unread after `mark-read`).
+    #[test]
+    fn a_conversation_is_marked_read_once_for_the_same_unread() {
+        let last = |t: u64| {
+            Some(Last {
+                mine: false,
+                text: "cy was here".into(),
+                time: Some(t),
+                from: Some("Cy".into()),
+            })
+        };
+        let at = |unread, l| MarkedAt { unread, last: l };
+        assert!(mark_again(None, &at(2, last(1))));
+        assert!(!mark_again(None, &at(0, last(1))));
+        // Marked, and the service still counts one: not asked again.
+        assert!(!mark_again(Some(&at(1, last(1))), &at(1, last(1))));
+        // Something new, or another count: asked.
+        assert!(mark_again(Some(&at(1, last(1))), &at(1, last(2))));
+        assert!(mark_again(Some(&at(1, last(1))), &at(2, last(1))));
+    }
+
     /// A clock years ahead counts as now: its conversation is not held at
     /// the top, above one written since.
     #[test]
