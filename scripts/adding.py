@@ -13,12 +13,12 @@ what the services hold:
   and Bo and Cy are contacts; Dee's request is declined with No thanks;
 - Bo asks Ana to put him back in touch with Cy (`group-connect` `via`, D244,
   D256): Introduce them, and Cy's window says Ana says Bo wants to reach
-  him again, a contact already (D257); Meet again makes nothing new;
+  him again, his contact “Bo” (D257, D282); Meet again makes nothing new;
 - Ana leaves Garden and comes back from Groups you left: the window says how
   the group stands for her always-on device, as the service answers (D278);
 - with the calendar (`cardinal-calendar`, beside CARDINAL2_BIN): Ana's share
-  question says, of Bo as he is ticked, that he will see the calendar's
-  whole history; Bo's calendar shared with Ana waits above her chats, asking
+  question says, of Bo as he is ticked, that he will see Kitchen's whole
+  history (the space by her name for it, D282); Bo's calendar shared with Ana waits above her chats, asking
   about her always-on device, and Join and share it takes it up (`app-join`
   `reach`).
 
@@ -245,9 +245,10 @@ def again(ana, bo, cy, window, root):
     until(lambda: cy.ask({"cmd": "introductions"})["introductions"], "Cy hears of it", 30)
     contacts = len(cy.ask({"cmd": "contacts"})["contacts"])
     window(cy)
-    # D257's sentence whole: what Cy calls Bo, as node a715ea0 says it (D282).
-    line = "wants to reach you again. This is your contact Bo."
-    check("Cy's window says Bo wants to reach him again, his contact Bo (D257)",
+    # D257's sentence whole: what Cy calls Bo, as node a715ea0 says it
+    # (D282): the name Bo gives himself, quoted, as Cy gave him none.
+    line = "wants to reach you again. This is your contact “Bo”."
+    check("Cy's window says Bo wants to reach him again, his contact “Bo” (D257)",
           guardians.until_true(lambda: any(l.startswith("Ana says") and l.endswith(line)
                                            for l in lines("Cardinal")), 20))
     time.sleep(0.5)
@@ -312,8 +313,9 @@ def programs(ana, bo, root):
     sharing = calendar(ana, "share", "Kitchen")
     until(lambda: questions(ana), "Ana is asked whom with", 30)
     tap("Bo")
-    check("the share question says Bo will see the calendar's whole history (D241)",
-          shows("Bo will see its whole history, current and deleted."))
+    # The space by Ana's name for it, as node a715ea0 gives it (D282).
+    check("the share question says Bo will see Kitchen's whole history (D241)",
+          shows("Bo will see Kitchen's whole history, current and deleted."))
     shot(OUT / "adding-8-share-note.png")
     tap("Share")
     finished(sharing, "and Share shares it")
