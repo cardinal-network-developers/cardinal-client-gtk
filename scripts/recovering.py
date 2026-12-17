@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
-"""A whole recovery in windows, through two guardians who are strangers to
-each other, with no host (D77-D80).
+"""A whole recovery in windows, step by step (clients.md, "Recovery, step by
+step"), through two guardians who are strangers to each other, with no host
+(D77-D80): the scenarios "A guardian recovery runs from first setup through
+steps 1 to 7, and lands on the same step after the window is closed" and
+"Reach your people lists every contact with the device that recorded them;
+an invitation reaches one again and takes them off the list; a refusal does
+too".
 
 Ana's one device asks Bo and Cy to guard her; they accept, she names them
 (2 of 2, 4 s wait), and each holds a sealed copy of her account. Bo and Cy
 are not each other's contacts. Her device is then gone for good. A new
-device's window, from its welcome page ("I lost my devices, and my guardians
+device's window, from its welcome page ("I lost my devices", "My guardians
 can help"), makes an invitation for Cy, who is there in person, before it
 knows whom it recovers; Cy's window takes it up under Add someone and asks
 whom it is for. The window shows the five words to read out and how far the
@@ -13,16 +18,34 @@ recovery has come, and adds Bo's recovery invitation, read from the QR code
 in Bo's window. Bo agrees and confirms in his
 window, with the five words; Cy through the service. The new device's window
 says when it is in effect and the account is back, asks nothing of when the
-devices were lost (D212), and Finish makes the device Ana's: new words, then "Pair your
-other devices again". Her contacts are back; Bo's window says, under her
-name, that she was recovered by guardians she chose, and that the device
-he met her through was removed, so they meet again to talk (D199). No camera, no
-microphone; same isolation as scene.py.
+devices were lost (D212), and Finish makes the device Ana's. Closed and
+opened again at steps 2, 4 and 6, the window lands on the same step.
+
+4. The new words, until two of them are typed back right; then the service
+   is told they are written down (`recover-words-written`) and forgets them.
+5. Her lost laptop, listed to pair again: started again, it has not heard
+   it was removed, and on her word (Pair again… under Your devices) it
+   pairs again (`pair-again`, D268), keeping what it holds; the code it
+   shows is typed on the new device, and step 5 says it is back.
+6. Every contact, each with the laptop that recorded them (`unreached`,
+   `added_by`). An invitation reaches Dee again and takes her off; Eve is
+   refused and goes too; Dee, back in touch, is asked to put her back in
+   touch with Fay (`group-connect` `via`), and is asked. The rest are set
+   aside.
+7. The review, from the step: Keep all until none wait.
+
+Then the sequence ends, the window shows her conversations, and opened
+again it stays there. Bo's window says, under her name, that she was
+recovered by guardians she chose, and that the device he met her through
+was removed, so they meet again to talk (D199). No camera, no microphone;
+same isolation as scene.py.
 
     scripts/recovering.py [shots-directory]
 
 GUARD_PROBE stops at a screenshot: `here`, `reading`, `finish`, `words`.
 """
+import re
+import subprocess
 import sys
 import tempfile
 import time
@@ -32,7 +55,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 out_arg = sys.argv[1] if len(sys.argv) > 1 else None
 sys.argv = sys.argv[:1]
 import scene
-from scene import Person, until
+from scene import BIN, Person, until
 import call
 from call import check
 import drive
@@ -41,7 +64,9 @@ from guardians import (Probe, finish, found, guarded, lines, meet, name_guardian
 
 OUT = Path(out_arg or scene.HERE / "shots")
 call.OUT = OUT
-LOST = "I lost my devices, and my guardians can help"
+LOST = "I lost my devices"
+GUARDIANS = "My guardians can help"
+REVIEW = "Review your spaces"
 AGREE = "Agree to Ana's recovery"
 CONFIRM = "Confirm Ana's recovery"
 
@@ -54,8 +79,53 @@ KEPT = ("These changes were confirmed by your old devices before you lost them. 
 REMOVED_MET = "Ana's devices say the one you met was removed. Meet Ana again to talk."
 
 
+def start_again(p):
+    """`p`'s service again, as it was (scripts/review.py)."""
+    p.sock.unlink(missing_ok=True)
+    p.proc = subprocess.Popen(
+        [BIN, "daemon", "--no-discovery", "--listen", f"127.0.0.1:{p.port}", "--mount", str(p.mount)],
+        env=p.env, stdout=open(p.home / "log", "ab"), stderr=subprocess.STDOUT)
+    until(lambda: answers(p), f"{p.name} starts", 30)
+
+
+def answers(p):
+    """Whether `p`'s service answers."""
+    try:
+        return p.sock.exists() and p.ask({"cmd": "status"}).get("ok") is not False
+    except OSError:
+        return False
+
+
 def shown(g, who):
     return (guarded(g, who)["recoveries"] or [{}])[0]
+
+
+def pairing(p):
+    """`p`'s `pair-status`, or nothing while its service starts again."""
+    try:
+        return p.ask({"cmd": "pair-status"})
+    except OSError:
+        return {}
+
+
+def step_shown(screen, n):
+    """Whether the window shows step `n` of 7."""
+    return f"Step {n} of 7" in lines(screen)
+
+
+def again(screen, person, root, opening=""):
+    """The window closed, and opened again on the same display."""
+    display = screen.display
+    screen.close()
+    time.sleep(0.5)
+    return window(display, person, root, opening)
+
+
+def unreached(p):
+    """`p`'s contacts not reached yet, by name, with the device that
+    recorded each."""
+    return {c["name"]: c.get("added_by") for c in p.ask({"cmd": "contacts"})["contacts"]
+            if c.get("unreached")}
 
 
 def main():
@@ -63,10 +133,11 @@ def main():
     root = tempfile.mkdtemp(prefix="cv", dir=scene.TMP)
     everyone, screens = [], []
     try:
-        (ana, bo, cy), said = people(root, "Ana", "Bo", "Cy")
-        everyone = [ana, bo, cy]
-        meet(ana, bo)
-        meet(ana, cy)
+        (ana, bo, cy, dee, eve, fay), said = people(root, "Ana", "Bo", "Cy", "Dee", "Eve", "Fay")
+        everyone = [ana, bo, cy, dee, eve, fay]
+        for other in (bo, cy, dee, eve, fay):
+            meet(ana, other)
+        meet(dee, fay)
         for g in (bo, cy):
             ana.ask({"cmd": "guardians-ask", "who": g.name})
             until(lambda: "Ana" in g.ask({"cmd": "guarding"})["asked"], f"{g.name} is asked", 30)
@@ -94,7 +165,9 @@ def main():
         # Cy is there in person, before any invitation: the new device's
         # window makes one, and Cy's window takes it up, saying whom for.
         tap(n, LOST)
+        tap(n, GUARDIANS)
         time.sleep(0.8)
+        check("step 1 is Ask your guardians", step_shown(n, 1) and "Ask your guardians" in lines(n))
         n.shot("recovering-2-asking.png")
         tap(n, "A guardian is here with me…")
         time.sleep(1.5)
@@ -123,7 +196,8 @@ def main():
         fp = new.ask({"cmd": "recover"})["fingerprint"]
         print("fingerprint", fp, flush=True)
         check("the fingerprint is five words", len(fp.split()) == 5)
-        time.sleep(2)
+        check("the window goes on to step 2, the words to read",
+              until_true(lambda: step_shown(n, 2) and fp in lines(n), 20))
         probe("reading", n)
         n.shot("recovering-5-read-these-words.png")
 
@@ -140,6 +214,11 @@ def main():
               until_true(lambda: new.ask({"cmd": "recover"})["guardians"] == 2, 60))
         until(lambda: shown(cy, ana).get("fingerprint") == fp, "Cy's device sees it", 60)
         until(lambda: shown(bo, ana).get("fingerprint") == fp, "Bo's device sees it", 60)
+        # Closed and opened again, it lands on the same step.
+        n = again(n, new, root)
+        screens[0] = n
+        check("closed and opened again, the window lands on step 2, with the same words",
+              until_true(lambda: step_shown(n, 2) and fp in lines(n), 20))
 
         # Bo agrees in the window, with the words read out; Cy through the service.
         tap_open(b, "Agree…", AGREE, "I understand")
@@ -152,7 +231,9 @@ def main():
         r = cy.ask({"cmd": "guarding-endorse", "who": "Ana", "fingerprint": fp, "understood": True})
         check("Cy agrees through the service", r.get("ok") is not False)
         until(lambda: new.ask({"cmd": "recover"})["endorsed"] == 2, "the new device sees both agreed", 60)
-        time.sleep(2)
+        check("with both agreed, the window says to wait (step 3), and that nothing needs doing",
+              until_true(lambda: step_shown(n, 3) and any("Nothing needs doing" in x for x in lines(n)), 20)
+              or new.ask({"cmd": "recover"}).get("in_effect"))
         n.shot("recovering-7-agreed.png")
         tap_open(b, "Confirm…", CONFIRM, "I understand", secs=40)
         tap(b, "I understand", CONFIRM)
@@ -184,18 +265,144 @@ def main():
         check("her old words no longer work", r.get("ok") is False)
         check("her contacts are back, from what her guardians held",
               until_true(lambda: {c["name"].lower() for c in new.ask({"cmd": "contacts"})["contacts"]}
-                         >= {"bo", "cy"}, 60))
+                         >= {"bo", "cy", "dee", "eve", "fay"}, 60))
+
+        # Step 4: the words stay until proved, across a restart.
+        words = new.ask({"cmd": "recover-finish"})["words"].split()
+        check("step 4 shows the 24 new words", step_shown(n, 4) and "1. " + words[0] in lines(n))
+        n = again(n, new, root)
+        screens[0] = n
+        check("closed and opened again, the window lands on step 4, with the same words",
+              until_true(lambda: step_shown(n, 4) and "24. " + words[23] in lines(n), 20))
         tap(n, "I have written them down")
-        until(lambda: found(n, "Done"), "the devices to pair again are shown", 10)
-        time.sleep(1)
-        n.shot("recovering-11-pair-again.png")
-        again = new.ask({"cmd": "recover"})["pair_again"]
-        print("pair again", again, flush=True)
-        check("the device she lost is to pair again, by its name",
-              any(p["name"] == ana_device for p in again))
-        tap(n, "Done")
-        time.sleep(2)
-        n.shot("recovering-12-back.png")
+        until(lambda: any(re.match(r"^Word number \d+$", x) for x in lines(n)), "two words are asked", 10)
+        asked = [int(m.group(1)) for x in lines(n) for m in [re.match(r"^Word number (\d+)$", x)] if m]
+        check("two of the words are asked back, and they are off the screen",
+              len(asked) == 2 and not any(x.startswith("1. ") for x in lines(n)))
+        tap(n, "Word", nth=0)
+        n.xdo("type", "--delay", "5", "wrong")
+        tap(n, "Word", nth=1)
+        n.xdo("type", "--delay", "5", words[asked[1] - 1])
+        tap(n, "Check")
+        check("a wrong word is said, and nothing goes on",
+              until_true(lambda: any(x.startswith("Those are not words") for x in lines(n)), 10)
+              and new.ask({"cmd": "recover-finish"}).get("words"))
+        tap(n, "Word", nth=0)
+        n.xdo("key", "ctrl+a")
+        n.xdo("type", "--delay", "5", words[asked[0] - 1])
+        n.shot("recovering-11-words-asked.png")
+        tap(n, "Check")
+        check("right, the service is told they are written down, and forgets them (D199)",
+              until_true(lambda: new.ask({"cmd": "recover-finish"}).get("ok") is False, 20))
+
+        # Step 5: the laptop she lost, to pair again.
+        check("step 5 lists the device she lost, by its name",
+              until_true(lambda: step_shown(n, 5) and ana_device in lines(n), 20))
+        again_list = new.ask({"cmd": "recover"})["pair_again"]
+        print("pair again", again_list, flush=True)
+        check("the service lists it to pair again", any(p["name"] == ana_device for p in again_list))
+        n.shot("recovering-12-pair-again.png")
+        # The laptop was not lost after all: started again, it has not
+        # heard it was removed (nobody who knows tells a removed key), and
+        # on Ana's word its window pairs it again (D268).
+        start_again(ana)
+        everyone.append(ana)
+        a = window(":96", ana, root, "devices")
+        screens.append(a)
+        tap_open(a, "Pair again…", "Pair this device again", "Pair it again")
+        a.shot("recovering-13-laptop-pair-again.png")
+        tap(a, "Pair it again", "Pair this device again")
+        check("on her word, the laptop starts again with no identity, keeping what it holds, and shows a code",
+              until_true(lambda: pairing(ana).get("state") == "showing", 90))
+        code = ana.ask({"cmd": "pair-status"}).get("code") or ""
+        # The code's own port (scripts/drive.py): the laptop's service is
+        # the same process, started again in place.
+        ports = sorted(drive.udp_ports(ana.proc.pid) - {"5353", str(ana.port)})
+        check("its window shows the code, under the name it had",
+              until_true(lambda: code and code in lines(a), 30)
+              and ana.ask({"cmd": "status"}).get("name") == ana_device)
+        a.shot("recovering-14-laptop-code.png")
+        # Typed on the new device; with no local discovery in a test, by
+        # the CLI, with where the laptop listens.
+        typed = subprocess.run([BIN, "pair", code, "--at", f"127.0.0.1:{ports[0] if ports else 0}"],
+                               env=new.env, capture_output=True, text=True, timeout=60)
+        print("pair:", typed.stdout.strip(), typed.stderr.strip(), flush=True)
+        check("the new device adds it again, by the same name",
+              until_true(lambda: any(d["name"] == ana_device and not d.get("this")
+                                     for d in new.ask({"cmd": "status"})["devices"]), 60))
+        check("step 5 is done, and the window goes on to step 6",
+              until_true(lambda: step_shown(n, 6), 20))
+        tap(n, "5. Pair your devices again")
+        check("step 5 says the laptop is back", until_true(lambda: "Paired again." in lines(n), 20))
+        n.shot("recovering-15-paired-again.png")
+
+        # Step 6: everyone not reached yet, with the device that recorded them.
+        tap(n, "6. Reach your people")
+        check("step 6 is shown", until_true(lambda: step_shown(n, 6), 10))
+        check("the service lists Dee, Eve and Fay unreached, recorded by her laptop",
+              until_true(lambda: all(unreached(new).get(x) == ana_device for x in ("Dee", "Eve", "Fay")), 60)
+              or print("  unreached:", unreached(new)))
+        print("unreached", unreached(new), flush=True)
+        recorded = f"Recorded by your {ana_device}"
+        check("the window lists every one, each with the device that recorded them",
+              until_true(lambda: all(x in lines(n) for x in unreached(new))
+                         and lines(n).count(recorded) == len(unreached(new)), 20))
+        n.shot("recovering-16-reach.png")
+        n = again(n, new, root)
+        screens[0] = n
+        check("closed and opened again, the window lands on step 6",
+              until_true(lambda: step_shown(n, 6) and "Dee" in lines(n), 20))
+        # An invitation reaches Dee again.
+        tap_open(n, "Invite Dee", "An invitation for Dee", "Done")
+        time.sleep(1.5)
+        n.shot("recovering-17-invite-dee.png")
+        code = drive.read_qr(OUT / "recovering-17-invite-dee.png")
+        tap(n, "Done", "An invitation for Dee")
+        r = dee.ask({"cmd": "accept", "code": code[0]}) if code else {"ok": False}
+        check("Dee takes it up, and is reached again, a contact already", r.get("again") is True or print("  ", r))
+        check("Dee leaves the service's list", until_true(lambda: "Dee" not in unreached(new), 60))
+        check("and the window's", until_true(lambda: "Dee" not in lines(n), 20))
+        # A refusal takes Eve off.
+        tap(n, "Refuse Eve")
+        check("Eve, refused, leaves the list",
+              until_true(lambda: "Eve" not in unreached(new) and "Eve" not in lines(n), 20))
+        # Dee, back in touch, is asked to put her back in touch with Fay.
+        tap_open(n, "Ask someone to put you back in touch with Fay", "Back in touch with Fay", "Ask Dee")
+        tap(n, "Ask Dee", "Back in touch with Fay")
+        check("the window says Dee was asked",
+              until_true(lambda: "Asked Dee to put you back in touch with Fay." in lines(n), 20))
+        check("Dee's service lists her request, naming no group (D244, D256)",
+              until_true(lambda: dee.ask({"cmd": "introductions"}).get("requests"), 60)
+              or print("  ", dee.ask({"cmd": "introductions"})))
+        n.shot("recovering-18-asked-dee.png")
+        # Those left wait: set aside.
+        tap(n, "Set this aside")
+        check("set aside, step 6 says so", until_true(lambda: "Set aside" in lines(n), 10))
+
+        # Step 7: the review, from the step.
+        tap(n, "7. Review your spaces")
+        check("step 7 says how many spaces wait",
+              until_true(lambda: step_shown(n, 7) and any("for your review" in x for x in lines(n)), 20))
+        n.shot("recovering-19-review-step.png")
+        tap_open(n, REVIEW, REVIEW, "Close")
+        for _ in range(12):
+            if new.ask({"cmd": "status"}).get("reviews_waiting") == 0:
+                break
+            if until_true(lambda: found(n, "Keep all", REVIEW), 15):
+                tap(n, "Keep all", REVIEW)
+                time.sleep(2)
+        check("Keep all, for each space, brings the count to none",
+              until_true(lambda: new.ask({"cmd": "status"}).get("reviews_waiting") == 0, 30))
+        tap(n, "Close", REVIEW)
+
+        # Every step done or set aside: the sequence ends.
+        check("with each step done or set aside, the window shows her conversations",
+              until_true(lambda: not step_shown(n, 7) and found(n, "Your devices"), 30))
+        n.shot("recovering-20-back.png")
+        n = again(n, new, root)
+        screens[0] = n
+        check("and opened again, stays there",
+              until_true(lambda: found(n, "Your devices"), 20) and not any(step_shown(n, k) for k in range(1, 8)))
         # Her one device confirmed no group change before the loss (D84):
         # none is kept to undo, and the window lists none.
         check("no change her old devices confirmed is kept",
@@ -220,7 +427,7 @@ def main():
         check("and his window says so, in D199's words",
               until_true(lambda: REMOVED_MET in lines(b), 20))
         time.sleep(1)
-        b.shot("recovering-13-bo-sees-ana-recovered.png")
+        b.shot("recovering-21-bo-sees-ana-recovered.png")
     except Probe:
         pass
     except SystemExit as stopped:

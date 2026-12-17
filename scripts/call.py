@@ -93,6 +93,8 @@ class Screen:
         time.sleep(0.6)
         env = {**os.environ, "DISPLAY": display, "GDK_BACKEND": "x11", "GSK_RENDERER": "cairo",
                "CARDINAL2_SOCKET": str(person.sock), "NO_AT_BRIDGE": "1", "XDG_DATA_HOME": str(person.home / "data"),
+               # the window's own notes, the person's: never the real ones
+               "XDG_CONFIG_HOME": str(person.home / "config"),
                "CARDINAL_UI_ALWAYS_ACTIVE": "1", "CARDINAL_UI_OPEN": opening,
                "CARDINAL_UI_BUTTONS": str(self.buttons_file), **(env or {})}
         # libadwaita draws its own look: a GTK theme named here would be
