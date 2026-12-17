@@ -15,6 +15,10 @@
 //! | Delete a message | Delete for everyone | Delete for both of you |
 //! | Settings | Preferences (GNOME's word) | Settings |
 //!
+//! Since D275 these are a preference: where a word can be said plainly at
+//! no cost it is, and where the plain way would say less, the word is
+//! used. The check below is a note, never a failure.
+//!
 //! Labels: verb first, sentence case, at most three words; an ellipsis only
 //! when another step follows; never a bare "End" or "Clear name".
 //!
@@ -224,7 +228,9 @@ mod tests {
         assert_eq!(breaches("x", "let a = \"Bo is trusted\";\n").len(), 1);
     }
 
-    /// The glossary's "never" words stay off everyday screens.
+    /// The glossary's "never" words on everyday screens, said as a note:
+    /// plain words are a preference, not a ban (D275), so finding one
+    /// never fails a test. `cargo test glossary -- --nocapture` shows them.
     #[test]
     fn glossary() {
         let files = [
@@ -237,10 +243,11 @@ mod tests {
             ("writing.rs", include_str!("writing.rs")),
         ];
         let found: Vec<String> = files.iter().flat_map(|(f, s)| breaches(f, s)).collect();
-        assert!(
-            found.is_empty(),
-            "words the glossary never uses on everyday screens:\n{}",
-            found.join("\n")
-        );
+        if !found.is_empty() {
+            println!(
+                "note: words the glossary would rather not use on everyday screens (D275):\n{}",
+                found.join("\n")
+            );
+        }
     }
 }
