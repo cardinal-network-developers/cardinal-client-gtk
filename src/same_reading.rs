@@ -2332,17 +2332,24 @@ fn message_changes_and_answers_read_the_same() {
 /// conversation marked read, and a refusal: the same both ways.
 #[test]
 fn the_rest_reads_the_same() {
+    let mut two = 0;
     both_ways::<iface::HelloArgs>(|c, v, h| {
         assert_eq!(v["api"].as_u64(), Some(h.api), "{}", c.at);
         assert_eq!(v["version"].as_str(), Some(&*h.version), "{}", c.at);
-        assert!(crate::service::fits(Some(h.api)), "{}", c.at);
-        assert!(
-            crate::service::new_enough(&h.version),
+        // The 2 line's services are read, and only they: the 1 line's,
+        // captured before (interface 2 to 4, 0.1.x), are not.
+        let line2 = h.api == 5 && h.version.starts_with("0.2.");
+        assert_eq!(crate::service::fits(Some(h.api)), h.api == 5, "{}", c.at);
+        assert_eq!(
+            crate::service::fits(Some(h.api)) && crate::service::new_enough(&h.version),
+            line2,
             "{}: {}",
             c.at,
             h.version
         );
+        two += usize::from(line2);
     });
+    assert!(two > 0, "no hello of the 2 line captured");
     both_ways::<iface::SayArgs>(|c, v, said| {
         assert_eq!(v["reachable"].as_bool(), said.reachable, "{}", c.at);
     });
@@ -2818,6 +2825,78 @@ const NOT_CAPTURED: &[(&str, &str)] = &[
     ("unreadable.version", "the version an unreadable device says, which v0.1.18 does not say"),
 ];
 
+/// Optional fields of the 2 line (cardinal2, node 984613c) that no
+/// capture here brings about and that the window does not show yet: known
+/// unread, each with the piece of the port that shows it
+/// (`night-builds/2026-12-16.1/survey-gtk.md`) and what it is. As with
+/// [`NOT_CAPTURED`], each is checked to be absent from every reply
+/// captured, so that one captured is moved off this list.
+const KNOWN_UNREAD: &[(&str, &str)] = &[
+    // piece 2 (what a window MUST tell)
+    ("status reply.writes_wait", "piece 2 (what a window MUST tell): writes that wait, said as they come"),
+    ("space.locked_out", "piece 2 (what a window MUST tell): a space this device is locked out of (D144, D145)"),
+    ("space.locked_out_since", "piece 2 (what a window MUST tell): as space.locked_out"),
+    ("space.succeed_without", "piece 2 (what a window MUST tell): as space.locked_out"),
+    ("space.name", "piece 2 (what a window MUST tell): a space named in Storage and the locked-out notice"),
+    ("secrets.key_in", "piece 2 (what a window MUST tell): where this device's secrets are kept (D147, D235 onward)"),
+    ("contact.contested", "piece 2 (what a window MUST tell): a contact whose identity is contested (D179, D180)"),
+    ("contact.frozen", "piece 2 (what a window MUST tell): a contact frozen (D146)"),
+    ("contact.untrusted", "piece 2 (what a window MUST tell): a contact not trusted"),
+    ("conversation.untrusted", "piece 2 (what a window MUST tell): as contact.untrusted"),
+    ("member.untrusted", "piece 2 (what a window MUST tell): as contact.untrusted"),
+    ("group.frozen", "piece 2 (what a window MUST tell): a group with frozen members: Take them out, or start again"),
+    ("group.moved_by_frozen", "piece 2 (what a window MUST tell): a group moved by someone frozen"),
+    ("group.refused_added", "piece 2 (what a window MUST tell): people the person refused added to a group (group-refused-seen)"),
+    ("message.carried", "piece 2 (what a window MUST tell): put here by someone whose devices could not check it (carried_by)"),
+    ("file.carried", "piece 2 (what a window MUST tell): as message.carried"),
+    ("offer.handed_on", "piece 2 (what a window MUST tell): an offer handed on by someone who left"),
+    ("offer.was", "piece 2 (what a window MUST tell): the group an offer took the place of"),
+    // piece 3 (after a loss: the review)
+    ("message.not_theirs", "piece 3 (after a loss: the review): a message marked as not theirs after a loss (D212, D230)"),
+    ("guarding reply.lost_held", "piece 3 (after a loss: the review): those whose guardian keys the lost device held (D247, D259)"),
+    ("guarding reply.lost_held_words", "piece 3 (after a loss: the review): as guarding reply.lost_held"),
+    ("guarding-confirm reply.lost_held", "piece 3 (after a loss: the review): as guarding reply.lost_held"),
+    ("guarding-confirm reply.lost_held_words", "piece 3 (after a loss: the review): as guarding reply.lost_held"),
+    ("guarding-confirm-change reply.lost_held", "piece 3 (after a loss: the review): as guarding reply.lost_held"),
+    ("guarding-confirm-change reply.lost_held_words", "piece 3 (after a loss: the review): as guarding reply.lost_held"),
+    ("guarding-endorse reply.lost_held", "piece 3 (after a loss: the review): as guarding reply.lost_held"),
+    ("guarding-endorse reply.lost_held_words", "piece 3 (after a loss: the review): as guarding reply.lost_held"),
+    ("guarding-never reply.lost_held", "piece 3 (after a loss: the review): as guarding reply.lost_held"),
+    ("guarding-never reply.lost_held_words", "piece 3 (after a loss: the review): as guarding reply.lost_held"),
+    // piece 5 (names)
+    ("accept reply.same_name", "piece 5 (names): the same-name warning (D141, D143)"),
+    ("contact reply.same_name", "piece 5 (names): as accept reply.same_name"),
+    ("contact.same_name", "piece 5 (names): as accept reply.same_name"),
+    ("group-add reply.same_name", "piece 5 (names): as accept reply.same_name"),
+    ("group-create reply.same_name", "piece 5 (names): as accept reply.same_name"),
+    ("group-rejoin reply.same_name", "piece 5 (names): as accept reply.same_name"),
+    ("introduction request.same_name", "piece 5 (names): as accept reply.same_name"),
+    ("introduction-accept reply.same_name", "piece 5 (names): as accept reply.same_name"),
+    ("introduction.same_name", "piece 5 (names): as accept reply.same_name"),
+    ("member.same_name", "piece 5 (names): as accept reply.same_name"),
+    ("same name.asker", "piece 5 (names): who the same name is of, in a same-name warning"),
+    ("same name.group", "piece 5 (names): as same name.asker"),
+    ("same name.introducer", "piece 5 (names): as same name.asker"),
+    ("contact reply.public_name", "piece 5 (names): Introduce as (D164)"),
+    ("contact.public_name", "piece 5 (names): as contact reply.public_name"),
+    ("member.public_name", "piece 5 (names): as contact reply.public_name"),
+    ("contact.heard", "piece 5 (names): people seen (D148): `contacts` with `seen`"),
+    ("contact.introduced", "piece 5 (names): as contact.heard"),
+    ("contact.not_contact", "piece 5 (names): as contact.heard"),
+    ("contact.seen_in", "piece 5 (names): as contact.heard"),
+    ("seen in.name", "piece 5 (names): as contact.heard"),
+    ("contact.old_devices", "piece 5 (names): noted only by the old devices after a recovery (D258, node only)"),
+    ("past name.old_devices", "piece 5 (names): as contact.old_devices"),
+    ("past name.space", "piece 5 (names): a past name's space, on the names sheet (`names`)"),
+    // piece 6 (groups, hosts and adding)
+    ("group-create reply.shared", "piece 6 (groups, hosts and adding): the creator's answer about their host (D166, D182)"),
+    ("group-create reply.waiting", "piece 6 (groups, hosts and adding): as group-create reply.shared"),
+    ("group-rejoin reply.shared", "piece 6 (groups, hosts and adding): as group-create reply.shared"),
+    ("group-rejoin reply.waiting", "piece 6 (groups, hosts and adding): as group-create reply.shared"),
+    // piece 7 (suites and moved conversations)
+    ("conversation part.cut", "piece 7 (suites and moved conversations): where nothing arriving after is shown (D225)"),
+];
+
 /// The interface's export (`crates/interface/interface.bin`), for the
 /// optional fields of what the window reads.
 struct Export {
@@ -2930,10 +3009,10 @@ fn every_optional_field_read_typed_is_seen_present() {
         }
     }
     println!("replies of each request read typed: {counted:?}");
-    let listed = |f: &str| NEVER_SENT.iter().chain(NOT_CAPTURED).any(|n| n.0 == f);
+    let listed = |f: &str| NEVER_SENT.iter().chain(NOT_CAPTURED).chain(KNOWN_UNREAD).any(|n| n.0 == f);
     let never: Vec<&String> = optional.iter().filter(|f| !present.contains(*f) && !listed(f)).collect();
     assert!(never.is_empty(), "optional fields never seen present: {never:?}");
-    for (f, why) in NEVER_SENT.iter().chain(NOT_CAPTURED) {
+    for (f, why) in NEVER_SENT.iter().chain(NOT_CAPTURED).chain(KNOWN_UNREAD) {
         assert!(optional.contains(*f), "{f} is no optional field of what is read typed");
         assert!(!present.contains(*f), "{f} is in a captured reply after all ({why})");
     }
