@@ -10,7 +10,8 @@ directories. The 0.1.x window is `cardinal-gtk`, `network.cardinal.Client`
 and `cardinal-gtk`, on the client's `main` branch. What the 2 line adds that
 the window does not show yet is listed in
 `night-builds/2026-12-16.1/survey-gtk.md` (pieces 3 to 8; piece 2, what a
-window MUST tell, is below).
+window MUST tell, is below; so are pieces 7 and 8, suites and moved
+conversations, and this device's small items).
 
 A window on the Cardinal service, in GTK 4 and libadwaita. It speaks the service's
 local interface (`apps.md#the-local-interface` in the specification): one
@@ -541,6 +542,32 @@ or plain words of the same voice:
 lets it stand though "trusted" is a word never said on everyday screens.
 The check is a note, never a failing test (D275).
 
+## Suites and moved conversations
+
+Details says which space suite a conversation or group uses (`suite`,
+D206), "Suite 1" or "Suite 2", with what it holds against, beneath
+Connection for a person and above Leave group for a group. Where a suite
+replaces it (suite 2 replaces 1, as `suites/space-2.md` says) and the
+person may move it (a person's conversation, or a group they own, still
+open), it offers Move to a stronger suite…, asks first, and sends
+`contact-move` or `group-move` only on the person's Move. Which suites
+replace which the window knows from the suites' documents: the service
+does not say (gtk2-7.md proposes it should). A conversation that moved
+draws a divider where each part ends (`messages`' `parts`, D225): what
+changed ("Moved from suite 1 to suite 2", and what that holds against)
+and, from the earlier part's `cut`, that nothing reaching it afterwards is
+shown; above the first message of the later part, or after the last while
+it has none. Events 6 and 7 are told as cards until seen.
+
+On this computer, in Preferences, says whether this device starts before
+anyone signs in (`starts-at-boot`), which the person turns on where the
+computer starts Cardinal at boot, with how its secrets are then kept, as
+the reply says. Storage names the person's own spaces by their kind
+(Your account, Your journal, Your files), the journal with what it notes
+and Start afresh (`journal-replace`). The window does not send
+`conditions`: the service reads Linux's power supplies itself, and
+`metered` cannot be said alone.
+
 ## After a loss: the review
 
 clients.md's step 7, and what comes with removing a lost device:
@@ -687,6 +714,9 @@ clients.md's step 7, and what comes with removing a lost device:
     scripts/restoring.py   # back with the recovery sheet: the words, and the always-on device's
                            # address and key typed as copied; on at step 5, the nuc still had,
                            # the lost laptop removed with her words; the review; then done
+    scripts/moving.py      # Details says Suite 1 and offers the move, asks first; Move moves
+                           # Bo's conversation and Shore to suite 2, both services; the divider
+                           # after the last message, then between the parts; Dock, Bo's, no move
     scripts/review.py      # a lost phone removed from Your devices; the count, whom she guards,
                            # the change that fell, the phone's messages marked for Bo; Review
                            # your spaces: Not me from here, Keep the rest, Keep all, to none
