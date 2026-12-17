@@ -3980,7 +3980,9 @@ pub const JOURNAL_AFRESH_DONE: &str =
 /// Whether this device starts before anyone signs in (`starts-at-boot`,
 /// D147): the switch, and why it matters to the secrets.
 pub const STARTS_AT_BOOT: &str = "Starts before anyone signs in";
-pub const STARTS_AT_BOOT_WHY: &str = "Turn this on where this computer starts Cardinal when it      starts, before anyone signs in. No keyring is open then, so this device's secrets are kept      in files only your account can read.";
+pub const STARTS_AT_BOOT_WHY: &str = "Turn this on where this computer starts Cardinal when it \
+     starts, before anyone signs in. No keyring is open then, so this device's secrets are kept \
+     in files only your account can read.";
 
 /// The spaces a `space-usage` reply lists, the largest first, as it gives them.
 pub fn usage(r: &iface::SpaceUsageReply) -> Vec<SpaceUsage> {

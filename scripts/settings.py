@@ -362,6 +362,8 @@ def storage(root):
                  "starts before anyone signs in.")
         check("and the page says how its secrets are kept now",
               until_true(lambda: any(x.startswith(files) for x in lines(e)), 15))
+        print("  said of the secrets:", [x for x in lines(e) if "secrets" in x],
+              eve.ask({"cmd": "starts-at-boot"}), flush=True)
         e.shot("settings-16-starts-at-boot.png")
         tap(e, "Starts before anyone signs in", "Cardinal")
         check("off again, so is the service",
