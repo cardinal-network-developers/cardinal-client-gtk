@@ -74,7 +74,10 @@ def shows(text, secs=20):
 
 
 def at_y(words):
-    hits = guardians.found(W, words, "Cardinal", sensitive=None, label=True)
+    """Where the line `words` is in the conversation: not the list of chats,
+    whose preview may say the same."""
+    hits = [p for p in guardians.found(W, words, "Cardinal", sensitive=None, label=True)
+            if p["x"] > 330]
     return hits[0]["y"] if hits else None
 
 
