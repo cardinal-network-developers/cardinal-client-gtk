@@ -6,12 +6,15 @@ waits for an always-on device that cannot be reached; someone found on the
 local network, with an always-on device named to them and one a no keeps
 out, under "Is this your network?"; and settings with read markers off. A stand-in answers
 the window here, not a service, with records whole, as a service of
-0.1.27 or later sends them, and nothing is judged: the screenshots are for
-a person to read. One thing is: a stand-in older than 0.1.27, whose replies
-this window cannot read, is told plainly to update the service, and asked
-nothing more. And a stand-in of the simplified interface (api 4): a group
-that moved on to something this software cannot follow ("Update to
-follow Garden club", D112), a contact whose identity it cannot check, a
+the 2 line (0.2.0, interface 5) sends them, and nothing is judged: the
+screenshots are for a person to read. One thing is: a stand-in of another
+interface (the 1 line's 4) or before the 2 line's first version, whose
+replies this window cannot read, is told plainly that it speaks something
+this window doesn't, with nothing of updating (D132), and asked nothing
+more. And of what the simplified interface brought (D102 to D113): a group
+that moved on to something this software cannot follow ("This app can't
+follow Garden club: it uses a format this app doesn't read", D112, D132),
+a contact whose identity it cannot check, a
 device of the person's on software it cannot sync with (D113), a
 program asking to see one of two calendars (D105), the approvals by what
 each covers, an old one covering nothing among them, and what `watch`
@@ -58,7 +61,7 @@ SAM = {"id": "5a11" * 4, "name": "Sam", "trusted": True, "introductions": True, 
 NETWORK = {"known": True, "router": "02:00:5e:00:00:01", "name": None, "answered": False,
            "mine": False, "ask": True, "routers": True}
 SAYS = {
-    "hello": {"api": 2, "version": "0.1.27"},
+    "hello": {"api": 5, "version": "0.2.0"},
     "status": {"identity": "57a9d157a9d157a9", "not_saved": 3, "not_saved_undone": 1, "devices": [],
                "network": NETWORK,
                "router": {"on": True, "this_device": True, "everywhere": True, "network": NETWORK,
@@ -66,7 +69,7 @@ SAYS = {
                "bluetooth": {"mode": "off", "on": False, "channels_in": 0, "recognized": 0, "seen": 0,
                              "windows": 0},
                "carrying_calls": 0, "conditions": {"helps": True, "metered": False}, "conflicts": 0,
-               "files_ready": True, "home": "/home/stand-in/.local/share/cardinal",
+               "files_ready": True, "home": "/home/stand-in/.local/share/cardinal2",
                "inspection": {"on": False}, "left_behind": [], "listen": "0.0.0.0:7171",
                "name": "stand-in", "old": {"keep": "week"}, "peers": [], "pending_changes": False,
                "progress": {"bytes_fetched": 0, "bytes_pending": 0, "bytes_wanted": 0,
@@ -92,12 +95,14 @@ SAYS = {
 }
 
 
-# The simplified interface (api 4), on the same stand-in.
-GARDEN = dict(CHOIR, group="9a2d" * 16, name="Garden club", ended="Update to follow Garden club")
+# What the simplified interface brought (api 4 on the 1 line), on the same
+# stand-in, in the 2 line's words (D132).
+GARDEN = dict(CHOIR, group="9a2d" * 16, name="Garden club",
+              ended="This app can't follow Garden club: it uses a format this app doesn't read")
 BEN_ID = "be11" * 4
 BEN = {"identity": BEN_ID, "name": "Ben", "own": True, "trusted": True, "introductions": True,
        "connected": False, "relayed": False, "nearby": False, "refused": False, "category": "",
-       "unreadable": "Update to check Ben's identity"}
+       "unreadable": "This app can't check Ben's identity: it uses a format this app doesn't read"}
 BEN_CHAT = dict(SAM, id=BEN_ID, name="Ben", connected=False, nearby=False, own=True)
 THIS = {"key": "7415" * 4, "name": "laptop", "online": True, "power": "root", "this": True}
 PHONE = {"key": "9405" * 4, "name": "phone", "online": True, "power": "admin", "this": False,
@@ -121,7 +126,7 @@ APPROVALS = [APPROVAL,
                                     id="a004" * 8).items() if k != "space"}]
 SAYS_4 = dict(
     SAYS,
-    hello={"api": 4, "version": "0.1.29"},
+    hello={"api": 5, "version": "0.2.0"},
     status=dict(SAYS["status"], devices=[THIS, PHONE]),
     devices={"devices": [THIS, PHONE], "more": False},
     conversations={"conversations": [SAM, BEN_CHAT], "more": False},
@@ -168,8 +173,8 @@ def serve(listener, says=SAYS, told=()):
 
 
 def simplified(root, env):
-    """The stand-in of api 4: pictures of each, and what the window says
-    of what `watch` told."""
+    """The stand-in of what api 4 brought: pictures of each, and what the
+    window says of what `watch` told."""
     listener = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
     listener.bind(str(root / "s4"))
     listener.listen()
@@ -180,9 +185,9 @@ def simplified(root, env):
            "CARDINAL_UI_PLACES": str(places)}
     checks = []
     try:
-        for opening, picture in (("person:Garden club", "said-4-update-to-follow.png"),
-                                 ("about:Ben", "said-4-update-to-check.png"),
-                                 ("devices", "said-4-older-device.png"),
+        for opening, picture in (("person:Garden club", "said-4-cannot-follow.png"),
+                                 ("about:Ben", "said-4-cannot-check.png"),
+                                 ("devices", "said-4-other-software.png"),
                                  ("settings", "said-4-programs.png")):
             client = subprocess.Popen([CLIENT], env={**env, "CARDINAL_UI_OPEN": opening},
                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -240,14 +245,18 @@ def opens_told(env, places):
         client.wait(5)
 
 
-def told_to_update(root, env):
-    """A stand-in of 0.1.26: the window says only that the service is to be
-    updated, as a line that can be selected, and asks it nothing past
-    `hello`."""
-    old = dict(SAYS, hello={"api": 2, "version": "0.1.26"})
+# What the window says, in place of everything, to a service it cannot read.
+NOT_READ = "Cardinal's service on this computer speaks something this window doesn't."
+
+
+def told_not_read(root, env, hello, name):
+    """A stand-in whose `hello` says `hello`: the window says only that it
+    speaks something this window doesn't, as a line that can be selected,
+    nothing of updating, and asks it nothing past `hello`."""
+    old = dict(SAYS, hello=hello)
     asked = []
     listener = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
-    listener.bind(str(root / "old"))
+    listener.bind(str(root / name))
     listener.listen()
     counting = dict(old)
 
@@ -257,22 +266,22 @@ def told_to_update(root, env):
             return counting.get(cmd, default)
 
     threading.Thread(target=serve, args=(listener, Noting()), daemon=True).start()
-    places = root / "places-old.json"
-    client = subprocess.Popen([CLIENT], env={**env, "CARDINAL2_SOCKET": str(root / "old"),
+    places = root / f"places-{name}.json"
+    client = subprocess.Popen([CLIENT], env={**env, "CARDINAL2_SOCKET": str(root / name),
                                              "CARDINAL_UI_PLACES": str(places), "CARDINAL_UI_OPEN": ""},
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         said, end = [], time.time() + 20
-        while time.time() < end and not any("Update the service" in w for w in said):
+        while time.time() < end and NOT_READ not in said:
             time.sleep(0.5)
             try:
                 said = [p["words"] for p in json.loads(places.read_text()) if p.get("label")]
             except (OSError, ValueError):
                 pass
         time.sleep(1)
-        shot(OUT / "said-update-the-service.png")
-        print(OUT / "said-update-the-service.png")
-        told = any("older than this window. Update the service" in w for w in said)
+        shot(OUT / f"said-not-read-{name}.png")
+        print(OUT / f"said-not-read-{name}.png")
+        told = NOT_READ in said and not any("pdate" in w or "older" in w for w in said)
         if not told:
             print("  the window said:", said)
         if set(asked) - {"hello", "watch"}:
@@ -329,8 +338,11 @@ def main():
         # Nothing on the pictures is judged; that the window stayed up for
         # every one is, and is counted as one check, for the drives' table.
         checks = [("the window stayed up for every picture", ok)]
-        checks.append(("a service older than 0.1.27 is told to update",
-                       told_to_update(root, env)))
+        checks.append(("a service of the 1 line's interface is said to speak something else, "
+                       "nothing of updating",
+                       told_not_read(root, env, {"api": 4, "version": "0.1.31"}, "line1")))
+        checks.append(("and one of interface 5 before 0.2.0",
+                       told_not_read(root, env, {"api": 5, "version": "0.2.0-rc1"}, "rc")))
         checks.extend(simplified(root, env))
         for words, good in checks:
             print(f"{'ok  ' if good else 'FAIL'} {words}")

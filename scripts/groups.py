@@ -7,9 +7,10 @@ group is told of this person's always-on device: a group with someone in it
 they have not connected with asks first and is joined with either answer,
 someone new there is told of and sharing is kept or stopped, and the same
 choice is made later in About the group. An always-on device that is new is
-offered to her groups once, ticked where it is shared already: in Family,
-where everyone else is her contact, it names itself unasked (D75), and
-Share keeps it there.
+offered to her groups once, ticked where it is shared already. A host is
+named unasked only in a relationship (D166, which replaced D75): Family,
+where everyone else is her contact, is not shown it, and comes unticked;
+ticked, Share shares it there.
 Someone who leaves a group is no longer counted in it. Refusing someone who
 is in a group that sees the address asks about that then, and Stop sharing
 it there empties what the group sees. Then D89, the Test Group story: Ana
@@ -102,6 +103,10 @@ def joined(p, name):
     return any(g["name"] == name for g in p.ask({"cmd": "groups"})["groups"])
 
 
+# The new device question's button (src/model.rs, SHARE).
+model_share = "Share"
+
+
 def always_on(ana, bo, root, people):
     """Ana has an always-on device. Bo adds her to groups with Eve, whom she
     has not connected with: the window asks before the group is shown the
@@ -117,20 +122,23 @@ def always_on(ana, bo, root, people):
     at = f"127.0.0.1:{ana.port}"
     hosted = ana.ask({"cmd": "host", "addresses": [at]})
     check("Ana has an always-on device", hosted.get("ok"))
-    # It is new: her groups are offered it once. Everyone else in Family
-    # is her contact, so it names itself there unasked (D75), and Family
-    # comes ticked, as the service says it is shared.
-    until(lambda: reach(ana, "Family")["shared"] is True, "the new device names itself in Family", 20)
-    check("a new always-on device names itself where everyone else is a contact", True)
+    # It is new: her groups are offered it once. A host is named unasked
+    # only in a relationship (D166): though everyone else in Family is her
+    # contact, it is not shown there until she says, and Family comes
+    # unticked, as the service says it is not shared.
+    until(lambda: guardians.found(drive.W, model_share, "Cardinal"), "the new device is offered to her groups", 30)
     time.sleep(2.5)
+    check("a new always-on device names itself in no group, though everyone else is a contact (D166)",
+          reach(ana, "Family")["shared"] is False)
     shot(OUT / "groups-6b-new-device.png")
     if PROBE == "device":
         raise SystemExit(0)
-    # Unticked, Share would stop it there: shared after Share, it was ticked.
-    tap("Share")
-    time.sleep(3)
-    check("the question shows Family ticked, and Share keeps it shared",
-          reach(ana, "Family")["shared"] is True)
+    check("the question lists Family to tick", guardians.found(drive.W, "Family", "Cardinal"))
+    tap("Family")
+    time.sleep(0.5)
+    tap(model_share)
+    until(lambda: reach(ana, "Family")["shared"] is True, "ana shares it with Family", 20)
+    check("ticked, Share shows Family the always-on device", True)
     time.sleep(1.5)
 
     def offered(name):

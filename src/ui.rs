@@ -5072,8 +5072,9 @@ fn note_devices_seen(whose: &str, keys: &[String]) {
 }
 
 /// Finds the always-on devices that are new since this window last
-/// looked. The service says nothing of one being new, and shares it by
-/// itself only where everyone else is the person's contact (D75): the window asks once, when it is set up. A window
+/// looked. The service says nothing of one being new, and names it unasked
+/// only in a relationship (D166): the window asks once, when it is set up,
+/// which groups to share it with. A window
 /// that has never looked notes what is there and asks about none of it.
 async fn look_for_new_devices(ui: &Rc<Ui>, status: &iface::StatusReply) {
     let whose = status.identity.map(|i| hex(&i)).unwrap_or_default();
@@ -9654,8 +9655,9 @@ fn draw_approvals(ui: &Rc<Ui>, all: Option<Vec<iface::ApprovalShown>>) {
 
 /// An always-on device that is new: which of the person's groups to share
 /// it with, each to tick, asked once. A group it is shared with already
-/// comes ticked (D75), and unticked, Share stops it there. With no group
-/// there is nothing to ask.
+/// comes ticked, and unticked, Share stops it there; since a host is named
+/// unasked only in a relationship (D166), that is a group the person
+/// shared it with before. With no group there is nothing to ask.
 fn draw_new_devices(ui: &Rc<Ui>, groups: &[Conversation]) {
     let new = ui.state.borrow().new_devices.clone();
     let groups: Vec<&Conversation> = groups.iter().filter(|g| g.is_group()).collect();

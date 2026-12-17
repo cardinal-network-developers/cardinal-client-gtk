@@ -612,8 +612,8 @@ pub fn new_device_question(device: &str) -> String {
 
 /// Whether a group is ticked for a new always-on device: as the person
 /// ticked it, where they did; else as the service says it is shared. A
-/// host names itself, unasked, where every other member is a contact
-/// (D75), so such a group comes ticked.
+/// host is named unasked only in a relationship (D166), so a group comes
+/// ticked only where the person shared it there already.
 pub fn device_ticked(choice: Option<bool>, reach: &Reach) -> bool {
     choice.unwrap_or(reach.shared || reach.waiting)
 }
