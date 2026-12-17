@@ -2324,6 +2324,7 @@ fn build_chat() -> (adw::OverlaySplitView, Chat) {
     let (suite_row, move_suite) = new_suite_row();
     more.append(&suite_row);
     person.append(&more);
+    person.append(&move_suite);
 
     // Refuse, last, in red, confirmed.
     let refuse = gtk::Button::with_label("Refuse…");
@@ -2428,6 +2429,7 @@ fn build_chat() -> (adw::OverlaySplitView, Chat) {
     group.append(&unasked_list);
     let (group_suite_row, group_move_suite) = new_suite_row();
     group.append(&boxed(&group_suite_row));
+    group.append(&group_move_suite);
     // Last, in red text; the fill is the confirmation's own (§3, §7).
     let leave = gtk::Button::with_label("Leave group…");
     leave.add_css_class("flat");
@@ -12095,16 +12097,16 @@ fn shared_files_row() -> adw::ActionRow {
     r
 }
 
-/// Details' row of a space suite (D206), with Move to a stronger suite…
-/// beneath its words, hidden until a suite is said.
+/// Details' row of a space suite (D206), hidden until a suite is said,
+/// and Move to a stronger suite…, put beneath its list, so that the
+/// row's words keep their width.
 fn new_suite_row() -> (adw::ActionRow, gtk::Button) {
     let r = adw::ActionRow::builder().title("Suite").build();
     r.set_subtitle_selectable(true);
     let b = gtk::Button::with_label(model::MOVE_TO_STRONGER);
     b.add_css_class("flat");
-    b.set_valign(gtk::Align::Center);
+    b.set_halign(gtk::Align::Start);
     b.set_visible(false);
-    r.add_suffix(&b);
     r.set_visible(false);
     (r, b)
 }
@@ -12112,14 +12114,16 @@ fn new_suite_row() -> (adw::ActionRow, gtk::Button) {
 /// Draws a suite row for `c`: its suite in words, and the move where one
 /// is offered.
 fn draw_suite(row: &adw::ActionRow, button: &gtk::Button, c: &Conversation) {
-    let Some(suite) = c.suite else {
-        row.set_visible(false);
-        return;
-    };
-    let (title, holds) = model::suite_words(suite);
-    row.set_title(&title);
-    row.set_subtitle(holds.unwrap_or(""));
-    row.set_visible(true);
+    let said = c.suite.map(model::suite_words);
+    if let Some((title, holds)) = &said {
+        row.set_title(title);
+        row.set_subtitle(holds.unwrap_or(""));
+    }
+    row.set_visible(said.is_some());
+    // A list of its own goes with it.
+    if let Some(list) = row.parent().filter(|l| l.first_child() == l.last_child()) {
+        list.set_visible(said.is_some());
+    }
     button.set_visible(model::move_offered(c).is_some());
 }
 
