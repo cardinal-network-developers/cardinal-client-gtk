@@ -292,6 +292,7 @@ impl From<&iface::Group> for Conversation {
             group: Some(g.group),
             members: g.members,
             admin: g.admin,
+            introduce_unasked: g.introduce_unasked,
             reach: (&g.reach).into(),
             was: g.was,
             ended: g.ended.clone(),

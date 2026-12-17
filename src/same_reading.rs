@@ -349,11 +349,26 @@ pub mod old {
         #[serde(default)]
         pub group: Option<String>,
         pub kind: String,
+        /// One of a contact already, introduced again (D257).
+        #[serde(default)]
+        pub contact: Option<bool>,
+        #[serde(default)]
+        pub self_given: Option<String>,
     }
 
     impl Introduction {
         pub fn line(&self) -> String {
-            if self.kind == "meet" {
+            if self.contact == Some(true) && self.kind == "meet" {
+                let name = match (self.name.trim(), &self.self_given) {
+                    ("", Some(s)) => format!("“{s}”"),
+                    ("", None) => "Someone".to_owned(),
+                    _ => self.name.clone(),
+                };
+                format!(
+                    "{} says {name} wants to reach you again. They are your contact already.",
+                    self.from
+                )
+            } else if self.kind == "meet" {
                 format!("{} would like you to meet {}.", self.from, self.name)
             } else {
                 format!("{} introduced you to {}, who said yes.", self.from, self.name)
@@ -361,7 +376,9 @@ pub mod old {
         }
 
         pub fn yes(&self) -> &'static str {
-            if self.kind == "meet" {
+            if self.kind == "meet" && self.contact == Some(true) {
+                "Meet again"
+            } else if self.kind == "meet" {
                 "Meet"
             } else {
                 "Connect"
@@ -2299,7 +2316,15 @@ fn introductions_show_the_same() {
             .introductions
             .iter()
             .map(|i| {
-                (hex(&i.id), model::introduction_line(i), model::introduction_yes(i), i.note.clone(), i.group.clone())
+                let line =
+                    model::reintroduction_line(i).unwrap_or_else(|| model::introduction_line(i));
+                (
+                    hex(&i.id),
+                    line,
+                    model::introduction_yes(i),
+                    i.note.clone(),
+                    i.group.clone(),
+                )
             })
             .collect();
         assert_eq!(old, new, "{}", c.at);

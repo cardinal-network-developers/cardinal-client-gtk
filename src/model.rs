@@ -81,6 +81,10 @@ pub struct Conversation {
     pub members: u64,
     /// This person may change who is in it.
     pub admin: bool,
+    /// For a group this person owns or looks after: whether their devices
+    /// make the introductions people in it ask for without asking them
+    /// (D167); none where the service does not say, to anyone else.
+    pub introduce_unasked: Option<bool>,
     /// What a group's people are told of this person's always-on device;
     /// for a person, what they are told of this person's always-on
     /// devices (D75).
@@ -354,6 +358,109 @@ pub fn waiting_line(group: &str) -> String {
          when it can."
     )
 }
+
+/// What the person is asked of their always-on device where they make a
+/// group or take up a program's space (D166, D182): the question of a
+/// group offered, with nobody named, since they choose who is in it.
+/// The yes is to whoever joins later too. `what` is the addresses the
+/// recovery sheet names for their always-on devices.
+pub fn share_question(name: &str, what: &[String]) -> String {
+    format!(
+        "If you share your always-on device with {name}, the people in it and anyone added \
+         later can see its address, {}.",
+        what.join(", ")
+    )
+}
+
+/// What `group-create`, `group-rejoin` and `app-join` answer about the
+/// always-on device, said after: a yes that waits says so; anything else
+/// was the person's to see as they chose.
+pub fn shared_after(name: &str, waiting: Option<bool>) -> Option<String> {
+    (waiting == Some(true)).then(|| waiting_line(name))
+}
+
+/// What is said once the person is back in a group they left (D89). Since
+/// rejoining asks nothing, the service says how the group stands for
+/// their always-on device (`shared`, `waiting`, D278), and so does this;
+/// where they have none, it says nothing of it.
+pub fn rejoined_line(name: &str, shared: Option<bool>, waiting: Option<bool>) -> String {
+    let back = format!("You are back in {name}.");
+    match (shared, waiting) {
+        (_, Some(true)) => format!("{back} {}", waiting_line(name)),
+        (Some(true), _) => format!("{back} Its people can see your always-on device's address."),
+        (Some(false), _) => format!(
+            "{back} Your always-on device is not shared with it. You can share it in Details."
+        ),
+        _ => back,
+    }
+}
+
+/// The note on every add (D241, D254): part of the step that adds, in
+/// calm words, never a question of its own. `names` are those ticked so
+/// far; `space` what they are added to. A new group says it of anyone
+/// added later too.
+pub fn history_note(names: &[String], space: &str, new: bool) -> String {
+    let who = if names.is_empty() {
+        "Whoever you add".to_owned()
+    } else {
+        and_list(names)
+    };
+    if new {
+        format!(
+            "{who}, and anyone added later, will see {space}'s whole history: its messages \
+             and files, current and deleted."
+        )
+    } else {
+        format!(
+            "{who} will see {space}'s whole history: its messages and files, current and deleted."
+        )
+    }
+}
+
+/// The same note for a program's space shared with people (D241): what it
+/// holds is the program's, so it is not named.
+pub fn app_history_note(names: &[String], space: &str) -> String {
+    let who = if names.is_empty() {
+        "Whoever you share it with".to_owned()
+    } else {
+        and_list(names)
+    };
+    let whose = if space.trim().is_empty() {
+        "its".to_owned()
+    } else {
+        format!("{space}'s")
+    };
+    format!("{who} will see {whose} whole history, current and deleted.")
+}
+
+/// A program's space offered to the person (`app-offers`): who shared
+/// what, with which program, and the program's own sentence beneath.
+pub fn app_offer_lines(o: &iface::AppOffer) -> Vec<String> {
+    let first = match o.application.as_deref().filter(|a| !a.trim().is_empty()) {
+        Some(app) => format!("{} shared {} with you, in {app}.", o.from, o.name),
+        None => format!("{} shared {} with you.", o.from, o.name),
+    };
+    let mut lines = vec![first];
+    if let Some(s) = o
+        .sentence
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        lines.push(s.to_owned());
+    }
+    lines
+}
+
+/// Taking a program's space up: where there is an always-on device to
+/// ask about, the two answers of a group offered.
+pub const APP_JOIN: &str = "Join";
+
+/// In Details of a group, for its owner and admins: whether their devices
+/// make the introductions people in it ask for without asking them
+/// (D167, `introduce_unasked`).
+pub const INTRODUCE_UNASKED: &str = "Introduce people who ask to meet";
+pub const INTRODUCE_UNASKED_OFF: &str = "Off, you decide each time.";
 
 /// In About a person: whether they are told where this person's
 /// always-on devices are (D75).
@@ -2261,11 +2368,87 @@ pub fn introduction_line(i: &iface::Introduction) -> String {
 
 /// What saying yes to it is called.
 pub fn introduction_yes(i: &iface::Introduction) -> &'static str {
-    if i.kind == "meet" {
+    if i.kind == "meet" && i.contact == Some(true) {
+        "Meet again"
+    } else if i.kind == "meet" {
         "Meet"
     } else {
         "Connect"
     }
+}
+
+/// An introduction of someone who is this person's contact already, as
+/// after their recovery (D244, D257): "Carol says Ana wants to reach you
+/// again." The record names them only by the introducer's claim (or the
+/// name they give themselves), not by this person's own name for them, so
+/// the second sentence says they are a contact without naming them.
+pub fn reintroduction_line(i: &iface::Introduction) -> Option<String> {
+    // Only a `meet`: one already answered both ways and taken up may be
+    // listed a moment longer, of someone just made a contact by it.
+    if i.contact != Some(true) || i.kind != "meet" {
+        return None;
+    }
+    let name = if i.name.trim().is_empty() {
+        i.self_given
+            .as_deref()
+            .map_or_else(|| "Someone".to_owned(), |s| format!("“{s}”"))
+    } else {
+        i.name.clone()
+    };
+    Some(format!(
+        "{} says {name} wants to reach you again. They are your contact already.",
+        i.from
+    ))
+}
+
+/// A request waiting for this person to introduce someone (`introductions`'
+/// `requests`): who asks, whom they think they mean, in their own words,
+/// and beside it whom the request names, by this person's own name for
+/// them (contact.md: "Ana asks to meet *Mom*. That is your contact Jane
+/// Smith."). With no group it asks to be put back in touch with someone
+/// who is their contact already (D244). Where whom it names is not this
+/// person's contact, they cannot introduce them, and that is said.
+pub fn request_lines(r: &iface::IntroductionRequest) -> Vec<String> {
+    let meant = if r.asked_for.trim().is_empty() {
+        "someone".to_owned()
+    } else {
+        r.asked_for.clone()
+    };
+    let first = match r.group.as_deref() {
+        Some(g) => format!("{} asks to meet {meant}, in {g}.", r.from),
+        None => format!(
+            "{} asks you to put them back in touch with {meant}.",
+            r.from
+        ),
+    };
+    let named = if r.own {
+        r.name.clone()
+    } else {
+        format!("“{}”", r.name)
+    };
+    let second = if r.contact {
+        format!("That is your contact {named}.")
+    } else {
+        format!("That is {named}, who is not your contact, so you cannot introduce them.")
+    };
+    let mut lines = vec![first, second];
+    if let Some(note) = r.note.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+        lines.push(format!("“{note}”"));
+    }
+    lines
+}
+
+/// The yes to a request: an introduction made by hand, offered only where
+/// whom it names is a contact.
+pub const INTRODUCE_THEM: &str = "Introduce them";
+
+/// Said of a request this person has answered with an introduction, while
+/// the other has not said yes yet: the service lists it until they do.
+pub fn request_introduced_line(r: &iface::IntroductionRequest) -> String {
+    format!(
+        "You asked {} whether to meet {}. This waits for their answer.",
+        r.name, r.from
+    )
 }
 
 /// Whether a member of a group was taken out of it when it moved on:
@@ -4589,9 +4772,8 @@ pub fn add_to_call_title(group: &str) -> String {
 
 pub fn add_to_call_says(added: &[String], group: &str) -> String {
     format!(
-        "{} can read what {group} already holds, its messages and files. They are rung into \
-         this call.",
-        and_list(added)
+        "{} They are rung into this call.",
+        history_note(added, group, false)
     )
 }
 
@@ -5116,6 +5298,215 @@ mod tests {
             None
         );
         assert_eq!(REFUSED_SEEN, "OK");
+    }
+
+    /// D241, D254: whoever is added sees the whole history, said in the
+    /// step that adds, of those ticked so far: New group (of anyone added
+    /// later too), Add people, a group's call, and a program's share.
+    #[test]
+    fn the_history_note_is_said_in_every_step_that_adds() {
+        let names = |n: &[&str]| n.iter().map(|s| (*s).to_owned()).collect::<Vec<String>>();
+        assert_eq!(
+            history_note(&names(&["Susan"]), "Garden club", false),
+            "Susan will see Garden club's whole history: its messages and files, current and \
+             deleted."
+        );
+        assert_eq!(
+            history_note(&[], "Garden club", false),
+            "Whoever you add will see Garden club's whole history: its messages and files, \
+             current and deleted."
+        );
+        assert_eq!(
+            history_note(&names(&["Bo", "Cy"]), "the group", true),
+            "Bo and Cy, and anyone added later, will see the group's whole history: its \
+             messages and files, current and deleted."
+        );
+        assert_eq!(
+            app_history_note(&names(&["Susan"]), "Our calendar"),
+            "Susan will see Our calendar's whole history, current and deleted."
+        );
+        assert_eq!(
+            app_history_note(&[], ""),
+            "Whoever you share it with will see its whole history, current and deleted."
+        );
+        // A note, never a question: nothing in it asks.
+        for n in [
+            history_note(&[], "Choir", true),
+            app_history_note(&[], "Choir"),
+            add_to_call_says(&names(&["Dee"]), "Choir"),
+        ] {
+            assert!(!n.contains('?'), "{n}");
+        }
+    }
+
+    /// D166, D182: a creator with an always-on device is asked as they make
+    /// the group, in a group offered's words, naming nobody; and a program's
+    /// space offered asks the same where it is accepted. A yes that waits is
+    /// said after; a plain yes or no needs nothing more.
+    #[test]
+    fn making_a_group_or_taking_up_a_space_asks_about_the_always_on_device() {
+        let at = vec!["203.0.113.5:7171".to_owned()];
+        assert_eq!(
+            share_question("this group", &at),
+            "If you share your always-on device with this group, the people in it and anyone \
+             added later can see its address, 203.0.113.5:7171."
+        );
+        assert_eq!(SHARE_HERE, "Share my always-on device with this group");
+        assert_eq!(
+            shared_after("Garden", Some(true)).as_deref(),
+            Some(
+                "Your always-on device cannot be reached right now. It will be shared with \
+                 Garden when it can."
+            )
+        );
+        assert_eq!(shared_after("Garden", Some(false)), None);
+        assert_eq!(shared_after("Garden", None), None);
+        let mut o = iface::new!(iface::AppOffer {
+            from: "Ben".into(),
+            name: "Choir dates".into(),
+            space: [3; 32]
+        });
+        assert_eq!(app_offer_lines(&o), ["Ben shared Choir dates with you."]);
+        o.application = Some("Calendar".into());
+        o.sentence = Some("  A calendar of the choir's dates. ".into());
+        assert_eq!(
+            app_offer_lines(&o),
+            [
+                "Ben shared Choir dates with you, in Calendar.",
+                "A calendar of the choir's dates."
+            ]
+        );
+        assert_eq!(
+            (JOIN_SHARING, JOIN_NOT_SHARING, APP_JOIN),
+            ("Join and share it", "Join without sharing it", "Join")
+        );
+    }
+
+    /// D278: rejoining asks nothing, and the service says how the group
+    /// stands for the always-on device, which is said with being back.
+    #[test]
+    fn rejoining_says_how_the_group_stands_for_the_always_on_device() {
+        assert_eq!(rejoined_line("Choir", None, None), "You are back in Choir.");
+        assert_eq!(
+            rejoined_line("Choir", Some(true), Some(false)),
+            "You are back in Choir. Its people can see your always-on device's address."
+        );
+        assert_eq!(
+            rejoined_line("Choir", Some(false), Some(false)),
+            "You are back in Choir. Your always-on device is not shared with it. You can share \
+             it in Details."
+        );
+        assert_eq!(
+            rejoined_line("Choir", Some(false), Some(true)),
+            "You are back in Choir. Your always-on device cannot be reached right now. It will \
+             be shared with Choir when it can."
+        );
+    }
+
+    /// D167: whether the admin's devices introduce unasked is theirs per
+    /// group, said only to whoever looks after it.
+    #[test]
+    fn a_group_says_whether_its_admin_introduces_unasked() {
+        let g = group_record("Choir");
+        assert_eq!(Conversation::from(&g).introduce_unasked, None);
+        let mine = iface::Group {
+            introduce_unasked: Some(false),
+            ..g.clone()
+        };
+        assert_eq!(Conversation::from(&mine).introduce_unasked, Some(false));
+        assert_eq!(INTRODUCE_UNASKED, "Introduce people who ask to meet");
+    }
+
+    /// D244, D256, contact.md: a request shows whom the asker means beside
+    /// whom it names, by this person's own name for them; a reintroduction
+    /// asks to be put back in touch; one naming someone who is not a
+    /// contact cannot be introduced from here, and says so.
+    #[test]
+    fn a_request_says_whom_the_asker_means_beside_whom_it_names() {
+        let mut r = iface::new!(iface::IntroductionRequest {
+            from: "Ana".into(),
+            id: [9; 16],
+            asked_for: "Mom".into(),
+            identity: [4; 8],
+            name: "Jane Smith".into(),
+            own: true,
+            contact: true
+        });
+        r.group = Some("Choir".into());
+        assert_eq!(
+            request_lines(&r),
+            [
+                "Ana asks to meet Mom, in Choir.",
+                "That is your contact Jane Smith."
+            ]
+        );
+        r.group = None;
+        r.note = Some("we lost touch".into());
+        assert_eq!(
+            request_lines(&r),
+            [
+                "Ana asks you to put them back in touch with Mom.",
+                "That is your contact Jane Smith.",
+                "“we lost touch”"
+            ]
+        );
+        let not = iface::IntroductionRequest {
+            group: Some("Choir".into()),
+            asked_for: String::new(),
+            name: "Zed".into(),
+            own: false,
+            contact: false,
+            note: None,
+            ..r.clone()
+        };
+        assert_eq!(
+            request_lines(&not),
+            [
+                "Ana asks to meet someone, in Choir.",
+                "That is “Zed”, who is not your contact, so you cannot introduce them."
+            ]
+        );
+        assert_eq!(
+            request_introduced_line(&r),
+            "You asked Jane Smith whether to meet Ana. This waits for their answer."
+        );
+        // The yes names whom the request names, by id, not a namesake.
+        let req = crate::ui::introduce_asked(&r);
+        assert_eq!(req.to, Some(crate::records::id(&[4; 8])));
+        assert_eq!(req.who, Some(iface::typed::Reference::Typed("Ana".into())));
+    }
+
+    /// D257: an introduction of someone who is this person's contact
+    /// already says they want to reach them again, and its yes is to meet
+    /// again; any other is as before.
+    #[test]
+    fn an_introduction_of_a_contact_says_they_want_to_reach_you_again() {
+        let mut i = iface::new!(iface::Introduction {
+            from: "Carol".into(),
+            id: [1; 16],
+            kind: "meet".into(),
+            name: "Ana".into()
+        });
+        assert_eq!(reintroduction_line(&i), None);
+        i.contact = Some(true);
+        assert_eq!(
+            reintroduction_line(&i).as_deref(),
+            Some("Carol says Ana wants to reach you again. They are your contact already.")
+        );
+        assert_eq!(introduction_yes(&i), "Meet again");
+        // Once both said yes, the one taken up is no reintroduction.
+        let taken = iface::Introduction {
+            kind: "introduced".into(),
+            ..i.clone()
+        };
+        assert_eq!(reintroduction_line(&taken), None);
+        assert_eq!(introduction_yes(&taken), "Connect");
+        i.name = String::new();
+        i.self_given = Some("Annie".into());
+        assert_eq!(
+            reintroduction_line(&i).as_deref(),
+            Some("Carol says “Annie” wants to reach you again. They are your contact already.")
+        );
     }
 
     /// clients.md, "a group moved by an owner who can no longer be
@@ -8083,8 +8474,8 @@ mod tests {
         );
         assert_eq!(
             add_to_call_says(&["Dee".to_owned()], "Bo, Cy"),
-            "Dee can read what Bo, Cy already holds, its messages and files. They are rung into \
-             this call."
+            "Dee will see Bo, Cy's whole history: its messages and files, current and deleted. \
+             They are rung into this call."
         );
         assert_eq!(
             leaving_call_group_line(true, false).as_deref(),

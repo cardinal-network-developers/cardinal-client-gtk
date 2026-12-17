@@ -7,8 +7,8 @@ Ana calls Bo. Add people on the call's page, Cy: one sheet says that a
 group call with them is started, that this call ends, and that everyone,
 Bo included, is rung and joins by answering. On yes the call between two
 ends, a group made for the call holds Ana, Bo and Cy, and both are rung in
-it; each answers. Add people again, Dee: Ana is told that Dee can read what
-the group holds; on yes Dee is added and rung into the call under way, and
+it; each answers. Add people again, Dee: Ana is told that Dee will see the
+group's whole history (D254); on yes Dee is added and rung into the call under way, and
 Bo and Cy are not rung again. On the group call there is one button to its
 people, Who is in it, and no Add people beside it: it opens, over the
 call, who is in the group, each on the call or with Ring, and Add people.
@@ -133,8 +133,8 @@ def main():
         tap_last(a, "Dee", title)
         tap(a, "Add people", title)
         time.sleep(0.8)
-        check("adding says that whoever is added can read what the group holds",
-              until_true(lambda: any(l.startswith("Dee can read what") and "messages and files" in l
+        check("adding says that whoever is added sees the group's whole history (D241, D254)",
+              until_true(lambda: any(l.startswith("Dee will see") and "whole history" in l
                                      for l in lines(a, "Cardinal")), 10))
         a.shot("call-add-dee-sheet.png")
         tap(a, "Add and ring", "Cardinal")
