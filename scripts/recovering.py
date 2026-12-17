@@ -51,7 +51,7 @@ KEPT = ("These changes were confirmed by your old devices before you lost them. 
 
 
 # What a window says where the device met was removed (interface.md, D199).
-REMOVED_MET = "Ana's identity says the device you met was removed. Meet Ana again to talk."
+REMOVED_MET = "Ana's devices say the one you met was removed. Meet Ana again to talk."
 
 
 def shown(g, who):

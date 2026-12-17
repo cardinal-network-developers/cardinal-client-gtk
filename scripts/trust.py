@@ -114,20 +114,21 @@ BOOK = "b00c" * 16
 RECIPES = "4ec1be55" + "00" * 28
 EVE, HAL = "e0e0" * 4, "4a14" * 4
 BO, CY, SAM = "b0b0" * 4, "c1c1" * 4, "5a11" * 4
-WAITS = ("Your identity is contested: two holders of your recovery words each replaced them. What "
-         "you write and offer waits until your guardians decide which is you")
-BO_SAID = ("Bo can no longer be trusted: whoever holds their keys may not be them. The way on is a "
-           "new identity of theirs, recognized in person")
-CY_SAID = ("Cy's identity is contested: two holders of their recovery words each replaced them, "
-           "and their guardians are to decide which is Cy")
-EVE_SAID = ("Eve can no longer be trusted: whoever holds their keys may not be them. The way on is "
-            "a new identity of theirs, recognized in person")
+# The service's words, as node 792078d says them (D275).
+WAITS = ("You are contested: two people hold your recovery words and each replaced them; your "
+         "guardians are to decide which is you. What you write and offer waits until they do")
+BO_SAID = ("Bo can no longer be trusted: what comes from their devices may not be from them. The "
+           "way on is for Bo to start again, recognized in person")
+CY_SAID = ("Cy is contested: two people hold their recovery words and each replaced them; their "
+           "guardians are to decide which is Cy")
+EVE_SAID = ("Eve can no longer be trusted: what comes from their devices may not be from them. The "
+            "way on is for Eve to start again, recognized in person")
 WHY_NOT = "only someone who writes in Book club can do that"
 REFUSED_TOLD = "“Zed” used your invitation: nothing was made, and nothing went back to them"
 
 
-def conversation(id_, name, untrusted=None):
-    return {"id": id_, "name": name, "untrusted": untrusted, "own": True, "trusted": True,
+def conversation(id_, name, untrusted=None, **more):
+    return {"id": id_, "name": name, "untrusted": untrusted, "own": True, "trusted": True, **more,
             "last": {"mine": False, "text": "hello", "time": NOW - 60_000}}
 
 
@@ -153,7 +154,7 @@ GROUPS = {
 MEMBERS = [
     {"name": "You", "you": True, "role": "owner", "id": "57a9" * 4},
     {"name": "Dee", "contact": True, "role": "member", "id": "dee0" * 4},
-    {"name": "Eve", "role": "member", "id": EVE, "untrusted": EVE_SAID},
+    {"name": "Eve", "role": "member", "id": EVE, "untrusted": EVE_SAID, "frozen": True},
 ]
 LOCKED = {
     "you": [{"epoch": "e0" * 16, "name": "Recipes", "since": NOW - 300_000, "space": RECIPES}],
@@ -174,6 +175,8 @@ STATUS = {
     "conditions": {"helps": True, "metered": False}, "bluetooth": {"mode": "off"},
     "devices": [{"key": "7415" * 4, "name": "laptop", "online": True, "power": "root", "this": True}],
     "writes_wait": WAITS,
+    # members' notices `locked-out` lists (D276)
+    "locked_out_notices": 2,
     "secrets": {"why": "missing", "why_words": "there is no Secret Service (desktop keyring) in "
                 "this session", "disk": "not encrypted"},
     "spaces": [
@@ -207,7 +210,9 @@ class StandIn:
         if cmd == "status":
             return STATUS
         if cmd == "conversations":
-            return {"conversations": [conversation(BO, "Bo", BO_SAID), conversation(CY, "Cy", CY_SAID),
+            # which of the two, as `contacts` says it (D276)
+            return {"conversations": [conversation(BO, "Bo", BO_SAID, frozen=True),
+                                      conversation(CY, "Cy", CY_SAID, contested=True),
                                       conversation(SAM, "Sam")]}
         if cmd == "contacts":
             return {"contacts": [contact(BO, "Bo", untrusted=BO_SAID, frozen=True),
@@ -396,7 +401,7 @@ def main():
               shows(BO_SAID + "."))
         guardians.tap(w, "Sam", "Cardinal")
         check("one whose device met was removed says D199's sentence",
-              shows("Sam's identity says the device you met was removed. Meet Sam again to talk."))
+              shows("Sam's devices say the one you met was removed. Meet Sam again to talk."))
         time.sleep(0.5)
         shot(OUT / "trust-2-sam.png")
 

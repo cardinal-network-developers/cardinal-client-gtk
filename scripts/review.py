@@ -49,8 +49,9 @@ OUT = Path(out_arg or scene.HERE / "shots")
 call.OUT = OUT
 REVIEW = "Review your spaces"
 WAITING = re.compile(r"^\d+ of your spaces waits? for your review\.$")
-LOST_HELD = ("Your lost device held your guardian keys for Lu. Tell them, so they can renew you "
-             "as their guardian.")
+# node 792078d's words (D275)
+LOST_HELD = ("Your lost device held what you need to guard Lu. Tell them, so they can make you "
+             "their guardian again.")
 UNCONFIRMED = "Ana lost the device this came from and hasn't confirmed it yet."
 NOT_THEIRS = "Ana says they didn't write this."
 

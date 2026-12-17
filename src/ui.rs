@@ -153,6 +153,9 @@ struct State {
     /// asked, so that it is not asked on every refresh.
     locked: Option<iface::LockedOutReply>,
     locked_asked: Option<std::time::Instant>,
+    /// How many members' notices `locked-out` would list, as `status`
+    /// last said (D276): none, and it is not asked.
+    locked_notices: Option<u64>,
     /// After a loss: what the review and the removal of a device need.
     after_loss: AfterLoss,
 }
@@ -4474,6 +4477,7 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
             trust_lines: Vec::new(),
             locked: None,
             locked_asked: None,
+            locked_notices: None,
             after_loss: AfterLoss::default(),
         }),
     });
@@ -5940,10 +5944,10 @@ async fn load(ui: &Rc<Ui>) {
     let groups = service::asked(iface::GroupsArgs::new()).await;
     if let (Ok(v), Ok(groups)) = (people, groups) {
         let mut list: Vec<Conversation> = v.conversations.iter().map(Into::into).collect();
-        // `contacts` says what `conversations` does not: which of those
-        // the service cannot trust are contested, and which can no longer
-        // be trusted; what the person introduces each as; and whose names
-        // match theirs (D141, D143).
+        // `contacts` says what `conversations` does not: what the person
+        // introduces each as, and whose names match theirs (D141, D143).
+        // Which of those the service cannot trust are contested, and which
+        // can no longer be trusted, both say (D276).
         if !list.is_empty() {
             if let Ok(all) = service::asked(iface::ContactsArgs::new()).await {
                 for c in &mut list {
@@ -5952,8 +5956,8 @@ async fn load(ui: &Rc<Ui>) {
                         .iter()
                         .find(|x| c.chat == ChatId::Person(x.identity))
                     {
-                        c.contested = x.contested == Some(true);
-                        c.is_frozen = x.frozen == Some(true);
+                        c.contested |= x.contested == Some(true);
+                        c.is_frozen |= x.frozen == Some(true);
                         c.met_device_removed = x.met_device_removed == Some(true);
                         c.public_name = x.public_name.clone();
                         c.same_name = x.same_name.clone().unwrap_or_default();
@@ -6121,6 +6125,7 @@ fn draw_trust(ui: &Rc<Ui>, status: &iface::StatusReply) {
     }
     let mut s = ui.state.borrow_mut();
     s.trust_lines = lines;
+    s.locked_notices = status.locked_out_notices;
     s.locked_you = status
         .spaces
         .iter()
@@ -6135,8 +6140,19 @@ const LOCKED_OUT_AGAIN: std::time::Duration = std::time::Duration::from_secs(20)
 
 /// Asks who says they cannot read a space (`locked-out`), at most every
 /// [`LOCKED_OUT_AGAIN`], and at once after the person answered one or this
-/// device found itself unable to read one.
+/// device found itself unable to read one; never where `status` says no
+/// member's notice is listed and this device can read every space (D276).
 async fn look_locked_out(ui: &Rc<Ui>) {
+    let none = {
+        let s = ui.state.borrow();
+        model::no_locked_out(s.locked_notices, s.locked_you.len())
+    };
+    if none {
+        let mut s = ui.state.borrow_mut();
+        s.locked = None;
+        s.locked_asked = None;
+        return;
+    }
     let due = {
         let s = ui.state.borrow();
         let mut mine: Vec<&[u8]> = s.locked_you.iter().map(|x| &x.id[..]).collect();
@@ -10865,8 +10881,8 @@ fn draw_members(ui: &Rc<Ui>, c: &Conversation, members: &[iface::Member]) {
             words.append(&label(same, &["warning", "caption"]));
         }
         // Someone this device knows to be contested or frozen, beside
-        // their name, in the service's words.
-        if let Some(untrusted) = model::said_text(m.untrusted.as_deref()) {
+        // their name: which of the two (D276), then the service's words.
+        for untrusted in model::member_untrusted_lines(m) {
             words.append(&label(&untrusted, &["warning", "caption"]));
         }
         // How this person reaches them, in words (D89).

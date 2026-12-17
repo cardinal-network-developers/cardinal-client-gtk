@@ -3130,6 +3130,15 @@ const NOT_CAPTURED: &[(&str, &str)] = &[
     ("space.succeed_without", "someone frozen in a space this person owns (D146)"),
     ("secrets.key_in", "secrets kept under a key the platform keeps; the captures run with no keyring"),
     ("contact.contested", "a contact whose identity is contested"),
+    ("conversation.contested", "as contact.contested (D276)"),
+    ("conversation.frozen", "as contact.frozen (D276)"),
+    ("member.contested", "as contact.contested, in a group (D276)"),
+    ("member.frozen", "as contact.frozen, in a group (D276)"),
+    (
+        "status reply.locked_out_notices",
+        "a member's notice that they cannot read a space (D276), said only where there is one: \
+         as space.locked_out",
+    ),
     ("contact.frozen", "a contact whose identity is frozen"),
     ("contact.untrusted", "as contact.contested"),
     ("conversation.untrusted", "as contact.contested"),

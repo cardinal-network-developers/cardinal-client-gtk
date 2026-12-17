@@ -274,6 +274,9 @@ impl From<&iface::Conversation> for Conversation {
             suggested: c.suggested.clone(),
             picture: c.picture.clone(),
             untrusted: c.untrusted.clone(),
+            // Which of the two, as `contacts` says it (D276).
+            contested: c.contested == Some(true),
+            is_frozen: c.frozen == Some(true),
             ..Conversation::default()
         }
     }

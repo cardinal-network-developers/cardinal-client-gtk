@@ -1905,8 +1905,8 @@ pub fn lost_held_line(t: &iface::GuardingReply) -> Option<String> {
     }
     let names = t.lost_held.as_deref().filter(|n| !n.is_empty())?;
     Some(format!(
-        "Your lost device held your guardian keys for {}. Tell them, so they can renew you as \
-         their guardian.",
+        "Your lost device held what you need to guard {}. Tell them, so they can make you their \
+         guardian again.",
         and_list(names)
     ))
 }
@@ -2028,6 +2028,20 @@ pub fn said(v: &api::Value) -> Option<String> {
 pub fn said_text(v: Option<&str>) -> Option<String> {
     let t = v?.trim();
     (!t.is_empty()).then(|| t.to_owned())
+}
+
+/// Beside a member this device knows to be contested or frozen: which of
+/// the two, in the list's words (D276), then what the service says.
+pub fn member_untrusted_lines(m: &iface::Member) -> Vec<String> {
+    let mark = match (m.frozen == Some(true), m.contested == Some(true)) {
+        (true, _) => Some("Can no longer be trusted"),
+        (false, true) => Some("Contested"),
+        _ => None,
+    };
+    mark.map(str::to_owned)
+        .into_iter()
+        .chain(said_text(m.untrusted.as_deref()))
+        .collect()
 }
 
 /// What is said beneath a group's members of those who have left it, or
@@ -5894,10 +5908,10 @@ impl Conversation {
     }
 }
 
-/// D199 (interface.md, `contacts`): the device this person met a contact
-/// through was removed.
+/// D199 (interface.md, `contacts`, in D275's words): the device this
+/// person met a contact through was removed.
 pub fn met_device_removed_line(name: &str) -> String {
-    format!("{name}'s identity says the device you met was removed. Meet {name} again to talk.")
+    format!("{name}'s devices say the one you met was removed. Meet {name} again to talk.")
 }
 
 /// A group offered in place of one the person is in, handed on or moved by
@@ -5944,6 +5958,13 @@ pub fn secrets_line(s: Option<&iface::SecretsShown>) -> Option<(String, bool)> {
         ),
     };
     Some((format!("{first} {disk}"), warn))
+}
+
+/// Whether `locked-out` has nothing to list: `status` counts no member's
+/// notice (D276) and lists no space this device cannot read. A service
+/// that does not count them is asked.
+pub fn no_locked_out(notices: Option<u64>, locked_here: usize) -> bool {
+    notices == Some(0) && locked_here == 0
 }
 
 /// A space this device cannot read what is new in (`status`' `spaces`:
@@ -6526,11 +6547,25 @@ mod tests {
         c.is_frozen = false;
         c.contested = true;
         assert_eq!(c.untrusted_mark().as_deref(), Some("Contested"));
+        // `conversations` says which itself (D276).
+        let frozen = Conversation::from(&iface::Conversation {
+            frozen: Some(true),
+            ..rec.clone()
+        });
+        assert_eq!(
+            frozen.untrusted_mark().as_deref(),
+            Some("Can no longer be trusted")
+        );
+        let contested = Conversation::from(&iface::Conversation {
+            contested: Some(true),
+            ..rec.clone()
+        });
+        assert_eq!(contested.untrusted_mark().as_deref(), Some("Contested"));
         assert_eq!(c.met_device_removed_line(), None);
         c.met_device_removed = true;
         assert_eq!(
             c.met_device_removed_line().as_deref(),
-            Some("Bo's identity says the device you met was removed. Meet Bo again to talk.")
+            Some("Bo's devices say the one you met was removed. Meet Bo again to talk.")
         );
         let plain = Conversation::from(&iface::Conversation {
             untrusted: None,
@@ -6611,6 +6646,17 @@ mod tests {
     /// space and since when; every member who says they cannot read one,
     /// to readers too, with who last changed who can read it, and the
     /// person's yes offered only where the service says they may give it.
+    #[test]
+    fn locked_out_is_asked_only_where_status_counts_some() {
+        assert!(no_locked_out(Some(0), 0));
+        assert!(!no_locked_out(Some(1), 0));
+        assert!(!no_locked_out(Some(0), 1), "this device cannot read one");
+        assert!(
+            !no_locked_out(None, 0),
+            "a service that does not count is asked"
+        );
+    }
+
     #[test]
     fn locked_out_spaces_and_notices_say_which_and_since_when() {
         let now = glib::DateTime::now_local().unwrap();
@@ -7149,6 +7195,27 @@ mod tests {
     /// what a test says of them.
     fn named_member(b: u8, name: &str) -> iface::Member {
         crate::records::test::member([b; 8], name)
+    }
+
+    #[test]
+    fn a_member_says_whether_contested_or_frozen() {
+        let plain = named_member(2, "Bo");
+        assert!(member_untrusted_lines(&plain).is_empty());
+        let said = "Bo can no longer be trusted: whoever holds their keys may not be them";
+        let frozen = iface::Member {
+            frozen: Some(true),
+            untrusted: Some(said.into()),
+            ..plain.clone()
+        };
+        assert_eq!(
+            member_untrusted_lines(&frozen),
+            ["Can no longer be trusted", said]
+        );
+        let contested = iface::Member {
+            contested: Some(true),
+            ..plain.clone()
+        };
+        assert_eq!(member_untrusted_lines(&contested), ["Contested"]);
     }
 
     #[test]
@@ -9312,8 +9379,8 @@ mod tests {
         t.lost_held = Some(vec!["Ana".into(), "Ben".into()]);
         let fallback = lost_held_line(&t).unwrap();
         t.lost_held_words = Some(
-            "Your lost device held your guardian keys for Ana and Ben. Tell them, so they can \
-             renew you as their guardian."
+            "Your lost device held what you need to guard Ana and Ben. Tell them, so they can \
+             make you their guardian again."
                 .into(),
         );
         assert_eq!(lost_held_line(&t).unwrap(), fallback);
