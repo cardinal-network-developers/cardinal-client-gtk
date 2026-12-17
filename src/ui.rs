@@ -145,6 +145,8 @@ struct State {
     /// asked, so that it is not asked on every refresh.
     locked: Option<iface::LockedOutReply>,
     locked_asked: Option<std::time::Instant>,
+    /// After a loss: what the review and the removal of a device need.
+    after_loss: AfterLoss,
 }
 
 /// The page a call takes over.
@@ -702,6 +704,8 @@ struct Ui {
     sync: gtk::Label,
     /// Changes in the folder that could not be saved, where there are any.
     not_saved: gtk::Label,
+    /// How many spaces wait for the person's review, until none (D243).
+    review: gtk::Button,
     stack: gtk::Stack,
     away: gtk::Label,
     /// The page it is on, whose title says whether a service answers.
@@ -1189,6 +1193,18 @@ fn message_widget(
         let carried = label(&model::carried_line(by.as_deref()), &["bubble-time"]);
         carried.set_halign(gtk::Align::End);
         bubble.append(&carried);
+    }
+    // Written with a device since removed: marked in place, never hidden,
+    // until its author's review, and after it where they said it was not
+    // them (`spaces.md#authors`, D212, D230).
+    let recovered = who(ui)
+        .filter(|id| !id.starts_with(model::GROUP_ID))
+        .and_then(|id| ui.state.borrow().after_loss.recovered.get(&id).copied());
+    if let Some(mark) = model::set_aside_mark(m, m.from.as_deref().unwrap_or(name), recovered) {
+        let marked = label(&mark, &["bubble-time"]);
+        marked.set_halign(gtk::Align::End);
+        bubble.add_css_class("set-aside");
+        bubble.append(&marked);
     }
     // At most 80% of the column, 88% at large text.
     let large = ui.state.borrow().text_size >= 150;
@@ -4028,6 +4044,17 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
     not_saved.set_margin_bottom(8);
     not_saved.set_visible(false);
     foot.append(&not_saved);
+    let review = gtk::Button::with_label("");
+    review.add_css_class("flat");
+    margins(&review, 0, 12);
+    review.set_margin_bottom(8);
+    review.set_visible(false);
+    if let Some(l) = review.child().and_downcast::<gtk::Label>() {
+        l.set_wrap(true);
+        l.set_xalign(0.0);
+        l.add_css_class("warning");
+    }
+    foot.append(&review);
 
     // New chat: Invite someone · Use an invitation · New group.
     let new_menu = gio::Menu::new();
@@ -4273,6 +4300,7 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
         places,
         sync,
         not_saved,
+        review,
         stack,
         away,
         away_page,
@@ -4331,6 +4359,7 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
             trust_lines: Vec::new(),
             locked: None,
             locked_asked: None,
+            after_loss: AfterLoss::default(),
         }),
     });
     connect(&ui);
@@ -5753,6 +5782,7 @@ async fn load(ui: &Rc<Ui>) {
     ui.not_saved.set_text(not_saved.as_deref().unwrap_or(""));
     ui.not_saved.set_visible(not_saved.is_some());
     draw_trust(ui, &status);
+    draw_after_loss(ui, &status).await;
     look_for_new_devices(ui, &status).await;
     let view = ui.state.borrow().view.clone();
     draw_network(ui, &status, &view);
@@ -8075,6 +8105,13 @@ async fn load_chat(ui: &Rc<Ui>, id: &str) {
             .recovered
             .set_text(recovered.as_deref().unwrap_or(""));
         ui.chat.recovered.set_visible(recovered.is_some());
+        // How their messages of a removed device are marked (D212).
+        let was = theirs.is_some_and(|x| x.recovered.is_some());
+        ui.state
+            .borrow_mut()
+            .after_loss
+            .recovered
+            .insert(id.to_owned(), was);
         // Guardians this device had not seen before the recovery came: no
         // longer quiet, so that the person checks with them another way.
         let new_guardians = theirs.is_some_and(|x| x.recovered_new_guardians == Some(true));
@@ -8526,7 +8563,7 @@ fn draw_moves(ui: &Rc<Ui>, c: &Conversation) {
         c.confirm_move(),
         c.moves_to_confirm(),
         c.moves_confirmed_to(),
-        c.did_not_stand_lines(),
+        c.did_not_stand_lines(&gone_device(ui)),
         c.not_posted_line(),
         c.held_back_line(),
         c.frozen,
@@ -8636,7 +8673,7 @@ fn draw_moves(ui: &Rc<Ui>, c: &Conversation) {
         _ => {}
     }
     let lines = c
-        .did_not_stand_lines()
+        .did_not_stand_lines(&gone_device(ui))
         .into_iter()
         .chain(c.not_posted_line());
     for line in lines {
@@ -9560,6 +9597,21 @@ fn draw_waiting(
         let says = [t.clone()];
         let done: Done = Some(Rc::new(move |u: &Rc<Ui>| {
             u.state.borrow_mut().told.retain(|x| *x != t)
+        }));
+        ask_all(&says, vec![(model::TOLD_SEEN, Vec::new(), done)]);
+    }
+    // Whom the person guards whose keys a lost device held, on the device
+    // that removed it (D247, D259), until OK; Your devices keeps saying it.
+    let lost = {
+        let a = &ui.state.borrow().after_loss;
+        a.lost_held
+            .clone()
+            .filter(|l| a.lost_held_seen.as_ref() != Some(l))
+    };
+    if let Some(l) = lost {
+        let says = [l.clone()];
+        let done: Done = Some(Rc::new(move |u: &Rc<Ui>| {
+            u.state.borrow_mut().after_loss.lost_held_seen = Some(l.clone())
         }));
         ask_all(&says, vec![(model::TOLD_SEEN, Vec::new(), done)]);
     }
@@ -13408,9 +13460,365 @@ fn draw_devices(ui: &Rc<Ui>, status: &iface::StatusReply) {
         let (u, key) = (ui.clone(), d.key.clone());
         rename.connect_clicked(move |_| rename_device(&u, &key, &name));
         inner.append(&rename);
+        // Another of the person's devices can be removed from here.
+        if !d.this {
+            let remove = gtk::Button::with_label(model::REMOVE_DEVICE);
+            remove.add_css_class("flat");
+            remove.set_valign(gtk::Align::Center);
+            remove.update_property(&[Property::Label(&format!("Remove {}", d.name))]);
+            let (u, key, name) = (ui.clone(), d.key.clone(), d.name.clone());
+            remove.connect_clicked(move |_| remove_device(&u, &key, &name));
+            inner.append(&remove);
+        }
         line.append(&inner);
         ui.devices.list.append(&line);
     }
+}
+
+/// After a loss (clients.md, "Recovery, step by step", step 7): what the
+/// window keeps of the review, of whom the person guards, and of who was
+/// recovered, between one refresh and the next.
+#[derive(Default)]
+struct AfterLoss {
+    /// The names of the person's devices, as `status` last said: a change
+    /// one made that fell, made by one no longer among them, fell with its
+    /// removal (D260).
+    devices: Vec<String>,
+    /// Whom a lost device held guardian keys for, in words, as `guarding`
+    /// last said on this device (D247, D259); and the words the person
+    /// said OK to, which are not shown above the chats again.
+    lost_held: Option<String>,
+    lost_held_seen: Option<String>,
+    /// By the window's key of a conversation with a person: whether they
+    /// were recovered by guardians, as `contacts` last said.
+    recovered: std::collections::HashMap<String, bool>,
+    /// The review, while it is open, and the box its spaces are drawn in.
+    page: Option<(gtk::Window, gtk::Box)>,
+    /// How many spaces wait for review, as `status` last said.
+    reviews: u64,
+}
+
+/// Whether a device of the person's, by name, is no longer theirs, as
+/// `status` last listed them; none is, before it has listed any.
+fn gone_device(ui: &Ui) -> impl Fn(&str) -> bool {
+    let devices = ui.state.borrow().after_loss.devices.clone();
+    move |d: &str| !devices.is_empty() && !devices.iter().any(|x| x == d)
+}
+
+/// From `status`: how many spaces wait for the person's review, on show
+/// until none do and leading to the review (D243); and, where the person's
+/// devices changed (or on the first look), whom the person guards whose
+/// keys a lost device held, which only the device that removed it says
+/// (D247, D259).
+async fn draw_after_loss(ui: &Rc<Ui>, status: &iface::StatusReply) {
+    let n = status.reviews_waiting.unwrap_or(0);
+    let devices: Vec<String> = status.devices.iter().map(|d| d.name.clone()).collect();
+    let (changed, reviews_were, open) = {
+        let mut s = ui.state.borrow_mut();
+        let a = &mut s.after_loss;
+        let changed = a.devices != devices;
+        let was = a.reviews;
+        a.devices = devices;
+        a.reviews = n;
+        (changed, was, a.page.is_some())
+    };
+    match model::reviews_waiting_line(n) {
+        Some(line) => {
+            ui.review.set_label(&line);
+            ui.review.set_tooltip_text(Some(model::REVIEW_TITLE));
+            if let Some(l) = ui.review.child().and_downcast::<gtk::Label>() {
+                l.set_wrap(true);
+                l.set_xalign(0.0);
+                l.add_css_class("warning");
+            }
+            ui.review.set_visible(true);
+        }
+        None => ui.review.set_visible(false),
+    }
+    if open && n != reviews_were {
+        draw_review(ui);
+    }
+    if changed {
+        let said = service::asked(iface::GuardingArgs::new())
+            .await
+            .ok()
+            .and_then(|t| model::lost_held_line(&t));
+        let mut s = ui.state.borrow_mut();
+        if s.after_loss.lost_held != said {
+            s.after_loss.lost_held = said;
+            drop(s);
+            refresh(ui);
+        }
+    }
+}
+
+/// The review (clients.md step 7): each space the removed devices wrote in,
+/// with the latest of what they wrote there, Not me from here beside each,
+/// and Keep all; the journal as one line, with the people only the old
+/// devices noted, marked; a space not here yet, to be reviewed when it
+/// arrives. Nothing is written until the person says so for a space.
+fn open_review(ui: &Rc<Ui>) {
+    if let Some((w, _)) = &ui.state.borrow().after_loss.page {
+        w.present();
+        return;
+    }
+    let win = gtk::Window::builder()
+        .title(model::REVIEW_TITLE)
+        .transient_for(&ui.window)
+        .modal(true)
+        .default_width(560)
+        .default_height(620)
+        .build();
+    let col = column(10);
+    margins(&col, 16, 16);
+    col.append(&label(model::REVIEW_TITLE, &["title-2"]));
+    col.append(&label(model::REVIEW_WHY, &["dim-label"]));
+    let list = column(12);
+    let scroll = gtk::ScrolledWindow::builder()
+        .child(&list)
+        .vexpand(true)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .build();
+    col.append(&scroll);
+    let close = gtk::Button::with_label("Close");
+    close.set_halign(gtk::Align::End);
+    let w = win.clone();
+    close.connect_clicked(move |_| w.close());
+    col.append(&close);
+    win.set_child(Some(&col));
+    closes_on_escape(&win);
+    let u = ui.clone();
+    win.connect_close_request(move |_| {
+        u.state.borrow_mut().after_loss.page = None;
+        glib::Propagation::Proceed
+    });
+    ui.state.borrow_mut().after_loss.page = Some((win.clone(), list));
+    win.present();
+    draw_review(ui);
+}
+
+/// The review's spaces, asked again and drawn.
+fn draw_review(ui: &Rc<Ui>) {
+    let ui = ui.clone();
+    glib::spawn_future_local(async move {
+        let listed = service::asked(iface::ReviewArgs::new()).await;
+        // Which of them is the person's journal, and, where one waits, the
+        // people only the old devices noted (D258).
+        let journals: Vec<[u8; 8]> = service::asked(iface::StatusArgs::new())
+            .await
+            .map(|s| {
+                s.spaces
+                    .iter()
+                    .filter(|x| x.kind == "journal")
+                    .map(|x| x.id)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let is_journal = |r: &iface::Review| journals.iter().any(|j| r.space.starts_with(j));
+        let any_journal = listed.as_ref().is_ok_and(|l| {
+            l.spaces
+                .iter()
+                .any(|r| is_journal(r) || r.name == "Your journal")
+        });
+        let people = if any_journal {
+            let seen = iface::ContactsArgs {
+                seen: Some(true),
+                ..iface::ContactsArgs::new()
+            };
+            service::asked(seen)
+                .await
+                .map(|c| model::journal_people(&c.contacts))
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let Some((_, list)) = ui.state.borrow().after_loss.page.clone() else {
+            return;
+        };
+        clear(&list);
+        let spaces = match listed {
+            Ok(l) => l.spaces,
+            Err(e) => {
+                list.append(&label(&e, &["warning"]));
+                return;
+            }
+        };
+        if spaces.is_empty() {
+            list.append(&label("Nothing waits for your review.", &[]));
+        }
+        let now =
+            glib::DateTime::now_local().unwrap_or_else(|_| glib::DateTime::now_utc().unwrap());
+        for r in &spaces {
+            let shown = model::review_shown(r, is_journal(r), &now);
+            let journal =
+                shown.latest.is_empty() && shown.note.as_deref() == Some(model::JOURNAL_NOTE);
+            list.append(&review_card(
+                &ui,
+                &shown,
+                if journal { &people } else { &[] },
+            ));
+        }
+    });
+}
+
+/// The messages of a space in the review, each by its id, with its Not me
+/// from here.
+type NotMe = Rc<RefCell<Vec<([u8; 16], gtk::CheckButton)>>>;
+
+/// One space of the review: its name, the latest of what the removed
+/// devices wrote, each with Not me from here, and Keep all (Keep the rest
+/// once any is marked), which sends the person's word for it.
+fn review_card(ui: &Rc<Ui>, r: &model::ReviewShown, marked_people: &[String]) -> gtk::Box {
+    let card = column(6);
+    card.add_css_class("card");
+    margins(&card, 8, 10);
+    card.append(&label(&r.name, &["heading"]));
+    if let Some(note) = &r.note {
+        card.append(&label(note, &["dim-label", "small"]));
+    }
+    for p in marked_people {
+        card.append(&label(p, &["warning", "small"]));
+    }
+    let keep = gtk::Button::with_label(model::KEEP_ALL);
+    keep.add_css_class("suggested-action");
+    keep.set_halign(gtk::Align::End);
+    keep.update_property(&[Property::Label(&format!("{}: {}", model::KEEP_ALL, r.name))]);
+    let marks: NotMe = Rc::default();
+    for (id, line) in &r.latest {
+        let one = row(8);
+        let says = label(line, &[]);
+        says.set_hexpand(true);
+        one.append(&says);
+        let not_me = gtk::CheckButton::with_label(model::NOT_ME);
+        not_me.update_property(&[Property::Label(&format!("{}: {line}", model::NOT_ME))]);
+        not_me.set_valign(gtk::Align::Center);
+        let (marks2, keep2, name) = (marks.clone(), keep.clone(), r.name.clone());
+        not_me.connect_toggled(move |_| {
+            let n = marks2
+                .borrow()
+                .iter()
+                .filter(|(_, c)| c.is_active())
+                .count();
+            let words = model::keep_words(n);
+            keep2.set_label(words);
+            keep2.update_property(&[Property::Label(&format!("{words}: {name}"))]);
+        });
+        one.append(&not_me);
+        marks.borrow_mut().push((*id, not_me));
+        card.append(&one);
+    }
+    if r.held {
+        let (u, space, name) = (ui.clone(), r.space, r.name.clone());
+        keep.connect_clicked(move |b| {
+            let not_me: Vec<[u8; 16]> = marks
+                .borrow()
+                .iter()
+                .filter(|(_, c)| c.is_active())
+                .map(|(id, _)| *id)
+                .collect();
+            b.set_sensitive(false);
+            let (u, b, name) = (u.clone(), b.clone(), name.clone());
+            let req = model::review_keep(&space, &not_me);
+            glib::spawn_future_local(async move {
+                match service::asked(req).await {
+                    Ok(_) => say(&u, &model::review_kept_line(&name, not_me.len()), None),
+                    Err(e) => {
+                        say(&u, &e, None);
+                        b.set_sensitive(true);
+                    }
+                }
+                draw_review(&u);
+                refresh(&u);
+            });
+        });
+        card.append(&keep);
+    }
+    card
+}
+
+/// Removes another of the person's devices, asked first: lost or stolen,
+/// or no longer used (`spaces.md#authors`), each said plainly.
+fn remove_device(ui: &Rc<Ui>, key: &str, name: &str) {
+    let d = adw::AlertDialog::new(
+        Some(&model::remove_device_title(name)),
+        Some(&model::remove_device_says(name)),
+    );
+    d.add_response("cancel", "Cancel");
+    d.add_response("retired", model::REMOVE_RETIRED);
+    d.add_response("lost", model::REMOVE_LOST);
+    d.set_response_appearance("lost", adw::ResponseAppearance::Destructive);
+    d.set_default_response(Some("cancel"));
+    d.set_close_response("cancel");
+    let (u, key) = (ui.clone(), key.to_owned());
+    d.connect_response(None, move |_, answer| {
+        let lost = match answer {
+            "lost" => true,
+            "retired" => false,
+            _ => return,
+        };
+        send_removal(&u, &key, lost, None);
+    });
+    d.present(Some(&ui.window));
+}
+
+/// `remove-device`, with the person's words where the service asked for
+/// them (error 5); what it says, which software MUST show, after.
+fn send_removal(ui: &Rc<Ui>, key: &str, lost: bool, words: Option<String>) {
+    let req = iface::RemoveDeviceArgs {
+        who: Some(records::held(key)),
+        lost: Some(lost),
+        words,
+    };
+    let (u, key) = (ui.clone(), key.to_owned());
+    glib::spawn_future_local(async move {
+        match service::refused_typed(req).await {
+            Ok(r) => {
+                let lines = model::removed_lines(&r, lost);
+                if lines.len() > 1 {
+                    let d = adw::AlertDialog::new(Some(&format!("Removed {}", r.name)), None);
+                    d.set_body(&lines.join("\n\n"));
+                    d.add_response("ok", "OK");
+                    d.present(Some(&u.window));
+                } else {
+                    say(&u, &lines[0], None);
+                }
+            }
+            Err(e) if e.status == iface::status::NEEDS_WORDS => {
+                ask_words_to_remove(&u, &key, lost, &e.why)
+            }
+            Err(e) => say(&u, &e.why, None),
+        }
+        refresh(&u);
+    });
+}
+
+/// The service says only the recovery words can remove it: they are asked
+/// for, and the removal sent again with them.
+fn ask_words_to_remove(ui: &Rc<Ui>, key: &str, lost: bool, why: &str) {
+    let words = gtk::PasswordEntry::new();
+    words.set_show_peek_icon(true);
+    words.set_property("placeholder-text", "Your 24 recovery words");
+    words.update_property(&[Property::Label("Your 24 recovery words")]);
+    let d = adw::AlertDialog::new(
+        Some("Your recovery words"),
+        Some(&model::remove_words_says(why)),
+    );
+    d.set_extra_child(Some(&words));
+    d.add_response("cancel", "Cancel");
+    d.add_response("remove", model::REMOVE);
+    d.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
+    d.set_default_response(Some("remove"));
+    d.set_close_response("cancel");
+    let (u, key) = (ui.clone(), key.to_owned());
+    d.connect_response(Some("remove"), move |_, _| {
+        let typed = words
+            .text()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        send_removal(&u, &key, lost, Some(typed));
+    });
+    d.present(Some(&ui.window));
 }
 
 /// Renames one of the person's devices, this one or another, on all of them.
@@ -14773,6 +15181,8 @@ fn add_device(ui: &Rc<Ui>) {
 }
 
 fn connect(ui: &Rc<Ui>) {
+    let u = ui.clone();
+    ui.review.connect_clicked(move |_| open_review(&u));
     let u = ui.clone();
     ui.setup.begin.connect_clicked(move |_| begin_setup(&u));
     connect_recovering(ui);

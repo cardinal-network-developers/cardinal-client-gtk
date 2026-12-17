@@ -1230,8 +1230,8 @@ pub mod old {
                 .map(str::to_owned)
                 .unwrap_or_else(|| format!("the device {}", l["key"].as_str().unwrap_or("")));
             set_aside.push(format!(
-                "{n} things written with {name} are set aside, not kept, since they may \
-                 not be yours."
+                "{n} things written with {name} wait for your review, and are shown marked \
+                 until then."
             ));
         }
         model::NewWords { words, pair, set_aside }
