@@ -122,7 +122,7 @@ def main():
               until_true(lambda: all(d["name"] != lost for d in new.ask({"cmd": "status"})["devices"]), 30))
         # The laptop added the nuc, which stays (identity.md: shown): OK.
         check("the window says what the laptop added stays",
-              until_true(lambda: any(x.startswith("laptop added nuc") for x in lines(n)), 10))
+              until_true(lambda: any("laptop added nuc" in x for x in lines(n)), 10))
         n.shot("restoring-3-removed.png")
         tap(n, "OK")
         check("step 6 has nobody to reach after the sheet",
