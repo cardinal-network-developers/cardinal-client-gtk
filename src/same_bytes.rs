@@ -640,36 +640,45 @@ fn guardian_and_recovery_requests_say_what_they_said_by_name() {
         };
         assert_eq!(old, typed.unwrap(), "{cmd}");
     }
+    // Someone accepted as a guardian is named as `guarding` names them, by
+    // name: it lists those who asked by name alone.
     for n in ["Bo", "Bo Smith", P, "", "Élise"] {
-        same(named!({"cmd": "guardians-ask", "who": n}), ui::guardians_ask(n));
         same(named!({"cmd": "guarding-accept", "who": n}), ui::guarding_accept(n));
-        same(named!({"cmd": "guarding-invite", "who": n}), ui::guarding_invite(n));
-        same(named!({"cmd": "guarding-caution", "who": n}), ui::guarding_caution(n));
+    }
+    // A contact asked to be a guardian, by id; someone guarded, by their
+    // identity whole, as `guarding` gives it (a name may be another's too,
+    // D141).
+    same(named!({"cmd": "guardians-ask", "who": api::id(P)}), ui::guardians_ask(&p()));
+    for whole in [[7u8; 32], [0xe1; 32]] {
+        let n = api::id(&hex::encode(whole));
+        let w = &whole;
+        same(named!({"cmd": "guarding-invite", "who": n.clone()}), ui::guarding_invite(w));
+        same(named!({"cmd": "guarding-caution", "who": n.clone()}), ui::guarding_caution(w));
         for print in ["apple brick cloud dune ember", "", " two  spaces "] {
             same(
-                named!({"cmd": "guarding-never", "who": n, "fingerprint": print}),
-                ui::guarding_never(n, print),
+                named!({"cmd": "guarding-never", "who": n.clone(), "fingerprint": print}),
+                ui::guarding_never(w, print),
             );
             for understood in [true, false] {
                 // As heed built them: a change with its fingerprint where it
                 // has one, a recovery with the words typed.
                 let mut change = named!({
-                    "cmd": "guarding-confirm-change", "who": n, "understood": understood,
+                    "cmd": "guarding-confirm-change", "who": n.clone(), "understood": understood,
                 });
-                same(change.clone(), ui::confirm_change(n, None, understood));
+                same(change.clone(), ui::confirm_change(w, None, understood));
                 change["fingerprint"] = named!(print);
-                same(change, ui::confirm_change(n, Some(print), understood));
+                same(change, ui::confirm_change(w, Some(print), understood));
                 for (cmd, act) in [("guarding-endorse", model::Heed::Endorse), ("guarding-confirm", model::Heed::Confirm)] {
                     let old = named!({
                         "cmd": if act == model::Heed::Endorse { "guarding-endorse" } else { "guarding-confirm" },
-                        "who": n,
+                        "who": n.clone(),
                         "fingerprint": print.trim(),
                         "understood": understood,
                     });
                     assert_eq!(old["cmd"].as_str(), Some(cmd));
                     match act {
-                        model::Heed::Endorse => same(old, ui::endorse(n, print.trim(), understood)),
-                        _ => same(old, ui::confirm_recovery(n, print.trim(), understood)),
+                        model::Heed::Endorse => same(old, ui::endorse(w, print.trim(), understood)),
+                        _ => same(old, ui::confirm_recovery(w, print.trim(), understood)),
                     }
                 }
             }
@@ -679,9 +688,11 @@ fn guardian_and_recovery_requests_say_what_they_said_by_name() {
         same(named!({"cmd": "guardians-object", "fingerprint": print}), ui::guardians_object(print));
     }
     // Choosing: the first take the words, typed as they are; a change none.
-    let who = vec!["Bo".to_owned(), "Cy".to_owned(), P.to_owned()];
+    // Contacts by id.
+    let who = [p(), q()];
     for (threshold, days) in [(2u64, 7u64), (1, 1), (3, 30)] {
-        let old = named!({"cmd": "guardians-set", "who": who, "threshold": threshold, "delay": days * 86_400});
+        let mut old = named!({"cmd": "guardians-set", "threshold": threshold, "delay": days * 86_400});
+        old["who"] = Value::List(vec![api::id(P), api::id(Q)]);
         same(old.clone(), ui::guardians_set(&who, threshold, days * 86_400, None));
         for words in ["one two three", ""] {
             let mut first = old.clone();

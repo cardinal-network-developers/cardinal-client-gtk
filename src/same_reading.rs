@@ -1053,9 +1053,14 @@ pub mod old {
 
     fn guarded(out: &mut Vec<Shown>, g: &Value, now: u64) {
         let name = g["name"].as_str().unwrap_or("?").to_owned();
+        let who: [u8; 32] = hex::decode(g["id"].as_str().unwrap_or_default())
+            .ok()
+            .and_then(|b| b.try_into().ok())
+            .unwrap_or_default();
         let threshold = g["threshold"].as_u64().unwrap_or(0);
         out.push(Shown::Guards {
             name: name.clone(),
+            who,
             line: format!(
                 "{name}: one of {} guardians, any {threshold} of them after {}.",
                 g["guardians"].as_u64().unwrap_or(0),
@@ -1073,7 +1078,7 @@ pub mod old {
             ));
         }
         for r in g["recoveries"].as_array().into_iter().flatten() {
-            recovery(&mut more, &name, threshold, r, now);
+            recovery(&mut more, (&name, &who), threshold, r, now);
         }
         if let Some(w) = g["warning"].as_str() {
             more.push(Shown::Line(w.to_owned(), &["warning"]));
@@ -1085,14 +1090,14 @@ pub mod old {
             ));
         }
         for ch in g["changes"].as_array().into_iter().flatten() {
-            change(&mut more, &name, ch, now);
+            change(&mut more, (&name, &who), ch, now);
         }
         if !more.is_empty() {
             out.push(Shown::Under(more));
         }
     }
 
-    fn recovery(col: &mut Vec<Shown>, name: &str, threshold: u64, r: &Value, now: u64) {
+    fn recovery(col: &mut Vec<Shown>, (name, who): (&str, &[u8; 32]), threshold: u64, r: &Value, now: u64) {
         let print = r["fingerprint"].as_str().unwrap_or("").to_owned();
         if r["in_effect"] == true {
             col.push(Shown::Line(format!("{name} is back, on their new device."), &["dim-label"]));
@@ -1169,11 +1174,12 @@ pub mod old {
         col.push(Shown::Heeding {
             act: act.filter(|a| *a != Heed::Confirm || wait_over).map(|a| (a, caution)),
             name: name.to_owned(),
+            who: *who,
             print,
         });
     }
 
-    fn change(col: &mut Vec<Shown>, name: &str, ch: &Value, now: u64) {
+    fn change(col: &mut Vec<Shown>, (name, who): (&str, &[u8; 32]), ch: &Value, now: u64) {
         if ch["in_effect"] == true {
             return;
         }
@@ -1207,6 +1213,7 @@ pub mod old {
         if act {
             col.push(Shown::ConfirmChange {
                 name: name.to_owned(),
+                who: *who,
                 caution: ch["caution"].as_str().map(str::to_owned),
                 print: ch["fingerprint"].as_str().map(str::to_owned),
             });

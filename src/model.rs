@@ -1051,8 +1051,12 @@ pub enum Shown {
     /// Someone who asked this person to guard them, with Accept.
     AskedBy(String),
     /// Someone this person guards: what is said of them, and Recovery
-    /// invitation… for them.
-    Guards { name: String, line: String },
+    /// invitation… for them; `who`, their identity, as requests name them.
+    Guards {
+        name: String,
+        who: [u8; 32],
+        line: String,
+    },
     /// What is said under someone guarded, set in.
     Under(Vec<Shown>),
     /// A recovery's buttons: what may be done now, with the service's
@@ -1060,11 +1064,13 @@ pub enum Shown {
     Heeding {
         act: Option<(Heed, Option<String>)>,
         name: String,
+        who: [u8; 32],
         print: String,
     },
     /// Confirm the change…, of someone's guardians.
     ConfirmChange {
         name: String,
+        who: [u8; 32],
         caution: Option<String>,
         print: Option<String>,
     },
@@ -1329,7 +1335,12 @@ pub struct Recovering<'a> {
 
 /// Where a recovery of someone this person guards stands, and what they
 /// may do now.
-pub fn recovery_shown(name: &str, threshold: u64, r: &Recovering<'_>, now: u64) -> Vec<Shown> {
+pub fn recovery_shown(
+    (name, who): (&str, &[u8; 32]),
+    threshold: u64,
+    r: &Recovering<'_>,
+    now: u64,
+) -> Vec<Shown> {
     if r.in_effect {
         return vec![Shown::Line(format!("{name} is back, on their new device."), &["dim-label"])];
     }
@@ -1409,6 +1420,7 @@ pub fn recovery_shown(name: &str, threshold: u64, r: &Recovering<'_>, now: u64) 
             .filter(|a| *a != Heed::Confirm || wait_over)
             .map(|a| (a, r.caution.map(str::to_owned))),
         name: name.to_owned(),
+        who: *who,
         print: r.print.to_owned(),
     });
     out
@@ -1417,7 +1429,7 @@ pub fn recovery_shown(name: &str, threshold: u64, r: &Recovering<'_>, now: u64) 
 /// A change of guardians asked for by someone this person guards.
 #[allow(clippy::too_many_arguments)]
 pub fn change_shown(
-    name: &str,
+    (name, who): (&str, &[u8; 32]),
     in_effect: bool,
     guardians: u64,
     threshold: u64,
@@ -1461,6 +1473,7 @@ pub fn change_shown(
     if act {
         out.push(Shown::ConfirmChange {
             name: name.to_owned(),
+            who: *who,
             caution: caution.map(str::to_owned),
             print: print.map(str::to_owned),
         });
@@ -1495,7 +1508,7 @@ pub fn guarded_under(g: &iface::Guarded, now: u64) -> Vec<Shown> {
             objected: r.objected,
             caution: r.caution.as_deref(),
         };
-        out.extend(recovery_shown(name, g.threshold, &r, now));
+        out.extend(recovery_shown((name, &g.id), g.threshold, &r, now));
     }
     if let Some(w) = &g.warning {
         out.push(Shown::Line(w.clone(), &["warning"]));
@@ -1508,7 +1521,7 @@ pub fn guarded_under(g: &iface::Guarded, now: u64) -> Vec<Shown> {
     }
     for ch in &g.changes {
         out.extend(change_shown(
-            name,
+            (name, &g.id),
             ch.in_effect == Some(true),
             ch.guardians,
             ch.threshold,
@@ -1549,6 +1562,7 @@ pub fn guarding_shown(t: &iface::GuardingReply, now: u64) -> Vec<Shown> {
     for g in &t.guarding {
         out.push(Shown::Guards {
             name: g.name.clone(),
+            who: g.id,
             line: guards_line(&g.name, g.guardians, g.threshold, &g.delay_text),
         });
         let under = guarded_under(g, now);

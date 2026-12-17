@@ -78,10 +78,12 @@ purpose (below).
   `model::still_in`, `model::taken_out`, `model::reach_words`. A person
   is named by id wherever the window has one, since any name may be
   another's too (D141): `group-create`, `group-add`, `group-role`,
-  `group-remove`, `group-connect`, `introduce` and `accept`'s `for` (piece
-  5). Where the way by name named someone by text and no id is at hand
-  (a guardian's name from `guardians` or `guarding`, the asker of an
-  introduction request), the typed way names them so too
+  `group-remove`, `group-connect`, `introduce`, `accept`'s `for`,
+  `guardians-ask`, `guardians-set` and every `guarding-*` but `-accept`
+  (piece 5). Where the way by name named someone by text and no id is at
+  hand (someone who asked this person to guard them, whom `guarding`'s
+  `asked` names by name alone; the asker of an introduction request), the
+  typed way names them so too
   (`Reference::Typed`), so that the bytes stay the same; and
   `group-rejoin` still names its group by its id as text, on purpose
   (`ui::rejoin`).

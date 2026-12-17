@@ -13448,7 +13448,11 @@ fn draw_shown(ui: &Rc<Ui>, col: &gtk::Box, items: &[model::Shown]) {
                 line.append(&accept);
                 col.append(&line);
             }
-            Shown::Guards { name, line: said } => {
+            Shown::Guards {
+                name,
+                who,
+                line: said,
+            } => {
                 let line = row(12);
                 let words = label(said, &[]);
                 words.set_hexpand(true);
@@ -13461,11 +13465,11 @@ fn draw_shown(ui: &Rc<Ui>, col: &gtk::Box, items: &[model::Shown]) {
                 invite.update_property(&[Property::Label(&format!(
                     "A recovery invitation for {name}"
                 ))]);
-                let (u, n) = (ui.clone(), name.clone());
+                let (u, n, who) = (ui.clone(), name.clone(), *who);
                 invite.connect_clicked(move |_| {
                     let (u, n) = (u.clone(), n.clone());
                     glib::spawn_future_local(async move {
-                        match service::asked(guarding_invite(&n)).await {
+                        match service::asked(guarding_invite(&who)).await {
                             Ok(v) => show_invitation(
                                 &u,
                                 "Recovery invitation",
@@ -13491,30 +13495,42 @@ fn draw_shown(ui: &Rc<Ui>, col: &gtk::Box, items: &[model::Shown]) {
                 draw_shown(ui, &more, items);
                 col.append(&more);
             }
-            Shown::Heeding { act, name, print } => {
+            Shown::Heeding {
+                act,
+                name,
+                who,
+                print,
+            } => {
                 let buttons = row(8);
+                let who = *who;
                 if let Some((act, caution)) = act {
                     let act = *act;
                     let go = gtk::Button::with_label(act.button());
                     go.add_css_class("suggested-action");
                     let (u, n, caution) = (ui.clone(), name.clone(), caution.clone());
-                    go.connect_clicked(move |_| heed(&u, act, &n, caution.as_deref(), None));
+                    go.connect_clicked(move |_| heed(&u, act, (&n, &who), caution.as_deref(), None));
                     buttons.append(&go);
                 }
                 let never = gtk::Button::with_label("Never confirm this one…");
                 never.add_css_class("flat");
                 let (u, n, p) = (ui.clone(), name.clone(), print.clone());
-                never.connect_clicked(move |_| never_confirm(&u, &n, &p));
+                never.connect_clicked(move |_| never_confirm(&u, (&n, &who), &p));
                 buttons.append(&never);
                 col.append(&buttons);
             }
-            Shown::ConfirmChange { name, caution, print } => {
+            Shown::ConfirmChange {
+                name,
+                who,
+                caution,
+                print,
+            } => {
                 let go = gtk::Button::with_label(Heed::Change.button());
                 go.set_halign(gtk::Align::Start);
                 go.add_css_class("suggested-action");
                 let (u, n, caution, print) = (ui.clone(), name.clone(), caution.clone(), print.clone());
+                let who = *who;
                 go.connect_clicked(move |_| {
-                    heed(&u, Heed::Change, &n, caution.as_deref(), print.as_deref())
+                    heed(&u, Heed::Change, (&n, &who), caution.as_deref(), print.as_deref())
                 });
                 col.append(&go);
             }
@@ -13531,7 +13547,14 @@ fn typed_words(text: &str) -> usize {
 
 /// Shows the service's warning, asks for "I understand", and for a
 /// recovery the five words the person reads out; then does it.
-fn heed(ui: &Rc<Ui>, act: Heed, name: &str, caution: Option<&str>, change: Option<&str>) {
+fn heed(
+    ui: &Rc<Ui>,
+    act: Heed,
+    (name, who): (&str, &[u8; 32]),
+    caution: Option<&str>,
+    change: Option<&str>,
+) {
+    let who = *who;
     let win = gtk::Window::builder()
         .title(act.title(name))
         .transient_for(&ui.window)
@@ -13545,9 +13568,9 @@ fn heed(ui: &Rc<Ui>, act: Heed, name: &str, caution: Option<&str>, change: Optio
     col.append(&warning);
     if caution.is_none() {
         // The warning comes from the service, whichever way it is asked.
-        let (w, n) = (warning.clone(), name.to_owned());
+        let w = warning.clone();
         glib::spawn_future_local(async move {
-            if let Ok(v) = service::asked(guarding_caution(&n)).await {
+            if let Ok(v) = service::asked(guarding_caution(&who)).await {
                 w.set_text(&v.caution);
             }
         });
@@ -13607,11 +13630,11 @@ fn heed(ui: &Rc<Ui>, act: Heed, name: &str, caution: Option<&str>, change: Optio
         let (u, w, n, er) = (u.clone(), w.clone(), n.clone(), er.clone());
         glib::spawn_future_local(async move {
             let done = match act {
-                Heed::Change => service::asked(confirm_change(&n, change.as_deref(), understood))
+                Heed::Change => service::asked(confirm_change(&who, change.as_deref(), understood))
                     .await
                     .map(drop),
-                Heed::Endorse => service::asked(endorse(&n, &heard, understood)).await.map(drop),
-                Heed::Confirm => service::asked(confirm_recovery(&n, &heard, understood))
+                Heed::Endorse => service::asked(endorse(&who, &heard, understood)).await.map(drop),
+                Heed::Confirm => service::asked(confirm_recovery(&who, &heard, understood))
                     .await
                     .map(drop),
             };
@@ -13632,7 +13655,8 @@ fn heed(ui: &Rc<Ui>, act: Heed, name: &str, caution: Option<&str>, change: Optio
 /// Never to confirm a recovery of someone this person guards, on all their
 /// devices: for one the person says is not theirs, or a new device they
 /// lost before it was done.
-fn never_confirm(ui: &Rc<Ui>, name: &str, print: &str) {
+fn never_confirm(ui: &Rc<Ui>, (name, who): (&str, &[u8; 32]), print: &str) {
+    let who = *who;
     let win = gtk::Window::builder()
         .title("Never confirm this recovery")
         .transient_for(&ui.window)
@@ -13666,15 +13690,9 @@ fn never_confirm(ui: &Rc<Ui>, name: &str, print: &str) {
     win.set_child(Some(&col));
     let w = win.clone();
     cancel.connect_clicked(move |_| w.close());
-    let (u, w, n, p, er) = (
-        ui.clone(),
-        win.clone(),
-        name.to_owned(),
-        print.to_owned(),
-        error.clone(),
-    );
+    let (u, w, p, er) = (ui.clone(), win.clone(), print.to_owned(), error.clone());
     never.connect_clicked(move |_| {
-        let req = guarding_never(&n, &p);
+        let req = guarding_never(&who, &p);
         let (u, w, er) = (u.clone(), w.clone(), er.clone());
         glib::spawn_future_local(async move {
             match service::asked(req).await {
@@ -13734,14 +13752,14 @@ fn show_invitation(ui: &Rc<Ui>, title: &str, heading: &str, says: &str, code: &s
 }
 
 /// Trusted contacts this person could ask to be a guardian.
-async fn trusted_contacts() -> Vec<String> {
+async fn trusted_contacts() -> Vec<(String, [u8; 8])> {
     let Ok(v) = service::asked(iface::ContactsArgs::new()).await else {
         return Vec::new();
     };
     v.contacts
         .into_iter()
         .filter(|c| c.trusted && !c.refused)
-        .map(|c| c.name)
+        .map(|c| (c.name, c.identity))
         .collect()
 }
 
@@ -13791,7 +13809,7 @@ fn ask_guardians(ui: &Rc<Ui>) {
                 &["dim-label"],
             ));
         }
-        for name in people {
+        for (name, id) in people {
             let line = row(12);
             let who = label(&name, &[]);
             who.set_hexpand(true);
@@ -13808,9 +13826,9 @@ fn ask_guardians(ui: &Rc<Ui>) {
             }
             let u = u.clone();
             asking.connect_clicked(move |b| {
-                let (u, b, n) = (u.clone(), b.clone(), name.clone());
+                let (u, b) = (u.clone(), b.clone());
                 glib::spawn_future_local(async move {
-                    match service::asked(guardians_ask(&n)).await {
+                    match service::asked(guardians_ask(&id)).await {
                         Ok(_) => {
                             b.set_label("Asked");
                             b.set_sensitive(false);
@@ -13890,7 +13908,7 @@ fn choose_guardians(ui: &Rc<Ui>) {
     let w = win.clone();
     cancel.connect_clicked(move |_| w.close());
 
-    let checks: Rc<RefCell<Vec<(String, gtk::CheckButton)>>> = Rc::default();
+    let checks: Rc<RefCell<Vec<([u8; 8], gtk::CheckButton)>>> = Rc::default();
     // More than half of those chosen, which is what the service takes.
     let fit = {
         let (checks, threshold, set) = (checks.clone(), threshold.clone(), set.clone());
@@ -13926,7 +13944,7 @@ fn choose_guardians(ui: &Rc<Ui>) {
         }
         let (asked, ready) = (mine.asked, mine.ready);
         let people = trusted_contacts().await;
-        for name in &people {
+        for (name, id) in &people {
             let line = row(8);
             let check = gtk::CheckButton::with_label(name);
             check.set_active(now.contains(name));
@@ -13945,7 +13963,7 @@ fn choose_guardians(ui: &Rc<Ui>) {
             };
             line.append(&label(note, &["dim-label", "small"]));
             l.append(&line);
-            ch.borrow_mut().push((name.clone(), check));
+            ch.borrow_mut().push((*id, check));
         }
         if people.is_empty() {
             l.append(&label(
@@ -13965,11 +13983,11 @@ fn choose_guardians(ui: &Rc<Ui>) {
         error.clone(),
     );
     set.connect_clicked(move |_| {
-        let who: Vec<String> = ch
+        let who: Vec<[u8; 8]> = ch
             .borrow()
             .iter()
             .filter(|(_, c)| c.is_active())
-            .map(|(n, _)| n.clone())
+            .map(|(n, _)| *n)
             .collect();
         let days = [1u64, 3, 7, 30][dl.selected().min(3) as usize];
         let words = wd.is_visible().then(|| wd.text().trim().to_owned());
@@ -14957,20 +14975,23 @@ fn by_name(who: &str) -> Option<Reference> {
     Some(Reference::Typed(who.to_owned()))
 }
 
-/// Asking someone to be a guardian.
-pub(crate) fn guardians_ask(who: &str) -> iface::GuardiansAskArgs {
-    iface::GuardiansAskArgs { who: by_name(who) }
+/// Asking a contact to be a guardian, by their id.
+pub(crate) fn guardians_ask(who: &[u8; 8]) -> iface::GuardiansAskArgs {
+    iface::GuardiansAskArgs {
+        who: Some(records::id(who)),
+    }
 }
 
-/// Choosing guardians, or changing them; the first take the words.
+/// Choosing guardians, or changing them, of contacts by their ids; the
+/// first take the words.
 pub(crate) fn guardians_set(
-    who: &[String],
+    who: &[[u8; 8]],
     threshold: u64,
     delay: u64,
     words: Option<String>,
 ) -> iface::GuardiansSetArgs {
     iface::GuardiansSetArgs {
-        who: Some(who.iter().map(|n| Reference::Typed(n.clone())).collect()),
+        who: Some(who.iter().map(|p| records::id(p)).collect()),
         threshold: Some(threshold),
         delay: Some(delay),
         words,
@@ -14989,54 +15010,63 @@ pub(crate) fn guarding_accept(who: &str) -> iface::GuardingAcceptArgs {
     iface::GuardingAcceptArgs { who: by_name(who) }
 }
 
+// Someone guarded is named by their identity, as `guarding` gives it: a
+// name may be another's too (D141).
+
 /// A recovery invitation for someone guarded.
-pub(crate) fn guarding_invite(who: &str) -> iface::GuardingInviteArgs {
+pub(crate) fn guarding_invite(who: &[u8; 32]) -> iface::GuardingInviteArgs {
     iface::GuardingInviteArgs {
-        who: by_name(who),
+        who: Some(records::id(who)),
         at: None,
     }
 }
 
 /// The service's warning, before a guardian does what it warns of.
-pub(crate) fn guarding_caution(who: &str) -> iface::GuardingCautionArgs {
-    iface::GuardingCautionArgs { who: by_name(who) }
+pub(crate) fn guarding_caution(who: &[u8; 32]) -> iface::GuardingCautionArgs {
+    iface::GuardingCautionArgs {
+        who: Some(records::id(who)),
+    }
 }
 
 /// Confirming someone's change of guardians.
 pub(crate) fn confirm_change(
-    who: &str,
+    who: &[u8; 32],
     print: Option<&str>,
     understood: bool,
 ) -> iface::GuardingConfirmChangeArgs {
     iface::GuardingConfirmChangeArgs {
-        who: by_name(who),
+        who: Some(records::id(who)),
         fingerprint: print.map(str::to_owned),
         understood: Some(understood),
     }
 }
 
 /// Agreeing to someone's recovery, with the five words they read out.
-pub(crate) fn endorse(who: &str, print: &str, understood: bool) -> iface::GuardingEndorseArgs {
+pub(crate) fn endorse(who: &[u8; 32], print: &str, understood: bool) -> iface::GuardingEndorseArgs {
     iface::GuardingEndorseArgs {
-        who: by_name(who),
+        who: Some(records::id(who)),
         fingerprint: Some(print.to_owned()),
         understood: Some(understood),
     }
 }
 
 /// Confirming someone's recovery, after the wait.
-pub(crate) fn confirm_recovery(who: &str, print: &str, understood: bool) -> iface::GuardingConfirmArgs {
+pub(crate) fn confirm_recovery(
+    who: &[u8; 32],
+    print: &str,
+    understood: bool,
+) -> iface::GuardingConfirmArgs {
     iface::GuardingConfirmArgs {
-        who: by_name(who),
+        who: Some(records::id(who)),
         fingerprint: Some(print.to_owned()),
         understood: Some(understood),
     }
 }
 
 /// Never to confirm one recovery of someone guarded.
-pub(crate) fn guarding_never(who: &str, print: &str) -> iface::GuardingNeverArgs {
+pub(crate) fn guarding_never(who: &[u8; 32], print: &str) -> iface::GuardingNeverArgs {
     iface::GuardingNeverArgs {
-        who: by_name(who),
+        who: Some(records::id(who)),
         fingerprint: Some(print.to_owned()),
     }
 }
