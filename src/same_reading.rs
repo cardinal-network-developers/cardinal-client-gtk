@@ -991,10 +991,32 @@ pub mod old {
             .filter_map(|n| n["name"].as_str())
             .map(model::no_longer_needed)
             .collect();
-        if asked.is_empty() && accepted.is_empty() && people.is_empty() && gone.is_empty() {
+        // whom the lost device held guardian keys for (D247)
+        let held = strings(&theirs["lost_held"]);
+        let lost = match theirs["lost_held_words"].as_str().map(str::trim) {
+            Some(w) if !w.is_empty() => Some(match w.ends_with('.') {
+                true => w.to_owned(),
+                false => format!("{w}."),
+            }),
+            _ if !held.is_empty() => Some(format!(
+                "Your lost device held your guardian keys for {}. Tell them, so they can renew \
+                 you as their guardian.",
+                model::and_list(&held)
+            )),
+            _ => None,
+        };
+        if asked.is_empty()
+            && accepted.is_empty()
+            && people.is_empty()
+            && gone.is_empty()
+            && lost.is_none()
+        {
             return out;
         }
         out.push(Shown::Line("People you guard".to_owned(), &["heading"]));
+        if let Some(l) = lost {
+            out.push(Shown::Line(l, &["warning"]));
+        }
         for name in asked {
             out.push(Shown::AskedBy(name));
         }
@@ -1247,8 +1269,8 @@ pub mod old {
                 .map(str::to_owned)
                 .unwrap_or_else(|| format!("the device {}", l["key"].as_str().unwrap_or("")));
             set_aside.push(format!(
-                "{n} things written with {name} are set aside, not kept, since they may \
-                 not be yours."
+                "{n} things written with {name} wait for your review, and are shown marked \
+                 until then."
             ));
         }
         model::NewWords { words, pair, set_aside }
@@ -2887,6 +2909,7 @@ const READ_TYPED: &[&str] = &[
     "space-usage", "history-empty", "keep-old", "device-rename", "invite", "accept", "pair-show",
     "pair-status", "pair-type", "app-questions", "app-answer", "approvals", "approval-revoke",
     "app-offers", "app-join",
+    "review", "review-keep", "remove-device",
 ];
 
 /// Optional fields no real service sends in what [`READ_TYPED`] asks, with
@@ -2901,6 +2924,11 @@ const NEVER_SENT: &[(&str, &str)] = &[
         "group-reach reply.taken_out",
         "said only of one host taken out of a group by name (`group-reach`'s `host`), which the \
          window never asks",
+    ),
+    (
+        "review reply.next",
+        "`review` lists every space on one page (`more` false), whatever `limit` says (node \
+         d81014b `review::list`)",
     ),
 ];
 
@@ -3002,6 +3030,24 @@ const NOT_CAPTURED: &[(&str, &str)] = &[
          service's own, in its tests), or moved by an owner known to be frozen",
     ),
     ("offer.was", "as offer.handed_on"),
+    // After a loss (piece 3, gtk2-3): shown, in states the capture of a
+    // lost device's removal does not bring about.
+    (
+        "remove-device reply.keys_added",
+        "a removed device that had added devices of the person's; the capture's lost phone added \
+         none",
+    ),
+    (
+        "remove-device reply.members_added",
+        "a removed device that had added members to a space held here, the addition witnessed; \
+         the capture's lost phone added none",
+    ),
+    (
+        "contact.old_devices",
+        "someone only an old journal noted, after a recovery by guardians and before its review \
+         (D258): the capture's recovery asks `contacts` with `seen`, and finds nobody so",
+    ),
+    ("past name.old_devices", "as contact.old_devices"),
 ];
 
 /// Optional fields of the 2 line (cardinal2, node 984613c) that no
@@ -3011,23 +3057,40 @@ const NOT_CAPTURED: &[(&str, &str)] = &[
 /// [`NOT_CAPTURED`], each is checked to be absent from every reply
 /// captured, so that one captured is moved off this list.
 const KNOWN_UNREAD: &[(&str, &str)] = &[
-    // piece 3 (after a loss: the review)
-    ("message.not_theirs", "piece 3 (after a loss: the review): a message marked as not theirs after a loss (D212, D230)"),
-    ("guarding reply.lost_held", "piece 3 (after a loss: the review): those whose guardian keys the lost device held (D247, D259)"),
-    ("guarding reply.lost_held_words", "piece 3 (after a loss: the review): as guarding reply.lost_held"),
-    ("guarding-confirm reply.lost_held", "piece 3 (after a loss: the review): as guarding reply.lost_held"),
-    ("guarding-confirm reply.lost_held_words", "piece 3 (after a loss: the review): as guarding reply.lost_held"),
-    ("guarding-confirm-change reply.lost_held", "piece 3 (after a loss: the review): as guarding reply.lost_held"),
-    ("guarding-confirm-change reply.lost_held_words", "piece 3 (after a loss: the review): as guarding reply.lost_held"),
-    ("guarding-endorse reply.lost_held", "piece 3 (after a loss: the review): as guarding reply.lost_held"),
-    ("guarding-endorse reply.lost_held_words", "piece 3 (after a loss: the review): as guarding reply.lost_held"),
-    ("guarding-never reply.lost_held", "piece 3 (after a loss: the review): as guarding reply.lost_held"),
-    ("guarding-never reply.lost_held_words", "piece 3 (after a loss: the review): as guarding reply.lost_held"),
-    // piece 4 (recovery, step by step)
+    // piece 3 (after a loss: the review): the window shows whom the lost
+    // device held guardian keys for from `guarding`, which it asks again
+    // after each answer; it reads them from no answer's reply.
     (
-        "guarded.persona_devices",
-        "piece 4 (recovery, step by step): how many of the guardian's devices act as the persona \
-         (D265, D266; node e50664f, after the captures)",
+        "guarding-confirm reply.lost_held",
+        "piece 3 (after a loss: the review): shown from `guarding`, not read from this reply",
+    ),
+    (
+        "guarding-confirm reply.lost_held_words",
+        "piece 3 (after a loss: the review): shown from `guarding`, not read from this reply",
+    ),
+    (
+        "guarding-confirm-change reply.lost_held",
+        "piece 3 (after a loss: the review): shown from `guarding`, not read from this reply",
+    ),
+    (
+        "guarding-confirm-change reply.lost_held_words",
+        "piece 3 (after a loss: the review): shown from `guarding`, not read from this reply",
+    ),
+    (
+        "guarding-endorse reply.lost_held",
+        "piece 3 (after a loss: the review): shown from `guarding`, not read from this reply",
+    ),
+    (
+        "guarding-endorse reply.lost_held_words",
+        "piece 3 (after a loss: the review): shown from `guarding`, not read from this reply",
+    ),
+    (
+        "guarding-never reply.lost_held",
+        "piece 3 (after a loss: the review): shown from `guarding`, not read from this reply",
+    ),
+    (
+        "guarding-never reply.lost_held_words",
+        "piece 3 (after a loss: the review): shown from `guarding`, not read from this reply",
     ),
     // piece 5 (names)
     ("accept reply.same_name", "piece 5 (names): the same-name warning (D141, D143)"),
@@ -3051,8 +3114,6 @@ const KNOWN_UNREAD: &[(&str, &str)] = &[
     ("contact.not_contact", "piece 5 (names): as contact.heard"),
     ("contact.seen_in", "piece 5 (names): as contact.heard"),
     ("seen in.name", "piece 5 (names): as contact.heard"),
-    ("contact.old_devices", "piece 5 (names): noted only by the old devices after a recovery (D258, node only)"),
-    ("past name.old_devices", "piece 5 (names): as contact.old_devices"),
     // piece 7 (suites and moved conversations)
     ("conversation part.cut", "piece 7 (suites and moved conversations): where nothing arriving after is shown (D225)"),
 ];

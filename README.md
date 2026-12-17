@@ -512,6 +512,34 @@ or plain words of the same voice:
 
 "Can no longer be trusted" is clients.md's phrase, so the glossary's check
 lets it stand though "trusted" is a word never said on everyday screens.
+The check is a note, never a failing test (D275).
+
+## After a loss: the review
+
+clients.md's step 7, and what comes with removing a lost device:
+
+- **The count** of spaces waiting for the person's review stands at the
+  foot, under Your devices, on every device, until none wait
+  (`reviews_waiting`, D243): "2 of your spaces wait for your review." It
+  opens **Review your spaces**: each space `review` lists, with the latest
+  of what the removed devices wrote there, Not me from here beside each,
+  and Keep all, which reads Keep the rest once any is marked and sends
+  `review-keep` with those marked (`not_me`). Nothing is written until the
+  person presses it. The journal is one line, with the people and past
+  names only the old devices noted, marked (`contacts` with `seen`,
+  `old_devices`, D258); a space not here yet is reviewed when it arrives.
+- **Marks in place:** a message `unconfirmed` or `not_theirs` says so in
+  its bubble, in spaces.md's words, never hidden (D212, D230).
+- **Removing a device:** Remove… beside each other device on Your devices,
+  as lost or stolen or no longer used; where the service needs the
+  recovery words (error 5) it asks for them; what the removed device added
+  that stays is shown (`keys_added`, `members_added`).
+- **Whom you guard:** after a lost device's removal, on the removing device
+  only, the service's words, first under People you guard and as a card
+  above the chats until OK (`lost_held_words`, D247, D259).
+- **What fell:** "Your lost Phone removed Cy from Garden club. That was
+  undone." (`did_not_stand_changes` with a `device` no longer the
+  person's, D252, D260).
 
 ## Tests
 
@@ -623,6 +651,9 @@ lets it stand though "trusted" is a word never said on everyday screens.
                            # were lost (D212); new words, devices to pair again; no group
                            # change kept from before the loss, and no list of them shown;
                            # Bo's window says the device he met Ana through was removed (D199)
+    scripts/review.py      # a lost phone removed from Your devices; the count, whom she guards,
+                           # the change that fell, the phone's messages marked for Bo; Review
+                           # your spaces: Not me from here, Keep the rest, Keep all, to none
 
 The scripts run their own daemons in a temporary directory and never touch a
 person's own Cardinal. They ask the service as the window does, through

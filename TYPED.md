@@ -143,6 +143,10 @@ purpose (below).
    window from a stand-in), and `KNOWN_UNREAD` the 2 line's that no
    capture brings about and the window does not show yet, each with the
    piece of the port that will; each is held to be absent everywhere.
+   `tests/replies/states-review-2026-12-17.txt` (626 replies, node
+   d81014b) holds a lost device's removal and its review, and a recovery
+   asked `review` and `contacts` with `seen` after Finish: `message.not_theirs`
+   and `guarding`'s `lost_held` are read present there.
 3. `service::tests`: the typed pager, against services of the tests' own
    on a real socket, asks and joins as the way by name did (pages, back
    from the newest, past an item too large, every item too large), and

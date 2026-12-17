@@ -166,6 +166,7 @@ impl From<&iface::GroupChange> for model::Change {
             group: c.group,
             taken_out: c.taken_out.clone(),
             roles: roles(&c.roles),
+            device: c.device.clone(),
         }
     }
 }

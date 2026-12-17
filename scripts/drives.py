@@ -69,6 +69,7 @@ PARTS = [
     ("guardians", ("recovery",), 300, ("read_qr",)),
     ("guarding", ("recovery",), 240, ("read_qr",)),
     ("recovering", ("recovery",), 240, ("read_qr",)),
+    ("review", ("recovery", "groups"), 400, ()),
     ("hosting", ("reach",), 240, ()),
     ("host_card", ("reach",), 240, ()),
     ("settings", ("settings", "reach"), 300, ()),
