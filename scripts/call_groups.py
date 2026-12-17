@@ -337,7 +337,9 @@ def main():
         check("Make admin makes Cy an admin", True)
         until(lambda: roles(bo, gid).get("Cy") == "admin", "bo sees it", 30)
         check("and the others see it", True)
-        check("her role is shown beside her name", until_true(lambda: "Cy · Admin" in lines(a, "Cardinal"), 10))
+        # Ana gave Cy no name of hers: Cy leads by the name she gives
+        # herself, in quotation marks (clients.md, "Names").
+        check("her role is shown beside her name", until_true(lambda: "“Cy” · Admin" in lines(a, "Cardinal"), 10))
         time.sleep(1)
         keep_shot(a, "call-groups-member-roles.png")
 
