@@ -2,8 +2,9 @@
 """Replies of real services in states the drives seldom bring about, for the
 test that reads every captured reply the old way, by name, and typed
 (src/same_reading.rs): the fields a reply may leave out, there. No window
-is started; services of CARDINAL2_BIN on this computer, and two of
-CARDINAL_OLD_BIN (v0.1.18, a release the later ones cannot read):
+is started; services of CARDINAL2_BIN on this computer, and, where it is
+given, two of CARDINAL_OLD_BIN (a release the later ones cannot read; the
+2 line has none yet, so those steps say CROSS-VERSION SKIPPED):
 
 - Ana meets Bo by a QR code (`accept` with `via`), and Cy and Dee;
 - Cy turns read markers off, and marks Ana's message read;
@@ -55,7 +56,8 @@ CARDINAL_OLD_BIN (v0.1.18, a release the later ones cannot read):
   (Max, shown it later with a warning, says so too);
   both his devices are lost; his new device, with Ivy beside him, makes
   an invitation for her (taken up first without saying whom for), takes
-  Max's, and both agree and confirm; Finish, from when they were lost;
+  Max's, and both agree and confirm; Finish, asking nothing of when they
+  were lost (D212);
   and the move his old devices confirmed is listed, asked to be undone
   (refused, on node 4320b4e) and dismissed;
 - setting up: the words, asked back wrong and then right; then always
@@ -83,7 +85,7 @@ and each request a step makes is kept with its reply. Each reply kept once,
 as the drives keep them: a line of the request's name, its message and the
 reply, in hex.
 
-    CARDINAL2_BIN=…/cardinal CARDINAL_OLD_BIN=…/cardinal CARDINAL_TMP=/tmp \\
+    CARDINAL2_BIN=…/cardinal2 CARDINAL_TMP=/tmp \\
         scripts/capture_states.py tests/replies/states-<day>.txt
 
 CAPTURE_ONLY names the steps to take, by words of what each says (`groups
@@ -508,7 +510,10 @@ def main():
 
         def unreadable():
             if not OLD_BIN:
-                raise RuntimeError("CARDINAL_OLD_BIN is not set")
+                # The 2 line has no earlier release yet, and never meets 1
+                # line software (D194).
+                print("   CROSS-VERSION SKIPPED: no CARDINAL_OLD_BIN")
+                return
             fay, gus = fresh(root, "Fay", OLD_BIN), fresh(root, "Gus", OLD_BIN)
             people.extend([fay, gus])
             time.sleep(2)
@@ -822,8 +827,8 @@ def main():
                            "moves": [bytes.fromhex(g1)], "to": [bytes.fromhex(g2)]})
             sees(lambda: stands(ivy, g2), "Ivy follows")
             time.sleep(3)
-            # Lost after this; what the laptop writes later is set aside.
-            lost_at = int(time.time() * 1000)
+            # What the laptop writes after this is for the review (D212):
+            # nothing says when the devices were lost.
             time.sleep(1.2)
             late = root / "late.txt"
             late.write_text("written after the loss\n")
@@ -912,7 +917,7 @@ def main():
             sees(lambda: (lambda v: v.get("in_effect") and v.get("held"))(new.ask({"cmd": "recover"})),
                  "in effect, the account back", 90)
             kept.look(new)
-            kept.ask(new, {"cmd": "recover-finish", "lost_at": lost_at})
+            kept.ask(new, {"cmd": "recover-finish"})
             kept.look(new)
             for p in (ivy, mx):
                 kept.look(p)
