@@ -165,6 +165,17 @@ purpose (below).
    recovery and a lost device's removal again, in 792078d's words.
    `the_steps_are_read_from_what_services_send` reads every `recover` and
    `contacts` captured as the steps of a recovery (`src/steps.rs`).
+   `tests/replies/states-a715ea0-2026-12-17.txt` (562 replies, node
+   a715ea0) holds a conversation moved to suite 2 and a group moved
+   (`contact-move`, `group-move`, `messages`' `parts` with the old part's
+   `cut`, the refusals), `starts-at-boot` and `journal-replace`
+   (pieces 7 and 8), and again, in a715ea0's words, what is asked of the
+   always-on device (it replaces `states-hosts-2026-12-17.txt`), the
+   simplified interface and a lost device's removal: D282's
+   `contact_name`, `contact_own`, a request's `introduced` and a share
+   question's `space_name` are read present there.
+   `moved_conversations_are_said_from_what_services_send` reads its parts
+   as the dividers the window draws.
 3. `service::tests`: the typed pager, against services of the tests' own
    on a real socket, asks and joins as the way by name did (pages, back
    from the newest, past an item too large, every item too large), and

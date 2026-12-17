@@ -354,6 +354,11 @@ pub mod old {
         pub contact: Option<bool>,
         #[serde(default)]
         pub self_given: Option<String>,
+        /// What this person calls the contact (D282).
+        #[serde(default)]
+        pub contact_name: Option<String>,
+        #[serde(default)]
+        pub contact_own: Option<bool>,
     }
 
     impl Introduction {
@@ -364,8 +369,17 @@ pub mod old {
                     ("", None) => "Someone".to_owned(),
                     _ => self.name.clone(),
                 };
+                let contact = match (self.contact_name.as_deref(), self.contact_own) {
+                    (Some(n), Some(false)) if !n.trim().is_empty() => {
+                        format!("This is your contact “{}”.", n.trim())
+                    }
+                    (Some(n), _) if !n.trim().is_empty() => {
+                        format!("This is your contact {}.", n.trim())
+                    }
+                    _ => "They are your contact already.".to_owned(),
+                };
                 format!(
-                    "{} says {name} wants to reach you again. They are your contact already.",
+                    "{} says {name} wants to reach you again. {contact}",
                     self.from
                 )
             } else {
@@ -2361,7 +2375,8 @@ fn reaching_a_contact_shows_the_same() {
     assert!(seen.iter().all(|n| *n > 0), "{seen:?}");
 }
 
-/// Piece 6 from what real services sent (`states-hosts-2026-12-17.txt`):
+/// Piece 6 from what real services sent (`states-a715ea0-2026-12-17.txt`,
+/// its step asked of the always-on device):
 /// a request in a group and one to be put back in touch, each said with
 /// whom it names; the reintroduction of a contact (D257); rejoining with
 /// how the group stands for the always-on device (D278); and a program's
@@ -2419,10 +2434,12 @@ fn groups_hosts_and_adding_are_said_from_what_services_send() {
             .filter(|i| i.contact == Some(true) && i.kind == "meet")
         {
             let line = model::reintroduction_line(i).unwrap();
-            assert!(
-                line.ends_with("wants to reach you again. They are your contact already."),
-                "{line}"
-            );
+            // Node a715ea0 says what this person calls them (D282).
+            let whole = match &i.contact_name {
+                Some(_) => line.contains("wants to reach you again. This is your contact "),
+                None => line.ends_with("wants to reach you again. They are your contact already."),
+            };
+            assert!(whole, "{line}");
             assert_eq!(model::introduction_yes(i), "Meet again");
             again += 1;
         }
@@ -2441,11 +2458,17 @@ fn groups_hosts_and_adding_are_said_from_what_services_send() {
         .filter(|r| r.shared.is_some())
         .map(|r| model::rejoined_line(&r.name, r.shared, r.waiting))
         .collect();
-    // Node d81014b: Orchard, shared as it was made, is not shared once
-    // left and rejoined, as Shed, which was not: both say so.
+    // Node a715ea0 (D278): Orchard, shared as it was made, is shared
+    // still once left and rejoined; Shed, which was not, is not. (Node
+    // d81014b said neither was.)
     assert_eq!(rejoined.len(), 2, "{rejoined:?}");
     assert!(
-        rejoined.iter().all(|l| l.contains("is not shared with it")),
+        rejoined.contains(
+            &"You are back in Orchard. Its people can see your always-on device's address."
+                .to_owned()
+        ) && rejoined
+            .iter()
+            .any(|l| l.starts_with("You are back in Shed.") && l.contains("is not shared with it")),
         "{rejoined:?}"
     );
     let offered: Vec<Vec<String>> = captured("app-offers")
@@ -3091,6 +3114,7 @@ const READ_TYPED: &[&str] = &[
     "pair-status", "pair-type", "app-questions", "app-answer", "approvals", "approval-revoke",
     "app-offers", "app-join",
     "review", "review-keep", "remove-device", "names",
+    "contact-move", "group-move", "starts-at-boot", "journal-replace",
 ];
 
 /// Optional fields no real service sends in what [`READ_TYPED`] asks, with
@@ -3219,6 +3243,12 @@ const NOT_CAPTURED: &[(&str, &str)] = &[
          (D258): the capture's recovery asks `contacts` with `seen`, and finds nobody so",
     ),
     ("past name.old_devices", "as contact.old_devices"),
+    // Node a715ea0 (D282): shown, in a state no capture brings about.
+    (
+        "group change.lost",
+        "a change to a group made by a device of the person's since removed as lost, which fell \
+         with its removal: the capture's lost phone changes no group",
+    ),
     // Names (piece 5, gtk2-5): shown, and captured
     // (`states-names-2026-12-17.txt`) but for this.
     (
@@ -3271,8 +3301,6 @@ const KNOWN_UNREAD: &[(&str, &str)] = &[
         "guarding-never reply.lost_held_words",
         "piece 3 (after a loss: the review): shown from `guarding`, not read from this reply",
     ),
-    // piece 7 (suites and moved conversations)
-    ("conversation part.cut", "piece 7 (suites and moved conversations): where nothing arriving after is shown (D225)"),
 ];
 
 /// The interface's export (`crates/interface/interface.bin`), for the
@@ -3387,11 +3415,115 @@ fn every_optional_field_read_typed_is_seen_present() {
         }
     }
     println!("replies of each request read typed: {counted:?}");
-    let listed = |f: &str| NEVER_SENT.iter().chain(NOT_CAPTURED).chain(KNOWN_UNREAD).any(|n| n.0 == f);
-    let never: Vec<&String> = optional.iter().filter(|f| !present.contains(*f) && !listed(f)).collect();
-    assert!(never.is_empty(), "optional fields never seen present: {never:?}");
+    let listed = |f: &str| {
+        NEVER_SENT
+            .iter()
+            .chain(NOT_CAPTURED)
+            .chain(KNOWN_UNREAD)
+            .any(|n| n.0 == f)
+    };
+    let never: Vec<&String> = optional
+        .iter()
+        .filter(|f| !present.contains(*f) && !listed(f))
+        .collect();
+    assert!(
+        never.is_empty(),
+        "optional fields never seen present: {never:?}"
+    );
     for (f, why) in NEVER_SENT.iter().chain(NOT_CAPTURED).chain(KNOWN_UNREAD) {
-        assert!(optional.contains(*f), "{f} is no optional field of what is read typed");
-        assert!(!present.contains(*f), "{f} is in a captured reply after all ({why})");
+        assert!(
+            optional.contains(*f),
+            "{f} is no optional field of what is read typed"
+        );
+        assert!(
+            !present.contains(*f),
+            "{f} is in a captured reply after all ({why})"
+        );
     }
+}
+
+/// Piece 7 from what real services sent (`states-a715ea0-2026-12-17.txt`,
+/// its step a conversation moved): a conversation that moved has a
+/// divider where each part ends, with the suite it moved to and the
+/// earlier part's cut, above the first message shown of the later part
+/// or after the last; one that never moved has none. A move answers the
+/// new space and that its invitation went, or is refused in words; a
+/// group's move answers where it went. And piece 8's: starting before
+/// anyone signs in says how the secrets are kept.
+#[test]
+fn moved_conversations_are_said_from_what_services_send() {
+    let now = gtk::glib::DateTime::now_local().unwrap();
+    let (mut moved, mut never) = (0, 0);
+    for c in captured("messages") {
+        let Ok(Ok(r)) = iface::typed::read_reply::<iface::MessagesArgs>(&c.reply) else {
+            continue;
+        };
+        let parts = r.parts.unwrap_or_default();
+        let dividers = model::part_dividers(&parts, &now);
+        assert_eq!(dividers.len(), parts.len().saturating_sub(1), "{}", c.at);
+        if parts.len() < 2 {
+            never += 1;
+            continue;
+        }
+        moved += 1;
+        let d = &dividers[0];
+        assert_eq!(parts[0].suite, Some(1), "{}", c.at);
+        assert_eq!(parts[1].suite, Some(2), "{}", c.at);
+        assert!(
+            d.title.starts_with("Moved from suite 1 to suite 2."),
+            "{}: {d:?}",
+            c.at
+        );
+        assert!(parts[0].cut.is_some() && parts[1].cut.is_none(), "{}", c.at);
+        assert!(d.cut.is_some(), "{}: {d:?}", c.at);
+        match d.before {
+            Some(id) => assert!(
+                r.messages.is_empty() || r.messages.iter().any(|m| m.id == id) || r.more,
+                "{}",
+                c.at
+            ),
+            None => assert!(parts[1].first.is_none(), "{}", c.at),
+        }
+    }
+    assert!(moved > 0 && never > 0, "{moved} {never}");
+    let (mut sent, mut refused) = (0, 0);
+    for c in captured("contact-move") {
+        match iface::typed::read_reply::<iface::ContactMoveArgs>(&c.reply).unwrap() {
+            Ok(r) => {
+                assert!(r.sent, "{}", c.at);
+                sent += 1;
+            }
+            Err(f) => {
+                let why = service::refusal("contact-move", f).why;
+                println!("contact-move refused: {why}");
+                assert!(!why.is_empty(), "{}", c.at);
+                refused += 1;
+            }
+        }
+    }
+    assert!(sent > 0 && refused > 0, "{sent} {refused}");
+    let groups: Vec<iface::GroupMoveReply> = captured("group-move")
+        .filter_map(|c| {
+            iface::typed::read_reply::<iface::GroupMoveArgs>(&c.reply)
+                .unwrap()
+                .ok()
+        })
+        .collect();
+    assert!(!groups.is_empty() && groups.iter().all(|g| g.group != g.was));
+    let boot: Vec<iface::StartsAtBootReply> = captured("starts-at-boot")
+        .filter_map(|c| {
+            iface::typed::read_reply::<iface::StartsAtBootArgs>(&c.reply)
+                .unwrap()
+                .ok()
+        })
+        .collect();
+    assert!(boot.iter().any(|b| b.on) && boot.iter().any(|b| !b.on));
+    assert!(boot
+        .iter()
+        .all(|b| model::secrets_line(b.secrets.as_ref()).is_some()));
+    assert!(captured("journal-replace").any(|c| {
+        iface::typed::read_reply::<iface::JournalReplaceArgs>(&c.reply)
+            .unwrap()
+            .is_ok()
+    }));
 }
