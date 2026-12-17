@@ -4972,6 +4972,12 @@ pub fn renamed_line(name: &str) -> String {
     format!("Saved as {name}.")
 }
 
+/// Event 5, `invitation refused`: what the person is told, in the
+/// service's words, as a sentence.
+pub fn invitation_refused_line(text: &str) -> Option<String> {
+    said_text(Some(text)).map(|t| sentence(&t))
+}
+
 /// Event 6, `space key refused`, which a window MUST tell.
 pub fn space_key_refused_line(name: &str) -> String {
     format!(
@@ -5404,6 +5410,11 @@ mod tests {
     #[test]
     fn what_watch_tells_is_said_in_plain_words() {
         assert_eq!(renamed_line("Robert"), "Saved as Robert.");
+        assert_eq!(
+            invitation_refused_line("“Zed” used your invitation: nothing was made").as_deref(),
+            Some("“Zed” used your invitation: nothing was made.")
+        );
+        assert_eq!(invitation_refused_line(" "), None);
         let refused = space_key_refused_line("Ana");
         assert!(refused.starts_with("One of Ana's devices listed something this app refused"));
         assert_eq!(

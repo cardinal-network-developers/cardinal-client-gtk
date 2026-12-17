@@ -136,6 +136,10 @@ struct State {
     told: Vec<String>,
     /// The spaces `status` says this device cannot read what is new in.
     locked_you: Vec<iface::SpaceShown>,
+    /// What `status` says while it is so, each a card above the chats:
+    /// that what the person writes waits, and spaces they own with someone
+    /// in them who can no longer be trusted.
+    trust_lines: Vec<String>,
     /// The spaces this device cannot read what is new in, and the members
     /// who say they cannot (`locked-out`), as last asked; and when it was
     /// asked, so that it is not asked on every refresh.
@@ -698,10 +702,6 @@ struct Ui {
     sync: gtk::Label,
     /// Changes in the folder that could not be saved, where there are any.
     not_saved: gtk::Label,
-    /// Beneath the chats, while it is so: that what the person writes
-    /// waits (`writes_wait`), and spaces of theirs with someone in them who
-    /// can no longer be trusted (`succeed_without`).
-    trust: gtk::Label,
     stack: gtk::Stack,
     away: gtk::Label,
     /// The page it is on, whose title says whether a service answers.
@@ -3944,11 +3944,12 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
     network_bar.set_visible(false);
     side.append(&network_bar);
     // A group someone added this person to, or an introduction, waits
-    // here as a request until answered.
+    // here as a request until answered; and what a window MUST tell. At
+    // the top of the chats, scrolled with them: several at once, with the
+    // chats beneath, never push the foot off the window.
     let waiting = column(8);
     waiting.set_margin_start(12);
     waiting.set_margin_end(12);
-    side.append(&waiting);
     let people = gtk::ListBox::new();
     people.set_selection_mode(gtk::SelectionMode::Single);
     people.add_css_class("navigation-sidebar");
@@ -3979,6 +3980,7 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
     no_chats.set_child(Some(&invite_first));
     no_chats.set_visible(false);
     let listed = column(0);
+    listed.append(&waiting);
     listed.append(&no_chats);
     listed.append(&people);
     // Groups made for a call are not among the chats: they are listed with
@@ -4026,11 +4028,6 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
     not_saved.set_margin_bottom(8);
     not_saved.set_visible(false);
     foot.append(&not_saved);
-    let trust = label("", &["caption", "warning"]);
-    margins(&trust, 0, 18);
-    trust.set_margin_bottom(8);
-    trust.set_visible(false);
-    foot.append(&trust);
 
     // New chat: Invite someone · Use an invitation · New group.
     let new_menu = gio::Menu::new();
@@ -4276,7 +4273,6 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
         places,
         sync,
         not_saved,
-        trust,
         stack,
         away,
         away_page,
@@ -4332,6 +4328,7 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
             call_group: None,
             told: Vec::new(),
             locked_you: Vec::new(),
+            trust_lines: Vec::new(),
             locked: None,
             locked_asked: None,
         }),
@@ -5086,7 +5083,7 @@ fn listen(ui: Rc<Ui>) {
                 }
                 // What a window MUST tell stays until the person says OK.
                 News::InvitationRefused { text, .. } => {
-                    if let Some(says) = model::said_text(Some(&text)) {
+                    if let Some(says) = model::invitation_refused_line(&text) {
                         tell(&ui, &says);
                     }
                 }
@@ -5912,12 +5909,12 @@ async fn load(ui: &Rc<Ui>) {
     }
 }
 
-/// Beneath the chats, from `status`: that what the person writes and
-/// offers waits while their own identity is contested or frozen, in the
-/// service's words (D146); and each space they own with someone in it who
-/// can no longer be trusted, but for a group, which says so itself with
-/// Take them out. And the spaces this device cannot read what is new in,
-/// kept for the cards above the chats.
+/// From `status`, for the cards above the chats: that what the person
+/// writes and offers waits while their own identity is contested or
+/// frozen, in the service's words (D146); each space they own with
+/// someone in it who can no longer be trusted, but for a group, which says
+/// so itself with Take them out; and the spaces this device cannot read
+/// what is new in.
 fn draw_trust(ui: &Rc<Ui>, status: &iface::StatusReply) {
     let groups: Vec<[u8; 32]> = ui
         .state
@@ -5938,9 +5935,9 @@ fn draw_trust(ui: &Rc<Ui>, status: &iface::StatusReply) {
             lines.push(line);
         }
     }
-    ui.trust.set_text(&lines.join("\n"));
-    ui.trust.set_visible(!lines.is_empty());
-    ui.state.borrow_mut().locked_you = status
+    let mut s = ui.state.borrow_mut();
+    s.trust_lines = lines;
+    s.locked_you = status
         .spaces
         .iter()
         .filter(|s| s.locked_out.is_some())
@@ -9548,7 +9545,16 @@ fn draw_waiting(
         let each = answers.into_iter().map(|(w, req)| (w, vec![req], None));
         ask_all(says, each.collect());
     };
-    // What a window MUST tell comes first. What `watch` told, until OK.
+    // What a window MUST tell comes first: what `status` says while it is
+    // so, and what `watch` told, until OK.
+    let standing = ui.state.borrow().trust_lines.clone();
+    for line in &standing {
+        let card = column(6);
+        card.add_css_class("card");
+        margins(&card, 8, 10);
+        card.append(&label(line, &["warning"]));
+        ui.waiting.append(&card);
+    }
     let told = ui.state.borrow().told.clone();
     for t in told {
         let says = [t.clone()];
