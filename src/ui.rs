@@ -47,6 +47,10 @@ enum View {
 struct State {
     view: View,
     conversations: Vec<Conversation>,
+    /// The name each member of a group who is no contact gives themselves,
+    /// by the start of their identity, from `names`: `group-members` gives
+    /// it only of contacts (clients.md: anyone else leads with it).
+    self_given: std::collections::HashMap<[u8; 8], Option<String>>,
     /// The folder being shown.
     path: String,
     /// What it is, and what is in it, as the service last said.
@@ -350,6 +354,12 @@ struct Chat {
     /// name, whether it
     /// is open, this person's role there, and who is in it.
     members_drawn: RefCell<Option<(String, bool, String, Vec<iface::Member>)>>,
+    /// The members of the group shown, as asked before its messages were
+    /// drawn, for Details to draw without asking again.
+    members_now: RefCell<Option<([u8; 32], Vec<iface::Member>)>>,
+    /// How each writer in the group shown is named, by the name its
+    /// messages give them (`from`).
+    writers: RefCell<Vec<(String, model::MemberNamed)>>,
     /// The hosting cards among the messages, and what they were drawn from.
     host_cards: RefCell<Vec<gtk::Widget>>,
     host_cards_drawn: RefCell<Option<(String, Vec<model::HostCard>, Vec<String>)>>,
@@ -369,6 +379,14 @@ struct Chat {
     name: adw::EntryRow,
     /// The name they gave themselves, where it differs.
     their_row: adw::ActionRow,
+    /// Introduce as: the name this person gives them to others (D143).
+    public: adw::EntryRow,
+    /// Whose name the Introduce as field was last given, and what it was.
+    public_named: RefCell<(String, String)>,
+    /// Same name as …, where a warning stands (D141).
+    same_row: adw::ActionRow,
+    /// Their names, every one with whose it is (`names`).
+    names_row: adw::ActionRow,
     /// The hero at the top of Details.
     hero_name: gtk::Label,
     hero_presence: gtk::Label,
@@ -892,7 +910,7 @@ fn clear(b: &gtk::Box) {
 /// A chat's row in Chats (design language §3, draft 2): the face, the name,
 /// the time of the last message, the preview, and the unread badge, named
 /// "4 unread"; the name and preview bold while unread.
-fn fill_person_row(r: &gtk::ListBoxRow, c: &Conversation, offer: bool) {
+fn fill_person_row(r: &gtk::ListBoxRow, c: &Conversation, offer: bool, same: Option<&str>) {
     let (preview, unread) = model::row_preview(c, offer);
     let line = row(12);
     margins(&line, 6, 6);
@@ -907,9 +925,19 @@ fn fill_person_row(r: &gtk::ListBoxRow, c: &Conversation, offer: bool) {
     words.set_hexpand(true);
     words.set_valign(gtk::Align::Center);
     let top = row(6);
+    // Which name leads, and whose it is, by its typography (D141): the
+    // person's own plain, the name they give themselves in quotation
+    // marks; a contact with the check mark.
+    let lead = model::list_lead(c);
     let name = one_line(&c.name, &["heading"]);
-    name.set_hexpand(true);
+    name.set_markup(&lead.markup());
     top.append(&name);
+    if !c.is_group() {
+        top.append(&contact_mark());
+    }
+    let gap = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    gap.set_hexpand(true);
+    top.append(&gap);
     let now = glib::DateTime::now_local().unwrap_or_else(|_| glib::DateTime::now_utc().unwrap());
     if let Some(t) = c.last.as_ref().and_then(|l| l.time) {
         top.append(&one_line(
@@ -918,6 +946,14 @@ fn fill_person_row(r: &gtk::ListBoxRow, c: &Conversation, offer: bool) {
         ));
     }
     words.append(&top);
+    // Beneath it, the name they give themselves; and the same-name
+    // warning, where one stands.
+    if let Some(theirs) = model::list_beneath(c) {
+        words.append(&one_line(&theirs, &["dim-label", "caption"]));
+    }
+    if let Some(same) = same {
+        words.append(&one_line(same, &["warning", "caption"]));
+    }
     let bottom = row(6);
     // Someone this device knows to be contested or frozen says so here,
     // in place of what was said last (clients.md, identity.md).
@@ -938,7 +974,13 @@ fn fill_person_row(r: &gtk::ListBoxRow, c: &Conversation, offer: bool) {
     );
     shown.set_hexpand(true);
     bottom.append(&shown);
-    let mut says = c.name.clone();
+    let mut says = lead.text();
+    if !c.is_group() {
+        says = format!("{says}, {}", model::CONTACT_MARK_SAYS.to_lowercase());
+    }
+    if let Some(same) = same {
+        says = format!("{says}, {same}");
+    }
     if unread > 0 {
         let badge = gtk::Label::new(Some(&unread.to_string()));
         badge.add_css_class("badge");
@@ -953,6 +995,16 @@ fn fill_person_row(r: &gtk::ListBoxRow, c: &Conversation, offer: bool) {
     r.set_child(Some(&line));
     note_words(r, &c.name);
     r.update_property(&[Property::Label(&says), Property::Description(&preview)]);
+}
+
+/// The check mark the person's own contacts carry wherever people are
+/// listed: a glyph, never a colour alone (D141).
+fn contact_mark() -> gtk::Label {
+    let mark = gtk::Label::new(Some(model::CONTACT_MARK));
+    mark.add_css_class("dim-label");
+    mark.set_tooltip_text(Some(model::CONTACT_MARK_SAYS));
+    mark.update_property(&[Property::Label(model::CONTACT_MARK_SAYS)]);
+    mark
 }
 
 fn widget_key(w: &gtk::Widget) -> String {
@@ -1091,11 +1143,30 @@ fn message_widget(
     } else {
         gtk::Align::Start
     };
-    if let (Some(from), false, true) = (&m.from, m.mine, at.first) {
+    // Who wrote it, by the name the group leads with, with whose it is
+    // and the same-name warning in brackets, which stands on every
+    // message; the first of a run has the name they give themselves
+    // beneath (clients.md, "Names").
+    let named = writer_of(ui, m);
+    let warned = named.as_ref().is_some_and(|n| n.same.is_some());
+    if let (Some(from), false, true) = (&m.from, m.mine, at.first || warned) {
         let by = one_line(from, &["caption-heading", "dim-label"]);
+        if let Some(n) = &named {
+            by.set_markup(&model::writer_line(n));
+        }
         by.set_halign(side);
         by.set_margin_start(12);
         outer.append(&by);
+        let theirs = named
+            .as_ref()
+            .and_then(|n| n.self_given.as_ref())
+            .filter(|_| at.first);
+        if let Some(t) = theirs {
+            let l = one_line(&t.text(), &["caption", "dim-label"]);
+            l.set_halign(side);
+            l.set_margin_start(12);
+            outer.append(&l);
+        }
     }
     let bubble = column(4);
     bubble.add_css_class("bubble-box");
@@ -2115,14 +2186,27 @@ fn build_chat() -> (adw::OverlaySplitView, Chat) {
     // Name and picture.
     let naming = adw::PreferencesGroup::builder()
         .title("Name and picture")
-        .description("Only you see the name and picture you choose.")
+        .description(
+            "Only you see your name for them and the picture you choose. Introduce as is the \
+             name you give them to others.",
+        )
         .build();
     let name = adw::EntryRow::builder()
-        .title("Name you see")
+        .title("Your name for them")
         .show_apply_button(true)
         .build();
     naming.add(&name);
-    let their_row = adw::ActionRow::builder().title("Their own name").build();
+    // Same name as …: a warning beside the name, never a refusal (D141).
+    let same_row = adw::ActionRow::builder().title("").build();
+    same_row.add_css_class("warning");
+    same_row.set_visible(false);
+    naming.add(&same_row);
+    let public = adw::EntryRow::builder()
+        .title("Introduce as")
+        .show_apply_button(true)
+        .build();
+    naming.add(&public);
+    let their_row = adw::ActionRow::builder().title("Calls themselves").build();
     let clear_name = gtk::Button::with_label("Use their own name");
     clear_name.add_css_class("flat");
     clear_name.set_valign(gtk::Align::Center);
@@ -2141,6 +2225,14 @@ fn build_chat() -> (adw::OverlaySplitView, Chat) {
     picture_row.add_suffix(&clear_picture);
     picture_row.add_suffix(&set_picture);
     naming.add(&picture_row);
+    // Every name they are known by, as tapping their picture shows them.
+    let names_row = adw::ActionRow::builder()
+        .title("Names")
+        .subtitle("What you, they and others call them")
+        .activatable(true)
+        .build();
+    names_row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+    naming.add(&names_row);
     person.append(&naming);
 
     // Keeping in touch: one line per direction of keeping messages, and
@@ -2367,6 +2459,10 @@ fn build_chat() -> (adw::OverlaySplitView, Chat) {
         panel_title,
         name,
         their_row,
+        public,
+        public_named: RefCell::new((String::new(), String::new())),
+        same_row,
+        names_row,
         hero_name,
         hero_presence,
         hero_call,
@@ -2422,6 +2518,8 @@ fn build_chat() -> (adw::OverlaySplitView, Chat) {
         drawn: Cell::new(0),
         marked: RefCell::default(),
         members_drawn: RefCell::default(),
+        members_now: RefCell::default(),
+        writers: RefCell::default(),
         older: Cell::new(false),
         doing,
         doing_says,
@@ -4331,6 +4429,7 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
         state: RefCell::new(State {
             view: View::Nobody,
             conversations: Vec::new(),
+            self_given: std::collections::HashMap::new(),
             path: String::new(),
             place: model::Place::default(),
             listed: Vec::new(),
@@ -4455,6 +4554,7 @@ fn app_menu(app: &gtk::Application) -> gtk::MenuButton {
     let first = gio::Menu::new();
     first.append(Some("Preferences"), Some("app.settings"));
     first.append(Some("Copy to your devices"), Some("app.clip-copy"));
+    first.append(Some(model::PEOPLE_SEEN), Some("app.people-seen"));
     menu.append_section(None, &first);
     let last = gio::Menu::new();
     last.append(Some("Keyboard shortcuts"), Some("app.shortcuts"));
@@ -4505,6 +4605,10 @@ fn app_actions(ui: &Rc<Ui>) {
     });
     app.add_action(&settings);
     app.set_accels_for_action("app.settings", &["<Control>comma"]);
+    let seen = gio::SimpleAction::new("people-seen", None);
+    let u = ui.clone();
+    seen.connect_activate(move |_, _| people_seen(&u));
+    app.add_action(&seen);
     // The conversation's text size (design language §6).
     for (name, step, keys) in [
         (
@@ -5107,25 +5211,39 @@ fn listen(ui: Rc<Ui>) {
                 // list says the rest as it changes.
                 // Each names the contact by the start of their identity,
                 // as the list does: Open goes to the conversation with them.
-                News::Reached { identity, name } => {
-                    say_open(&ui, &model::reached_again(&name), &identity)
-                }
+                // Each with the same-name warning, where one stands
+                // (events 2 to 4, interface.md "Same names").
+                News::Reached {
+                    identity,
+                    name,
+                    same,
+                } => say_open(
+                    &ui,
+                    &model::with_same(model::reached_again(&name), &same),
+                    &identity,
+                ),
                 News::NewContact {
                     identity,
                     suggested,
                     meant_for,
+                    same,
                     ..
                 } => {
-                    if let Some(line) =
-                        model::new_contact_line(meant_for.as_deref(), suggested.as_deref())
-                    {
-                        say_open(&ui, &line, &identity);
+                    let line = model::new_contact_line(meant_for.as_deref(), suggested.as_deref());
+                    if let Some(line) = line.or_else(|| model::same_name_said(Some(&same))) {
+                        say_open(&ui, &model::with_same(line, &same), &identity);
                     }
                 }
                 // A contact renamed by their folder: Saved as, with Open.
-                News::Renamed { identity, name } => {
-                    say_open(&ui, &model::renamed_line(&name), &identity)
-                }
+                News::Renamed {
+                    identity,
+                    name,
+                    same,
+                } => say_open(
+                    &ui,
+                    &model::with_same(model::renamed_line(&name), &same),
+                    &identity,
+                ),
                 // What a window MUST tell stays until the person says OK.
                 News::InvitationRefused { text, .. } => {
                     if let Some(says) = model::invitation_refused_line(&text) {
@@ -5822,9 +5940,11 @@ async fn load(ui: &Rc<Ui>) {
     let groups = service::asked(iface::GroupsArgs::new()).await;
     if let (Ok(v), Ok(groups)) = (people, groups) {
         let mut list: Vec<Conversation> = v.conversations.iter().map(Into::into).collect();
-        // Which of those the service says it cannot trust are contested,
-        // and which can no longer be trusted: `contacts` says.
-        if list.iter().any(|c| c.untrusted.is_some()) {
+        // `contacts` says what `conversations` does not: which of those
+        // the service cannot trust are contested, and which can no longer
+        // be trusted; what the person introduces each as; and whose names
+        // match theirs (D141, D143).
+        if !list.is_empty() {
             if let Ok(all) = service::asked(iface::ContactsArgs::new()).await {
                 for c in &mut list {
                     if let Some(x) = all
@@ -5835,6 +5955,8 @@ async fn load(ui: &Rc<Ui>) {
                         c.contested = x.contested == Some(true);
                         c.is_frozen = x.frozen == Some(true);
                         c.met_device_removed = x.met_device_removed == Some(true);
+                        c.public_name = x.public_name.clone();
+                        c.same_name = x.same_name.clone().unwrap_or_default();
                     }
                 }
             }
@@ -7354,6 +7476,49 @@ async fn members_of(group: &[u8; 32]) -> Option<Vec<iface::Member>> {
     Some(v.members)
 }
 
+/// The name each member of `group` who is no contact gives themselves,
+/// asked of `names` once and kept: `group-members` gives it only of
+/// contacts.
+async fn learn_self_given(ui: &Rc<Ui>, group: &[u8; 32], members: &[iface::Member]) {
+    for m in members.iter().filter(|m| !m.you && !m.contact) {
+        if ui.state.borrow().self_given.contains_key(&m.id) {
+            continue;
+        }
+        let req = iface::NamesArgs {
+            who: Some(records::id(&m.id)),
+            group: Some(records::id(group)),
+            ..iface::NamesArgs::new()
+        };
+        let theirs = service::asked(req).await.ok().and_then(|n| n.self_given);
+        ui.state.borrow_mut().self_given.insert(m.id, theirs);
+    }
+}
+
+/// Each member of a group as the group shows them (clients.md, "Names").
+fn named_members(ui: &Ui, group: &str, members: &[iface::Member]) -> Vec<model::MemberNamed> {
+    let st = ui.state.borrow();
+    let by = model::same_by(&st.conversations);
+    members
+        .iter()
+        .map(|m| {
+            let theirs = st.self_given.get(&m.id).cloned().flatten();
+            model::in_group(m, group, theirs.as_deref(), &by)
+        })
+        .collect()
+}
+
+/// How a message's writer is named in the group shown, where the window
+/// knows them.
+fn writer_of(ui: &Ui, m: &Message) -> Option<model::MemberNamed> {
+    let from = m.from.as_deref().filter(|_| !m.mine)?;
+    ui.chat
+        .writers
+        .borrow()
+        .iter()
+        .find(|(f, _)| f == from)
+        .map(|(_, n)| n.clone())
+}
+
 /// Who is in a group: every page of them.
 pub(crate) fn group_members(group: &[u8; 32]) -> iface::GroupMembersArgs {
     iface::GroupMembersArgs {
@@ -7980,19 +8145,26 @@ fn draw_people(ui: &Rc<Ui>, list: Vec<Conversation>) {
             .map(|c| !c.is_group() && model::live_offer(&st.host_cards, &c.id))
             .collect()
     };
-    for (i, (c, offer)) in rows.iter().zip(&offers).enumerate() {
-        let key = format!("{c:?}{offer}");
+    // Whose each matching name is, where the window knows them.
+    let sames: Vec<Option<String>> = {
+        let by = model::same_by(&list);
+        rows.iter()
+            .map(|c| model::same_name_line(&c.same_name, &by))
+            .collect()
+    };
+    for (i, ((c, offer), warn)) in rows.iter().zip(&offers).zip(&sames).enumerate() {
+        let key = format!("{c:?}{offer}{warn:?}");
         let at = ui.people.row_at_index(i as i32);
         let same = at.as_ref().is_some_and(|r| r.widget_name() == c.id);
         let r = match at {
             Some(r) if same && row_key(&r) == key => r,
             Some(r) if same => {
-                fill_person_row(&r, c, *offer);
+                fill_person_row(&r, c, *offer, warn.as_deref());
                 r
             }
             _ => {
                 let r = gtk::ListBoxRow::new();
-                fill_person_row(&r, c, *offer);
+                fill_person_row(&r, c, *offer, warn.as_deref());
                 ui.people.insert(&r, i as i32);
                 r
             }
@@ -8087,6 +8259,20 @@ async fn load_messages(ui: &Rc<Ui>, id: &str) -> bool {
         return false;
     };
     let said: Vec<Message> = v.messages;
+    // In a group, who wrote each message is said by the name the group
+    // shows them by, so its members are asked first (clients.md).
+    if let Some(group) = c.group {
+        if let Some(members) = members_of(&group).await {
+            learn_self_given(ui, &group, &members).await;
+            let named = named_members(ui, &c.name, &members);
+            *ui.chat.writers.borrow_mut() = members
+                .iter()
+                .zip(named)
+                .filter_map(|(m, n)| model::writer(&m.name, &members).map(|_| (m.name.clone(), n)))
+                .collect();
+            *ui.chat.members_now.borrow_mut() = Some((group, members));
+        }
+    }
     // Whether they were recovered, known before a message of a removed
     // device of theirs is first marked, so that it is marked one way.
     let marked = said.iter().any(|m| m.unconfirmed == Some(true));
@@ -8124,7 +8310,18 @@ async fn load_chat(ui: &Rc<Ui>, id: &str) {
         return;
     };
     if let Some(group) = &c.group {
-        if let Some(members) = members_of(group).await {
+        let asked = ui
+            .chat
+            .members_now
+            .borrow_mut()
+            .take()
+            .filter(|(g, _)| g == group)
+            .map(|(_, m)| m);
+        let members = match asked {
+            Some(m) => Some(m),
+            None => members_of(group).await,
+        };
+        if let Some(members) = members {
             if who(ui).as_deref() == Some(id) {
                 let line = model::no_route_line(&c.name, &members).filter(|_| c.open());
                 ui.chat.no_route.set_text(line.as_deref().unwrap_or(""));
@@ -8213,7 +8410,10 @@ async fn load_chat(ui: &Rc<Ui>, id: &str) {
 
 fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
     let chat = &ui.chat;
-    chat.title.set_text(&c.name);
+    // Which name leads, as the list shows it: the name they give
+    // themselves in quotation marks where the person has given none.
+    let lead = model::list_lead(c);
+    chat.title.set_text(&lead.text());
     clear(&chat.face);
     chat.face.append(&face_of(
         &c.id,
@@ -8223,13 +8423,28 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
         c.is_group(),
     ));
     if !c.is_group() {
-        let theirs = c.their_name_line();
-        let theirs = theirs
-            .as_deref()
-            .map(|t| t.trim_start_matches("Their name: "));
-        chat.their_row.set_subtitle(theirs.unwrap_or(""));
+        // Calls themselves “Bo”, where the person calls them something
+        // else, with Use their own name.
+        let theirs = model::list_beneath(c).map(|_| {
+            model::Named::theirs(c.suggested.as_deref().unwrap_or_default().trim()).markup()
+        });
+        chat.their_row.set_subtitle(theirs.as_deref().unwrap_or(""));
         chat.their_row.set_visible(theirs.is_some());
         chat.clear_name.set_visible(c.is_own());
+        let same = {
+            let st = ui.state.borrow();
+            let by = model::same_by(&st.conversations);
+            model::same_name_line(&c.same_name, &by)
+        };
+        let same = same.map(|s| glib::markup_escape_text(&s).to_string());
+        chat.same_row.set_title(same.as_deref().unwrap_or(""));
+        chat.same_row.set_visible(same.is_some());
+        let public = c.public_name.clone().unwrap_or_default();
+        let (pid, was) = chat.public_named.borrow().clone();
+        if pid != c.id || chat.public.text() == was {
+            chat.public.set_text(&public);
+        }
+        *chat.public_named.borrow_mut() = (c.id.clone(), public);
         clear(&chat.picture);
         chat.picture.append(&face_of(
             &c.id,
@@ -8239,7 +8454,7 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
             false,
         ));
         chat.clear_picture.set_visible(c.picture.is_some());
-        chat.hero_name.set_text(&c.name);
+        chat.hero_name.set_markup(&lead.markup());
         chat.hero_presence.set_text(&c.standing());
         chat.hero_call_box.set_visible(c.open());
         chat.hero_video_box.set_visible(c.open() && video_known());
@@ -8370,7 +8585,11 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
         let mut rows = 0;
         let mut child = chat.messages.first_child();
         for (i, m) in said.iter().enumerate().skip(from) {
-            let key = message_key(&said, i, &c.name, size);
+            let key = format!(
+                "{}{:?}",
+                message_key(&said, i, &c.name, size),
+                writer_of(ui, m)
+            );
             let same = child.as_ref().is_some_and(|w| w.widget_name() == hex(&m.id));
             if same && child.as_ref().is_some_and(|w| widget_key(w) == key) {
                 child = child.and_then(|w| w.next_sibling());
@@ -8533,7 +8752,12 @@ fn fill_some(ui: &Rc<Ui>, id: &str) -> bool {
     while from > 0 && began.elapsed() < FILL_FOR {
         from -= 1;
         let w = message_widget(ui, &said[from], &said, &c.name, &now);
-        set_widget_key(w.upcast_ref(), message_key(&said, from, &c.name, size));
+        let key = format!(
+            "{}{:?}",
+            message_key(&said, from, &c.name, size),
+            writer_of(ui, &said[from])
+        );
+        set_widget_key(w.upcast_ref(), key);
         chat.messages.insert(&w, 0);
     }
     chat.undrawn.set(from);
@@ -9368,6 +9592,163 @@ fn host_more_info(ui: &Rc<Ui>, card: &model::HostCard) {
     d.present(Some(&ui.window));
 }
 
+/// Everyone this device remembers having seen (`contacts` with `seen`,
+/// D148), for telling who is who: the person's contacts with the check
+/// mark, then everyone else, each with where they were seen, and marked
+/// where only the old devices noted them (D258). Tapping one opens their
+/// names. Nothing here reaches anyone.
+fn people_seen(ui: &Rc<Ui>) {
+    let u = ui.clone();
+    glib::spawn_future_local(async move {
+        let req = iface::ContactsArgs {
+            seen: Some(true),
+            ..iface::ContactsArgs::new()
+        };
+        let all = match service::asked(req).await {
+            Ok(v) => v.contacts,
+            Err(e) => {
+                say(&u, &e, None);
+                return;
+            }
+        };
+        let col = column(12);
+        margins(&col, 18, 18);
+        col.append(&label(model::PEOPLE_SEEN_SAYS, &["dim-label"]));
+        let list = gtk::ListBox::new();
+        list.add_css_class("boxed-list");
+        list.set_selection_mode(gtk::SelectionMode::None);
+        for c in &all {
+            let p = model::seen_shown(c);
+            let line = row(10);
+            margins(&line, 8, 10);
+            let words = column(2);
+            words.set_hexpand(true);
+            let top = row(6);
+            let lead = one_line(&p.lead.text(), &["heading"]);
+            lead.set_markup(&p.lead.markup());
+            top.append(&lead);
+            if p.contact {
+                top.append(&contact_mark());
+            }
+            words.append(&top);
+            for l in &p.lines {
+                words.append(&label(l, &["dim-label", "caption"]));
+            }
+            if let Some(same) = &p.same {
+                words.append(&label(same, &["warning", "caption"]));
+            }
+            if p.old_devices {
+                words.append(&label(model::OLD_DEVICES_MARK, &["warning", "caption"]));
+            }
+            line.append(&words);
+            let names = gtk::Button::with_label(model::NAMES_TITLE);
+            names.add_css_class("flat");
+            names.set_valign(gtk::Align::Center);
+            let says = model::names_of(&p.lead);
+            names.update_property(&[Property::Label(&says)]);
+            note_words(&names, &says);
+            let (uu, id) = (u.clone(), p.identity);
+            names.connect_clicked(move |_| show_names(&uu, records::id(&id), None));
+            line.append(&names);
+            list.append(&line);
+        }
+        col.append(&list);
+        let view = adw::ToolbarView::new();
+        view.add_top_bar(&adw::HeaderBar::new());
+        view.set_content(Some(
+            &gtk::ScrolledWindow::builder()
+                .hscrollbar_policy(gtk::PolicyType::Never)
+                .propagate_natural_height(true)
+                .child(&col)
+                .build(),
+        ));
+        let d = adw::Dialog::builder()
+            .title(model::PEOPLE_SEEN)
+            .content_width(480)
+            .content_height(560)
+            .child(&view)
+            .build();
+        d.present(Some(&u.window));
+    });
+}
+
+/// The names of the person whose conversation is open, as tapping their
+/// picture shows them.
+fn names_of_shown(ui: &Rc<Ui>) {
+    let Some(c) = who(ui).and_then(|id| person(ui, &id)) else {
+        return;
+    };
+    if let ChatId::Person(id) = c.chat {
+        show_names(ui, records::id(&id), None);
+    }
+}
+
+/// Someone's names (`names`, clients.md): Saved as, Introduce as, Calls
+/// themselves, each name others give with whose it is, the names they gave
+/// themselves before, the groups they have been seen in and how the two
+/// met; whether they are the person's contact, with the check mark. `who`
+/// by their id: a contact, anyone seen, or with `group` a member of it.
+fn show_names(ui: &Rc<Ui>, who: Reference, group: Option<[u8; 32]>) {
+    let u = ui.clone();
+    glib::spawn_future_local(async move {
+        let req = iface::NamesArgs {
+            who: Some(who),
+            group: group.map(|g| records::id(&g)),
+            ..iface::NamesArgs::new()
+        };
+        let n = match service::asked(req).await {
+            Ok(n) => n,
+            Err(e) => {
+                say(&u, &e, None);
+                return;
+            }
+        };
+        let col = column(12);
+        margins(&col, 18, 18);
+        let selectable = |l: gtk::Label| {
+            l.set_selectable(true);
+            l.set_focusable(false);
+            l
+        };
+        let lead = model::names_lead(&n);
+        let head = label("", &["title-2"]);
+        head.set_markup(&lead.markup());
+        col.append(&selectable(head));
+        let whose = row(6);
+        if n.contact {
+            whose.append(&contact_mark());
+        }
+        whose.append(&label(model::contact_line(n.contact), &["dim-label"]));
+        col.append(&whose);
+        for line in model::names_lines(&n) {
+            let item = column(2);
+            item.append(&label(&line.what, &["dim-label", "caption"]));
+            let l = label("", &[]);
+            l.set_markup(&line.markup);
+            item.append(&selectable(l));
+            if line.old_devices {
+                item.append(&label(model::OLD_DEVICES_MARK, &["warning", "caption"]));
+            }
+            col.append(&item);
+        }
+        let view = adw::ToolbarView::new();
+        view.add_top_bar(&adw::HeaderBar::new());
+        view.set_content(Some(
+            &gtk::ScrolledWindow::builder()
+                .hscrollbar_policy(gtk::PolicyType::Never)
+                .propagate_natural_height(true)
+                .child(&col)
+                .build(),
+        ));
+        let d = adw::Dialog::builder()
+            .title(model::NAMES_TITLE)
+            .content_width(420)
+            .child(&view)
+            .build();
+        d.present(Some(&u.window));
+    });
+}
+
 /// Settings: whom this person hosts and who hosts them, each with what it
 /// is, its quota and what waits, and Change… and End.
 fn draw_hosting_list(ui: &Rc<Ui>) {
@@ -9595,6 +9976,9 @@ fn host_end(ui: &Rc<Ui>, who: &str, done: String, failed: Failed) {
 /// What waits for this person above the list of people until answered:
 /// groups someone added them to, people new to a group who can see where
 /// their always-on device is, and introductions, each with its answers.
+/// Before a line of a card above the chats that is Pango markup.
+const MARKUP: &str = "\u{1}markup\u{1}";
+
 fn draw_waiting(
     ui: &Rc<Ui>,
     groups: &[Conversation],
@@ -9611,7 +9995,12 @@ fn draw_waiting(
         card.add_css_class("card");
         margins(&card, 8, 10);
         for s in says {
-            card.append(&label(s, &[]));
+            // A line given as markup says so first.
+            let l = label(s, &[]);
+            if let Some(m) = s.strip_prefix(MARKUP) {
+                l.set_markup(m);
+            }
+            card.append(&l);
         }
         let buttons = if answers.len() > 2 { column(6) } else { row(8) };
         for (i, (words, reqs, done)) in answers.into_iter().enumerate() {
@@ -9789,12 +10178,19 @@ fn draw_waiting(
     }
     for i in &intros {
         // One of a contact already, asking to reach this person again (D257).
-        let mut says = model::reintroduction_line(i).unwrap_or_else(|| model::introduction_line(i));
+        // Any other by the introducer's claim, in italics, and the name
+        // they give themselves, in quotation marks (D143); then the
+        // same-name warning, where one stands.
+        let mut says = model::reintroduction_line(i)
+            .map(|l| glib::markup_escape_text(&l).to_string())
+            .unwrap_or_else(|| model::introduction_says(i, true));
         if let Some(note) = i.note.as_deref().filter(|n| !n.is_empty()) {
-            says = format!("{says} “{note}”");
+            says = format!("{says} “{}”", glib::markup_escape_text(note));
         }
+        let mut says = vec![format!("{MARKUP}{says}")];
+        says.extend(model::same_name_said(i.same_name.as_deref()));
         ask_one(
-            &[says],
+            &says,
             vec![
                 (
                     model::introduction_yes(i),
@@ -9884,7 +10280,25 @@ impl Answer {
                 let g = group(&args.group);
                 service::asked(args).await.map(|r| (r.waiting, None, g))
             }
-            Answer::Meet(args) => service::asked(args).await.map(|_| (None, None, None)),
+            // Said yes on both sides: connected, by the name they are
+            // shown by, and the same-name warning (D141).
+            Answer::Meet(args) => match service::asked(args).await {
+                Ok(r) => {
+                    if let Some(name) = r.name.as_deref() {
+                        let said = model::named_after(
+                            name,
+                            r.own.unwrap_or(true),
+                            r.suggested.as_deref(),
+                            r.same_name.as_deref(),
+                        );
+                        if !said.is_empty() {
+                            say(ui, &said.join(" "), None);
+                        }
+                    }
+                    Ok((None, None, None))
+                }
+                Err(e) => Err(e),
+            },
             Answer::NotMeet(args) => service::asked(args).await.map(|_| (None, None, None)),
             Answer::Refresh(args, name) => match service::asked(args).await {
                 Ok(r) => {
@@ -10377,21 +10791,61 @@ fn draw_members(ui: &Rc<Ui>, c: &Conversation, members: &[iface::Member]) {
     }
     *ui.chat.members_drawn.borrow_mut() = Some(now);
     clear(list);
+    let named = named_members(ui, &c.name, members);
     // The service goes on listing someone who has left, or was taken out
     // when it moved on, and says so of them. They are not in it, so they
     // are not shown among its members.
-    for m in members.iter().filter(|m| model::still_in(m)) {
+    for (m, n) in members
+        .iter()
+        .zip(&named)
+        .filter(|(m, _)| model::still_in(m))
+    {
         let line = row(8);
-        line.append(&face(&initial_of(&m.name), m.picture.as_deref(), 28));
-        // Each one's role beside their name: Owner, Admin, or Reader.
-        let mut name = m.name.clone();
+        // Their picture opens their names (clients.md), but the person's own.
+        let pic = face(&initial_of(&n.lead.name), m.picture.as_deref(), 28);
+        if m.you {
+            line.append(&pic);
+        } else {
+            let b = gtk::Button::new();
+            b.set_child(Some(&pic));
+            b.add_css_class("flat");
+            b.add_css_class("circular");
+            b.set_valign(gtk::Align::Center);
+            let says = model::names_of(&n.lead);
+            b.set_tooltip_text(Some(&says));
+            b.update_property(&[Property::Label(&says)]);
+            let (u, id) = (ui.clone(), m.id);
+            b.connect_clicked(move |_| show_names(&u, records::id(&id), Some(group)));
+            line.append(&b);
+        }
+        // Who leads, and whose the name is (D141); a contact with the
+        // check mark; each one's role beside their name: Owner, Admin, or
+        // Reader.
+        let mut name = n.lead.markup();
         if let Some(role) = model::role_label(&m.role) {
             name = format!("{name} · {role}");
         }
         let words = column(0);
         words.set_hexpand(true);
         words.set_valign(gtk::Align::Center);
-        words.append(&one_line(&name, &[]));
+        let top = row(6);
+        let lead = one_line(&n.lead.text(), &[]);
+        lead.set_markup(&name);
+        top.append(&lead);
+        if n.contact {
+            top.append(&contact_mark());
+        }
+        words.append(&top);
+        // Beneath, the group's name for them, with whose it is; and the
+        // same-name warning.
+        if let Some(b) = &n.beneath {
+            let l = one_line(&b.whole(), &["dim-label", "caption"]);
+            l.set_markup(&b.whole_markup());
+            words.append(&l);
+        }
+        if let Some(same) = &n.same {
+            words.append(&label(same, &["warning", "caption"]));
+        }
         // Someone this device knows to be contested or frozen, beside
         // their name, in the service's words.
         if let Some(untrusted) = model::said_text(m.untrusted.as_deref()) {
@@ -10405,8 +10859,7 @@ fn draw_members(ui: &Rc<Ui>, c: &Conversation, members: &[iface::Member]) {
         if !m.you && !m.contact {
             let meet = gtk::Button::with_label("Ask to meet");
             meet.add_css_class("flat");
-            let shown = m.shown.clone().unwrap_or_else(|| m.name.clone());
-            let req = ask_to_meet(&group, &shown);
+            let req = ask_to_meet(&group, &m.id);
             let u = ui.clone();
             meet.connect_clicked(move |_| {
                 let (u, req) = (u.clone(), req.clone());
@@ -10468,6 +10921,7 @@ fn member_menu(
     let pop = gtk::Popover::new();
     let items = column(0);
     let (name, who, role) = (c.name.clone(), m.name.clone(), m.role.to_string());
+    let id = m.id;
     if admin {
         let b = menu_item(&format!("{}…", model::MAKE_ADMIN), "starred-symbolic");
         let (u, p, g, name, m) = (ui.clone(), pop.clone(), *group, name.clone(), m.clone());
@@ -10483,7 +10937,7 @@ fn member_menu(
             (ui.clone(), pop.clone(), *group, name.clone(), who.clone(), role.clone());
         b.connect_clicked(move |_| {
             p.popdown();
-            change_role(&u, &g, &name, &who, &role, &roles);
+            change_role(&u, &g, &name, (&who, &id), &role, &roles);
         });
         items.append(&b);
     }
@@ -10492,7 +10946,7 @@ fn member_menu(
         let (u, p, g) = (ui.clone(), pop.clone(), *group);
         b.connect_clicked(move |_| {
             p.popdown();
-            take_out_of_group(&u, &g, &name, &who);
+            take_out_of_group(&u, &g, &name, (&who, &id));
         });
         items.append(&b);
     }
@@ -10535,8 +10989,8 @@ fn asking(
 
 /// Asks before taking someone out of a group, saying what it does, and
 /// sends it. The service's answer is said as it gives it.
-fn take_out_of_group(ui: &Rc<Ui>, group: &[u8; 32], name: &str, who: &str) {
-    let req = take_out_of(group, who);
+fn take_out_of_group(ui: &Rc<Ui>, group: &[u8; 32], name: &str, (who, id): (&str, &[u8; 8])) {
+    let req = take_out_of(group, id);
     let done = model::taken_out_line(who, name);
     let u = ui.clone();
     asking(
@@ -10572,7 +11026,14 @@ fn take_frozen_out(ui: &Rc<Ui>, group: &[u8; 32], name: &str, f: &model::FrozenS
 
 /// Asks which role to give someone in a group, among those this person
 /// may give, and sends it.
-fn change_role(ui: &Rc<Ui>, group: &[u8; 32], name: &str, who: &str, now: &str, roles: &[&str]) {
+fn change_role(
+    ui: &Rc<Ui>,
+    group: &[u8; 32],
+    name: &str,
+    (who, id): (&str, &[u8; 8]),
+    now: &str,
+    roles: &[&str],
+) {
     let choices = column(8);
     let mut first: Option<gtk::CheckButton> = None;
     let picked = Rc::new(RefCell::new(now.to_owned()));
@@ -10597,8 +11058,8 @@ fn change_role(ui: &Rc<Ui>, group: &[u8; 32], name: &str, who: &str, now: &str, 
         let says = format!("{} {}", model::LOWER_ROLE_SAYS, model::replaces_line(name));
         choices.append(&label(&says, &["dim-label", "small"]));
     }
-    let (u, group, name, who, now) =
-        (ui.clone(), *group, name.to_owned(), who.to_owned(), now.to_owned());
+    let (u, group, name, who, now, id) =
+        (ui.clone(), *group, name.to_owned(), who.to_owned(), now.to_owned(), *id);
     asking(
         ui,
         &model::role_title(&who, &name),
@@ -10611,7 +11072,7 @@ fn change_role(ui: &Rc<Ui>, group: &[u8; 32], name: &str, who: &str, now: &str, 
             if role == now {
                 return;
             }
-            let req = role_of(&group, &who, &role);
+            let req = role_of(&group, &id, &role);
             send_change(&u, req, model::role_changed_line(&who, &role, &name));
         },
     );
@@ -10706,10 +11167,12 @@ fn pick_people_with(
     for c in people {
         let r = gtk::ListBoxRow::new();
         r.set_widget_name(&c.id);
+        // Each by the name the list leads with, whose it is (D141).
+        let lead = model::list_lead(&c).text();
         if one {
-            r.set_child(Some(&label(&c.name, &[])));
+            r.set_child(Some(&label(&lead, &[])));
         } else {
-            let b = gtk::CheckButton::with_label(&c.name);
+            let b = gtk::CheckButton::with_label(&lead);
             r.set_child(Some(&b));
             picks.push((b, c.clone()));
         }
@@ -10807,13 +11270,27 @@ fn pick_people_with(
 
 /// The people this person may put in a group or introduce: those they
 /// trust, other than `but`.
+/// The contacts reached directly, to pick from, but those whose keys
+/// (`Conversation::id`) are in `but`.
 fn trusted_people(ui: &Ui, but: &[String]) -> Vec<Conversation> {
     let s = ui.state.borrow();
     let them = s
         .conversations
         .iter()
         .filter(|c| !c.is_group() && c.trusted);
-    them.filter(|c| !but.contains(&c.name)).cloned().collect()
+    them.filter(|c| !but.contains(&c.id)).cloned().collect()
+}
+
+/// The ids of those picked, as a request names people: by id, never by a
+/// name, which may be another's too (D141).
+fn ids_of(chosen: &[Conversation]) -> Vec<[u8; 8]> {
+    chosen
+        .iter()
+        .filter_map(|c| match c.chat {
+            ChatId::Person(id) => Some(id),
+            _ => None,
+        })
+        .collect()
 }
 
 fn new_group(ui: &Rc<Ui>) {
@@ -10867,15 +11344,19 @@ fn new_group_asking(ui: &Rc<Ui>, what: Vec<String>) {
         people,
         adding,
         move |u, name, chosen| {
-            let names: Vec<String> = chosen.iter().map(|c| c.name.clone()).collect();
             let (u, name) = (u.clone(), name.clone());
-            let mut req = group_create(&name, &names);
+            let mut req = group_create(&name, &ids_of(&chosen));
             req.reach = share.as_ref().map(gtk::CheckButton::is_active);
             glib::spawn_future_local(async move {
                 match service::asked(req).await {
                     Ok(v) => {
-                        if let Some(line) = model::shared_after(&v.name, v.waiting) {
-                            say(&u, &line, None);
+                        let said = model::shared_after(&v.name, v.waiting);
+                        // A name the group gives someone that matches
+                        // another's is warned of (D141).
+                        let same = model::same_name_said(v.same_name.as_deref());
+                        let said: Vec<String> = said.into_iter().chain(same).collect();
+                        if !said.is_empty() {
+                            say(&u, &said.join(" "), None);
                         }
                         ui_open_when_listed(&u, ChatId::Group(v.group).key())
                     }
@@ -10904,19 +11385,20 @@ fn ui_open_when_listed(ui: &Rc<Ui>, id: String) {
 fn add_people(ui: &Rc<Ui>) {
     let Some(id) = who(ui) else { return };
     let Some(c) = person(ui, &id) else { return };
-    let inside: Vec<String> = {
-        let mut v = Vec::new();
-        let mut child = ui.chat.members.first_child();
-        while let Some(w) = child {
-            if let Some(line) = w.downcast_ref::<gtk::Box>() {
-                if let Some(l) = line.first_child().and_downcast::<gtk::Label>() {
-                    v.push(l.text().split(" · ").next().unwrap_or("").to_owned());
-                }
-            }
-            child = w.next_sibling();
-        }
-        v
-    };
+    // Those in it already, by id, as the members drawn say.
+    let inside: Vec<String> = ui
+        .chat
+        .members_drawn
+        .borrow()
+        .as_ref()
+        .map(|(_, _, _, members)| {
+            members
+                .iter()
+                .filter(|m| model::still_in(m))
+                .map(|m| ChatId::Person(m.id).key())
+                .collect()
+        })
+        .unwrap_or_default();
     let people = trusted_people(ui, &inside);
     let title = format!("Add people to {}", c.name);
     let group = c.name.clone();
@@ -10936,12 +11418,16 @@ fn add_people(ui: &Rc<Ui>) {
         people,
         adding,
         move |u, _, chosen| {
-            let names: Vec<String> = chosen.iter().map(|c| c.name.clone()).collect();
-            let req = add_by_name(c.chat, &names);
+            let req = add_ids(c.chat, &ids_of(&chosen));
             let u = u.clone();
             glib::spawn_future_local(async move {
-                if let Err(e) = service::asked(req).await {
-                    say(&u, &e, None);
+                match service::asked(req).await {
+                    Ok(r) => {
+                        if let Some(same) = model::same_name_said(r.same_name.as_deref()) {
+                            say(&u, &same, None);
+                        }
+                    }
+                    Err(e) => say(&u, &e, None),
                 }
                 refresh(&u);
             });
@@ -10952,9 +11438,23 @@ fn add_people(ui: &Rc<Ui>) {
 fn introduce(ui: &Rc<Ui>) {
     let Some(id) = who(ui) else { return };
     let Some(c) = person(ui, &id) else { return };
-    let people = trusted_people(ui, std::slice::from_ref(&c.name));
+    let people = trusted_people(ui, std::slice::from_ref(&c.id));
     let title = format!("Introduce {} to…", c.name);
-    pick_people(
+    // The name the person introduces them as, their own claim, which goes
+    // with the introduction beside the name they give themselves: Introduce
+    // as, to start with (D143). A petname is never sent.
+    let named_as = gtk::Entry::new();
+    named_as.set_placeholder_text(Some(model::INTRODUCE_AS));
+    named_as.set_text(c.public_name.as_deref().unwrap_or_default());
+    let part = column(4);
+    part.append(&label(model::INTRODUCE_AS, &["dim-label"]));
+    part.append(&named_as);
+    part.append(&label(model::INTRODUCE_AS_SAYS, &["dim-label", "small"]));
+    let adding = Adding {
+        note: None,
+        more: Some(part.upcast()),
+    };
+    pick_people_with(
         ui,
         &title,
         "Introduce",
@@ -10962,9 +11462,15 @@ fn introduce(ui: &Rc<Ui>) {
         true,
         1,
         people,
+        adding,
         move |u, _, chosen| {
             let Some(to) = chosen.first() else { return };
-            let req = introduce_by_name(&c.name, &to.name);
+            let (ChatId::Person(who), ChatId::Person(whom)) = (c.chat, to.chat) else {
+                return;
+            };
+            let typed = named_as.text().trim().to_owned();
+            let mut req = introduce_ids(&who, &whom);
+            req.name = (!typed.is_empty()).then_some(typed);
             let (u, said) = (
                 u.clone(),
                 format!("Asked {} whether to meet {}", to.name, c.name),
@@ -11201,7 +11707,9 @@ fn rejoin_group(ui: &Rc<Ui>, r: &model::Rejoin) {
         match service::asked(req).await {
             Ok(v) => {
                 let name = v.name;
-                say(&u, &model::rejoined_line(&name, v.shared, v.waiting), None);
+                let line = model::rejoined_line(&name, v.shared, v.waiting);
+                let same = v.same_name.unwrap_or_default();
+                say(&u, &model::with_same(line, &same), None);
                 u.state.borrow_mut().opening = Some((name, false));
             }
             Err(e) => say(&u, &e, None),
@@ -14415,11 +14923,11 @@ pub(crate) fn approval_revoke(id: &[u8; 16]) -> iface::ApprovalRevokeArgs {
 }
 
 /// An invitation taken up; a new device's for a recovery, for whom of
-/// those this person guards, by name.
-pub(crate) fn accept(code: &str, whom: Option<&str>) -> iface::AcceptArgs {
+/// those this person guards, by their identity (`guarding` gives it).
+pub(crate) fn accept(code: &str, whom: Option<&[u8; 32]>) -> iface::AcceptArgs {
     iface::AcceptArgs {
         code: Some(code.to_owned()),
-        r#for: whom.map(|n| Reference::Typed(n.to_owned())),
+        r#for: whom.map(|w| records::id(w)),
         ..iface::AcceptArgs::new()
     }
 }
@@ -14629,6 +15137,15 @@ pub(crate) fn contact_picture(who: Reference, from: &str) -> iface::ContactArgs 
 pub(crate) fn contact_named(who: Reference, name: &str) -> iface::ContactArgs {
     iface::ContactArgs {
         name: Some(name.to_owned()),
+        ..contact(who)
+    }
+}
+
+/// What this person calls a contact to others, Introduce as (D143);
+/// nothing, to clear it.
+pub(crate) fn contact_public(who: Reference, name: &str) -> iface::ContactArgs {
+    iface::ContactArgs {
+        public_name: Some(name.to_owned()),
         ..contact(who)
     }
 }
@@ -14845,11 +15362,12 @@ pub(crate) fn share_with(group: &[u8; 32], share: bool) -> iface::GroupReachArgs
     }
 }
 
-/// A new group, of contacts by what this person calls them.
-pub(crate) fn group_create(name: &str, people: &[String]) -> iface::GroupCreateArgs {
+/// A new group, of contacts by their ids: a petname may match another's
+/// name (D141).
+pub(crate) fn group_create(name: &str, people: &[[u8; 8]]) -> iface::GroupCreateArgs {
     iface::GroupCreateArgs {
         name: Some(name.to_owned()),
-        people: Some(people.iter().map(|n| Reference::Typed(n.clone())).collect()),
+        people: Some(people.iter().map(|p| records::id(p)).collect()),
         ..iface::GroupCreateArgs::new()
     }
 }
@@ -14873,11 +15391,11 @@ pub(crate) fn add_to_group(group: &[u8; 32], people: &[[u8; 8]]) -> iface::Group
     }
 }
 
-/// Contacts added to the group shown, by what this person calls them.
-pub(crate) fn add_by_name(chat: ChatId, people: &[String]) -> iface::GroupAddArgs {
+/// Contacts added to the group shown, by their ids.
+pub(crate) fn add_ids(chat: ChatId, people: &[[u8; 8]]) -> iface::GroupAddArgs {
     iface::GroupAddArgs {
         group: chat.group(),
-        people: Some(people.iter().map(|n| Reference::Typed(n.clone())).collect()),
+        people: Some(people.iter().map(|p| records::id(p)).collect()),
         ..iface::GroupAddArgs::new()
     }
 }
@@ -14901,29 +15419,29 @@ pub(crate) fn make_admin_of(group: &[u8; 32], who: &[u8; 8]) -> iface::GroupRole
     }
 }
 
-/// A member given another role, by the name the group shows them by.
-pub(crate) fn role_of(group: &[u8; 32], who: &str, role: &str) -> iface::GroupRoleArgs {
+/// A member given another role, by their id: a name may be another's
+/// too (D141).
+pub(crate) fn role_of(group: &[u8; 32], who: &[u8; 8], role: &str) -> iface::GroupRoleArgs {
     iface::GroupRoleArgs {
         group: Some(records::id(group)),
-        who: Some(Reference::Typed(who.to_owned())),
+        who: Some(records::id(who)),
         role: Some(role.to_owned()),
     }
 }
 
-/// A member taken out of a group, by the name the group shows them by.
-pub(crate) fn take_out_of(group: &[u8; 32], who: &str) -> iface::GroupRemoveArgs {
+/// A member taken out of a group, by their id.
+pub(crate) fn take_out_of(group: &[u8; 32], who: &[u8; 8]) -> iface::GroupRemoveArgs {
     iface::GroupRemoveArgs {
         group: Some(records::id(group)),
-        who: Some(Reference::Typed(who.to_owned())),
+        who: Some(records::id(who)),
     }
 }
 
-/// Asking to meet a member who is no contact, by the name the group shows
-/// them by.
-pub(crate) fn ask_to_meet(group: &[u8; 32], shown: &str) -> iface::GroupConnectArgs {
+/// Asking to meet a member who is no contact, by their id.
+pub(crate) fn ask_to_meet(group: &[u8; 32], who: &[u8; 8]) -> iface::GroupConnectArgs {
     iface::GroupConnectArgs {
         group: Some(records::id(group)),
-        who: Some(Reference::Typed(shown.to_owned())),
+        who: Some(records::id(who)),
         ..iface::GroupConnectArgs::new()
     }
 }
@@ -14984,17 +15502,8 @@ pub(crate) fn rejoin(group: &[u8; 32]) -> iface::GroupRejoinArgs {
     }
 }
 
-/// Asking one contact whether to meet another, by what this person calls
-/// them.
-pub(crate) fn introduce_by_name(who: &str, to: &str) -> iface::IntroduceArgs {
-    iface::IntroduceArgs {
-        who: Some(Reference::Typed(who.to_owned())),
-        to: Some(Reference::Typed(to.to_owned())),
-        ..iface::IntroduceArgs::new()
-    }
-}
-
-/// The same, by their ids: two whom leaving a group would part.
+/// Asking one contact whether to meet another, by their ids: two whom
+/// leaving a group would part, or two the person picked.
 pub(crate) fn introduce_ids(who: &[u8; 8], to: &[u8; 8]) -> iface::IntroduceArgs {
     iface::IntroduceArgs {
         who: Some(records::id(who)),
@@ -15154,8 +15663,39 @@ fn rename(ui: &Rc<Ui>) {
     let req = contact_named(who_ref(ui, &id), &ui.chat.name.text());
     let ui = ui.clone();
     glib::spawn_future_local(async move {
-        if let Err(e) = service::asked(req).await {
-            say(&ui, &e, None);
+        match service::asked(req).await {
+            // A name that matches another's is kept, and warned of.
+            Ok(r) => {
+                if let Some(same) = model::same_name_said(r.same_name.as_deref()) {
+                    let name = r.name.as_deref().unwrap_or_default();
+                    say(&ui, &format!("{} {same}", model::renamed_line(name)), None);
+                }
+            }
+            Err(e) => say(&ui, &e, None),
+        }
+        refresh(&ui);
+    });
+}
+
+/// Introduce as: the name this person gives the one shown to others,
+/// which their introductions carry and a group they are added to is
+/// offered (D143); empty clears it. What it is now is said, with the
+/// same-name warning where one stands.
+fn set_public_name(ui: &Rc<Ui>) {
+    let Some(id) = who(ui) else { return };
+    let req = contact_public(who_ref(ui, &id), ui.chat.public.text().trim());
+    let ui = ui.clone();
+    glib::spawn_future_local(async move {
+        match service::asked(req).await {
+            Ok(r) => {
+                let line = model::public_name_line(r.public_name.as_deref());
+                say(
+                    &ui,
+                    &model::with_same(line, r.same_name.as_deref().unwrap_or_default()),
+                    None,
+                );
+            }
+            Err(e) => say(&ui, &e, None),
         }
         refresh(&ui);
     });
@@ -15332,9 +15872,18 @@ fn use_invitation(ui: &Rc<Ui>) {
                 ui.add.said.set_text(&model::reached_again(&v.name));
                 refresh(&ui);
             }
-            Ok(_) => {
+            // Connected: by the name they are shown by, theirs where the
+            // person gave none, and the same-name warning (D141).
+            Ok(v) => {
                 ui.add.accept.set_text("");
-                ui.add.said.set_text("Connected.");
+                let mut said = vec!["Connected.".to_owned()];
+                said.extend(model::named_after(
+                    &v.name,
+                    v.own.unwrap_or(true),
+                    v.suggested.as_deref(),
+                    v.same_name.as_deref(),
+                ));
+                ui.add.said.set_text(&said.join(" "));
                 refresh(&ui);
             }
             // A new device's invitation made before it knew whom it
@@ -15385,13 +15934,13 @@ fn ask_whom(ui: &Rc<Ui>, code: &str) {
             .await
             .unwrap_or_else(|_| model::no_guarding());
         for g in theirs.guarding {
-            let name = g.name;
+            let (name, id) = (g.name, g.id);
             let pick = gtk::Button::with_label(&name);
             let (u, w, code) = (u.clone(), w.clone(), code.clone());
             pick.connect_clicked(move |_| {
                 let (u, w, code, name) = (u.clone(), w.clone(), code.clone(), name.clone());
                 glib::spawn_future_local(async move {
-                    match service::asked(accept(&code, Some(&name))).await {
+                    match service::asked(accept(&code, Some(&id))).await {
                         Ok(_) => {
                             w.close();
                             u.add.accept.set_text("");
@@ -16060,6 +16609,21 @@ fn connect(ui: &Rc<Ui>) {
     chat.name.connect_entry_activated(move |_| rename(&u));
     let u = ui.clone();
     chat.name.connect_apply(move |_| rename(&u));
+    let u = ui.clone();
+    chat.public
+        .connect_entry_activated(move |_| set_public_name(&u));
+    let u = ui.clone();
+    chat.public.connect_apply(move |_| set_public_name(&u));
+    let u = ui.clone();
+    chat.names_row
+        .connect_activated(move |_| names_of_shown(&u));
+    // Tapping someone's picture opens their names (clients.md).
+    for at in [&chat.face, &chat.picture] {
+        let tap = gtk::GestureClick::new();
+        let u = ui.clone();
+        tap.connect_released(move |_, _, _, _| names_of_shown(&u));
+        at.add_controller(tap);
+    }
     let u = ui.clone();
     chat.clear_name.connect_clicked(move |_| clear_name(&u));
     let u = ui.clone();

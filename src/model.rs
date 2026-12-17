@@ -101,6 +101,14 @@ pub struct Conversation {
     pub suggested: Option<String>,
     /// The picture this person sees for them: a file on this computer.
     pub picture: Option<String>,
+    /// For a person, from `contacts`: what this person calls them to
+    /// others, Introduce as (D143).
+    #[cfg_attr(test, serde(skip))]
+    pub public_name: Option<String>,
+    /// For a person, from `contacts`: the others remembered by a name that
+    /// matches theirs (D141).
+    #[cfg_attr(test, serde(skip))]
+    pub same_name: Vec<iface::SameName>,
     /// For a group that moved on: the id it had before, as the service
     /// says it (`was`).
     #[cfg_attr(test, serde(deserialize_with = "crate::same_reading::ids::opt"))]
@@ -2528,16 +2536,6 @@ impl Conversation {
         self.own != Some(false)
     }
 
-    /// Under what this person calls them: the name they gave themselves,
-    /// where it is another, or that the name shown is theirs.
-    pub fn their_name_line(&self) -> Option<String> {
-        if !self.is_own() {
-            return Some("This is the name they gave themselves.".to_owned());
-        }
-        let theirs = self.suggested.as_deref().map(str::trim)?;
-        (!theirs.is_empty() && theirs != self.name).then(|| format!("Their name: {theirs}"))
-    }
-
     /// What a person's picture shows until they have one.
     pub fn initial(&self) -> String {
         let first = self.name.chars().next().unwrap_or('?');
@@ -2640,15 +2638,606 @@ impl Offer {
     }
 }
 
+// ---- Names (D141, D143, D148, clients.md "Names"): every name shown says
+// ---- whose it is, by its words and its typography, never by colour.
+
+/// Whose a name is, which says how it is drawn: the person's own plain, a
+/// name someone gives themselves in quotation marks, and a name someone
+/// else gives them in italics, with who gave it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Whose {
+    /// The person's own: their petname for someone, what they introduce
+    /// them as, or a group's name.
+    Own,
+    /// The name someone gives themselves.
+    Theirs,
+    /// A name someone else gives them: a group, an introducer, someone
+    /// asking to meet them. Empty where the window cannot say whose.
+    Others(String),
+}
+
+/// A name, with whose it is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Named {
+    pub name: String,
+    pub whose: Whose,
+}
+
+impl Named {
+    pub fn own(name: &str) -> Named {
+        Named {
+            name: name.to_owned(),
+            whose: Whose::Own,
+        }
+    }
+
+    pub fn theirs(name: &str) -> Named {
+        Named {
+            name: name.to_owned(),
+            whose: Whose::Theirs,
+        }
+    }
+
+    pub fn others(name: &str, by: &str) -> Named {
+        Named {
+            name: name.to_owned(),
+            whose: Whose::Others(by.to_owned()),
+        }
+    }
+
+    /// As words alone: the name someone gives themselves in quotation
+    /// marks (“Bob”), any other as it is.
+    pub fn text(&self) -> String {
+        match self.whose {
+            Whose::Theirs => format!("“{}”", self.name),
+            _ => self.name.clone(),
+        }
+    }
+
+    /// As Pango markup: [`Named::text`], and a name someone else gives in
+    /// italics.
+    pub fn markup(&self) -> String {
+        let n = glib::markup_escape_text(&self.name);
+        match self.whose {
+            Whose::Own => n.to_string(),
+            Whose::Theirs => format!("“{n}”"),
+            Whose::Others(_) => format!("<i>{n}</i>"),
+        }
+    }
+
+    /// Said whole, with who gave it where it is someone else's: "Garden
+    /// club calls them Robert H." (clients.md: *name* calls them…).
+    pub fn whole(&self) -> String {
+        match &self.whose {
+            Whose::Others(by) if !by.is_empty() => format!("{by} calls them {}", self.name),
+            _ => self.text(),
+        }
+    }
+
+    /// [`Named::whole`], as markup, the name in italics.
+    pub fn whole_markup(&self) -> String {
+        match &self.whose {
+            Whose::Others(by) if !by.is_empty() => format!(
+                "{} calls them {}",
+                glib::markup_escape_text(by),
+                self.markup()
+            ),
+            _ => self.markup(),
+        }
+    }
+}
+
+/// Beside a contact's name wherever people are listed: the person's own
+/// contacts carry a check mark, a glyph and not a colour (D141,
+/// contact.md).
+pub const CONTACT_MARK: &str = "✓";
+/// What the mark is called, to a screen reader and on hover.
+pub const CONTACT_MARK_SAYS: &str = "Your contact";
+
+fn trimmed(s: Option<&str>) -> Option<&str> {
+    s.map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn same_text(a: &str, b: &str) -> bool {
+    a.trim().to_lowercase() == b.trim().to_lowercase()
+}
+
+/// Which name leads for someone in the list of people (clients.md): the
+/// person's own name for them; where they have given none, the name they
+/// give themselves, in quotation marks. A group leads with its name.
+pub fn list_lead(c: &Conversation) -> Named {
+    if c.is_group() || c.is_own() {
+        Named::own(&c.name)
+    } else {
+        Named::theirs(trimmed(c.suggested.as_deref()).unwrap_or(&c.name))
+    }
+}
+
+/// Beneath the leading name in the list: the name they give themselves,
+/// where the person calls them something else.
+pub fn list_beneath(c: &Conversation) -> Option<String> {
+    if c.is_group() || !c.is_own() {
+        return None;
+    }
+    let theirs = trimmed(c.suggested.as_deref())?;
+    (!same_text(theirs, &c.name)).then(|| format!("Calls themselves “{theirs}”"))
+}
+
+/// A member of a group as the group shows them (clients.md): who leads,
+/// what is beneath, and the same-name warning.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MemberNamed {
+    pub lead: Named,
+    /// The name the group gives them, with whose it is, where it is not
+    /// the one that leads.
+    pub beneath: Option<Named>,
+    /// The name they give themselves, where another leads: a message's
+    /// first in a run has it beneath.
+    pub self_given: Option<Named>,
+    /// "Same name as …", where a warning stands.
+    pub same: Option<String>,
+    pub contact: bool,
+}
+
+/// In a group a contact leads with the name the person introduces them
+/// as, where there is one, since that is the name the person stands behind
+/// there, and otherwise with their own name for them; anyone else with the
+/// name they give themselves, in quotation marks. Beneath, the group's
+/// name for them, with whose it is. `self_given` is the name a member who
+/// is no contact gives themselves, from `names`, since `group-members`
+/// gives it only of contacts.
+pub fn in_group(
+    m: &iface::Member,
+    group: &str,
+    self_given: Option<&str>,
+    by: &dyn Fn(&iface::SameName) -> Option<String>,
+) -> MemberNamed {
+    let theirs = trimmed(m.suggested.as_deref()).or(trimmed(self_given));
+    let shown = trimmed(m.shown.as_deref());
+    let lead = if m.you {
+        Named::own(&m.name)
+    } else if m.contact {
+        match trimmed(m.public_name.as_deref()) {
+            Some(p) => Named::own(p),
+            None if m.own != Some(false) => Named::own(&m.name),
+            None => Named::theirs(theirs.unwrap_or(&m.name)),
+        }
+    } else {
+        match (theirs, shown) {
+            (Some(t), _) => Named::theirs(t),
+            (None, Some(s)) => Named::others(s, group),
+            (None, None) => Named::own(&m.name),
+        }
+    };
+    let beneath = shown
+        .filter(|s| !m.you && !same_text(s, &lead.name))
+        .map(|s| Named::others(s, group));
+    let self_given = theirs
+        .filter(|t| !m.you && lead.whose != Whose::Theirs && !same_text(t, &lead.name))
+        .map(Named::theirs);
+    MemberNamed {
+        lead,
+        beneath,
+        self_given,
+        same: same_name_line(m.same_name.as_deref().unwrap_or_default(), by),
+        contact: m.contact && !m.you,
+    }
+}
+
+/// Who wrote a message in a group, by the member it came from. A message
+/// says only the name the service shows them by (`from`), as
+/// `group-members` gives `name`: the one member of that name, but for the
+/// person, is the writer. None where it names no one, or more than one.
+pub fn writer<'a>(from: &str, members: &'a [iface::Member]) -> Option<&'a iface::Member> {
+    let mut found = members
+        .iter()
+        .filter(|m| !m.you && m.taken_out != Some(true) && m.name == from);
+    let one = found.next()?;
+    found.next().is_none().then_some(one)
+}
+
+/// The leading name of a message's writer, with the same-name warning
+/// beside it, in brackets (clients.md: on every message).
+pub fn writer_line(n: &MemberNamed) -> String {
+    match &n.same {
+        Some(s) => format!("{} ({s})", n.lead.markup()),
+        None => n.lead.markup(),
+    }
+}
+
+/// The same-name warning (interface.md, "Same names"): "Same name as
+/// *name*", each other identity once, by the first of its names as the
+/// service lists them, each with whose it is. `by` names the group, the
+/// introducer or the asker a name is from, where the window knows them.
+pub fn same_name_line(
+    same: &[iface::SameName],
+    by: &dyn Fn(&iface::SameName) -> Option<String>,
+) -> Option<String> {
+    let mut seen: Vec<[u8; 8]> = Vec::new();
+    let mut said = Vec::new();
+    for s in same {
+        if seen.contains(&s.identity) {
+            continue;
+        }
+        seen.push(s.identity);
+        let whose = by(s);
+        let of = |what: &str| match &whose {
+            Some(w) => format!("{}, as {w} {what}", s.name),
+            None => s.name.clone(),
+        };
+        said.push(match &*s.source {
+            "self-given" => format!("“{}”", s.name),
+            "past-self-given" => format!("“{}”, as they called themselves before", s.name),
+            "group" => of("calls them"),
+            "introducer" => of("calls them"),
+            "passed-on" => match &whose {
+                Some(w) => format!("“{}”, as {w} passed it on", s.name),
+                None => format!("“{}”", s.name),
+            },
+            "asker" => of("called them, asking to meet them"),
+            _ => s.name.clone(),
+        });
+    }
+    (!said.is_empty()).then(|| format!("Same name as {}", and_list(&said)))
+}
+
+/// What a reply or an event that names someone warns of, as a sentence
+/// after what it says: "Same name as “Bo”." None where nothing matches.
+pub fn same_name_said(same: Option<&[iface::SameName]>) -> Option<String> {
+    same_name_line(same.unwrap_or_default(), &|_| None).map(|s| format!("{s}."))
+}
+
+/// Whose a matching name is, for the same-name warning, where the list
+/// says it: a group's name for them by the group, an introducer's or an
+/// asker's by what this person calls them.
+pub fn same_by(list: &[Conversation]) -> impl Fn(&iface::SameName) -> Option<String> + '_ {
+    move |s: &iface::SameName| {
+        if let Some(g) = s.group {
+            return list
+                .iter()
+                .find(|c| c.group == Some(g))
+                .map(|c| c.name.clone());
+        }
+        let id = s.introducer.or(s.asker)?;
+        list.iter()
+            .find(|c| c.chat == ChatId::Person(id))
+            .map(|c| list_lead(c).text())
+    }
+}
+
+/// What Introduce as is now, once set (D143): the name the person gives
+/// them to others; or, cleared, that introductions carry only the name
+/// they give themselves.
+pub fn public_name_line(public: Option<&str>) -> String {
+    match trimmed(public) {
+        Some(p) => format!("You introduce them as {p}."),
+        None => "You introduce them by the name they give themselves.".to_owned(),
+    }
+}
+
+/// `line`, and after it the same-name warning, where one stands and
+/// `line` does not say it already.
+pub fn with_same(line: String, same: &[iface::SameName]) -> String {
+    match same_name_said(Some(same)) {
+        Some(s) if !line.contains(&s) => format!("{line} {s}"),
+        _ => line,
+    }
+}
+
+/// A day, short, as a person says it: 20 Nov.
+pub fn short_day(ms: u64) -> String {
+    glib::DateTime::from_unix_local((ms / 1000) as i64)
+        .ok()
+        .and_then(|t| t.format("%-d %b").ok())
+        .map(|s| s.to_string())
+        .unwrap_or_default()
+}
+
+/// A line of the names sheet: what it is, and the name, as markup.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NameLine {
+    pub what: String,
+    pub markup: String,
+    /// Noted only by the person's old devices, before their review (D258).
+    pub old_devices: bool,
+}
+
+fn name_line(what: &str, markup: String) -> NameLine {
+    NameLine {
+        what: what.to_owned(),
+        markup,
+        old_devices: false,
+    }
+}
+
+/// Marked beside what only the person's old devices noted, never hidden
+/// (D258).
+pub const OLD_DEVICES_MARK: &str = "Noted by your old devices";
+
+/// The names sheet, on tapping someone's picture (clients.md, `names`):
+/// Saved as, Introduce as, Calls themselves, each name others give with
+/// who, the names they gave themselves before, the groups they have been
+/// seen in, and how the two met. Each with whose it is, none merged into
+/// another.
+pub fn names_lines(n: &iface::NamesReply) -> Vec<NameLine> {
+    let esc = |s: &str| glib::markup_escape_text(s).to_string();
+    let mut out = Vec::new();
+    if let Some(p) = trimmed(n.petname.as_deref()) {
+        out.push(name_line("Saved as", esc(p)));
+    }
+    if let Some(p) = trimmed(n.public_name.as_deref()) {
+        out.push(name_line("Introduce as", esc(p)));
+    }
+    if let Some(s) = trimmed(n.self_given.as_deref()) {
+        out.push(name_line("Calls themselves", Named::theirs(s).markup()));
+    }
+    // The names they gave themselves before, each until the next came:
+    // the one they give now is among them, and is not said again.
+    let past = &n.past_names;
+    for (i, p) in past.iter().enumerate() {
+        let now = i + 1 == past.len()
+            && n.self_given
+                .as_deref()
+                .is_some_and(|s| same_text(s, &p.name));
+        if now {
+            continue;
+        }
+        let until = past.get(i + 1).map(|next| short_day(next.first_seen));
+        let said = match until.filter(|u| !u.is_empty()) {
+            Some(u) => format!(
+                "Called themselves {} until {u}",
+                Named::theirs(&p.name).markup()
+            ),
+            None => format!("Called themselves {}", Named::theirs(&p.name).markup()),
+        };
+        out.push(NameLine {
+            old_devices: p.old_devices == Some(true),
+            ..name_line("Before", said)
+        });
+    }
+    for c in &n.introduced_as {
+        out.push(name_line(
+            "Introduced as",
+            Named::others(&c.name, &c.by).whole_markup(),
+        ));
+    }
+    for c in &n.passed_on {
+        out.push(name_line(
+            "Passed on",
+            format!(
+                "{}, as {} passed it on",
+                Named::theirs(&c.name).markup(),
+                esc(&c.by)
+            ),
+        ));
+    }
+    for c in &n.asked_as {
+        out.push(name_line(
+            "Asked for as",
+            format!(
+                "{}, asking to meet them, called them {}",
+                esc(&c.by),
+                Named::others(&c.name, &c.by).markup()
+            ),
+        ));
+    }
+    for g in &n.groups {
+        let said = match trimmed(g.name.as_deref()) {
+            Some(name) => Named::others(name, &g.group_name).whole_markup(),
+            None => format!("In {}", esc(&g.group_name)),
+        };
+        out.push(name_line("Seen in", said));
+    }
+    if let Some(m) = &n.met {
+        let met = Met {
+            how: m.how.to_string(),
+            by: m.by.clone(),
+            group: m.group.clone(),
+        };
+        out.push(name_line("How you met", esc(&met.line())));
+    }
+    out
+}
+
+/// What someone's picture is called where tapping it opens their names.
+pub fn names_of(lead: &Named) -> String {
+    format!("Names of {}", lead.text())
+}
+
+/// Introducing someone: the name the person introduces them as (D143).
+pub const INTRODUCE_AS: &str = "Introduce as";
+/// Beneath it.
+pub const INTRODUCE_AS_SAYS: &str =
+    "What you call them yourself stays yours. This name goes with the introduction, beside the \
+     name they give themselves.";
+
+/// The list of everyone seen (D148), and what it is for.
+pub const PEOPLE_SEEN: &str = "People you have seen";
+pub const PEOPLE_SEEN_SAYS: &str =
+    "Everyone your devices have seen: your contacts, marked, and the people in your groups and \
+     introductions, with where you saw them. It helps tell who is who.";
+
+/// The names sheet's title.
+pub const NAMES_TITLE: &str = "Names";
+
+/// Whether someone is the person's contact, said beneath their names.
+pub fn contact_line(contact: bool) -> &'static str {
+    if contact {
+        "Your contact"
+    } else {
+        "Not your contact"
+    }
+}
+
+/// The leading name of the names sheet: as `names` shows them, with whose
+/// it is.
+pub fn names_lead(n: &iface::NamesReply) -> Named {
+    if n.contact && trimmed(n.petname.as_deref()).is_some() {
+        Named::own(&n.name)
+    } else if trimmed(n.self_given.as_deref()).is_some_and(|s| same_text(s, &n.name)) {
+        Named::theirs(&n.name)
+    } else if let Some(g) = n
+        .groups
+        .iter()
+        .find(|g| trimmed(g.name.as_deref()).is_some_and(|x| same_text(x, &n.name)))
+    {
+        Named::others(&n.name, &g.group_name)
+    } else {
+        Named::own(&n.name)
+    }
+}
+
+/// Someone in the list of people seen (`contacts` with `seen`, D148):
+/// the person's contacts, marked, and everyone else seen, with where.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SeenShown {
+    pub lead: Named,
+    pub contact: bool,
+    pub lines: Vec<String>,
+    pub same: Option<String>,
+    /// Noted only by the person's old devices, before their review (D258).
+    pub old_devices: bool,
+    pub identity: [u8; 8],
+}
+
+/// One listed by `contacts` with `seen`: a contact by the name the person
+/// sees for them; anyone else by a name others give them or they give
+/// themselves, never as their own: the first group's name for them, else
+/// the last name they gave themselves, else one passed on or claimed
+/// (D180). Beneath, where they were seen: in which groups, as what; who
+/// introduced them; and each name they gave themselves, and when.
+pub fn seen_shown(c: &iface::Contact) -> SeenShown {
+    let contact = c.not_contact != Some(true);
+    let seen_in = c.seen_in.as_deref().unwrap_or_default();
+    let heard = c.heard.as_deref().unwrap_or_default();
+    let lead = if contact {
+        if c.own {
+            Named::own(&c.name)
+        } else {
+            Named::theirs(&c.name)
+        }
+    } else if let Some(g) = seen_in
+        .first()
+        .filter(|g| g.name.as_deref().is_some_and(|n| same_text(n, &c.name)))
+    {
+        Named::others(&c.name, &g.group_name)
+    } else if heard.last().is_some_and(|h| same_text(&h.name, &c.name)) {
+        Named::theirs(&c.name)
+    } else if c.name == "Someone" {
+        Named::own(&c.name)
+    } else {
+        Named::others(&c.name, "")
+    };
+    let mut lines = Vec::new();
+    if contact {
+        if let Some(s) = trimmed(c.suggested.as_deref()).filter(|s| c.own && !same_text(s, &c.name))
+        {
+            lines.push(format!("Calls themselves “{s}”"));
+        }
+    }
+    for g in seen_in {
+        lines.push(match trimmed(g.name.as_deref()) {
+            Some(n) => format!("In {}, as {n}", g.group_name),
+            None => format!("In {}", g.group_name),
+        });
+    }
+    for m in c.introduced.as_deref().unwrap_or_default() {
+        lines.push(match (m.by.as_deref(), m.group.as_deref()) {
+            (Some(by), Some(g)) => format!("{by} introduced them, in {g}"),
+            (Some(by), None) => format!("{by} introduced them"),
+            _ => "Introduced to you".to_owned(),
+        });
+    }
+    for h in heard {
+        let how = match &*h.heard {
+            "invitation" => "in an invitation",
+            "journal" => "noted by another of your devices",
+            _ => "when you met",
+        };
+        let day = short_day(h.first_seen);
+        lines.push(if day.is_empty() {
+            format!("Called themselves “{}”, {how}", h.name)
+        } else {
+            format!("Called themselves “{}”, {how}, {day}", h.name)
+        });
+    }
+    SeenShown {
+        lead,
+        contact,
+        lines,
+        same: same_name_line(c.same_name.as_deref().unwrap_or_default(), &|_| None),
+        old_devices: c.old_devices == Some(true),
+        identity: c.identity,
+    }
+}
+
+/// What the person is told after a reply that named someone, as
+/// `accept` and `introduction-accept` answer (interface.md): the name the
+/// contact is shown by, theirs where the person gave none, and the
+/// same-name warning.
+pub fn named_after(
+    name: &str,
+    own: bool,
+    suggested: Option<&str>,
+    same: Option<&[iface::SameName]>,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    let theirs = trimmed(suggested);
+    if !own {
+        out.push(format!(
+            "They call themselves “{}”.",
+            theirs.unwrap_or(name)
+        ));
+    } else if let Some(t) = theirs.filter(|t| !same_text(t, name)) {
+        out.push(format!("Saved as {name}. They call themselves “{t}”."));
+    }
+    out.extend(same_name_said(same));
+    out
+}
+
+/// Whom an introduction names, with whose each name is (D143): the
+/// introducer's own claim, theirs, where they gave one; and the name the
+/// one introduced gives themselves, as the introducer last heard it.
+pub fn introduced_names(i: &iface::Introduction) -> (Option<Named>, Option<Named>) {
+    let claim = trimmed(Some(&i.name)).map(|n| Named::others(n, &i.from));
+    let theirs = trimmed(i.self_given.as_deref())
+        .filter(|s| claim.as_ref().is_none_or(|c| !same_text(s, &c.name)))
+        .map(Named::theirs);
+    (claim, theirs)
+}
+
 /// What an introduction waiting for this person says (`introductions`):
 /// whom they are asked to meet (`meet`), or that someone they were
-/// introduced to said yes (`introduced`).
-pub fn introduction_line(i: &iface::Introduction) -> String {
-    if i.kind == "meet" {
-        format!("{} would like you to meet {}.", i.from, i.name)
+/// introduced to said yes (`introduced`), by the introducer's claim and
+/// the name they give themselves, each as whose it is: the claim in
+/// italics as markup, the name they give themselves in quotation marks.
+pub fn introduction_says(i: &iface::Introduction, markup: bool) -> String {
+    let show = |n: &Named| if markup { n.markup() } else { n.text() };
+    let from = if markup {
+        glib::markup_escape_text(&i.from).to_string()
     } else {
-        format!("{} introduced you to {}, who said yes.", i.from, i.name)
+        i.from.clone()
+    };
+    let (claim, theirs) = introduced_names(i);
+    let whom = match (&claim, &theirs) {
+        (Some(c), Some(t)) => format!("{}, who calls themselves {}", show(c), show(t)),
+        (Some(c), None) => show(c),
+        (None, Some(t)) => show(t),
+        (None, None) => "someone".to_owned(),
+    };
+    if i.kind == "meet" {
+        format!("{from} would like you to meet {whom}.")
+    } else if theirs.is_some() && claim.is_some() {
+        format!("{from} introduced you to {whom}, and they said yes.")
+    } else {
+        format!("{from} introduced you to {whom}, who said yes.")
     }
+}
+
+/// [`introduction_says`], as words alone.
+#[cfg(test)]
+pub fn introduction_line(i: &iface::Introduction) -> String {
+    introduction_says(i, false)
 }
 
 /// What saying yes to it is called.
@@ -7531,33 +8120,445 @@ mod tests {
         assert_eq!(c("Élodie").initial(), "É");
     }
 
-    /// What this person calls someone is theirs; the name someone gave
-    /// themselves is shown as theirs, and where it differs from this
-    /// person's it is said under it.
+    /// The list of people leads with the person's own name for each, plain,
+    /// and with the name they give themselves, in quotation marks, where
+    /// the person has given none; beneath it, the name they give
+    /// themselves, where it is another (clients.md, "Names").
     #[test]
-    fn their_own_name_is_said_where_it_differs() {
+    fn in_the_list_the_persons_own_name_leads_and_theirs_is_beneath() {
         let c = |name: &str, own: Option<bool>, suggested: Option<&str>| Conversation {
             name: name.into(),
             own,
             suggested: suggested.map(str::to_owned),
             ..Conversation::default()
         };
+        let sis = c("Sis", Some(true), Some("Ana"));
+        assert_eq!(list_lead(&sis), Named::own("Sis"));
+        assert_eq!(list_lead(&sis).text(), "Sis");
         assert_eq!(
-            c("Sis", Some(true), Some("Ana"))
-                .their_name_line()
-                .as_deref(),
-            Some("Their name: Ana")
+            list_beneath(&sis).as_deref(),
+            Some("Calls themselves “Ana”")
         );
-        assert_eq!(c("Ana", Some(true), Some("Ana")).their_name_line(), None);
-        assert_eq!(c("Ana", None, None).their_name_line(), None);
-        assert_eq!(
-            c("Ana", Some(false), Some("Ana"))
-                .their_name_line()
-                .as_deref(),
-            Some("This is the name they gave themselves.")
-        );
+        // The same name, in another case, is not said twice.
+        assert_eq!(list_beneath(&c("ana", Some(true), Some("Ana"))), None);
+        assert_eq!(list_beneath(&c("Ana", None, None)), None);
+        // No petname: the name they give themselves leads, as theirs.
+        let theirs = c("Ana", Some(false), Some("Ana"));
+        assert_eq!(list_lead(&theirs), Named::theirs("Ana"));
+        assert_eq!(list_lead(&theirs).text(), "“Ana”");
+        assert_eq!(list_lead(&theirs).markup(), "“Ana”");
+        assert_eq!(list_beneath(&theirs), None);
         assert!(!c("Ana", Some(false), None).is_own());
         assert!(c("Ana", None, None).is_own());
+        // A group leads with its name, plain, and has nothing beneath.
+        let mut g = c("Choir", None, None);
+        g.group = Some([1; 32]);
+        assert_eq!(list_lead(&g), Named::own("Choir"));
+        assert_eq!(list_beneath(&g), None);
+        // Markup is escaped; a name someone else gives is in italics.
+        assert_eq!(Named::own("Bo & Cy").markup(), "Bo &amp; Cy");
+        assert_eq!(
+            Named::others("Robert H.", "Garden club").markup(),
+            "<i>Robert H.</i>"
+        );
+        assert_eq!(
+            Named::others("Robert H.", "Garden club").whole(),
+            "Garden club calls them Robert H."
+        );
+        assert_eq!(
+            Named::others("Robert H.", "Garden club").whole_markup(),
+            "Garden club calls them <i>Robert H.</i>"
+        );
+    }
+
+    fn group_member(name: &str, id: u8, contact: bool) -> iface::Member {
+        iface::new!(iface::Member {
+            contact: contact,
+            id: [id; 8],
+            introduce: true,
+            left: false,
+            name: name.into(),
+            role: "member".into(),
+            you: false
+        })
+    }
+
+    fn same(name: &str, id: u8, source: &'static str) -> iface::SameName {
+        iface::new!(iface::SameName {
+            identity: [id; 8],
+            name: name.into(),
+            source: source.into()
+        })
+    }
+
+    /// In a group a contact leads with the name the person introduces them
+    /// as, where there is one, and otherwise with their own name for them;
+    /// anyone else with the name they give themselves, in quotation marks;
+    /// beneath, the group's name for them, with whose it is (clients.md).
+    #[test]
+    fn in_a_group_the_name_the_person_stands_behind_leads() {
+        let none = |_: &iface::SameName| None;
+        // A contact with a public name: it leads, plain, as the person's.
+        let mut bo = group_member("Bobby", 1, true);
+        bo.own = Some(true);
+        bo.suggested = Some("Bo Builder".into());
+        bo.public_name = Some("Robert".into());
+        bo.shown = Some("Robert".into());
+        let n = in_group(&bo, "Garden club", None, &none);
+        assert_eq!(n.lead, Named::own("Robert"));
+        assert!(n.contact);
+        // The group's name for him is the one that leads: not said twice.
+        assert_eq!(n.beneath, None);
+        assert_eq!(n.self_given, Some(Named::theirs("Bo Builder")));
+        // Without one: the person's own name for him.
+        bo.public_name = None;
+        let n = in_group(&bo, "Garden club", None, &none);
+        assert_eq!(n.lead, Named::own("Bobby"));
+        assert_eq!(n.beneath, Some(Named::others("Robert", "Garden club")));
+        assert_eq!(
+            n.beneath.as_ref().unwrap().whole(),
+            "Garden club calls them Robert"
+        );
+        // A contact the person has given no name: theirs, in quotation marks.
+        bo.own = Some(false);
+        bo.name = "Bo Builder".into();
+        let n = in_group(&bo, "Garden club", None, &none);
+        assert_eq!(n.lead, Named::theirs("Bo Builder"));
+        assert_eq!(n.lead.text(), "“Bo Builder”");
+        assert_eq!(n.self_given, None);
+        // Anyone else: the name they give themselves, from `names`, in
+        // quotation marks, and beneath, the group's name for them.
+        let mut cy = group_member("Cy H.", 2, false);
+        cy.shown = Some("Cy H.".into());
+        let n = in_group(&cy, "Garden club", Some("Cyrus"), &none);
+        assert_eq!(n.lead, Named::theirs("Cyrus"));
+        assert!(!n.contact);
+        assert_eq!(n.beneath, Some(Named::others("Cy H.", "Garden club")));
+        assert_eq!(
+            n.beneath.as_ref().unwrap().whole_markup(),
+            "Garden club calls them <i>Cy H.</i>"
+        );
+        // Not yet known: the group's name, in italics, as the group's.
+        let n = in_group(&cy, "Garden club", None, &none);
+        assert_eq!(n.lead, Named::others("Cy H.", "Garden club"));
+        assert_eq!(n.lead.markup(), "<i>Cy H.</i>");
+        assert_eq!(n.beneath, None);
+        // The person: as the service says them, with nothing beneath.
+        let mut you = group_member("You", 3, false);
+        you.you = true;
+        you.shown = Some("Ana".into());
+        let n = in_group(&you, "Garden club", None, &none);
+        assert_eq!(
+            (n.lead, n.beneath, n.self_given, n.contact),
+            (Named::own("You"), None, None, false)
+        );
+        // The same-name warning, by whose name it is.
+        cy.same_name = Some(vec![same("Cyrus", 9, "group")]);
+        cy.same_name.as_mut().unwrap()[0].group = Some([5; 32]);
+        let by = |s: &iface::SameName| s.group.map(|_| "Choir".to_owned());
+        let n = in_group(&cy, "Garden club", Some("Cyrus"), &by);
+        assert_eq!(
+            n.same.as_deref(),
+            Some("Same name as Cyrus, as Choir calls them")
+        );
+    }
+
+    /// A message says who wrote it by that same leading name, with the
+    /// same-name warning beside it in brackets; the writer is found by the
+    /// name the service shows them by, and only where one member has it.
+    #[test]
+    fn a_message_says_who_wrote_it_by_the_name_that_leads_in_the_group() {
+        let none = |_: &iface::SameName| None;
+        let mut bo = group_member("Bobby", 1, true);
+        bo.own = Some(true);
+        bo.suggested = Some("Bo".into());
+        bo.public_name = Some("Robert".into());
+        let mut you = group_member("You", 3, false);
+        you.you = true;
+        let cy = group_member("Cy", 2, false);
+        let all = vec![you.clone(), bo.clone(), cy.clone()];
+        assert_eq!(writer("Bobby", &all).map(|m| m.id), Some([1; 8]));
+        assert_eq!(writer("You", &all), None);
+        assert_eq!(writer("Dee", &all), None);
+        // Two of one name: neither is said to be the writer.
+        let twice = vec![bo.clone(), group_member("Bobby", 4, false)];
+        assert_eq!(writer("Bobby", &twice), None);
+        let n = in_group(&bo, "Choir", None, &none);
+        assert_eq!(writer_line(&n), "Robert");
+        // The first of a run has the name they give themselves beneath.
+        assert_eq!(n.self_given.map(|t| t.text()).as_deref(), Some("“Bo”"));
+        bo.same_name = Some(vec![same("robert", 7, "self-given")]);
+        let n = in_group(&bo, "Choir", None, &none);
+        assert_eq!(writer_line(&n), "Robert (Same name as “robert”)");
+        let n = in_group(&cy, "Choir", Some("Cy & Co"), &none);
+        assert_eq!(writer_line(&n), "“Cy &amp; Co”");
+    }
+
+    /// "Same name as *name*", each other identity once, each name with
+    /// whose it is; a reply's and an event's said as a sentence.
+    #[test]
+    fn same_names_are_warned_of_with_whose_each_is() {
+        let none = |_: &iface::SameName| None;
+        assert_eq!(same_name_line(&[], &none), None);
+        let mut by_group = same("Bo", 2, "group");
+        by_group.group = Some([3; 32]);
+        let mut claimed = same("Bo", 4, "introducer");
+        claimed.introducer = Some([6; 8]);
+        let list = vec![
+            same("Bo", 1, "petname"),
+            same("bo", 1, "self-given"),
+            by_group,
+            claimed,
+            same("BO", 5, "past-self-given"),
+        ];
+        let by = |s: &iface::SameName| match (s.group, s.introducer) {
+            (Some(_), _) => Some("Choir".to_owned()),
+            (_, Some(_)) => Some("Carol".to_owned()),
+            _ => None,
+        };
+        assert_eq!(
+            same_name_line(&list, &by).as_deref(),
+            Some(
+                "Same name as Bo, Bo, as Choir calls them, Bo, as Carol calls them and “BO”, as \
+                 they called themselves before"
+            )
+        );
+        assert_eq!(
+            same_name_said(Some(&[same("Bo", 1, "self-given")])).as_deref(),
+            Some("Same name as “Bo”.")
+        );
+        assert_eq!(same_name_said(None), None);
+        assert_eq!(
+            with_same("Saved as Bo.".into(), &[same("Bo", 1, "public-name")]),
+            "Saved as Bo. Same name as Bo."
+        );
+        assert_eq!(with_same("Saved as Bo.".into(), &[]), "Saved as Bo.");
+        // The list's names say whose a group's or an introducer's is.
+        let list = vec![Conversation {
+            name: "Choir".into(),
+            group: Some([3; 32]),
+            ..Conversation::default()
+        }];
+        let mut g = same("Bo", 2, "group");
+        g.group = Some([3; 32]);
+        assert_eq!(same_by(&list)(&g).as_deref(), Some("Choir"));
+        assert_eq!(same_by(&list)(&same("Bo", 1, "petname")), None);
+    }
+
+    /// What `accept` and `introduction-accept` answer is said: the name
+    /// they are shown by, theirs where the person gave none, and the
+    /// same-name warning.
+    #[test]
+    fn a_contact_made_is_said_by_whose_name_it_is() {
+        assert_eq!(
+            named_after("Bo", true, Some("Bo"), None),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            named_after("Bobby", true, Some("Bo Builder"), None),
+            ["Saved as Bobby. They call themselves “Bo Builder”."]
+        );
+        assert_eq!(
+            named_after(
+                "Bo Builder",
+                false,
+                Some("Bo Builder"),
+                Some(&[same("bo builder", 1, "petname")])
+            ),
+            [
+                "They call themselves “Bo Builder”.",
+                "Same name as bo builder."
+            ]
+        );
+        assert_eq!(
+            public_name_line(Some("Robert")),
+            "You introduce them as Robert."
+        );
+        assert_eq!(
+            public_name_line(Some("  ")),
+            "You introduce them by the name they give themselves."
+        );
+    }
+
+    /// An introduction carries claims, each with whose it is (D143): the
+    /// introducer's in italics, the name they give themselves in quotation
+    /// marks.
+    #[test]
+    fn an_introduction_says_each_name_with_whose_it_is() {
+        let mut i = iface::new!(iface::Introduction {
+            from: "Carol".into(),
+            id: [1; 16],
+            kind: "meet".into(),
+            name: "Robert from accounting".into()
+        });
+        i.self_given = Some("Bob".into());
+        assert_eq!(
+            introduction_says(&i, false),
+            "Carol would like you to meet Robert from accounting, who calls themselves “Bob”."
+        );
+        assert_eq!(
+            introduction_says(&i, true),
+            "Carol would like you to meet <i>Robert from accounting</i>, who calls themselves “Bob”."
+        );
+        // No claim: only the name they give themselves.
+        i.name = String::new();
+        assert_eq!(introduction_line(&i), "Carol would like you to meet “Bob”.");
+        i.self_given = None;
+        assert_eq!(
+            introduction_line(&i),
+            "Carol would like you to meet someone."
+        );
+        i.kind = "introduced".into();
+        i.name = "Rob".into();
+        i.self_given = Some("rob".into());
+        assert_eq!(
+            introduction_line(&i),
+            "Carol introduced you to Rob, who said yes."
+        );
+        i.self_given = Some("Bob".into());
+        assert_eq!(
+            introduction_line(&i),
+            "Carol introduced you to Rob, who calls themselves “Bob”, and they said yes."
+        );
+    }
+
+    /// Tapping someone's picture opens every name they are known by, each
+    /// with whose it is (clients.md, `names`).
+    #[test]
+    fn the_names_sheet_says_every_name_with_whose_it_is() {
+        let mut n = iface::new!(iface::NamesReply {
+            asked_as: vec![iface::Claim {
+                by: "Dee".into(),
+                by_id: [4; 8],
+                name: "Mom".into()
+            }],
+            contact: true,
+            groups: vec![iface::SeenIn {
+                group: [1; 32],
+                group_name: "Garden club".into(),
+                name: Some("Robert H.".into())
+            }],
+            identity: [2; 8],
+            introduced_as: vec![iface::Claim {
+                by: "Carol".into(),
+                by_id: [3; 8],
+                name: "Robert from accounting".into()
+            }],
+            name: "Bobby".into(),
+            passed_on: vec![],
+            past_names: vec![
+                iface::new!(iface::PastName {
+                    first_seen: 1_000,
+                    heard: "invitation".into(),
+                    name: "Bobby B".into()
+                }),
+                iface::new!(iface::PastName {
+                    first_seen: 2_000_000_000,
+                    heard: "hello".into(),
+                    name: "Bob".into()
+                }),
+            ],
+            more: false
+        });
+        n.petname = Some("Bobby".into());
+        n.public_name = Some("Robert".into());
+        n.self_given = Some("Bob".into());
+        n.past_names[0].old_devices = Some(true);
+        assert_eq!(names_lead(&n), Named::own("Bobby"));
+        let lines = names_lines(&n);
+        let said: Vec<(&str, &str)> = lines.iter().map(|l| (&*l.what, &*l.markup)).collect();
+        let until = short_day(2_000_000_000);
+        assert!(!until.is_empty());
+        let before = format!("Called themselves “Bobby B” until {until}");
+        assert_eq!(
+            said,
+            [
+                ("Saved as", "Bobby"),
+                ("Introduce as", "Robert"),
+                ("Calls themselves", "“Bob”"),
+                ("Before", before.as_str()),
+                (
+                    "Introduced as",
+                    "Carol calls them <i>Robert from accounting</i>"
+                ),
+                (
+                    "Asked for as",
+                    "Dee, asking to meet them, called them <i>Mom</i>"
+                ),
+                ("Seen in", "Garden club calls them <i>Robert H.</i>"),
+            ]
+        );
+        // What only the old devices noted is marked, never hidden (D258).
+        assert!(lines[3].old_devices);
+        assert!(!lines[2].old_devices);
+        assert_eq!(contact_line(true), "Your contact");
+        // Someone only seen leads by a name others give them, or theirs.
+        n.contact = false;
+        n.petname = None;
+        n.name = "Robert H.".into();
+        assert_eq!(names_lead(&n), Named::others("Robert H.", "Garden club"));
+        n.name = "Bob".into();
+        assert_eq!(names_lead(&n), Named::theirs("Bob"));
+    }
+
+    /// The list of everyone seen (D148): contacts marked, everyone else by a
+    /// name others give them or they give themselves, never as the person's
+    /// own, with where each was seen; what only the old devices noted is
+    /// marked (D258).
+    #[test]
+    fn people_seen_say_where_they_were_seen_and_whose_name_leads() {
+        let mut c = iface::new!(iface::Contact {
+            category: String::new(),
+            connected: false,
+            identity: [7; 8],
+            introductions: true,
+            name: "Robert H.".into(),
+            nearby: false,
+            own: false,
+            refused: false,
+            relayed: false,
+            trusted: true
+        });
+        c.not_contact = Some(true);
+        c.seen_in = Some(vec![iface::SeenIn {
+            group: [1; 32],
+            group_name: "Garden club".into(),
+            name: Some("Robert H.".into()),
+        }]);
+        let mut met = iface::new!(iface::Met {
+            how: "introduced".into()
+        });
+        met.by = Some("Carol".into());
+        c.introduced = Some(vec![met]);
+        c.heard = Some(vec![iface::new!(iface::PastName {
+            first_seen: 0,
+            heard: "hello".into(),
+            name: "Bob".into()
+        })]);
+        let p = seen_shown(&c);
+        assert_eq!(p.lead, Named::others("Robert H.", "Garden club"));
+        assert!(!p.contact);
+        assert_eq!(p.lines[0], "In Garden club, as Robert H.");
+        assert_eq!(p.lines[1], "Carol introduced them");
+        assert!(p.lines[2].starts_with("Called themselves “Bob”, when you met"));
+        assert!(!p.old_devices);
+        c.old_devices = Some(true);
+        c.seen_in = None;
+        c.name = "Bob".into();
+        let p = seen_shown(&c);
+        assert_eq!(p.lead, Named::theirs("Bob"));
+        assert!(p.old_devices);
+        // A contact: the person's own name, marked, theirs beneath.
+        c.not_contact = None;
+        c.own = true;
+        c.name = "Bobby".into();
+        c.suggested = Some("Bob".into());
+        c.heard = None;
+        c.introduced = None;
+        let p = seen_shown(&c);
+        assert_eq!(p.lead, Named::own("Bobby"));
+        assert!(p.contact);
+        assert_eq!(p.lines, ["Calls themselves “Bob”"]);
     }
 
     #[test]

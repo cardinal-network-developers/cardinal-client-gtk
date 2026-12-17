@@ -368,10 +368,29 @@ pub mod old {
                     "{} says {name} wants to reach you again. They are your contact already.",
                     self.from
                 )
-            } else if self.kind == "meet" {
-                format!("{} would like you to meet {}.", self.from, self.name)
             } else {
-                format!("{} introduced you to {}, who said yes.", self.from, self.name)
+                // The introducer's claim, and the name they give
+                // themselves in quotation marks (D143).
+                let claim = Some(self.name.trim()).filter(|n| !n.is_empty());
+                let theirs = self
+                    .self_given
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .filter(|s| claim.is_none_or(|c| c.to_lowercase() != s.to_lowercase()));
+                let whom = match (claim, theirs) {
+                    (Some(c), Some(t)) => format!("{c}, who calls themselves “{t}”"),
+                    (Some(c), None) => c.to_owned(),
+                    (None, Some(t)) => format!("“{t}”"),
+                    (None, None) => "someone".to_owned(),
+                };
+                if self.kind == "meet" {
+                    format!("{} would like you to meet {whom}.", self.from)
+                } else if claim.is_some() && theirs.is_some() {
+                    format!("{} introduced you to {whom}, and they said yes.", self.from)
+                } else {
+                    format!("{} introduced you to {whom}, who said yes.", self.from)
+                }
             }
         }
 

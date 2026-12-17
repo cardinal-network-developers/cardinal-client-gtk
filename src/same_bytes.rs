@@ -335,44 +335,42 @@ fn group_requests_say_what_they_said_by_name() {
         same(old, ui::share_with(&gb, share));
         same(ui::about("group-reach", &gkey, named!({"share": share})), ui::share_with(&gb, share));
     }
-    // New group, of contacts by name; and one made for a call, by ids.
-    let names = vec!["Ana".to_owned(), "Bo Smith".to_owned()];
-    same(
-        named!({"cmd": "group-create", "name": "Choir", "people": names.clone()}),
-        ui::group_create("Choir", &names),
-    );
+    // New group, of contacts by their ids (a name may be another's too,
+    // D141); and one made for a call, by ids.
+    let mut old = named!({"cmd": "group-create", "name": "Choir"});
+    old["people"] = Value::List(vec![api::id(P), api::id(Q)]);
+    same(old, ui::group_create("Choir", &[p(), q()]));
     let mut old = named!({"cmd": "group-create", "name": "Ana, Bo, Cy", "for_call": true});
     old["people"] = Value::List(vec![api::id(P), api::id(Q)]);
     same(old, ui::call_group_create("Ana, Bo, Cy", &[p(), q()]));
-    // Added to a call's group by id; Add people, by name.
+    // Added to a call's group by id; Add people, by id too.
     let mut old = named!({"cmd": "group-add", "group": api::id(&group)});
     old["people"] = Value::List(vec![api::id(P), api::id(Q)]);
     same(old, ui::add_to_group(&gb, &[p(), q()]));
-    same(ui::about("group-add", &gkey, named!({"people": names.clone()})), ui::add_by_name(shown, &names));
+    let mut old = ui::about("group-add", &gkey, named!({}));
+    old["people"] = Value::List(vec![api::id(P), api::id(Q)]);
+    same(old, ui::add_ids(shown, &[p(), q()]));
     // Keep this group.
     same(
         ui::about("group-set", &gkey, named!({"name": "Trio", "for_call": false})),
         ui::keep_call_group(shown, "Trio"),
     );
-    // Make admin, by id; Change role… and Take out…, by the name shown.
+    // Make admin, Change role… and Take out…, by id.
     let mut old = named!({"cmd": "group-role", "group": api::id(&group), "role": "admin"});
     old["who"] = api::id(P);
     same(old, ui::make_admin_of(&gb, &p()));
     for role in ["owner", "admin", "member", "reader"] {
-        same(
-            named!({"cmd": "group-role", "group": api::id(&group), "who": "Cy Lee", "role": role}),
-            ui::role_of(&gb, "Cy Lee", role),
-        );
+        let mut old = named!({"cmd": "group-role", "group": api::id(&group), "role": role});
+        old["who"] = api::id(P);
+        same(old, ui::role_of(&gb, &p(), role));
     }
-    same(
-        named!({"cmd": "group-remove", "group": api::id(&group), "who": "Cy Lee"}),
-        ui::take_out_of(&gb, "Cy Lee"),
-    );
-    // Ask to meet, by the name the group shows them by.
-    same(
-        named!({"cmd": "group-connect", "group": api::id(&group), "who": "Dee"}),
-        ui::ask_to_meet(&gb, "Dee"),
-    );
+    let mut old = named!({"cmd": "group-remove", "group": api::id(&group)});
+    old["who"] = api::id(P);
+    same(old, ui::take_out_of(&gb, &p()));
+    // Ask to meet, by id.
+    let mut old = named!({"cmd": "group-connect", "group": api::id(&group)});
+    old["who"] = api::id(Q);
+    same(old, ui::ask_to_meet(&gb, &q()));
     // The note of a move: OK to those another device made, with where each
     // went or not; Seen; Post again.
     let (a, b) = ("aa".repeat(32), "bb".repeat(32));
@@ -418,9 +416,15 @@ fn group_requests_say_what_they_said_by_name() {
     }
     // Back in one left, by its id as text.
     same(named!({"cmd": "group-rejoin", "group": group.clone()}), ui::rejoin(&gb));
-    // Introduce…, by name; and two whom leaving would part, by id.
-    same(named!({"cmd": "introduce", "who": "Bo", "to": "Cy Lee"}), ui::introduce_by_name("Bo", "Cy Lee"));
+    // Introduce…, and two whom leaving would part, by id; with the name
+    // the person introduces them as (D143).
     same(named!({"cmd": "introduce", "who": api::id(P), "to": api::id(Q)}), ui::introduce_ids(&p(), &q()));
+    let mut named_as = ui::introduce_ids(&p(), &q());
+    named_as.name = Some("Robert from accounting".into());
+    same(
+        named!({"cmd": "introduce", "who": api::id(P), "to": api::id(Q), "name": "Robert from accounting"}),
+        named_as,
+    );
 }
 
 /// What the window asks about a message: a reaction given or taken back,
@@ -512,6 +516,10 @@ fn contact_requests_say_what_they_said_by_name() {
         }
         for name in ["", "Bobby"] {
             same(old(named!({"name": name})), ui::contact_named(who.clone(), name));
+        }
+        // Introduce as (D143): what this person calls them to others.
+        for name in ["", "Robert from accounting"] {
+            same(old(named!({"public_name": name})), ui::contact_public(who.clone(), name));
         }
     }
 }
@@ -780,9 +788,12 @@ fn settings_hosting_and_pairing_say_what_they_said_by_name() {
     }
     for code in ["cardinal:AAAA", ""] {
         same(named!({"cmd": "accept", "code": code}), ui::accept(code, None));
-        for name in ["Ana", P] {
-            same(named!({"cmd": "accept", "code": code, "for": name}), ui::accept(code, Some(name)));
-        }
+        // Whom of those guarded, by their identity whole.
+        let whole = [7u8; 32];
+        same(
+            named!({"cmd": "accept", "code": code, "for": api::id(&hex::encode(whole))}),
+            ui::accept(code, Some(&whole)),
+        );
         same(named!({"cmd": "pair-type", "code": code}), ui::pair_type(code, false));
         same(named!({"cmd": "pair-type", "code": code, "admin": true}), ui::pair_type(code, true));
     }

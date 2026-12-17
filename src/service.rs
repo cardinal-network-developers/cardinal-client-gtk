@@ -489,7 +489,8 @@ mod tests {
             rx.recv_blocking().unwrap(),
             News::Reached {
                 identity: [7; 8],
-                name: "Ana".into()
+                name: "Ana".into(),
+                same: Vec::new()
             }
         );
         send(&shown, &Record::new().with(0, 9u64).with(1, 1u64).encode()).unwrap();
@@ -507,21 +508,34 @@ mod tests {
                 name: "Bob".into(),
                 suggested: Some("Thunder".into()),
                 meant_for: Some("Bob".into()),
+                same: Vec::new(),
             }
         );
         // Events 4 to 7, as the interface's table gives them: a contact
         // renamed, an invitation refused, a key refused (MUST tell), and
         // two moves at once (MUST tell).
+        // Events 2 to 4 carry the same-name warning (interface.md, "Same
+        // names").
+        let other = Record::new()
+            .with(2, [14u8; 8])
+            .with(4, "robert")
+            .with(5, "self-given");
         let renamed = Record::new()
             .with(0, 4u64)
             .with(1, [9u8; 8])
-            .with(2, "Robert");
+            .with(2, "Robert")
+            .with(3, vec![cardinal_encoding::Value::Record(other)]);
         send(&shown, &renamed.encode()).unwrap();
         assert_eq!(
             rx.recv_blocking().unwrap(),
             News::Renamed {
                 identity: [9; 8],
-                name: "Robert".into()
+                name: "Robert".into(),
+                same: vec![cardinal_interface::new!(cardinal_interface::SameName {
+                    identity: [14; 8],
+                    name: "robert".into(),
+                    source: "self-given".into()
+                })]
             }
         );
         let refused = Record::new()
@@ -1633,7 +1647,7 @@ pub(crate) fn back_from_newest_on(
 }
 
 /// News from the service.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum News {
     /// Something changed, or the service has just been found.
     Changed,
@@ -1644,7 +1658,13 @@ pub enum News {
     /// `conversations` give it, and the name they see them by. Told once,
     /// as it happens, or, where no window was watching then, to the next
     /// that watches with `window`.
-    Reached { identity: [u8; 8], name: String },
+    /// With `same`, the others remembered by a name that matches it
+    /// (events 2 to 4 carry `same_name`).
+    Reached {
+        identity: [u8; 8],
+        name: String,
+        same: Vec<cardinal_interface::SameName>,
+    },
     /// An invitation made someone a contact (D110): the start of their
     /// identity, as the lists give it, the name recorded, the one they
     /// suggest, and whom it was meant for, on the inviter's device. Told
@@ -1654,11 +1674,16 @@ pub enum News {
         name: String,
         suggested: Option<String>,
         meant_for: Option<String>,
+        same: Vec<cardinal_interface::SameName>,
     },
     /// A contact was renamed where no reply could say so, as by renaming
     /// their folder (event 4): the start of their identity and the new
     /// name. Told once, as `Reached` is.
-    Renamed { identity: [u8; 8], name: String },
+    Renamed {
+        identity: [u8; 8],
+        name: String,
+        same: Vec<cardinal_interface::SameName>,
+    },
     /// Someone this device knows to be contested or frozen used one of
     /// this person's invitations, and nothing was made (event 5): the
     /// start of their identity, and what the person is told, in the
@@ -1718,16 +1743,19 @@ fn news_of(msg: &[u8]) -> Option<News> {
         Ok(Some(Event::Reached(r))) => Some(News::Reached {
             identity: r.identity,
             name: r.name,
+            same: r.same_name.unwrap_or_default(),
         }),
         Ok(Some(Event::NewContact(c))) => Some(News::NewContact {
             identity: c.identity,
             name: c.name,
             suggested: c.suggested,
             meant_for: c.meant_for,
+            same: c.same_name.unwrap_or_default(),
         }),
         Ok(Some(Event::Renamed(r))) => Some(News::Renamed {
             identity: r.identity,
             name: r.name,
+            same: r.same_name.unwrap_or_default(),
         }),
         Ok(Some(Event::InvitationRefused(r))) => Some(News::InvitationRefused {
             identity: r.identity,
