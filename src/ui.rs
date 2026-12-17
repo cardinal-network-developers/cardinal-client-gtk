@@ -1333,8 +1333,10 @@ fn message_widget(
         let (u, id) = (ui.clone(), m.id);
         not_me.connect_toggled(move |c| {
             {
-                let mut s = u.state.borrow_mut();
+                // Asked before the state is borrowed to change it: `who`
+                // reads it too.
                 let chat = who(&u).unwrap_or_default();
+                let mut s = u.state.borrow_mut();
                 if c.is_active() {
                     s.after_loss.marked.insert(id, chat);
                 } else {

@@ -306,7 +306,7 @@ def rejoin(ana, root):
     shot(OUT / "adding-7b-rejoined.png")
     tap("Change")
     check("Change opens Garden's Details, where the choice is",
-          guardians.until_true(lambda: guardians.found(drive.W, SHARE_HERE, "Cardinal"), 15))
+          guardians.until_true(lambda: guardians.found(drive.W, SHARE_HERE, "Cardinal", label=True), 15))
     shot(OUT / "adding-7c-change.png")
     tap("Details")
 

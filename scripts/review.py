@@ -261,8 +261,11 @@ def main():
               below(n, REVIEW, "Bo", "See them in the conversation"))
         check("which opens, the review closed",
               until_true(lambda: not found(n, "Close", REVIEW) and "not mine" in lines(n, "Cardinal"), 20))
-        check("each of her three messages awaiting review offers Not me from here, in place",
-              until_true(lambda: len(found(n, "Not me from here", "Cardinal")) == 3, 20))
+        awaiting = len([m for m in laptop.ask({"cmd": "messages", "who": "Bo"})["messages"]
+                        if m.get("mine") and m.get("unconfirmed")])
+        check(f"each of her {awaiting} messages awaiting review offers Not me from here, in place",
+              awaiting >= 3
+              and until_true(lambda: len(found(n, "Not me from here", "Cardinal")) == awaiting, 20))
         time.sleep(1)
         n.shot("review-5b-conversation.png")
         check("she marks \"not mine\" there", below(n, "Cardinal", "not mine", "Not me from here"))
