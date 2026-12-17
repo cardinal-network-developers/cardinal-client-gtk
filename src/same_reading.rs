@@ -2450,6 +2450,93 @@ fn groups_hosts_and_adding_are_said_from_what_services_send() {
 }
 
 /// The introductions waiting for this person, as what waits shows them.
+/// Piece 5 from what real services sent (`states-names-2026-12-17.txt`):
+/// every name said with whose it is. A contact taken up with no name of the
+/// person's is shown by theirs, in quotation marks; a group leads with
+/// Introduce as, and says the group's name for someone else in italics, as
+/// the group's; the names sheet and the people seen say each claim with
+/// who made it; and the same-name warning is said wherever it came.
+#[test]
+fn names_are_said_with_whose_each_is_from_what_services_send() {
+    fn typed<A: iface::typed::Ask>(c: &Captured) -> Option<A::Reply> {
+        let ok = Record::decode(&c.reply).unwrap().get(0).and_then(Wire::as_uint);
+        (ok == Some(iface::status::OK))
+            .then(|| iface::typed::read_reply::<A>(&c.reply).unwrap().unwrap())
+    }
+    let none = |_: &iface::SameName| None;
+    let mut seen = [0usize; 9];
+    for c in captured("accept") {
+        let Some(r) = typed::<iface::AcceptArgs>(c) else { continue };
+        if r.own == Some(false) && r.same_name.is_some() {
+            let said = model::named_after(&r.name, false, r.suggested.as_deref(), r.same_name.as_deref());
+            assert_eq!(said[0], format!("They call themselves “{}”.", r.name), "{}", c.at);
+            assert!(said[1].starts_with("Same name as "), "{}: {said:?}", c.at);
+            seen[0] += 1;
+        }
+    }
+    for c in captured("group-members") {
+        let Some(r) = typed::<iface::GroupMembersArgs>(c) else { continue };
+        for m in &r.members {
+            let n = model::in_group(m, &r.name, None, &none);
+            if let Some(p) = m.public_name.as_deref().filter(|_| m.contact) {
+                assert_eq!(n.lead, model::Named::own(p), "{}", c.at);
+                seen[1] += 1;
+            }
+            if !m.contact && !m.you && m.shown.is_some() {
+                assert_eq!(n.lead.whose, model::Whose::Others(r.name.clone()), "{}", c.at);
+                seen[2] += 1;
+            }
+            if m.same_name.is_some() {
+                assert!(n.same.as_deref().is_some_and(|s| s.starts_with("Same name as ")), "{}", c.at);
+                seen[3] += 1;
+            }
+        }
+    }
+    for c in captured("names") {
+        let Some(r) = typed::<iface::NamesArgs>(c) else { continue };
+        let lines = model::names_lines(&r);
+        let what: Vec<&str> = lines.iter().map(|l| &*l.what).collect();
+        for claim in &r.introduced_as {
+            assert!(lines.iter().any(|l| l.what == "Introduced as"
+                && l.markup.contains(&format!("<i>{}</i>", claim.name))), "{}: {what:?}", c.at);
+            seen[4] += 1;
+        }
+        if !r.asked_as.is_empty() {
+            assert!(what.contains(&"Asked for as"), "{}", c.at);
+            seen[5] += 1;
+        }
+        if r.petname.is_some() && r.contact {
+            assert_eq!(model::names_lead(&r), model::Named::own(&r.name), "{}", c.at);
+            assert_eq!(what[0], "Saved as", "{}", c.at);
+        }
+    }
+    for c in captured("contacts") {
+        let Some(r) = typed::<iface::ContactsArgs>(c) else { continue };
+        for x in &r.contacts {
+            let p = model::seen_shown(x);
+            if x.not_contact == Some(true) {
+                assert!(!p.contact, "{}", c.at);
+                // Never shown as the person's own (D180).
+                assert_ne!(p.lead.whose, model::Whose::Own, "{}: {:?}", c.at, x.name);
+                seen[6] += 1;
+            }
+        }
+    }
+    for c in captured("introductions") {
+        let Some(r) = typed::<iface::IntroductionsArgs>(c) else { continue };
+        for i in r.introductions.iter().filter(|i| i.same_name.is_some()) {
+            assert!(model::same_name_said(i.same_name.as_deref()).is_some(), "{}", c.at);
+            // The introducer's claim, in italics, as theirs.
+            if !i.name.is_empty() {
+                assert!(model::introduction_says(i, true).contains(&format!("<i>{}</i>", i.name)));
+            }
+            seen[7] += 1;
+        }
+        seen[8] += r.requests.iter().flatten().filter(|q| q.same_name.is_some()).count();
+    }
+    assert!(seen.iter().all(|n| *n > 0), "{seen:?}");
+}
+
 #[test]
 fn introductions_show_the_same() {
     type Shown = (String, String, &'static str, Option<String>, Option<String>);
@@ -2928,7 +3015,7 @@ const READ_TYPED: &[&str] = &[
     "space-usage", "history-empty", "keep-old", "device-rename", "invite", "accept", "pair-show",
     "pair-status", "pair-type", "app-questions", "app-answer", "approvals", "approval-revoke",
     "app-offers", "app-join",
-    "review", "review-keep", "remove-device",
+    "review", "review-keep", "remove-device", "names",
 ];
 
 /// Optional fields no real service sends in what [`READ_TYPED`] asks, with
@@ -2943,6 +3030,11 @@ const NEVER_SENT: &[(&str, &str)] = &[
         "group-reach reply.taken_out",
         "said only of one host taken out of a group by name (`group-reach`'s `host`), which the \
          window never asks",
+    ),
+    (
+        "group-rejoin reply.same_name",
+        "node d81014b's `group-rejoin` answers `same_name` none, always (`groups::rejoin`), though \
+         interface.md says it gives it of the names it gave",
     ),
     (
         "review reply.next",
@@ -3067,6 +3159,14 @@ const NOT_CAPTURED: &[(&str, &str)] = &[
          (D258): the capture's recovery asks `contacts` with `seen`, and finds nobody so",
     ),
     ("past name.old_devices", "as contact.old_devices"),
+    // Names (piece 5, gtk2-5): shown, and captured
+    // (`states-names-2026-12-17.txt`) but for this.
+    (
+        "contact.heard",
+        "a name heard from someone seen who is no contact: a device hears the name someone gives \
+         themselves only in an invitation's session (`hello`) or its invitation, which make them a \
+         contact, so only someone since forgotten, or noted by old devices (D258), has one",
+    ),
 ];
 
 /// Optional fields of the 2 line (cardinal2, node 984613c) that no
@@ -3111,28 +3211,6 @@ const KNOWN_UNREAD: &[(&str, &str)] = &[
         "guarding-never reply.lost_held_words",
         "piece 3 (after a loss: the review): shown from `guarding`, not read from this reply",
     ),
-    // piece 5 (names)
-    ("accept reply.same_name", "piece 5 (names): the same-name warning (D141, D143)"),
-    ("contact reply.same_name", "piece 5 (names): as accept reply.same_name"),
-    ("contact.same_name", "piece 5 (names): as accept reply.same_name"),
-    ("group-add reply.same_name", "piece 5 (names): as accept reply.same_name"),
-    ("group-create reply.same_name", "piece 5 (names): as accept reply.same_name"),
-    ("group-rejoin reply.same_name", "piece 5 (names): as accept reply.same_name"),
-    ("introduction request.same_name", "piece 5 (names): as accept reply.same_name"),
-    ("introduction-accept reply.same_name", "piece 5 (names): as accept reply.same_name"),
-    ("introduction.same_name", "piece 5 (names): as accept reply.same_name"),
-    ("member.same_name", "piece 5 (names): as accept reply.same_name"),
-    ("same name.asker", "piece 5 (names): who the same name is of, in a same-name warning"),
-    ("same name.group", "piece 5 (names): as same name.asker"),
-    ("same name.introducer", "piece 5 (names): as same name.asker"),
-    ("contact reply.public_name", "piece 5 (names): Introduce as (D164)"),
-    ("contact.public_name", "piece 5 (names): as contact reply.public_name"),
-    ("member.public_name", "piece 5 (names): as contact reply.public_name"),
-    ("contact.heard", "piece 5 (names): people seen (D148): `contacts` with `seen`"),
-    ("contact.introduced", "piece 5 (names): as contact.heard"),
-    ("contact.not_contact", "piece 5 (names): as contact.heard"),
-    ("contact.seen_in", "piece 5 (names): as contact.heard"),
-    ("seen in.name", "piece 5 (names): as contact.heard"),
     // piece 7 (suites and moved conversations)
     ("conversation part.cut", "piece 7 (suites and moved conversations): where nothing arriving after is shown (D225)"),
 ];

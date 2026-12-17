@@ -94,7 +94,17 @@ given, two of CARDINAL_OLD_BIN (a release the later ones cannot read; the
   introduces them by hand; Ivo asks her to put him back in touch with Jo
   (`group-connect` `via`), and Jo is told Ivo is a contact (D257); and
   Ivo's calendar shares a space with her, which she takes up sharing it
-  (`app-offers`, `app-join` `reach`).
+  (`app-offers`, `app-join` `reach`);
+- names and same names (D141, D143, D148): Pia knows Quin, Rae, Sol, who
+  calls himself Rae too, and Tom, who calls himself Quin; she takes Sol's
+  invitation without a name (`accept`'s `own`, `suggested`, `same_name`),
+  introduces Quin as Quin from work (`public_name`), calls Sol that for a
+  moment (`contact`'s `same_name`), makes Porch with Quin, Rae and Sol and
+  adds Tom (`same_name` of each); she introduces Quin to Rae as "Quin",
+  whom Rae knows only as Tom's name in Porch, and both take it up; Tom to
+  Rae, who leaves it waiting; Sol asks her to introduce him to Rae, which
+  waits for her (`requests`, `asker`); everyone's `contacts` with `seen`
+  and `names` of each.
 
 After each step every request the window makes that only reads is asked
 of each, as it is and with pages small enough to need `next` (`limit`);
@@ -172,6 +182,12 @@ class Kept:
         for cmd in ("introductions", "space-usage", "conflicts", "conversations", "contacts", "groups"):
             ask(cmd=cmd)
             ask(cmd=cmd, limit=1)
+        # Everyone seen, and every name each is known by (D148, D141).
+        for c in ask(cmd="contacts", seen=True).get("contacts") or []:
+            who = bytes.fromhex(c["identity"])
+            ask(cmd="names", who=who)
+            ask(cmd="names", who=who, limit=1)
+        ask(cmd="contacts", seen=True, limit=1)
         for c in ask(cmd="contacts").get("contacts") or []:
             who = bytes.fromhex(c["identity"])
             ask(cmd="messages", who=who)
@@ -183,6 +199,9 @@ class Kept:
             ask(cmd="messages", group=group, limit=2)
             ask(cmd="group-members", group=group)
             ask(cmd="group-members", group=group, limit=1)
+            for m in ask(cmd="group-members", group=group).get("members") or []:
+                if not m.get("you"):
+                    ask(cmd="names", who=bytes.fromhex(m["id"]), group=group)
             ask(cmd="group-leaving", group=group)
         top = ask(cmd="files", path="")
         ask(cmd="files", path="", limit=1)
@@ -1350,6 +1369,81 @@ def main():
             kept.ask(hana, {"cmd": "app-join", "space": bytes.fromhex(o["space"]), "reach": True})
             kept.ask(hana, {"cmd": "app-offers"})
         step("asked of the always-on device", asked_of_the_host)
+
+        def names_and_same_names():
+            # Two who call themselves Rae, and two Quin: Sol and Tom set up
+            # with names that are others'.
+            pia, quin, rae = (fresh(root, n) for n in ("Pia", "Quin", "Rae"))
+            people.extend([pia, quin, rae])
+            sol, tom = person(root, "Sol"), person(root, "Tom")
+            people.extend([sol, tom])
+            for p, n in ((sol, "Rae"), (tom, "Quin")):
+                p.cli("init", "--yes", "--name", n)
+                until(lambda: p.ask({"cmd": "status"}).get("mounted"), f"{p.name} mounts", 60)
+
+            def idof(p):
+                return bytes.fromhex(p.ask({"cmd": "status"})["identity"])[:8]
+
+            def knows(a, b):
+                return any(bytes.fromhex(c["identity"]) == idof(b) and c.get("connected")
+                           for c in a.ask({"cmd": "contacts"}).get("contacts") or [])
+
+            def take(b, a, name=None):
+                """`b` takes up `a`'s invitation, giving `name`, or none."""
+                code = a.ask({"cmd": "invite", "address": f"127.0.0.1:{a.port}"})["code"]
+                req = {"cmd": "accept", "code": code}
+                if name:
+                    req["name"] = name
+                kept.ask(b, req)
+                until(lambda: knows(a, b) and knows(b, a), f"{b.name} meets {a.name}", 40)
+
+            take(pia, quin, "Quin")
+            take(pia, rae, "Rae")
+            # No name of hers: shown as he calls himself, Rae, as Rae is.
+            take(pia, sol)
+            take(pia, tom, "Tom")
+            kept.ask(pia, {"cmd": "contact", "who": idof(quin), "public_name": "Quin from work"})
+            kept.ask(pia, {"cmd": "contact", "who": idof(sol), "name": "Quin from work"})
+            kept.ask(pia, {"cmd": "contact", "who": idof(sol), "name": ""})
+            kept.look(pia)
+            porch = kept.ask(pia, {"cmd": "group-create", "name": "Porch",
+                                   "people": [idof(quin), idof(rae), idof(sol)]})["group"]
+            g = bytes.fromhex(porch)
+
+            def join(p):
+                until(lambda: any(o["group"] == porch for o in p.ask({"cmd": "groups"})["offers"]),
+                      f"{p.name} is offered Porch", 40)
+                kept.ask(p, {"cmd": "group-join", "group": g})
+
+            for p in (quin, rae, sol):
+                join(p)
+            kept.ask(pia, {"cmd": "group-add", "group": g, "people": [idof(tom)]})
+            join(tom)
+            kept.ask(pia, {"cmd": "group-set", "group": g, "introduce_unasked": False})
+            until(lambda: len([m for m in rae.ask({"cmd": "group-members", "group": g})["members"]
+                               if not m.get("left")]) >= 5, "Rae sees everyone in Porch", 60)
+            kept.look(rae)
+            # Pia introduces Quin to Rae as "Quin", a name Rae knows as
+            # Porch's for Tom; both say yes.
+            kept.ask(pia, {"cmd": "introduce", "who": idof(quin), "to": idof(rae), "name": "Quin"})
+            until(lambda: rae.ask({"cmd": "introductions"})["introductions"], "Rae is asked", 60)
+            kept.look(rae)
+            until(lambda: take_up(kept, quin, rae) and knows(rae, quin), "Rae meets Quin", 90)
+            kept.look(rae)
+            # Tom, introduced to Rae as Tommy, waits for her.
+            kept.ask(pia, {"cmd": "introduce", "who": idof(tom), "to": idof(rae), "name": "Tommy"})
+            until(lambda: any(i.get("name") == "Tommy"
+                              for i in rae.ask({"cmd": "introductions"})["introductions"]),
+                  "Rae is asked about Tom", 60)
+            # Sol asks Pia to introduce him to Rae, by Porch's name for her.
+            members = sol.ask({"cmd": "group-members", "group": g})["members"]
+            rae_id = next(m["id"] for m in members if bytes.fromhex(m["id"]) == idof(rae))
+            kept.ask(sol, {"cmd": "group-connect", "group": g, "who": bytes.fromhex(rae_id)})
+            until(lambda: pia.ask({"cmd": "introductions"}).get("requests"),
+                  "Pia is asked to introduce Sol to Rae", 60)
+            for p in (pia, quin, rae, sol, tom):
+                kept.look(p)
+        step("names and same names", names_and_same_names)
     finally:
         for p in people:
             p.stop()

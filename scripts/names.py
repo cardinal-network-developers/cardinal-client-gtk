@@ -4,6 +4,13 @@ clicks: setting up with a person's name, which is not the device's; that
 name shown in Preferences' Profile and changed there; a contact called by
 another name, then by their own again with Use their own name; and a picture that
 came in the conversation used as theirs, shown in the list of people.
+Then whose each name is (D141, D143, D148, clients.md "Names"): renaming
+someone in Your name for them is kept, and they are told nothing; the list
+leads with the person's own name, a check mark, and the name they give
+themselves beneath; Introduce as is kept; the names sheet says each name
+with whose it is; someone who calls themselves what Ana calls Bo is warned
+of, as Same name as, in the list and on every message of his in a group,
+which leads with Introduce as; and People you have seen lists both.
 Judged by what the services hold, with screenshots to read. Same isolation
 as scene.py.
 
@@ -246,6 +253,106 @@ def main():
         until(lambda: contact(ana).get("picture") not in (None, was), "the picture from Files set", 10)
         check("Use as picture for… in Files sets the picture of whom is chosen",
               Path(contact(ana)["picture"]).is_file())
+
+        # Whose each name is (D141). Your name for them: Robert, kept by
+        # the service; Bo is told nothing.
+        bo_saw = contact(bo)
+        tap("Bo Builder")
+        time.sleep(1.5)
+        tap("Details")
+        time.sleep(1)
+        tap("Your name for them")
+        key("ctrl+a")
+        type_text("Robert")
+        key("Return")
+        until(lambda: contact(ana).get("name") == "Robert" and contact(ana).get("own"), "renamed", 10)
+        check("Your name for them renames Bo, and the service keeps it",
+              (contact(ana)["name"], contact(ana)["own"]) == ("Robert", True))
+        time.sleep(1.5)
+        check("and Bo is told nothing: his own record of Ana is as it was",
+              {k: contact(bo).get(k) for k in ("name", "own", "suggested")}
+              == {k: bo_saw.get(k) for k in ("name", "own", "suggested")})
+        shown = guardians.lines(W, "Cardinal")
+        check("the list leads with Robert, the name Bo gives himself beneath, in quotation marks",
+              "Robert" in shown and "Calls themselves “Bo Builder”" in shown)
+        check("and a contact carries the check mark (by a glyph, not a colour)", "✓" in shown)
+        # Introduce as: what Ana calls him to others (D143).
+        tap("Introduce as")
+        key("ctrl+a")
+        type_text("Bob from the shop")
+        key("Return")
+        until(lambda: contact(ana).get("public_name") == "Bob from the shop", "Introduce as kept", 10)
+        check("Introduce as is kept by the service as the public name", True)
+        time.sleep(1)
+        shot("names-gtk-10-introduce-as.png")
+        # The names sheet: each name with whose it is.
+        tap("Names")
+        time.sleep(1.5)
+        shown = guardians.lines(W, "Cardinal")
+        shot("names-gtk-11-names-sheet.png")
+        check("the names sheet says Saved as, Introduce as and Calls themselves, each with its name",
+              all(w in shown for w in ("Saved as", "Robert", "Introduce as", "Bob from the shop",
+                                       "Calls themselves", "“Bo Builder”", "Your contact")))
+        key("Escape")
+        time.sleep(0.8)
+        # Cy calls himself Robert, which is what Ana calls Bo: taken up
+        # with no name of hers, he is shown by his own, and both are warned
+        # of (D141).
+        cy = Person(root, "Cy")
+        people.append(cy)
+        cy.cli("init", "--yes", "--name", "Robert")
+        until(lambda: cy.ask({"cmd": "status"}).get("mounted"), "Cy mounts")
+        code = cy.ask({"cmd": "invite", "address": f"127.0.0.1:{cy.port}"})["code"]
+        took = ana.ask({"cmd": "accept", "code": code})
+        check("taken up with no name, Cy is shown by the name he gives himself, as his, and warned of",
+              took.get("own") is False and took.get("name") == "Robert" and bool(took.get("same_name")))
+        until(lambda: any(c.get("not_contact") is None and c["name"] == "Robert" and not c["own"]
+                          for c in ana.ask({"cmd": "contacts"})["contacts"]), "Ana lists Cy", 20)
+        until(lambda: "“Robert”" in guardians.lines(W, "Cardinal"), "the list shows Cy", 20)
+        shown = guardians.lines(W, "Cardinal")
+        shot("names-gtk-12-same-name.png")
+        check("the list leads with Cy's own name in quotation marks", "“Robert”" in shown)
+        check("and says Same name as, beside both",
+              len([w for w in shown if w.startswith("Same name as")]) >= 2)
+        # A group: Bo leads with Introduce as; his message says so, with
+        # the warning in brackets, and the name he gives himself beneath.
+        # Ana calls Cy Rob first: a message says only the name its writer
+        # is shown by, so two shown as Robert could not be told apart in
+        # it (node 1 of the report).
+        cy_id = next(c["identity"] for c in ana.ask({"cmd": "contacts"})["contacts"] if not c["own"])
+        ana.ask({"cmd": "contact", "who": bytes.fromhex(cy_id), "name": "Rob"})
+        bo_id = contact(ana)["identity"]
+        porch = ana.ask({"cmd": "group-create", "name": "Porch",
+                         "people": [bytes.fromhex(bo_id), bytes.fromhex(cy_id)]})["group"]
+        for p in (bo, cy):
+            until(lambda: any(o["group"] == porch for o in p.ask({"cmd": "groups"})["offers"]),
+                  f"{p.name} is offered Porch", 40)
+            p.ask({"cmd": "group-join", "group": bytes.fromhex(porch)})
+        until(lambda: len([m for m in bo.ask({"cmd": "group-members", "group": bytes.fromhex(porch)})
+                           ["members"] if not m.get("left")]) >= 3, "Bo sees Porch whole", 40)
+        bo.ask({"cmd": "say", "group": bytes.fromhex(porch), "text": "hello porch"})
+        until(lambda: any(m["text"] == "hello porch" for m in
+                          ana.ask({"cmd": "messages", "group": bytes.fromhex(porch)})["messages"]),
+              "Ana has Bo's message", 40)
+        tap("Porch")
+        time.sleep(2.5)
+        shown = guardians.lines(W, "Cardinal")
+        shot("names-gtk-13-group-message.png")
+        led = [w for w in shown if w.startswith("Bob from the shop")]
+        check("in the group, Bo's message leads with Introduce as", bool(led))
+        check("with the same-name warning beside it, in brackets",
+              any("(Same name as" in w for w in led))
+        check("and the name he gives himself beneath it, in quotation marks", "“Bo Builder”" in shown)
+        # People you have seen: Ana's contacts, marked.
+        tap("Menu")
+        time.sleep(0.6)
+        tap("People you have seen")
+        time.sleep(1.5)
+        shown = guardians.lines(W, "Cardinal")
+        shot("names-gtk-14-people-seen.png")
+        check("People you have seen lists Ana's contacts, each with the check mark",
+              "Robert" in shown and "Rob" in shown and shown.count("✓") >= 2)
+        key("Escape")
     finally:
         stop(client)
         if xvfb:

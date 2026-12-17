@@ -75,11 +75,16 @@ purpose (below).
   id as `[u8; 32]` (`Conversation::group`, `was`, `confirm`,
   `did_not_stand`, `Offer::group`, `Rejoin::group`, a move's `group` and
   `to`), and a member is the crate's `iface::Member`, read by
-  `model::still_in`, `model::taken_out`, `model::reach_words`. Where the
-  way by name named someone by text (a name shown, a key that is no
-  person's), the typed way names them so too (`Reference::Typed`), so that
-  the bytes stay the same; and `group-rejoin` still names its group by its
-  id as text, on purpose (`ui::rejoin`).
+  `model::still_in`, `model::taken_out`, `model::reach_words`. A person
+  is named by id wherever the window has one, since any name may be
+  another's too (D141): `group-create`, `group-add`, `group-role`,
+  `group-remove`, `group-connect`, `introduce` and `accept`'s `for` (piece
+  5). Where the way by name named someone by text and no id is at hand
+  (a guardian's name from `guardians` or `guarding`, the asker of an
+  introduction request), the typed way names them so too
+  (`Reference::Typed`), so that the bytes stay the same; and
+  `group-rejoin` still names its group by its id as text, on purpose
+  (`ui::rejoin`).
 - **Streams** are read by key 0: `watch`'s events with `Event::read`, and
   the frames of `call-media` with `call::frame_in` (`Frame::read`, and a
   viewport whose sides are not each between 1 and 65,535 is none, as
@@ -147,6 +152,11 @@ purpose (below).
    d81014b) holds a lost device's removal and its review, and a recovery
    asked `review` and `contacts` with `seen` after Finish: `message.not_theirs`
    and `guarding`'s `lost_held` are read present there.
+   `tests/replies/states-names-2026-12-17.txt` (327 replies, node d81014b)
+   holds names and same names (piece 5): `same_name` of every reply and
+   list that gives it but `group-rejoin`'s, with each source, `public_name`,
+   `contacts` with `seen`, and `names` of each person seen and each member;
+   `names_are_said_with_whose_each_is_from_what_services_send` reads it.
 3. `service::tests`: the typed pager, against services of the tests' own
    on a real socket, asks and joins as the way by name did (pages, back
    from the newest, past an item too large, every item too large), and

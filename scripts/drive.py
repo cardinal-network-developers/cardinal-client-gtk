@@ -278,7 +278,7 @@ def main():
         tap("Details")
         time.sleep(0.6)
 
-        tap("Name you see")
+        tap("Your name for them")
         key("ctrl+a")
         type_text("Benjamin")
         key("Return")
@@ -286,7 +286,7 @@ def main():
         check("renaming someone is kept by the service", True)
         told = ben.ask({"cmd": "conversations"})["conversations"][0]["name"]
         check("the one renamed is told nothing", told == "Ana")
-        tap("Name you see")
+        tap("Your name for them")
         key("ctrl+a")
         type_text("Ben")
         key("Return")

@@ -619,7 +619,11 @@ clients.md's step 7, and what comes with removing a lost device:
     scripts/names.py       # set up with a person's name, the device named after the machine;
                            # your name changed in Preferences' Profile; a contact's name cleared
                            # to theirs; a picture from the conversation, and one from Files,
-                           # used as theirs and shown in the list of people
+                           # used as theirs and shown in the list of people; then whose each
+                           # name is (D141): Your name for them kept and Bo told nothing, the
+                           # list's lead, check mark and Calls themselves, Introduce as, the
+                           # names sheet, Same name as in the list and in brackets on a group
+                           # message that leads with Introduce as, and People you have seen
     scripts/notify.py      # closed, it keeps running; Sam's messages told of, replaced, marked
                            # read from the notification, withdrawn when read elsewhere, none
                            # for the conversation in front; started again it shows itself;
