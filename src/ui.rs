@@ -50,10 +50,6 @@ enum View {
 struct State {
     view: View,
     conversations: Vec<Conversation>,
-    /// The name each member of a group who is no contact gives themselves,
-    /// by the start of their identity, from `names`: `group-members` gives
-    /// it only of contacts (clients.md: anyone else leads with it).
-    self_given: std::collections::HashMap<[u8; 8], Option<String>>,
     /// The folder being shown.
     path: String,
     /// What it is, and what is in it, as the service last said.
@@ -89,10 +85,6 @@ struct State {
     /// where they still see the always-on device's address: asked about
     /// once, here, as part of refusing.
     refused: Option<(String, Vec<iface::GroupShown>)>,
-    /// Requests to introduce someone that this person answered with an
-    /// introduction, by the request's id: the service lists each until the
-    /// other says yes, so it is not offered twice.
-    introduced: std::collections::HashSet<[u8; 16]>,
     /// Always-on devices that are new, and whose data they are: the
     /// person is asked once which groups to share each with.
     new_devices: Vec<model::AlwaysOn>,
@@ -366,9 +358,9 @@ struct Chat {
     /// The members of the group shown, as asked before its messages were
     /// drawn, for Details to draw without asking again.
     members_now: RefCell<Option<([u8; 32], Vec<iface::Member>)>>,
-    /// How each writer in the group shown is named, by the name its
-    /// messages give them (`from`).
-    writers: RefCell<Vec<(String, model::MemberNamed)>>,
+    /// Each member of the group shown, and how the group names them, for
+    /// its messages' writers.
+    writers: RefCell<Vec<(iface::Member, model::MemberNamed)>>,
     /// The hosting cards among the messages, and what they were drawn from.
     host_cards: RefCell<Vec<gtk::Widget>>,
     host_cards_drawn: RefCell<Option<(String, Vec<model::HostCard>, Vec<String>)>>,
@@ -1117,6 +1109,7 @@ fn place_of(all: &[Message], i: usize, now: &glib::DateTime) -> Place {
     let same = |a: &Message, b: &Message| {
         a.mine == b.mine
             && a.from == b.from
+            && a.author == b.author
             && match (a.time, b.time) {
                 (Some(x), Some(y)) => x.abs_diff(y) <= RUN_GAP && model::same_day(x, y),
                 _ => true,
@@ -1323,6 +1316,37 @@ fn message_widget(
         bubble.add_css_class("set-aside");
         bubble.append(&marked);
     }
+    // One of the person's own awaiting their review: Not me from here, on
+    // every one, here where it is shown (D281); the review's Keep leaves
+    // out what is marked, and what came after it.
+    if model::awaits_review(m) {
+        let not_me = gtk::CheckButton::with_label(model::NOT_ME);
+        not_me.set_halign(gtk::Align::End);
+        not_me.add_css_class("bubble-time");
+        let text = if m.text.trim().is_empty() {
+            "A file"
+        } else {
+            m.text.as_str()
+        };
+        not_me.update_property(&[Property::Label(&format!("{}: {text}", model::NOT_ME))]);
+        not_me.set_active(ui.state.borrow().after_loss.marked.contains_key(&m.id));
+        let (u, id) = (ui.clone(), m.id);
+        not_me.connect_toggled(move |c| {
+            {
+                let mut s = u.state.borrow_mut();
+                let chat = who(&u).unwrap_or_default();
+                if c.is_active() {
+                    s.after_loss.marked.insert(id, chat);
+                } else {
+                    s.after_loss.marked.remove(&id);
+                }
+            }
+            if u.state.borrow().after_loss.page.is_some() {
+                draw_review(&u);
+            }
+        });
+        bubble.append(&not_me);
+    }
     // At most 80% of the column, 88% at large text.
     let large = ui.state.borrow().text_size >= 150;
     outer.append(&fraction_of(
@@ -1455,8 +1479,9 @@ fn divider_above(ui: &Rc<Ui>, m: &Message) -> Option<model::PartDivider> {
 /// one: the message and its neighbours, who wrote it as the group shows
 /// them, and the divider above it.
 fn message_row_key(ui: &Rc<Ui>, all: &[Message], i: usize, name: &str, size: u32) -> String {
+    let marked = ui.state.borrow().after_loss.marked.contains_key(&all[i].id);
     format!(
-        "{}{:?}{:?}",
+        "{}{:?}{:?}{marked}",
         message_key(all, i, name, size),
         writer_of(ui, &all[i]),
         divider_above(ui, &all[i])
@@ -1467,7 +1492,7 @@ fn message_row_key(ui: &Rc<Ui>, all: &[Message], i: usize, name: &str, size: u32
 fn message_key(all: &[Message], i: usize, name: &str, size: u32) -> String {
     let near = |j: Option<usize>| {
         j.and_then(|j| all.get(j))
-            .map(|o| format!("{}{:?}{:?}", o.mine, o.from, o.time))
+            .map(|o| format!("{}{:?}{:?}{:?}", o.mine, o.from, o.author, o.time))
             .unwrap_or_default()
     };
     format!(
@@ -4521,7 +4546,6 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
         state: RefCell::new(State {
             view: View::Nobody,
             conversations: Vec::new(),
-            self_given: std::collections::HashMap::new(),
             path: String::new(),
             place: model::Place::default(),
             listed: Vec::new(),
@@ -4540,7 +4564,6 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
             opening: None,
             gone: 0,
             refused: None,
-            introduced: std::collections::HashSet::new(),
             new_devices: Vec::new(),
             always_on: Vec::new(),
             whose: String::new(),
@@ -5287,6 +5310,20 @@ fn listen(ui: Rc<Ui>) {
     });
     // "On while Cardinal is open" is on while this window is shown.
     let (news, watching) = service::listen(ui.window.is_visible());
+    // Whether the network is metered, from GNetworkMonitor, said to the
+    // service while the window is open (D291); power is the service's own
+    // reading. `CARDINAL_UI_METERED` (1 or 0) stands in for the network,
+    // for tests.
+    let stand_in = std::env::var("CARDINAL_UI_METERED").ok();
+    match stand_in.as_deref() {
+        Some(m) => watching.set_metered(m == "1"),
+        None => {
+            let monitor = gio::NetworkMonitor::default();
+            watching.set_metered(monitor.is_network_metered());
+            let w = watching.clone();
+            monitor.connect_network_metered_notify(move |m| w.set_metered(m.is_network_metered()));
+        }
+    }
     ui.window
         .connect_visible_notify(move |w| watching.set_shown(w.is_visible()));
     glib::spawn_future_local(async move {
@@ -6038,6 +6075,7 @@ async fn load(ui: &Rc<Ui>) {
                         c.public_name = x.public_name.clone();
                         c.same_name = x.same_name.clone().unwrap_or_default();
                         c.suite = x.suite;
+                        c.move_to = x.move_to;
                     }
                 }
             }
@@ -6414,7 +6452,7 @@ fn draw_storage(ui: &Rc<Ui>, usage: Option<&iface::SpaceUsageReply>) {
         let says = column(2);
         says.set_hexpand(true);
         let kind = kinds.iter().find(|(id, _)| u.space.starts_with(id));
-        let kind = kind.map(|(_, k)| k.as_str());
+        let kind = model::usage_kind(u, kind.map(|(_, k)| k.as_str()));
         let name = model::storage_name(u, kind);
         says.append(&one_line(&name, &[]));
         let journal = kind == Some("journal");
@@ -7622,46 +7660,27 @@ async fn members_of(group: &[u8; 32]) -> Option<Vec<iface::Member>> {
     Some(v.members)
 }
 
-/// The name each member of `group` who is no contact gives themselves,
-/// asked of `names` once and kept: `group-members` gives it only of
-/// contacts.
-async fn learn_self_given(ui: &Rc<Ui>, group: &[u8; 32], members: &[iface::Member]) {
-    for m in members.iter().filter(|m| !m.you && !m.contact) {
-        if ui.state.borrow().self_given.contains_key(&m.id) {
-            continue;
-        }
-        let req = iface::NamesArgs {
-            who: Some(records::id(&m.id)),
-            group: Some(records::id(group)),
-            ..iface::NamesArgs::new()
-        };
-        let theirs = service::asked(req).await.ok().and_then(|n| n.self_given);
-        ui.state.borrow_mut().self_given.insert(m.id, theirs);
-    }
-}
-
 /// Each member of a group as the group shows them (clients.md, "Names").
 fn named_members(ui: &Ui, group: &str, members: &[iface::Member]) -> Vec<model::MemberNamed> {
     let st = ui.state.borrow();
     let by = model::same_by(&st.conversations);
     members
         .iter()
-        .map(|m| {
-            let theirs = st.self_given.get(&m.id).cloned().flatten();
-            model::in_group(m, group, theirs.as_deref(), &by)
-        })
+        .map(|m| model::in_group(m, group, &by))
         .collect()
 }
 
 /// How a message's writer is named in the group shown, where the window
-/// knows them.
+/// knows them: by its `author` (D283), or else by the one member of the
+/// name it gives.
 fn writer_of(ui: &Ui, m: &Message) -> Option<model::MemberNamed> {
     let from = m.from.as_deref().filter(|_| !m.mine)?;
-    ui.chat
-        .writers
-        .borrow()
+    let writers = ui.chat.writers.borrow();
+    let members: Vec<iface::Member> = writers.iter().map(|(m, _)| m.clone()).collect();
+    let one = model::writer(m.author.as_ref(), from, &members)?;
+    writers
         .iter()
-        .find(|(f, _)| f == from)
+        .find(|(w, _)| w.id == one.id)
         .map(|(_, n)| n.clone())
 }
 
@@ -7833,7 +7852,7 @@ fn offered_call_row(ui: &Rc<Ui>, o: &model::Offer) -> gtk::ListBoxRow {
     let join = |reach| Answer::Join(group_join(&o.group, reach));
     let no = ("No thanks", Answer::Decline(group_decline(&o.group)));
     let answers = if o.reach.ask {
-        let q = label(&o.reach.question(), &["dim-label", "caption"]);
+        let q = label(&o.reach.question(&o.name), &["dim-label", "caption"]);
         q.set_xalign(0.0);
         col.append(&q);
         vec![
@@ -8410,19 +8429,22 @@ async fn load_messages(ui: &Rc<Ui>, id: &str) -> bool {
     // shows them by, so its members are asked first (clients.md).
     if let Some(group) = c.group {
         if let Some(members) = members_of(&group).await {
-            learn_self_given(ui, &group, &members).await;
             let named = named_members(ui, &c.name, &members);
-            *ui.chat.writers.borrow_mut() = members
-                .iter()
-                .zip(named)
-                .filter_map(|(m, n)| model::writer(&m.name, &members).map(|_| (m.name.clone(), n)))
-                .collect();
+            *ui.chat.writers.borrow_mut() = members.iter().cloned().zip(named).collect();
             *ui.chat.members_now.borrow_mut() = Some((group, members));
         }
     }
     // Whether they were recovered, known before a message of a removed
     // device of theirs is first marked, so that it is marked one way.
     let marked = said.iter().any(|m| m.unconfirmed == Some(true));
+    // The person's own awaiting review, noted by conversation, so that the
+    // review leads here (D281).
+    {
+        let mut s = ui.state.borrow_mut();
+        for m in said.iter().filter(|m| model::awaits_review(m)) {
+            s.after_loss.awaiting.insert(m.id, id.to_owned());
+        }
+    }
     let known = ui.state.borrow().after_loss.recovered.contains_key(id);
     if marked && !known && !c.is_group() {
         if let Ok(all) = service::asked(iface::ContactsArgs::new()).await {
@@ -10333,7 +10355,7 @@ fn draw_waiting(
         let no = ("No thanks", Answer::Decline(group_decline(&o.group)));
         // The service says when the person has to be asked, and of what.
         if o.reach.ask {
-            says.push(o.reach.question());
+            says.push(o.reach.question(&o.name));
             let yes = (model::JOIN_SHARING, join(Some(true)));
             let without = (model::JOIN_NOT_SHARING, join(Some(false)));
             ask_one(&says, vec![yes, without, no]);
@@ -10687,41 +10709,33 @@ fn waiting_card(ui: &Rc<Ui>, says: &[String], answers: Vec<(&str, CardAct)>) {
 /// `requests`): from a group they look after, where their devices were
 /// told not to answer unasked (D167) or it did not qualify, and from a
 /// contact asking to be put back in touch (D244, D256). Each says whom
-/// the asker means beside whom it names. Introduce them is offered only
-/// where that one is a contact (`introduce`, by hand); No thanks declines
-/// it. One introduced already says so, and waits for the other's yes.
+/// the asker means beside whom it names. Introduce them is the request's
+/// own yes (`introduction-accept`, D284), offered only where that one is
+/// a contact; No thanks declines it. One introduced already says so, and
+/// waits for the other's answer (`introduced`); one the other said no to
+/// says so, and is not offered again (`refused`, D286).
 fn draw_requests(ui: &Rc<Ui>, requests: &[iface::IntroductionRequest]) {
-    let introduced = {
-        let mut s = ui.state.borrow_mut();
-        s.introduced
-            .retain(|id| requests.iter().any(|r| r.id == *id));
-        s.introduced.clone()
-    };
     for r in requests {
         let mut says = model::request_lines(r);
-        // Introduced from this window. Not yet from the request's
-        // `introduced` (D282): node a715ea0 says it also of an
-        // introduction answered yes long ago, which would hide Introduce
-        // them from someone asking again to be put back in touch (gtk2-7).
-        if introduced.contains(&r.id) {
+        let stands = model::request_stands(r);
+        if stands == model::RequestStands::Introduced {
             says.push(model::request_introduced_line(r));
             waiting_card(ui, &says, Vec::new());
             continue;
         }
         let mut answers: Vec<(&str, CardAct)> = Vec::new();
-        if r.contact {
-            let (u, req, id) = (ui.clone(), introduce_asked(r), r.id);
+        if stands == model::RequestStands::Refused {
+            says.push(model::request_refused_line(r));
+        } else if r.contact {
+            let (u, req) = (ui.clone(), meet_through(&r.id));
             answers.push((
                 model::INTRODUCE_THEM,
                 Rc::new(move |b: &gtk::Button| {
                     b.set_sensitive(false);
                     let (u, req) = (u.clone(), req.clone());
                     glib::spawn_future_local(async move {
-                        match service::asked(req).await {
-                            Ok(_) => {
-                                u.state.borrow_mut().introduced.insert(id);
-                            }
-                            Err(e) => say(&u, &e, None),
+                        if let Err(e) = service::asked(req).await {
+                            say(&u, &e, None);
                         }
                         refresh(&u);
                     });
@@ -10743,17 +10757,6 @@ fn draw_requests(ui: &Rc<Ui>, requests: &[iface::IntroductionRequest]) {
             }),
         ));
         waiting_card(ui, &says, answers);
-    }
-}
-
-/// A request answered by hand: the asker introduced to whom it names, by
-/// what this person calls the asker and by the start of the other's id,
-/// so that the one named, not a namesake, is asked.
-pub(crate) fn introduce_asked(r: &iface::IntroductionRequest) -> iface::IntroduceArgs {
-    iface::IntroduceArgs {
-        who: Some(Reference::Typed(r.from.clone())),
-        to: Some(records::id(&r.identity)),
-        ..iface::IntroduceArgs::new()
     }
 }
 
@@ -10784,8 +10787,25 @@ fn draw_app_offers(ui: &Rc<Ui>, offers: &[iface::AppOffer], what: &[String]) {
                 });
             })
         };
+        // No thanks: the account's no, after which it is listed no longer,
+        // on every device of the person's, offered again or not (D282).
+        let (u, req) = (ui.clone(), app_decline(&o.space));
+        let no: CardAct = Rc::new(move |b: &gtk::Button| {
+            b.set_sensitive(false);
+            let (u, req) = (u.clone(), req.clone());
+            glib::spawn_future_local(async move {
+                if let Err(e) = service::asked(req).await {
+                    say(&u, &e, None);
+                }
+                refresh(&u);
+            });
+        });
         if what.is_empty() {
-            waiting_card(ui, &says, vec![(model::APP_JOIN, join(None))]);
+            waiting_card(
+                ui,
+                &says,
+                vec![(model::APP_JOIN, join(None)), (model::APP_DECLINE, no)],
+            );
         } else {
             says.push(model::share_question(&o.name, what));
             waiting_card(
@@ -10794,9 +10814,17 @@ fn draw_app_offers(ui: &Rc<Ui>, offers: &[iface::AppOffer], what: &[String]) {
                 vec![
                     (model::JOIN_SHARING, join(Some(true))),
                     (model::JOIN_NOT_SHARING, join(Some(false))),
+                    (model::APP_DECLINE, no),
                 ],
             );
         }
+    }
+}
+
+/// Saying no to a program's space offered (`app-decline`, D282).
+pub(crate) fn app_decline(space: &[u8; 32]) -> iface::AppDeclineArgs {
+    iface::AppDeclineArgs {
+        space: Some(records::id(space)),
     }
 }
 
@@ -11898,7 +11926,24 @@ fn rejoin_group(ui: &Rc<Ui>, r: &model::Rejoin) {
                 let name = v.name;
                 let line = model::rejoined_line(&name, v.shared, v.waiting);
                 let same = v.same_name.unwrap_or_default();
-                say(&u, &model::with_same(line, &same), None);
+                let line = model::with_same(line, &same);
+                // A yes given before leaving stands, and may be changed in
+                // the group's Details, where the choice is (D280).
+                if model::rejoin_changes(v.shared, v.waiting) {
+                    let (w, id) = (u.clone(), ChatId::Group(v.group).key());
+                    let change = move || {
+                        open_conversation(&w, &id);
+                        w.chat.about.set_active(true);
+                    };
+                    note(
+                        &u,
+                        &line,
+                        None,
+                        Some((model::REJOIN_CHANGE, Box::new(change))),
+                    );
+                } else {
+                    say(&u, &line, None);
+                }
                 u.state.borrow_mut().opening = Some((name, false));
             }
             Err(e) => say(&u, &e, None),
@@ -13715,7 +13760,7 @@ fn draw_shown(ui: &Rc<Ui>, col: &gtk::Box, items: &[model::Shown]) {
                 });
                 col.append(&object);
             }
-            Shown::AskedBy(name) => {
+            Shown::AskedBy { name, who } => {
                 let line = row(12);
                 let words = label(&model::asked_to_guard(name), &[]);
                 words.set_hexpand(true);
@@ -13724,14 +13769,17 @@ fn draw_shown(ui: &Rc<Ui>, col: &gtk::Box, items: &[model::Shown]) {
                 accept.set_valign(gtk::Align::Center);
                 accept.add_css_class("suggested-action");
                 accept.update_property(&[Property::Label(&format!("Accept guarding {name}"))]);
-                let (u, name) = (ui.clone(), name.clone());
+                let (u, name, who) = (ui.clone(), name.clone(), *who);
                 accept.connect_clicked(move |_| {
                     let (u, n) = (u.clone(), name.clone());
                     glib::spawn_future_local(async move {
-                        match service::asked(guarding_accept(&n)).await {
+                        match service::asked(guarding_accept(&n, who.as_ref())).await {
                             Ok(v) => say(
                                 &u,
-                                &format!("You accepted. {} can now choose you as a guardian.", v.name),
+                                &format!(
+                                    "You accepted. {} can now choose you as a guardian.",
+                                    v.name
+                                ),
                                 None,
                             ),
                             Err(e) => say(&u, &e, None),
@@ -14095,7 +14143,12 @@ fn ask_guardians(ui: &Rc<Ui>) {
         let mine = service::asked(iface::GuardiansArgs::new())
             .await
             .unwrap_or_else(|_| model::no_guardians());
-        let (asked, ready) = (mine.asked, mine.ready);
+        let asked = |id: &[u8; 8], name: &str| {
+            model::listed(id, name, mine.asked_ids.as_deref(), &mine.asked)
+        };
+        let ready = |id: &[u8; 8], name: &str| {
+            model::listed(id, name, mine.ready_ids.as_deref(), &mine.ready)
+        };
         let people = trusted_contacts().await;
         if people.is_empty() {
             l.append(&label(
@@ -14111,10 +14164,10 @@ fn ask_guardians(ui: &Rc<Ui>) {
             let asking = gtk::Button::with_label("Ask");
             asking.update_property(&[Property::Label(&format!("Ask {name}"))]);
             // What the service says of them already.
-            if ready.contains(&name) {
+            if ready(&id, &name) {
                 asking.set_label("Accepted");
                 asking.set_sensitive(false);
-            } else if asked.contains(&name) {
+            } else if asked(&id, &name) {
                 asking.set_label("Asked");
                 asking.set_sensitive(false);
             }
@@ -14223,7 +14276,8 @@ fn choose_guardians(ui: &Rc<Ui>) {
         let mine = service::asked(iface::GuardiansArgs::new())
             .await
             .unwrap_or_else(|_| model::no_guardians());
-        let now = mine.names;
+        let now =
+            |id: &[u8; 8], name: &str| model::listed(id, name, mine.ids.as_deref(), &mine.names);
         // A change asks no words: the guardians in office confirm it.
         if mine.guardians > 0 {
             hd.set_text("Change guardians");
@@ -14236,21 +14290,26 @@ fn choose_guardians(ui: &Rc<Ui>) {
             wd.set_visible(false);
             st.set_label("Ask them to confirm");
         }
-        let (asked, ready) = (mine.asked, mine.ready);
+        let asked = |id: &[u8; 8], name: &str| {
+            model::listed(id, name, mine.asked_ids.as_deref(), &mine.asked)
+        };
+        let ready = |id: &[u8; 8], name: &str| {
+            model::listed(id, name, mine.ready_ids.as_deref(), &mine.ready)
+        };
         let people = trusted_contacts().await;
         for (name, id) in &people {
             let line = row(8);
             let check = gtk::CheckButton::with_label(name);
-            check.set_active(now.contains(name));
+            check.set_active(now(id, name));
             let f = f.clone();
             check.connect_toggled(move |_| f());
             line.append(&check);
             // Only someone who accepted can be named: the service says who.
-            let note = if ready.contains(name) {
+            let note = if ready(id, name) {
                 "accepted"
-            } else if asked.contains(name) {
+            } else if asked(id, name) {
                 "asked, no answer yet"
-            } else if now.contains(name) {
+            } else if now(id, name) {
                 "your guardian now: kept, they accept again"
             } else {
                 "not asked yet"
@@ -14619,6 +14678,11 @@ struct AfterLoss {
     page: Option<(gtk::Window, gtk::Box)>,
     /// How many spaces wait for review, as `status` last said.
     reviews: u64,
+    /// Each of the person's messages awaiting review that a conversation
+    /// showed, by its id, to the conversation's key; and each marked Not
+    /// me from here there (D281), until its space is kept.
+    awaiting: std::collections::HashMap<[u8; 16], String>,
+    marked: std::collections::HashMap<[u8; 16], String>,
 }
 
 /// Whether a device of the person's, by name, is no longer theirs, as
@@ -14775,10 +14839,18 @@ fn draw_review(ui: &Rc<Ui>) {
             let shown = model::review_shown(r, is_journal(r), &now);
             let journal =
                 shown.latest.is_empty() && shown.note.as_deref() == Some(model::JOURNAL_NOTE);
+            // The conversation it is, where the window can tell (D281).
+            let chat = (!journal && r.held)
+                .then(|| {
+                    let s = ui.state.borrow();
+                    model::review_chat(r, &s.after_loss.awaiting, &s.conversations)
+                })
+                .flatten();
             list.append(&review_card(
                 &ui,
                 &shown,
                 if journal { &people } else { &[] },
+                chat,
             ));
         }
     });
@@ -14789,9 +14861,16 @@ fn draw_review(ui: &Rc<Ui>) {
 type NotMe = Rc<RefCell<Vec<([u8; 16], gtk::CheckButton)>>>;
 
 /// One space of the review: its name, the latest of what the removed
-/// devices wrote, each with Not me from here, and Keep all (Keep the rest
-/// once any is marked), which sends the person's word for it.
-fn review_card(ui: &Rc<Ui>, r: &model::ReviewShown, marked_people: &[String]) -> gtk::Box {
+/// devices wrote, each with Not me from here, the way to the conversation
+/// where every message awaiting review offers it too (D281), and Keep all
+/// (Keep the rest once any is marked, here or there), which sends the
+/// person's word for it.
+fn review_card(
+    ui: &Rc<Ui>,
+    r: &model::ReviewShown,
+    marked_people: &[String],
+    chat: Option<String>,
+) -> gtk::Box {
     let card = column(6);
     card.add_css_class("card");
     margins(&card, 8, 10);
@@ -14807,6 +14886,15 @@ fn review_card(ui: &Rc<Ui>, r: &model::ReviewShown, marked_people: &[String]) ->
     keep.set_halign(gtk::Align::End);
     keep.update_property(&[Property::Label(&format!("{}: {}", model::KEEP_ALL, r.name))]);
     let marks: NotMe = Rc::default();
+    // Marked in the conversation already, and not among those shown here.
+    let elsewhere = |ui: &Ui, marks: &NotMe, chat: &Option<String>| {
+        let ticked: Vec<[u8; 16]> = marks.borrow().iter().map(|(id, _)| *id).collect();
+        let s = ui.state.borrow();
+        model::not_me_marked(chat.as_deref(), &s.after_loss.marked, &[])
+            .into_iter()
+            .filter(|id| !ticked.contains(id))
+            .collect::<Vec<_>>()
+    };
     for (id, line) in &r.latest {
         let one = row(8);
         let says = label(line, &[]);
@@ -14815,36 +14903,100 @@ fn review_card(ui: &Rc<Ui>, r: &model::ReviewShown, marked_people: &[String]) ->
         let not_me = gtk::CheckButton::with_label(model::NOT_ME);
         not_me.update_property(&[Property::Label(&format!("{}: {line}", model::NOT_ME))]);
         not_me.set_valign(gtk::Align::Center);
-        let (marks2, keep2, name) = (marks.clone(), keep.clone(), r.name.clone());
-        not_me.connect_toggled(move |_| {
-            let n = marks2
-                .borrow()
-                .iter()
-                .filter(|(_, c)| c.is_active())
-                .count();
-            let words = model::keep_words(n);
-            keep2.set_label(words);
-            keep2.update_property(&[Property::Label(&format!("{words}: {name}"))]);
-        });
+        not_me.set_active(ui.state.borrow().after_loss.marked.contains_key(id));
         one.append(&not_me);
         marks.borrow_mut().push((*id, not_me));
         card.append(&one);
     }
+    // What Keep says: Keep the rest once any is marked, here or in the
+    // conversation.
+    let words_now = {
+        let (marks, keep, name, chat, u) = (
+            marks.clone(),
+            keep.clone(),
+            r.name.clone(),
+            chat.clone(),
+            ui.clone(),
+        );
+        move || {
+            let here = marks.borrow().iter().filter(|(_, c)| c.is_active()).count();
+            let words = model::keep_words(here + elsewhere(&u, &marks, &chat).len());
+            keep.set_label(words);
+            keep.update_property(&[Property::Label(&format!("{words}: {name}"))]);
+        }
+    };
+    for (id, c) in marks.borrow().iter() {
+        let (u, id, chat, words_now) = (ui.clone(), *id, chat.clone(), words_now.clone());
+        c.connect_toggled(move |c| {
+            {
+                let mut s = u.state.borrow_mut();
+                match (c.is_active(), &chat) {
+                    (true, Some(k)) => {
+                        s.after_loss.marked.insert(id, k.clone());
+                    }
+                    _ => {
+                        s.after_loss.marked.remove(&id);
+                    }
+                }
+            }
+            words_now();
+        });
+    }
+    let more = elsewhere(ui, &marks, &chat).len();
+    if more > 0 {
+        card.append(&label(
+            &model::marked_there_line(more),
+            &["dim-label", "small"],
+        ));
+    }
+    words_now();
+    // The way to every message awaiting review, in the conversation.
+    if let Some(key) = chat.clone() {
+        let see = gtk::Button::with_label(model::REVIEW_SEE_ALL);
+        see.add_css_class("flat");
+        see.set_halign(gtk::Align::Start);
+        see.update_property(&[Property::Label(&format!(
+            "{}: {}",
+            model::REVIEW_SEE_ALL,
+            r.name
+        ))]);
+        let u = ui.clone();
+        see.connect_clicked(move |_| {
+            let page = u.state.borrow_mut().after_loss.page.take();
+            if let Some((w, _)) = page {
+                w.close();
+            }
+            open_conversation(&u, &key);
+        });
+        card.append(&see);
+    }
     if r.held {
         let (u, space, name) = (ui.clone(), r.space, r.name.clone());
+        let chat2 = chat.clone();
         keep.connect_clicked(move |b| {
-            let not_me: Vec<[u8; 16]> = marks
+            let ticked: Vec<[u8; 16]> = marks
                 .borrow()
                 .iter()
                 .filter(|(_, c)| c.is_active())
                 .map(|(id, _)| *id)
                 .collect();
+            let not_me = {
+                let s = u.state.borrow();
+                model::not_me_marked(chat2.as_deref(), &s.after_loss.marked, &ticked)
+            };
             b.set_sensitive(false);
             let (u, b, name) = (u.clone(), b.clone(), name.clone());
             let req = model::review_keep(&space, &not_me);
             glib::spawn_future_local(async move {
                 match service::asked(req).await {
-                    Ok(_) => say(&u, &model::review_kept_line(&name, not_me.len()), None),
+                    Ok(_) => {
+                        u.state
+                            .borrow_mut()
+                            .after_loss
+                            .marked
+                            .retain(|id, _| !not_me.contains(id));
+                        say(&u, &model::review_kept_line(&name, not_me.len()), None)
+                    }
                     Err(e) => {
                         say(&u, &e, None);
                         b.set_sensitive(true);
@@ -15238,9 +15390,16 @@ pub(crate) fn guardians_object(print: &str) -> iface::GuardiansObjectArgs {
     }
 }
 
-/// Accepting to guard someone.
-pub(crate) fn guarding_accept(who: &str) -> iface::GuardingAcceptArgs {
-    iface::GuardingAcceptArgs { who: by_name(who) }
+/// Accepting to guard someone: by the start of their identity where
+/// `guarding` gives it (`asked_ids`, D283), since a name may be another's
+/// too; by name where it gives none.
+pub(crate) fn guarding_accept(name: &str, id: Option<&[u8; 8]>) -> iface::GuardingAcceptArgs {
+    iface::GuardingAcceptArgs {
+        who: match id {
+            Some(id) => Some(records::id(id)),
+            None => by_name(name),
+        },
+    }
 }
 
 // Someone guarded is named by their identity, as `guarding` gives it: a
@@ -15343,6 +15502,28 @@ pub(crate) fn reconnect_via(via: &[u8; 8], who: &[u8; 8], note: &str) -> iface::
 pub(crate) fn recover_finish(without_account: bool) -> iface::RecoverFinishArgs {
     iface::RecoverFinishArgs {
         without_account: without_account.then_some(true),
+    }
+}
+
+/// A step of 5 to 7 set aside, or taken up again, held in the person's
+/// account (`recover-steps`, D296).
+pub(crate) fn recover_step_aside(step: u8, aside: bool) -> iface::RecoverStepsArgs {
+    iface::RecoverStepsArgs {
+        step: Some(u64::from(step)),
+        set_aside: Some(aside),
+        device: None,
+        had: None,
+    }
+}
+
+/// A device of step 5 the person no longer has, or still has (`had`),
+/// by the start of its key, held in their account (D296).
+pub(crate) fn recover_device(key: &[u8], had: bool) -> iface::RecoverStepsArgs {
+    iface::RecoverStepsArgs {
+        step: None,
+        set_aside: None,
+        device: Some(iface::Bytes::copy_from_slice(key)),
+        had: Some(had),
     }
 }
 

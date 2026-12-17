@@ -78,6 +78,27 @@ struct Kept {
     pairing_again: Option<String>,
     /// The person said Not now to pairing again, until the window closes.
     not_now: bool,
+    /// What the replies said at the last look.
+    seen: Option<Seen>,
+}
+
+/// What the person said of steps 5 to 7, held in their account
+/// (`recover-steps`, D296); a service that cannot hold it, in this
+/// window's notes instead.
+fn hold(ui: &Rc<Ui>, args: iface::RecoverStepsArgs, instead: impl FnOnce(&mut Notes) + 'static) {
+    let u = ui.clone();
+    glib::spawn_future_local(async move {
+        if service::asked(args).await.is_err() {
+            note(&u, instead);
+        }
+        u.setup.more.state.borrow_mut().drawn = None;
+        refresh(&u);
+    });
+}
+
+/// The bytes of a key's start as the steps keep it, in hex.
+fn key_bytes(key: &str) -> Vec<u8> {
+    hex::decode(key).unwrap_or_default()
 }
 
 /// Where the notes are kept: the window's config directory.
@@ -356,6 +377,7 @@ pub(super) async fn land(ui: &Rc<Ui>, status: &iface::StatusReply) -> bool {
         None => Vec::new(),
     };
     let seen = Seen::of(r.as_ref(), status, &contacts);
+    p.state.borrow_mut().seen = Some(seen.clone());
     // The names `recover` gives the devices to pair again, noted: once one
     // is paired again, the service names its old key no more.
     if me.is_some() && !seen.pair_again.is_empty() {
@@ -370,7 +392,9 @@ pub(super) async fn land(ui: &Rc<Ui>, status: &iface::StatusReply) -> bool {
             }
         });
     }
-    let mut notes = notes(ui);
+    // What the account holds of steps 5 to 7 stands in for the notes
+    // (D296), read the same on every device of the person's.
+    let mut notes = steps::held(&notes(ui), &seen);
     // The new words, kept by the service until the person says they wrote
     // them down (D199), asked for once a start after a recovery here.
     let ask_words = {
@@ -431,6 +455,14 @@ pub(super) async fn land(ui: &Rc<Ui>, status: &iface::StatusReply) -> bool {
             ui.setup
                 .wait_says
                 .set_visible(step == Step::Wait { in_effect: false });
+            // About how long is left (`confirm_from_ms`, clients.md step 3).
+            let says = match steps::wait_line(&seen) {
+                Some(left) => format!("{} {left}", steps::WAIT_SAYS),
+                None => steps::WAIT_SAYS.to_owned(),
+            };
+            if ui.setup.wait_says.text() != says {
+                ui.setup.wait_says.set_text(&says);
+            }
             page("reading");
             true
         }
@@ -619,8 +651,8 @@ fn draw_pairing(ui: &Rc<Ui>, seen: &Seen, notes: &Notes) {
                 let u = ui.clone();
                 b.connect_clicked(move |_| {
                     let k = key.clone();
-                    note(&u, |n| n.settled.push(k));
-                    refresh(&u);
+                    let req = recover_device(&key_bytes(&k), false);
+                    hold(&u, req, move |n| n.settled.push(k));
                 });
                 line.append(&b);
             }
@@ -632,8 +664,8 @@ fn draw_pairing(ui: &Rc<Ui>, seen: &Seen, notes: &Notes) {
                 let u = ui.clone();
                 b.connect_clicked(move |_| {
                     let k = key.clone();
-                    note(&u, |n| n.settled.retain(|x| *x != k));
-                    refresh(&u);
+                    let req = recover_device(&key_bytes(&k), true);
+                    hold(&u, req, move |n| n.settled.retain(|x| *x != k));
                 });
                 line.append(&b);
             }
@@ -645,8 +677,8 @@ fn draw_pairing(ui: &Rc<Ui>, seen: &Seen, notes: &Notes) {
                 let (u, k) = (ui.clone(), key.clone());
                 keep.connect_clicked(move |_| {
                     let k = k.clone();
-                    note(&u, |n| n.settled.push(k));
-                    refresh(&u);
+                    let req = recover_device(&key_bytes(&k), true);
+                    hold(&u, req, move |n| n.settled.push(k));
                 });
                 line.append(&keep);
                 let remove = gtk::Button::with_label(model::REMOVE_DEVICE);
@@ -1048,16 +1080,16 @@ pub(super) fn connect(ui: &Rc<Ui>) {
     p.code.connect_activate(move |_| pair_typed(&u));
     let u = ui.clone();
     p.aside.connect_clicked(move |_| {
-        // The step on show: set aside, or taken up again.
+        // The step on show: set aside, or taken up again, as it stands.
         let n = shown_step(&u);
-        note(&u, |x| {
-            if x.aside.contains(&n) {
-                x.aside.retain(|a| *a != n);
-            } else {
+        let seen = u.setup.more.state.borrow().seen.clone().unwrap_or_default();
+        let aside = steps::held(&notes(&u), &seen).aside.contains(&n);
+        hold(&u, recover_step_aside(n, !aside), move |x| {
+            x.aside.retain(|a| *a != n);
+            if !aside {
                 x.aside.push(n);
             }
         });
-        refresh(&u);
     });
     let u = ui.clone();
     p.away.connect_clicked(move |_| {

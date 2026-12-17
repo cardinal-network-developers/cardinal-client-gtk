@@ -1,9 +1,12 @@
 //! Recovery, step by step (clients.md): where a recovery has got to, as a
 //! pure function of what the service says (`recover`, `status`,
 //! `contacts`), the new words while it still gives them, and what this
-//! window keeps of the person's own choices, which the service does not
-//! hold: the steps of 5 to 7 they set aside, the devices they no longer
-//! have, and whether they stepped out to their conversations.
+//! window keeps of its own: the step looked at last, and whether the
+//! person stepped out to their conversations. What the person sets aside
+//! of steps 5 to 7, and the devices they no longer have or still have,
+//! the service holds in their account (`recover-steps`, D296), where each
+//! of their devices reads them; the window's notes stand in only for a
+//! service that does not.
 //!
 //! The steps: Ask your guardians; Read the words to each guardian; Wait;
 //! Write down your new words; Pair your devices again; Reach your people;
@@ -91,6 +94,9 @@ pub struct Remembered {
     /// The start of its key, in hex.
     pub key: String,
     pub name: Option<String>,
+    /// Paired again already, in place of this key, as the service says it
+    /// (*pair again* `back`, D270).
+    pub back: bool,
 }
 
 /// What the three replies say, as far as the steps go.
@@ -120,6 +126,18 @@ pub struct Seen {
     /// person may ask to put them back in touch (D244).
     pub unreached: Vec<Unreached>,
     pub reached: Vec<([u8; 8], String)>,
+    /// What the account holds of steps 5 to 7 (D296), where the service
+    /// says: those set aside, and the devices, by the start of their key
+    /// in hex, the person no longer has, or after the sheet still has.
+    pub set_aside: Option<Vec<u8>>,
+    pub no_longer_had: Option<Vec<String>>,
+    pub still_had: Option<Vec<String>>,
+    /// The way back was the recovery sheet, on whichever device.
+    pub restored: bool,
+    /// Step 3: how long until the guardians may confirm, in ms, by this
+    /// device's clock (`confirm_from_ms` less `now_ms`); none before
+    /// enough endorsed.
+    pub confirm_in: Option<u64>,
 }
 
 impl Seen {
@@ -142,6 +160,7 @@ impl Seen {
                 .map(|d| Remembered {
                     key: hex(&d.key),
                     name: Some(d.name.clone()),
+                    back: false,
                 })
                 .collect(),
             ..Seen::default()
@@ -166,8 +185,22 @@ impl Seen {
                 .map(|p| Remembered {
                     key: hex(&p.key),
                     name: p.name.clone().filter(|n| !n.is_empty()),
+                    back: p.back == Some(true),
                 })
                 .collect();
+            s.set_aside = r
+                .set_aside
+                .as_ref()
+                .map(|v| v.iter().filter_map(|n| u8::try_from(*n).ok()).collect());
+            let keys =
+                |v: &Option<Vec<[u8; 8]>>| v.as_ref().map(|v| v.iter().map(|k| hex(k)).collect());
+            s.no_longer_had = keys(&r.no_longer_had);
+            s.still_had = keys(&r.still_had);
+            s.restored = r.restored == Some(true);
+            s.confirm_in = r
+                .confirm_from_ms
+                .zip(r.now_ms)
+                .map(|(t, now)| t.saturating_sub(now));
         }
         for c in contacts.iter().filter(|c| !c.refused) {
             if c.unreached == Some(true) {
@@ -182,6 +215,40 @@ impl Seen {
         }
         s
     }
+}
+
+/// The window's notes, with what the service holds in their place
+/// (D296): the steps set aside and the devices settled, where it says
+/// them, and the sheet's way, where any device of the person's came back
+/// by it. What the window keeps of its own (the step looked at, being
+/// away, the names noted, the end) stays.
+pub fn held(notes: &Notes, s: &Seen) -> Notes {
+    let mut n = notes.clone();
+    n.sheet |= s.restored;
+    if let Some(aside) = &s.set_aside {
+        n.aside = aside.clone();
+    }
+    let settled = if n.sheet {
+        &s.still_had
+    } else {
+        &s.no_longer_had
+    };
+    if let Some(keys) = settled {
+        n.settled = keys.clone();
+    }
+    n
+}
+
+/// Step 3, while the guardians' delay runs: about how long is left, as
+/// each guardian's wait runs from when they saw enough endorse.
+pub fn wait_line(s: &Seen) -> Option<String> {
+    Some(match s.confirm_in? {
+        0 => "Your guardians can confirm it now.".to_owned(),
+        ms => format!(
+            "Your guardians can confirm it in about {}.",
+            crate::model::wait_words(ms.div_ceil(1000))
+        ),
+    })
 }
 
 /// How much of one of steps 5 to 7 is left.
@@ -252,9 +319,13 @@ impl Step {
     }
 }
 
-/// Whether a device to pair again is back: one of the person's devices
-/// now has its name (a device paired again keeps its node's name, D270).
+/// Whether a device to pair again is back: the service says so (`back`,
+/// D270), or, where it does not, one of the person's devices now has its
+/// name (a device paired again keeps its node's name).
 fn back(d: &Remembered, notes: &Notes, devices: &[Remembered]) -> bool {
+    if d.back {
+        return true;
+    }
     let name = d.name.as_ref().or_else(|| notes.names.get(&d.key));
     name.is_some_and(|n| devices.iter().any(|x| x.name.as_ref() == Some(n)))
 }
@@ -460,7 +531,7 @@ pub fn not_proved(at: [usize; 2]) -> String {
 /// Pairing this device again where it has not heard it was removed: only
 /// after a recovery, or a removal, of it.
 pub const PAIR_AGAIN_SAYS: &str = "Only if this device was removed from your devices, as a \
-     recovery by your guardians removes every old one: it starts again with new keys, keeps \
+     recovery by your guardians removes every old one: it starts again as a new device, keeps \
      what it holds, and shows a code to type on a device of yours that still is one. Until \
      then it is no device of yours.";
 
@@ -505,6 +576,7 @@ mod tests {
             pair_again: vec![Remembered {
                 key: "0102030405060708".into(),
                 name: Some("laptop".into()),
+                back: false,
             }],
             reviews: 2,
             unreached: vec![Unreached {
@@ -592,6 +664,7 @@ mod tests {
         s.devices.push(Remembered {
             key: "aaaaaaaaaaaaaaaa".into(),
             name: Some("laptop".into()),
+            back: false,
         });
         let Step::After(a) = step(&s, None, &notes) else {
             panic!()
@@ -642,6 +715,7 @@ mod tests {
             devices: vec![Remembered {
                 key: "0909090909090909".into(),
                 name: Some("phone".into()),
+                back: false,
             }],
             ..Seen::default()
         };
@@ -667,6 +741,7 @@ mod tests {
         s.devices = vec![Remembered {
             key: "0a0a0a0a0a0a0a0a".into(),
             name: Some("nuc".into()),
+            back: false,
         }];
         s.reviews = 1;
         let notes = Notes {
@@ -716,5 +791,68 @@ mod tests {
         );
         assert_eq!(read_notes(&write_notes(&all)), all);
         assert!(read_notes("not json").is_empty());
+    }
+
+    /// D296: what the account holds of steps 5 to 7 stands in for the
+    /// window's notes on every device; the sheet's way is known from it
+    /// too; a device paired again is back as the service says (D270); and
+    /// step 3 says about how long is left.
+    #[test]
+    fn the_service_holds_what_was_set_aside_and_how_long_is_left() {
+        let mut s = guardians_way();
+        // Nothing held yet: the notes, as before.
+        let mine = Notes {
+            aside: vec![6],
+            ..Notes::default()
+        };
+        assert_eq!(held(&mine, &s), mine);
+        // Held: the account's word, read on another device as here.
+        s.set_aside = Some(vec![7]);
+        s.no_longer_had = Some(vec!["0102030405060708".into()]);
+        s.still_had = Some(vec!["ffffffffffffffff".into()]);
+        let n = held(&mine, &s);
+        assert_eq!(
+            (n.aside.clone(), n.settled.clone()),
+            (vec![7], vec!["0102030405060708".to_owned()])
+        );
+        let Step::After(a) = step(&s, None, &n) else {
+            panic!()
+        };
+        assert_eq!(
+            (a.pair, a.reach, a.review),
+            (Left::Done, Left::Some(1), Left::Aside)
+        );
+        // Taken up again elsewhere: none set aside, none left off.
+        s.set_aside = Some(Vec::new());
+        s.no_longer_had = Some(Vec::new());
+        let n = held(&mine, &s);
+        assert!(n.aside.is_empty() && n.settled.is_empty());
+        // The sheet's way, from the account: the devices still had settle.
+        s.restored = true;
+        let n = held(&Notes::default(), &s);
+        assert!(n.sheet);
+        assert_eq!(n.settled, ["ffffffffffffffff"]);
+        // Paired again, as the service says, with no name to go by.
+        let mut s = guardians_way();
+        s.pair_again[0].name = None;
+        s.pair_again[0].back = true;
+        assert_eq!(to_pair(&s, &Notes::default())[0].1, Pairing::Back);
+        // Step 3's time left.
+        assert_eq!(wait_line(&s), None, "before enough endorsed");
+        s.confirm_in = Some(3 * 86_400_000);
+        assert_eq!(
+            wait_line(&s).as_deref(),
+            Some("Your guardians can confirm it in about 3 days.")
+        );
+        s.confirm_in = Some(90_000);
+        assert_eq!(
+            wait_line(&s).as_deref(),
+            Some("Your guardians can confirm it in about 2 minutes.")
+        );
+        s.confirm_in = Some(0);
+        assert_eq!(
+            wait_line(&s).as_deref(),
+            Some("Your guardians can confirm it now.")
+        );
     }
 }

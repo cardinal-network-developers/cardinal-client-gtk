@@ -317,6 +317,7 @@ impl From<&iface::Group> for Conversation {
             moved_by_frozen: g.moved_by_frozen == Some(true),
             carried_by: g.carried_by.clone(),
             suite: g.suite,
+            move_to: g.move_to,
             ..Conversation::default()
         }
     }
@@ -387,6 +388,7 @@ impl From<&iface::SpaceUsage> for model::SpaceUsage {
             full: u.full,
             retention: u.retention.to_string(),
             history_days: u.history_days,
+            kind: u.kind.as_ref().map(|k| k.to_string()),
         }
     }
 }

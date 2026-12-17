@@ -643,7 +643,10 @@ fn guardian_and_recovery_requests_say_what_they_said_by_name() {
     // Someone accepted as a guardian is named as `guarding` names them, by
     // name: it lists those who asked by name alone.
     for n in ["Bo", "Bo Smith", P, "", "Élise"] {
-        same(named!({"cmd": "guarding-accept", "who": n}), ui::guarding_accept(n));
+        same(
+            named!({"cmd": "guarding-accept", "who": n}),
+            ui::guarding_accept(n, None),
+        );
     }
     // A contact asked to be a guardian, by id; someone guarded, by their
     // identity whole, as `guarding` gives it (a name may be another's too,
@@ -862,4 +865,43 @@ fn moves_and_this_devices_settings_are_the_same_both_ways() {
         named!({"cmd": "journal-replace"}),
         iface::JournalReplaceArgs::new(),
     );
+}
+
+/// This round's (D282, D283, D284, D291, D296): a program's space declined;
+/// a guardianship accepted by the id `guarding` gives; a request's own yes,
+/// by its id; what the window says of a metered network, alone; and what
+/// the person sets aside of steps 5 to 7, and the devices they no longer
+/// have or still have.
+#[test]
+fn this_rounds_requests_are_the_same_both_ways() {
+    same(
+        named!({"cmd": "app-decline", "space": api::id(&g())}),
+        ui::app_decline(&gb()),
+    );
+    same(
+        named!({"cmd": "guarding-accept", "who": api::id(P)}),
+        ui::guarding_accept("Bo", Some(&p())),
+    );
+    same(
+        named!({"cmd": "introduction-accept", "id": api::id(M)}),
+        ui::meet_through(&m()),
+    );
+    for metered in [true, false] {
+        same(
+            named!({"cmd": "conditions", "metered": metered}),
+            crate::service::conditions_said(metered),
+        );
+    }
+    for (step, aside) in [(5u8, true), (6, false), (7, true)] {
+        same(
+            named!({"cmd": "recover-steps", "step": u64::from(step), "set_aside": aside}),
+            ui::recover_step_aside(step, aside),
+        );
+    }
+    for had in [true, false] {
+        same(
+            named!({"cmd": "recover-steps", "device": api::id(P), "had": had}),
+            ui::recover_device(&p(), had),
+        );
+    }
 }

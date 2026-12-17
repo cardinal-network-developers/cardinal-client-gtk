@@ -185,6 +185,9 @@ pub struct Conversation {
     /// Its space suite, by the number of its document in `suites/`
     /// (D206): a group's from `groups`, a person's from `contacts`.
     pub suite: Option<u64>,
+    /// The suite a move would go to, where the service says one is
+    /// possible (`move_to`, D290): of a group, only for its owner.
+    pub move_to: Option<u64>,
 }
 
 /// A call that ended on this device, as the service says it (*call
@@ -323,23 +326,18 @@ pub const NOT_NOW: &str = "Not now";
 pub const NEW_DEVICE_SEEN: &str = "People in a group can see its address.";
 
 impl Reach {
-    /// What a person is asked before joining a group with people in it
-    /// they have not connected with.
-    pub fn question(&self) -> String {
+    /// What a person is asked before joining `group`, with people in it
+    /// they have not connected with named: what sharing is for, and who
+    /// sees the address (D280); never that a no is safer.
+    pub fn question(&self, group: &str) -> String {
         let what = self.what.join(", ");
+        let why = sharing_is_for(group, &what);
         // Where the person has connected with everyone in it there is
         // nobody to name.
         if self.who.is_empty() {
-            return format!(
-                "If you share your always-on device with this group, the people in it and \
-                 anyone added later can see its address, {what}."
-            );
+            return why;
         }
-        format!(
-            "You have not connected with {}. If you share your always-on device with this \
-             group, they and anyone added later can see its address, {what}.",
-            self.who.join(", "),
-        )
+        format!("You have not connected with {}. {why}", self.who.join(", "))
     }
 
     /// What a person is told of each one added to a group who can see the
@@ -375,17 +373,24 @@ pub fn waiting_line(group: &str) -> String {
     )
 }
 
+/// What sharing the always-on device is for, and who sees its address
+/// (clients.md, D280): the people there reach the person through it when
+/// their other devices are off. It never says a no is safer, nor what a
+/// no costs, which depends on who else is there.
+fn sharing_is_for(name: &str, what: &str) -> String {
+    format!(
+        "Sharing your always-on device helps the people in {name} reach you when your other \
+         devices are off. They, and anyone added later, can see its address, {what}."
+    )
+}
+
 /// What the person is asked of their always-on device where they make a
 /// group or take up a program's space (D166, D182): the question of a
 /// group offered, with nobody named, since they choose who is in it.
 /// The yes is to whoever joins later too. `what` is the addresses the
 /// recovery sheet names for their always-on devices.
 pub fn share_question(name: &str, what: &[String]) -> String {
-    format!(
-        "If you share your always-on device with {name}, the people in it and anyone added \
-         later can see its address, {}.",
-        what.join(", ")
-    )
+    sharing_is_for(name, &what.join(", "))
 }
 
 /// What `group-create`, `group-rejoin` and `app-join` answer about the
@@ -397,18 +402,27 @@ pub fn shared_after(name: &str, waiting: Option<bool>) -> Option<String> {
 
 /// What is said once the person is back in a group they left (D89). Since
 /// rejoining asks nothing, the service says how the group stands for
-/// their always-on device (`shared`, `waiting`, D278), and so does this;
-/// where they have none, it says nothing of it.
+/// their always-on device (`shared`, `waiting`, D278): a yes given before
+/// leaving stands (D280), and is said so, with Change beside it
+/// ([`REJOIN_CHANGE`]); where they have none, it says nothing of it.
 pub fn rejoined_line(name: &str, shared: Option<bool>, waiting: Option<bool>) -> String {
     let back = format!("You are back in {name}.");
     match (shared, waiting) {
         (_, Some(true)) => format!("{back} {}", waiting_line(name)),
-        (Some(true), _) => format!("{back} Its people can see your always-on device's address."),
-        (Some(false), _) => format!(
-            "{back} Your always-on device is not shared with it. You can share it in Details."
-        ),
+        (Some(true), _) => format!("{back} Your always-on device is still shared with {name}."),
+        (Some(false), _) => format!("{back} Your always-on device is not shared with {name}."),
         _ => back,
     }
+}
+
+/// Beside what is said on rejoining, where there is an always-on device:
+/// the person may change their answer, in the group's Details.
+pub const REJOIN_CHANGE: &str = "Change";
+
+/// Whether what is said on rejoining offers Change: where the service said
+/// how the group stands for the always-on device.
+pub fn rejoin_changes(shared: Option<bool>, waiting: Option<bool>) -> bool {
+    shared.is_some() || waiting == Some(true)
 }
 
 /// The note on every add (D241, D254): part of the step that adds, in
@@ -472,6 +486,8 @@ pub fn app_offer_lines(o: &iface::AppOffer) -> Vec<String> {
 /// Taking a program's space up: where there is an always-on device to
 /// ask about, the two answers of a group offered.
 pub const APP_JOIN: &str = "Join";
+/// clients.md, a group offered: the no to a program's space, too (D282).
+pub const APP_DECLINE: &str = "No thanks";
 
 /// In Details of a group, for its owner and admins: whether their devices
 /// make the introductions people in it ask for without asking them
@@ -801,7 +817,10 @@ pub fn seen_keys(noted: &str) -> Vec<String> {
 
 /// What a person is asked of an always-on device that is new.
 pub fn new_device_question(device: &str) -> String {
-    format!("Share {device} with your groups?")
+    format!(
+        "Share {device} with your groups? It helps the people in them reach you when your other \
+         devices are off."
+    )
 }
 
 /// Whether a group is ticked for a new always-on device: as the person
@@ -1062,8 +1081,10 @@ pub enum Shown {
         print: String,
         tip: Option<&'static str>,
     },
-    /// Someone who asked this person to guard them, with Accept.
-    AskedBy(String),
+    /// Someone who asked this person to guard them, with Accept; `who`,
+    /// the start of their identity, where the service gives it
+    /// (`asked_ids`, D283), by which Accept names them.
+    AskedBy { name: String, who: Option<[u8; 8]> },
     /// Someone this person guards: what is said of them, and Recovery
     /// invitation… for them; `who`, their identity, as requests name them.
     Guards {
@@ -1120,6 +1141,9 @@ pub fn no_guardians() -> iface::GuardiansReply {
         ready: Vec::new(),
         recoveries: Vec::new(),
         threshold: 0,
+        asked_ids: None,
+        ready_ids: None,
+        ids: None,
     }
 }
 
@@ -1134,6 +1158,31 @@ pub fn no_guarding() -> iface::GuardingReply {
         no_longer_needed: Vec::new(),
         lost_held: None,
         lost_held_words: None,
+        asked_ids: None,
+    }
+}
+
+/// Those who asked this person to guard them, each with their id where
+/// the service pairs one to each name (D283).
+pub fn asked_by(names: &[String], ids: Option<&[[u8; 8]]>) -> Vec<Shown> {
+    let ids = ids.filter(|i| i.len() == names.len());
+    names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| Shown::AskedBy {
+            name: name.clone(),
+            who: ids.map(|ids| ids[i]),
+        })
+        .collect()
+}
+
+/// Whether a contact is among those a `guardians` list names: by id where
+/// the service pairs ids to the names (`asked_ids`, `ready_ids`, `ids`,
+/// D283), since a name may be another's too; by name where it gives none.
+pub fn listed(id: &[u8; 8], name: &str, ids: Option<&[[u8; 8]]>, names: &[String]) -> bool {
+    match ids.filter(|i| i.len() == names.len()) {
+        Some(ids) => ids.contains(id),
+        None => names.iter().any(|n| n == name),
     }
 }
 
@@ -1180,9 +1229,10 @@ pub fn choose_label(count: u64) -> &'static str {
     }
 }
 
-pub const FROZEN: &str = "Your identity is frozen: it was told two things that cannot both be \
-     true, so nothing can change it now. Start again with a new identity, and have each of your \
-     contacts recognize it in person.";
+pub const FROZEN: &str = "Two things were said of your recovery that cannot both be true, so \
+     nothing can change who your guardians are now, and your contacts can no longer trust what \
+     comes from you. The way on is to start again, and have each of your contacts recognize you \
+     in person.";
 pub const OBJECTED: &str = "You said it is not you, so your guardians wait twice as long.";
 
 /// A change of this person's guardians under way, with "It is not me".
@@ -1356,7 +1406,10 @@ pub fn recovery_shown(
     now: u64,
 ) -> Vec<Shown> {
     if r.in_effect {
-        return vec![Shown::Line(format!("{name} is back, on their new device."), &["dim-label"])];
+        return vec![Shown::Line(
+            format!("{name} is back, on their new device."),
+            &["dim-label"],
+        )];
     }
     let endorsed = r.endorsed;
     let wait_over = r.confirm_from.is_none_or(|t| t <= now);
@@ -1364,8 +1417,8 @@ pub fn recovery_shown(
         (
             format!(
                 "Someone asked to recover {name} keeping some of their old devices. \
-                 Guardians never agree to that: someone else may be trying to take their \
-                 identity."
+                 Guardians never agree to that: someone else may be trying to pass themselves \
+                 off as {name}."
             ),
             None,
         )
@@ -1571,7 +1624,7 @@ pub fn guarding_shown(t: &iface::GuardingReply, now: u64) -> Vec<Shown> {
     let mut out = vec![Shown::Line("People you guard".to_owned(), &["heading"])];
     // After a loss, on the device that recovered or removed (D247, D259).
     out.extend(lost.map(|l| Shown::Line(l, &["warning"])));
-    out.extend(t.asked.iter().cloned().map(Shown::AskedBy));
+    out.extend(asked_by(&t.asked, t.asked_ids.as_deref()));
     out.extend(accepted.into_iter().map(|w| Shown::Line(w, &["dim-label"])));
     for g in &t.guarding {
         out.push(Shown::Guards {
@@ -1844,6 +1897,71 @@ pub fn review_keep(space: &[u8; 32], not_me: &[[u8; 16]]) -> iface::ReviewKeepAr
                 .map(|m| iface::Bytes::copy_from_slice(m))
                 .collect(),
         ),
+    }
+}
+
+/// Whether a message is one of the person's own that awaits their review
+/// (D281): written with a device of theirs since removed, not confirmed
+/// yet, and not said already not to be theirs. Each such message offers
+/// Not me from here where the conversation shows it.
+pub fn awaits_review(m: &Message) -> bool {
+    m.mine && m.unconfirmed == Some(true) && m.not_theirs != Some(true)
+}
+
+/// Beside a space of the review: the conversation where each message that
+/// awaits review is shown, with Not me from here on every one (D281).
+pub const REVIEW_SEE_ALL: &str = "See them in the conversation";
+
+/// The conversation a space of the review is, by the window's key: a
+/// group's by its id; a person's by a message awaiting review the window
+/// has seen in it (`seen`, a message's id to its conversation's key), or
+/// else by its name, where one conversation with a person has it. None
+/// where the window cannot tell.
+pub fn review_chat(
+    r: &iface::Review,
+    seen: &std::collections::HashMap<[u8; 16], String>,
+    conversations: &[Conversation],
+) -> Option<String> {
+    if r.group {
+        let key = ChatId::Group(r.space).key();
+        return conversations.iter().any(|c| c.id == key).then_some(key);
+    }
+    if let Some(key) = r.latest.iter().find_map(|m| seen.get(&m.id)) {
+        return Some(key.clone());
+    }
+    let mut named = conversations
+        .iter()
+        .filter(|c| !c.is_group() && c.name == r.name);
+    let one = named.next()?;
+    named.next().is_none().then(|| one.id.clone())
+}
+
+/// What `review-keep` leaves out of a space: each message ticked in the
+/// review, and each marked Not me from here in its conversation (`chat`,
+/// `marked` a message's id to its conversation's key), once each.
+pub fn not_me_marked(
+    chat: Option<&str>,
+    marked: &std::collections::HashMap<[u8; 16], String>,
+    ticked: &[[u8; 16]],
+) -> Vec<[u8; 16]> {
+    let mut out = ticked.to_vec();
+    let mut more: Vec<[u8; 16]> = marked
+        .iter()
+        .filter(|(_, c)| Some(c.as_str()) == chat)
+        .map(|(id, _)| *id)
+        .filter(|id| !ticked.contains(id))
+        .collect();
+    more.sort();
+    out.extend(more);
+    out
+}
+
+/// In the review, of a space's messages marked in its conversation and
+/// not among those shown.
+pub fn marked_there_line(n: usize) -> String {
+    match n {
+        1 => "1 more marked Not me from here in the conversation.".to_owned(),
+        n => format!("{n} more marked Not me from here in the conversation."),
     }
 }
 
@@ -2827,16 +2945,15 @@ pub struct MemberNamed {
 /// as, where there is one, since that is the name the person stands behind
 /// there, and otherwise with their own name for them; anyone else with the
 /// name they give themselves, in quotation marks. Beneath, the group's
-/// name for them, with whose it is. `self_given` is the name a member who
-/// is no contact gives themselves, from `names`, since `group-members`
-/// gives it only of contacts.
+/// name for them, with whose it is. `group-members` gives the name each
+/// member gives themselves (`suggested`) of every member, contact or not
+/// (D283), so nothing more is asked.
 pub fn in_group(
     m: &iface::Member,
     group: &str,
-    self_given: Option<&str>,
     by: &dyn Fn(&iface::SameName) -> Option<String>,
 ) -> MemberNamed {
-    let theirs = trimmed(m.suggested.as_deref()).or(trimmed(self_given));
+    let theirs = trimmed(m.suggested.as_deref());
     let shown = trimmed(m.shown.as_deref());
     let lead = if m.you {
         Named::own(&m.name)
@@ -2868,11 +2985,20 @@ pub fn in_group(
     }
 }
 
-/// Who wrote a message in a group, by the member it came from. A message
-/// says only the name the service shows them by (`from`), as
-/// `group-members` gives `name`: the one member of that name, but for the
-/// person, is the writer. None where it names no one, or more than one.
-pub fn writer<'a>(from: &str, members: &'a [iface::Member]) -> Option<&'a iface::Member> {
+/// Who wrote a message in a group, by the member it came from: by its
+/// `author`, the start of the writer's identity (D283), so that two members
+/// shown by one name are told apart. Where a service gives no author, by
+/// the name it shows them by (`from`), as `group-members` gives `name`:
+/// the one member of that name, but for the person. None where it names
+/// no one, or more than one.
+pub fn writer<'a>(
+    author: Option<&[u8; 8]>,
+    from: &str,
+    members: &'a [iface::Member],
+) -> Option<&'a iface::Member> {
+    if let Some(a) = author {
+        return members.iter().find(|m| !m.you && m.id == *a);
+    }
     let mut found = members
         .iter()
         .filter(|m| !m.you && m.taken_out != Some(true) && m.name == from);
@@ -3367,17 +3493,55 @@ pub fn request_lines(r: &iface::IntroductionRequest) -> Vec<String> {
     lines
 }
 
-/// The yes to a request: an introduction made by hand, offered only where
-/// whom it names is a contact.
+/// The yes to a request: the request's own yes (`introduction-accept` of
+/// its id), which introduces the asker to whom it names (D284), offered
+/// only where that one is a contact.
 pub const INTRODUCE_THEM: &str = "Introduce them";
+
+/// How a request stands, as the service says it: this person introduced
+/// them and the other has not answered (`introduced`), the other said no
+/// (`refused`, D286), or it waits for this person.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RequestStands {
+    Open,
+    Introduced,
+    Refused,
+}
+
+pub fn request_stands(r: &iface::IntroductionRequest) -> RequestStands {
+    if r.refused == Some(true) {
+        RequestStands::Refused
+    } else if r.introduced == Some(true) {
+        RequestStands::Introduced
+    } else {
+        RequestStands::Open
+    }
+}
 
 /// Said of a request this person has answered with an introduction, while
 /// the other has not said yes yet: the service lists it until they do.
 pub fn request_introduced_line(r: &iface::IntroductionRequest) -> String {
     format!(
         "You asked {} whether to meet {}. This waits for their answer.",
-        r.name, r.from
+        request_named(r),
+        r.from
     )
+}
+
+/// Said of a request whose introduction the one it names said no to
+/// (D286): it is not offered again, and the asker is not told.
+pub fn request_refused_line(r: &iface::IntroductionRequest) -> String {
+    format!("{} said no.", request_named(r))
+}
+
+/// Whom a request names, as this person calls them: their own name plain,
+/// one the other gives themselves quoted (D141).
+fn request_named(r: &iface::IntroductionRequest) -> String {
+    if r.own {
+        r.name.clone()
+    } else {
+        format!("“{}”", r.name)
+    }
 }
 
 /// Whether a member of a group was taken out of it when it moved on:
@@ -3937,6 +4101,8 @@ pub struct SpaceUsage {
     pub full: bool,
     pub retention: String,
     pub history_days: Option<u64>,
+    /// Its kind, as `status`' *space* gives it (D291).
+    pub kind: Option<String>,
 }
 
 impl SpaceUsage {
@@ -3963,6 +4129,13 @@ pub fn storage_name(u: &SpaceUsage, kind: Option<&str>) -> String {
         (_, "") => format!("A space ({})", crate::records::hex(&u.space[..4])),
         (_, n) => n.to_owned(),
     }
+}
+
+/// A space's kind in Storage: as `space-usage` gives it (D291), or, from
+/// a service that does not, as `status`' `spaces` says it of the space
+/// whose id `u`'s begins with.
+pub fn usage_kind<'a>(u: &'a SpaceUsage, from_status: Option<&'a str>) -> Option<&'a str> {
+    u.kind.as_deref().or(from_status)
 }
 
 /// What the journal is, beneath its name in Storage (D235, D237).
@@ -5648,7 +5821,7 @@ pub fn group_ring(call: &iface::Call, members: &[iface::Member]) -> GroupRing {
         with,
         admins,
         joins: joins.then(|| "Answering adds you to this group.".to_owned()),
-        ask: (joins && reach.ask).then(|| reach.question()),
+        ask: (joins && reach.ask).then(|| reach.question("this group")),
     }
 }
 
@@ -6158,27 +6331,14 @@ pub fn suite_words(suite: u64) -> (String, Option<&'static str>) {
     (format!("Suite {suite}"), holds)
 }
 
-/// The suite a conversation or group in `suite` may move to: one whose
-/// document lists it among those it replaces (suites/space-2.md replaces
-/// space suite 1). None where the service says no suite, or none replaces
-/// it.
-pub fn stronger_suite(suite: Option<u64>) -> Option<u64> {
-    match suite? {
-        1 => Some(2),
-        _ => None,
-    }
-}
-
-/// Whether Details offers "Move to a stronger suite…", and to which: a
-/// person's conversation, or a group this person owns, that is open, and
-/// in a suite another replaces (`contact-move`, `group-move`). A move is
-/// sent only on the person's word, from the question [`move_question`]
-/// asks.
+/// Whether Details offers "Move to a stronger suite…", and to which: only
+/// where the service says a move is possible (`move_to`, D290), which it
+/// decides from the suites this software has, whether every member's
+/// devices list a key for it, and, of a group, whether this person owns
+/// it. A move is sent only on the person's word, from the question
+/// [`move_question`] asks.
 pub fn move_offered(c: &Conversation) -> Option<u64> {
-    let mine = !c.is_group() || c.role.as_deref() == Some("owner");
-    (mine && c.open() && c.ended.is_none())
-        .then(|| stronger_suite(c.suite))
-        .flatten()
+    c.move_to
 }
 
 /// What Details' button says, and the question it asks before a move:
@@ -6449,8 +6609,9 @@ mod tests {
         let at = vec!["203.0.113.5:7171".to_owned()];
         assert_eq!(
             share_question("this group", &at),
-            "If you share your always-on device with this group, the people in it and anyone \
-             added later can see its address, 203.0.113.5:7171."
+            "Sharing your always-on device helps the people in this group reach you when your \
+             other devices are off. They, and anyone added later, can see its address, \
+             203.0.113.5:7171."
         );
         assert_eq!(SHARE_HERE, "Share my always-on device with this group");
         assert_eq!(
@@ -6483,20 +6644,24 @@ mod tests {
         );
     }
 
-    /// D278: rejoining asks nothing, and the service says how the group
-    /// stands for the always-on device, which is said with being back.
+    /// D278, D280: rejoining asks nothing, and the service says how the
+    /// group stands for the always-on device, which is said with being
+    /// back: a yes stands, "still shared", with Change beside it.
     #[test]
     fn rejoining_says_how_the_group_stands_for_the_always_on_device() {
         assert_eq!(rejoined_line("Choir", None, None), "You are back in Choir.");
+        assert!(!rejoin_changes(None, None));
         assert_eq!(
             rejoined_line("Choir", Some(true), Some(false)),
-            "You are back in Choir. Its people can see your always-on device's address."
+            "You are back in Choir. Your always-on device is still shared with Choir."
         );
+        assert!(rejoin_changes(Some(true), Some(false)));
+        assert_eq!(REJOIN_CHANGE, "Change");
         assert_eq!(
             rejoined_line("Choir", Some(false), Some(false)),
-            "You are back in Choir. Your always-on device is not shared with it. You can share \
-             it in Details."
+            "You are back in Choir. Your always-on device is not shared with Choir."
         );
+        assert!(rejoin_changes(Some(false), None));
         assert_eq!(
             rejoined_line("Choir", Some(false), Some(true)),
             "You are back in Choir. Your always-on device cannot be reached right now. It will \
@@ -6571,14 +6736,25 @@ mod tests {
                 "That is “Zed”, who is not your contact, so you cannot introduce them."
             ]
         );
+        // How it stands is the service's (D284, D286).
+        assert_eq!(request_stands(&r), RequestStands::Open);
+        r.introduced = Some(true);
+        assert_eq!(request_stands(&r), RequestStands::Introduced);
         assert_eq!(
             request_introduced_line(&r),
             "You asked Jane Smith whether to meet Ana. This waits for their answer."
         );
-        // The yes names whom the request names, by id, not a namesake.
-        let req = crate::ui::introduce_asked(&r);
-        assert_eq!(req.to, Some(crate::records::id(&[4; 8])));
-        assert_eq!(req.who, Some(iface::typed::Reference::Typed("Ana".into())));
+        r.introduced = None;
+        r.refused = Some(true);
+        assert_eq!(request_stands(&r), RequestStands::Refused);
+        assert_eq!(request_refused_line(&r), "Jane Smith said no.");
+        assert_eq!(request_refused_line(&not), "“Zed” said no.");
+        r.introduced = Some(false);
+        assert_eq!(request_stands(&r), RequestStands::Refused, "a no ends it");
+        // The yes is the request's own, by its id (D284): it introduces the
+        // asker to whom it names, not a namesake.
+        let req = crate::ui::meet_through(&r.id);
+        assert_eq!(req.id, Some(crate::records::id(&[9; 16])));
     }
 
     /// D257: an introduction of someone who is this person's contact
@@ -7870,19 +8046,28 @@ mod tests {
         let o = &offers[0];
         assert!(o.reach.ask);
         assert_eq!(
-            o.reach.question(),
-            "You have not connected with Bo, Dee. If you share your always-on device with \
-             this group, they and anyone added later can see its address, 203.0.113.9:7171."
+            o.reach.question(&o.name),
+            "You have not connected with Bo, Dee. Sharing your always-on device helps the \
+             people in Club reach you when your other devices are off. They, and anyone added \
+             later, can see its address, 203.0.113.9:7171."
         );
         let everyone_known = Reach {
             what: vec!["203.0.113.9:7171".into()],
             ..Reach::default()
         };
         assert_eq!(
-            everyone_known.question(),
-            "If you share your always-on device with this group, the people in it and anyone \
-             added later can see its address, 203.0.113.9:7171."
+            everyone_known.question("Club"),
+            "Sharing your always-on device helps the people in Club reach you when your other \
+             devices are off. They, and anyone added later, can see its address, \
+             203.0.113.9:7171."
         );
+        // D280: what sharing is for, never that a no is safer, nor what a
+        // no costs, which depends on who else is in it.
+        for q in [o.reach.question(&o.name), everyone_known.question("Club")] {
+            for not in ["safer", "safe", "only while", "cannot reach you", "risk"] {
+                assert!(!q.contains(not), "{q}");
+            }
+        }
         let groups: Vec<Conversation> = api::from_value(all["groups"].clone()).unwrap();
         let g = &groups[0];
         assert!(g.reach.shared && !g.reach.ask);
@@ -7965,7 +8150,11 @@ mod tests {
             new_always_on(Some(&[wrong]), std::slice::from_ref(&attic)),
             [attic]
         );
-        assert_eq!(new_device_question("nuc"), "Share nuc with your groups?");
+        assert_eq!(
+            new_device_question("nuc"),
+            "Share nuc with your groups? It helps the people in them reach you when your other \
+             devices are off."
+        );
         // A group already shared with comes ticked, and Share leaves it be.
         let shared = Reach {
             shared: true,
@@ -7983,7 +8172,7 @@ mod tests {
             api::from_value(named!({"group": gid(0xab), "name": "Club", "from": "Ana"})).unwrap();
         assert!(!old.reach.ask && old.reach.added.is_empty());
         let said = [
-            o.reach.question(),
+            o.reach.question(&o.name),
             g.reach.told(&g.name).concat(),
             OLD_DATA.to_owned(),
             LATER_DATA.to_owned(),
@@ -8496,7 +8685,7 @@ mod tests {
         bo.suggested = Some("Bo Builder".into());
         bo.public_name = Some("Robert".into());
         bo.shown = Some("Robert".into());
-        let n = in_group(&bo, "Garden club", None, &none);
+        let n = in_group(&bo, "Garden club", &none);
         assert_eq!(n.lead, Named::own("Robert"));
         assert!(n.contact);
         // The group's name for him is the one that leads: not said twice.
@@ -8504,7 +8693,7 @@ mod tests {
         assert_eq!(n.self_given, Some(Named::theirs("Bo Builder")));
         // Without one: the person's own name for him.
         bo.public_name = None;
-        let n = in_group(&bo, "Garden club", None, &none);
+        let n = in_group(&bo, "Garden club", &none);
         assert_eq!(n.lead, Named::own("Bobby"));
         assert_eq!(n.beneath, Some(Named::others("Robert", "Garden club")));
         assert_eq!(
@@ -8514,15 +8703,17 @@ mod tests {
         // A contact the person has given no name: theirs, in quotation marks.
         bo.own = Some(false);
         bo.name = "Bo Builder".into();
-        let n = in_group(&bo, "Garden club", None, &none);
+        let n = in_group(&bo, "Garden club", &none);
         assert_eq!(n.lead, Named::theirs("Bo Builder"));
         assert_eq!(n.lead.text(), "“Bo Builder”");
         assert_eq!(n.self_given, None);
-        // Anyone else: the name they give themselves, from `names`, in
-        // quotation marks, and beneath, the group's name for them.
+        // Anyone else: the name they give themselves, `suggested` of every
+        // member (D283), in quotation marks, and beneath, the group's name
+        // for them.
         let mut cy = group_member("Cy H.", 2, false);
         cy.shown = Some("Cy H.".into());
-        let n = in_group(&cy, "Garden club", Some("Cyrus"), &none);
+        cy.suggested = Some("Cyrus".into());
+        let n = in_group(&cy, "Garden club", &none);
         assert_eq!(n.lead, Named::theirs("Cyrus"));
         assert!(!n.contact);
         assert_eq!(n.beneath, Some(Named::others("Cy H.", "Garden club")));
@@ -8531,7 +8722,8 @@ mod tests {
             "Garden club calls them <i>Cy H.</i>"
         );
         // Not yet known: the group's name, in italics, as the group's.
-        let n = in_group(&cy, "Garden club", None, &none);
+        cy.suggested = None;
+        let n = in_group(&cy, "Garden club", &none);
         assert_eq!(n.lead, Named::others("Cy H.", "Garden club"));
         assert_eq!(n.lead.markup(), "<i>Cy H.</i>");
         assert_eq!(n.beneath, None);
@@ -8539,7 +8731,7 @@ mod tests {
         let mut you = group_member("You", 3, false);
         you.you = true;
         you.shown = Some("Ana".into());
-        let n = in_group(&you, "Garden club", None, &none);
+        let n = in_group(&you, "Garden club", &none);
         assert_eq!(
             (n.lead, n.beneath, n.self_given, n.contact),
             (Named::own("You"), None, None, false)
@@ -8548,7 +8740,8 @@ mod tests {
         cy.same_name = Some(vec![same("Cyrus", 9, "group")]);
         cy.same_name.as_mut().unwrap()[0].group = Some([5; 32]);
         let by = |s: &iface::SameName| s.group.map(|_| "Choir".to_owned());
-        let n = in_group(&cy, "Garden club", Some("Cyrus"), &by);
+        cy.suggested = Some("Cyrus".into());
+        let n = in_group(&cy, "Garden club", &by);
         assert_eq!(
             n.same.as_deref(),
             Some("Same name as Cyrus, as Choir calls them")
@@ -8569,20 +8762,37 @@ mod tests {
         you.you = true;
         let cy = group_member("Cy", 2, false);
         let all = vec![you.clone(), bo.clone(), cy.clone()];
-        assert_eq!(writer("Bobby", &all).map(|m| m.id), Some([1; 8]));
-        assert_eq!(writer("You", &all), None);
-        assert_eq!(writer("Dee", &all), None);
-        // Two of one name: neither is said to be the writer.
+        assert_eq!(writer(None, "Bobby", &all).map(|m| m.id), Some([1; 8]));
+        assert_eq!(writer(None, "You", &all), None);
+        assert_eq!(writer(None, "Dee", &all), None);
+        // Two of one name: by name neither is said to be the writer; by
+        // the message's `author` (D283), each is told apart.
         let twice = vec![bo.clone(), group_member("Bobby", 4, false)];
-        assert_eq!(writer("Bobby", &twice), None);
-        let n = in_group(&bo, "Choir", None, &none);
+        assert_eq!(writer(None, "Bobby", &twice), None);
+        assert_eq!(
+            writer(Some(&[4; 8]), "Bobby", &twice).map(|m| m.id),
+            Some([4; 8])
+        );
+        assert_eq!(
+            writer(Some(&[1; 8]), "Bobby", &twice).map(|m| m.id),
+            Some([1; 8])
+        );
+        assert_eq!(
+            writer(Some(&[9; 8]), "Bobby", &twice),
+            None,
+            "nobody of that id"
+        );
+        assert_eq!(writer(Some(&[3; 8]), "You", &all), None, "never the person");
+        let n = in_group(&bo, "Choir", &none);
         assert_eq!(writer_line(&n), "Robert");
         // The first of a run has the name they give themselves beneath.
         assert_eq!(n.self_given.map(|t| t.text()).as_deref(), Some("“Bo”"));
         bo.same_name = Some(vec![same("robert", 7, "self-given")]);
-        let n = in_group(&bo, "Choir", None, &none);
+        let n = in_group(&bo, "Choir", &none);
         assert_eq!(writer_line(&n), "Robert (Same name as “robert”)");
-        let n = in_group(&cy, "Choir", Some("Cy & Co"), &none);
+        let mut cy = cy;
+        cy.suggested = Some("Cy & Co".into());
+        let n = in_group(&cy, "Choir", &none);
         assert_eq!(writer_line(&n), "“Cy &amp; Co”");
     }
 
@@ -9412,6 +9622,87 @@ mod tests {
         });
         m.unconfirmed = Some(true);
         m
+    }
+
+    /// D281: every message of the person's awaiting review offers Not me
+    /// from here in its conversation; the review leads there, and its
+    /// Keep leaves out what was marked in either place.
+    #[test]
+    fn not_me_from_here_is_offered_on_every_message_awaiting_review() {
+        let m = review_message(1, "hello", true);
+        assert!(awaits_review(&m));
+        assert!(!awaits_review(&review_message(2, "theirs", false)));
+        let mut done = review_message(3, "said not", true);
+        done.not_theirs = Some(true);
+        assert!(!awaits_review(&done));
+        done.not_theirs = None;
+        done.unconfirmed = None;
+        assert!(!awaits_review(&done), "confirmed");
+        assert_eq!(REVIEW_SEE_ALL, "See them in the conversation");
+        // Which conversation a space of the review is.
+        let bo = Conversation {
+            name: "Bo".into(),
+            id: ChatId::Person([2; 8]).key(),
+            chat: ChatId::Person([2; 8]),
+            ..Conversation::default()
+        };
+        let other_bo = Conversation {
+            id: ChatId::Person([3; 8]).key(),
+            chat: ChatId::Person([3; 8]),
+            ..bo.clone()
+        };
+        let choir = Conversation {
+            name: "Choir".into(),
+            id: ChatId::Group([7; 32]).key(),
+            chat: ChatId::Group([7; 32]),
+            group: Some([7; 32]),
+            ..Conversation::default()
+        };
+        let r = |name: &str, group: bool, space: u8, latest: Vec<Message>| {
+            iface::new!(iface::Review {
+                space: [space; 32],
+                name: name.into(),
+                group: group,
+                latest: latest,
+                held: true
+            })
+        };
+        let mut seen = std::collections::HashMap::new();
+        let all = vec![bo.clone(), choir.clone()];
+        assert_eq!(
+            review_chat(&r("Choir", true, 7, vec![]), &seen, &all),
+            Some(choir.id.clone())
+        );
+        assert_eq!(
+            review_chat(&r("Bo", false, 5, vec![m.clone()]), &seen, &all),
+            Some(bo.id.clone())
+        );
+        let two = vec![bo.clone(), other_bo.clone()];
+        assert_eq!(
+            review_chat(&r("Bo", false, 5, vec![m.clone()]), &seen, &two),
+            None,
+            "two Bos"
+        );
+        seen.insert([1; 16], other_bo.id.clone());
+        assert_eq!(
+            review_chat(&r("Bo", false, 5, vec![m.clone()]), &seen, &two),
+            Some(other_bo.id.clone()),
+            "the one its message was seen in"
+        );
+        // Marked in the conversation, and ticked in the review: each once.
+        let mut marked = std::collections::HashMap::new();
+        marked.insert([4; 16], bo.id.clone());
+        marked.insert([1; 16], bo.id.clone());
+        marked.insert([6; 16], choir.id.clone());
+        assert_eq!(
+            not_me_marked(Some(&bo.id), &marked, &[[1; 16]]),
+            vec![[1; 16], [4; 16]]
+        );
+        assert_eq!(not_me_marked(None, &marked, &[[9; 16]]), vec![[9; 16]]);
+        assert_eq!(
+            marked_there_line(2),
+            "2 more marked Not me from here in the conversation."
+        );
     }
 
     /// D243, D212, D258: the count stays on show until none wait; each
@@ -10408,50 +10699,30 @@ mod tests {
             )
         );
         assert_eq!(suite_words(7), ("Suite 7".to_owned(), None));
+        // Offered only where the service says a move goes (D290): never
+        // from the window's own reading of the suites or the role.
         let bo = Conversation {
             name: "Bo".into(),
             chat: ChatId::Person([9; 8]),
             suite: Some(1),
             ..Conversation::default()
         };
-        assert!(bo.open(), "a person's conversation is open");
+        assert_eq!(move_offered(&bo), None, "suite 1, but no move_to");
+        let bo = Conversation {
+            move_to: Some(2),
+            ..bo
+        };
         assert_eq!(move_offered(&bo), Some(2));
-        assert_eq!(
-            move_offered(&Conversation {
-                suite: Some(2),
-                ..bo.clone()
-            }),
-            None
-        );
-        assert_eq!(
-            move_offered(&Conversation {
-                suite: None,
-                ..bo.clone()
-            }),
-            None
-        );
-        let choir = Conversation {
+        let owned = Conversation {
             name: "Choir".into(),
             chat: ChatId::Group([7; 32]),
             group: Some([7; 32]),
             suite: Some(1),
             role: Some("admin".into()),
+            move_to: Some(2),
             ..Conversation::default()
         };
-        // Only its owner moves a group.
-        assert_eq!(move_offered(&choir), None);
-        let owned = Conversation {
-            role: Some("owner".into()),
-            ..choir.clone()
-        };
-        assert_eq!(move_offered(&owned), Some(2));
-        assert_eq!(
-            move_offered(&Conversation {
-                ended: Some("gone".into()),
-                ..owned.clone()
-            }),
-            None
-        );
+        assert_eq!(move_offered(&owned), Some(2), "as the service says");
         let (title, body, yes) = move_question(&bo, 2);
         assert_eq!(title, "Move Bo to suite 2?");
         assert!(
@@ -10532,6 +10803,14 @@ mod tests {
         assert_eq!(storage_name(&u("files"), Some("files")), "Your files");
         assert_eq!(storage_name(&u("Choir"), Some("other")), "Choir");
         assert_eq!(storage_name(&u(" "), Some("other")), "A space (abababab)");
+        // The kind `space-usage` gives (D291) is the one Storage goes by.
+        let mine = SpaceUsage {
+            kind: Some("journal".into()),
+            ..u("")
+        };
+        assert_eq!(usage_kind(&mine, Some("other")), Some("journal"));
+        assert_eq!(usage_kind(&u(""), Some("files")), Some("files"));
+        assert_eq!(usage_kind(&u(""), None), None);
         assert!(STARTS_AT_BOOT_WHY.contains("secrets"));
     }
 }

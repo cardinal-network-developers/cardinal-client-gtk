@@ -59,7 +59,8 @@ given, two of CARDINAL_OLD_BIN (a release the later ones cannot read; the
   Max's, and both agree and confirm; Finish, asking nothing of when they
   were lost (D212);
   and the move his old devices confirmed is listed, asked to be undone
-  (refused, on node 4320b4e) and dismissed;
+  (refused, on node 4320b4e) and dismissed; the laptop he no longer has,
+  the phone he still has, and steps set aside (`recover-steps`, D296);
 - setting up: the words, asked back wrong and then right; then always
   on, which the recovery sheet names;
 - someone refused added to a group: Bo makes Duet with Ana, who refuses
@@ -117,7 +118,12 @@ given, two of CARDINAL_OLD_BIN (a release the later ones cannot read; the
   the old with its cut); Zia moves Shore, hers, to suite 2 (`group-move`,
   refused first to Abe, who does not own it); and Zia's device says it
   starts before anyone signs in, and not, and starts its journal afresh
-  (`starts-at-boot`, `journal-replace`).
+  (`starts-at-boot`, `journal-replace`);
+- a request answered and refused, a space declined (D282-D286): Kai's
+  Den, with Lea and Mo, who each write there (`author`); Lea asks to
+  meet Mo, Kai's yes is the request's own, and it says she introduced
+  them, then that Mo said no (`introduced`, `refused`); Lea's calendar
+  shares a space with Kai, who says no to it (`app-decline`).
 
 After each step every request the window makes that only reads is asked
 of each, as it is and with pages small enough to need `next` (`limit`);
@@ -968,6 +974,30 @@ def main():
             kept.look(new)
             kept.ask(new, {"cmd": "recover-finish"})
             kept.look(new)
+            # What the person sets aside of steps 5 to 7, and the devices
+            # they no longer have or still have, held in the account (D296):
+            # the laptop no longer had, the phone still had, step 6 set
+            # aside and taken up again, step 7 set aside; and what cannot
+            # be said.
+            sees(lambda: new.ask({"cmd": "recover"}).get("pair_again"), "devices to pair again", 60)
+            try:
+                until(lambda: new.ask({"cmd": "recover"}).get("set_aside") is not None,
+                      "the account holds the steps", 90)
+            except SystemExit as e:
+                print(f"   {e}")
+            again = new.ask({"cmd": "recover"})["pair_again"]
+            for d, had in zip(again, (False, True)):
+                try:
+                    kept.ask(new, {"cmd": "recover-steps", "device": bytes.fromhex(d["key"]), "had": had})
+                except Exception as e:  # noqa: BLE001
+                    print(f"   recover-steps: {e}")
+            for st, aside in ((6, True), (6, False), (7, True), (4, True)):
+                try:
+                    kept.ask(new, {"cmd": "recover-steps", "step": st, "set_aside": aside})
+                except Exception as e:  # noqa: BLE001
+                    print(f"   recover-steps: {e}")
+            kept.ask(new, {"cmd": "recover-steps", "device": bytes(8)})
+            kept.look(new)
             for p in (ivy, mx):
                 kept.look(p)
             # What the old devices confirmed stands, listed to undo.
@@ -1580,6 +1610,73 @@ def main():
             kept.ask(zia, {"cmd": "journal-replace"})
             kept.look(zia)
         step("a conversation moved", moved)
+
+        def answered_and_declined():
+            # Kai looks after Den, with Lea and Mo, and does not introduce
+            # unasked; both write there, so each message says whose it is
+            # (`author`, D283). Lea asks to meet Mo; Kai's yes is the
+            # request's own (`introduction-accept`, D284), and the request
+            # says she introduced them (`introduced`) until Mo says no, and
+            # then that Mo said no (`refused`, D286). Lea's calendar shares
+            # a space with Kai, who says no to it (`app-decline`, D282).
+            kai, lea, mo = (fresh(root, n) for n in ("Kai", "Lea", "Mo"))
+            people.extend([kai, lea, mo])
+            meet(kept, kai, lea)
+            meet(kept, kai, mo)
+            den = kept.ask(kai, {"cmd": "group-create", "name": "Den",
+                                 "people": [ident(kai, lea), ident(kai, mo)]})["group"]
+            for p in (lea, mo):
+                until(lambda: any(o["group"] == den for o in p.ask({"cmd": "groups"})["offers"]),
+                      f"{p.name} is offered Den", 40)
+                kept.ask(p, {"cmd": "group-join", "group": bytes.fromhex(den)})
+            kept.ask(kai, {"cmd": "group-set", "group": bytes.fromhex(den), "introduce_unasked": False})
+            for p in (lea, mo, kai):
+                kept.ask(p, {"cmd": "say", "group": bytes.fromhex(den), "text": f"{p.name} is here"})
+            until(lambda: len(kai.ask({"cmd": "messages", "group": bytes.fromhex(den)})["messages"]) >= 3,
+                  "Kai has all three", 60)
+            kept.look(kai)
+            members = lea.ask({"cmd": "group-members", "group": bytes.fromhex(den)})["members"]
+            mo_id = next(m["id"] for m in members if m["name"].lower().startswith("mo"))
+            kept.ask(lea, {"cmd": "group-connect", "group": bytes.fromhex(den),
+                           "who": bytes.fromhex(mo_id), "note": "from the den"})
+            requests = lambda: kai.ask({"cmd": "introductions"}).get("requests") or []  # noqa: E731
+            until(requests, "Kai is asked to introduce Lea to Mo", 60)
+            kept.look(kai)
+            kept.ask(kai, {"cmd": "introduction-accept", "id": bytes.fromhex(requests()[0]["id"])})
+            until(lambda: any(r.get("introduced") for r in requests()), "the request says so", 30)
+            kept.look(kai)
+            until(lambda: mo.ask({"cmd": "introductions"})["introductions"], "Mo is asked", 60)
+            kept.look(mo)
+            for i in mo.ask({"cmd": "introductions"})["introductions"]:
+                kept.ask(mo, {"cmd": "introduction-decline", "id": bytes.fromhex(i["id"])})
+            until(lambda: any(r.get("refused") for r in requests()), "Kai hears Mo said no", 90)
+            kept.look(kai)
+            kept.ask(kai, {"cmd": "introduction-accept", "id": bytes.fromhex(requests()[0]["id"])})
+            cal = Path(scene.BIN).with_name("cardinal-calendar")
+            if not cal.exists():
+                print(f"   no {cal}: the space declined is not captured")
+                return
+            env = {**lea.env, "CARDINAL2_APP_SOCKET": str(lea.sock.with_name(lea.sock.name + "-apps"))}
+            for args in (("new", "Den days"), ("share", "Den days")):
+                prog = subprocess.Popen([str(cal), *args], env=env, stdout=subprocess.PIPE,
+                                        stderr=subprocess.STDOUT, text=True)
+                until(lambda: lea.ask({"cmd": "app-questions"}).get("questions"), "Lea is asked", 40)
+                q = lea.ask({"cmd": "app-questions"})["questions"][0]
+                answer = {"cmd": "app-answer", "id": q["id"], "yes": True}
+                if args[0] == "share":
+                    answer.update(people=[ident(lea, kai)], role="writer")
+                kept.ask(lea, answer)
+                out, _ = prog.communicate(timeout=60)
+                if prog.returncode:
+                    raise RuntimeError(f"cardinal-calendar: {out}")
+            offered = lambda: kept.ask(kai, {"cmd": "app-offers"}).get("offers")  # noqa: E731
+            until(offered, "Kai is offered Den days", 60)
+            space = bytes.fromhex(offered()[0]["space"])
+            kept.ask(kai, {"cmd": "app-decline", "space": space})
+            kept.ask(kai, {"cmd": "app-decline", "space": space})
+            kept.ask(kai, {"cmd": "app-offers"})
+            kept.look(kai)
+        step("a request answered and refused, a space declined", answered_and_declined)
     finally:
         for p in people:
             p.stop()

@@ -5,7 +5,7 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -1708,10 +1708,18 @@ pub enum News {
 /// keeps Bluetooth on "while Cardinal is open" (`open`, D74) while a
 /// watch says `"window": true`. A change watches again at once, as the
 /// other kind, with no news that the service went away.
+///
+/// It also carries what the window knows of this device's network: on a
+/// metered one or not, from GNetworkMonitor, said (`conditions` with
+/// `metered` alone, D291) on the watch connection before its `watch`, so
+/// that it stands while the window is open and lapses when it closes. A
+/// change watches again at once, saying it first.
 #[derive(Clone, Default)]
 pub struct Watching {
     shown: Arc<AtomicBool>,
     stream: Arc<Mutex<Option<Socket>>>,
+    /// Metered: 0 not known, 1 not, 2 metered.
+    metered: Arc<AtomicU8>,
 }
 
 impl Watching {
@@ -1719,10 +1727,42 @@ impl Watching {
         if self.shown.swap(shown, Ordering::SeqCst) == shown {
             return;
         }
+        self.again();
+    }
+
+    /// Whether this device's network is metered, as the window knows it.
+    pub fn set_metered(&self, metered: bool) {
+        let m = if metered { 2 } else { 1 };
+        if self.metered.swap(m, Ordering::SeqCst) == m {
+            return;
+        }
+        self.again();
+    }
+
+    fn metered(&self) -> Option<bool> {
+        match self.metered.load(Ordering::SeqCst) {
+            1 => Some(false),
+            2 => Some(true),
+            _ => None,
+        }
+    }
+
+    /// The watch connection closed, to be opened again as things now are.
+    fn again(&self) {
         let held = self.stream.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(s) = held.as_ref() {
             let _ = s.shutdown(std::net::Shutdown::Both);
         }
+    }
+}
+
+/// What the window says of this device's network (`conditions` with
+/// `metered` alone, D291): power it leaves to the service, which reads it
+/// itself.
+pub(crate) fn conditions_said(metered: bool) -> cardinal_interface::ConditionsArgs {
+    cardinal_interface::ConditionsArgs {
+        plugged_in: None,
+        metered: Some(metered),
     }
 }
 
@@ -1787,14 +1827,26 @@ pub fn listen(shown: bool) -> (async_channel::Receiver<News>, Watching) {
 fn watch_at(path: &Path, w: &Watching, tx: &async_channel::Sender<News>) {
     loop {
         let window = w.shown.load(Ordering::SeqCst);
+        let metered = w.metered();
         if let Ok(s) = connect(path) {
             *w.stream.lock().unwrap_or_else(|e| e.into_inner()) = s.try_clone().ok();
             // Shown or hidden while connecting: what is asked would be stale.
             // The reply comes first; then each event says something changed.
             let patient = s.set_read_timeout(Some(TICK));
+            // What the window knows of the network, said first on this
+            // connection, which stands while it is open (D291). A service
+            // that does not take it alone refuses it, and is watched all
+            // the same.
+            if let (Some(m), true) = (metered, patient.is_ok()) {
+                let _ = client::ask(&mut Link(&s, &|| false), &conditions_said(m));
+            }
             if w.shown.load(Ordering::SeqCst) == window
+                && w.metered() == metered
                 && patient.is_ok()
-                && matches!(client::ask(&mut Link(&s, &|| false), &watch_request(window)), Ok(Ok(_)))
+                && matches!(
+                    client::ask(&mut Link(&s, &|| false), &watch_request(window)),
+                    Ok(Ok(_))
+                )
             {
                 // Then news comes when there is some.
                 let _ = s.set_read_timeout(None);
@@ -1814,7 +1866,7 @@ fn watch_at(path: &Path, w: &Watching, tx: &async_channel::Sender<News>) {
                 }
             }
             w.stream.lock().unwrap_or_else(|e| e.into_inner()).take();
-            if w.shown.load(Ordering::SeqCst) != window {
+            if w.shown.load(Ordering::SeqCst) != window || w.metered() != metered {
                 continue;
             }
         }

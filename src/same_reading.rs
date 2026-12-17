@@ -705,7 +705,7 @@ pub mod old {
             with,
             admins,
             joins: joins.then(|| "Answering adds you to this group.".to_owned()),
-            ask: (joins && reach.ask).then(|| reach.question()),
+            ask: (joins && reach.ask).then(|| reach.question("this group")),
         }
     }
 
@@ -934,13 +934,7 @@ pub mod old {
         }
         let mut recovering = Vec::new();
         if mine["frozen"] == true {
-            recovering.push(Shown::Line(
-                "Your identity is frozen: it was told two things that cannot both be true, \
-                 so nothing can change it now. Start again with a new identity, and have each \
-                 of your contacts recognize it in person."
-                    .to_owned(),
-                &["warning"],
-            ));
+            recovering.push(Shown::Line(model::FROZEN.to_owned(), &["warning"]));
         }
         for r in mine["recoveries"].as_array().into_iter().flatten() {
             let print = r["fingerprint"].as_str().unwrap_or("").to_owned();
@@ -1050,9 +1044,12 @@ pub mod old {
         if let Some(l) = lost {
             out.push(Shown::Line(l, &["warning"]));
         }
-        for name in asked {
-            out.push(Shown::AskedBy(name));
-        }
+        let ids: Option<Vec<[u8; 8]>> = theirs["asked_ids"].as_array().map(|a| {
+            a.iter()
+                .filter_map(|i| hex::decode(i.as_str()?).ok()?.try_into().ok())
+                .collect()
+        });
+        out.extend(model::asked_by(&asked, ids.as_deref()));
         for words in accepted {
             out.push(Shown::Line(words, &["dim-label"]));
         }
@@ -1111,10 +1108,19 @@ pub mod old {
         }
     }
 
-    fn recovery(col: &mut Vec<Shown>, (name, who): (&str, &[u8; 32]), threshold: u64, r: &Value, now: u64) {
+    fn recovery(
+        col: &mut Vec<Shown>,
+        (name, who): (&str, &[u8; 32]),
+        threshold: u64,
+        r: &Value,
+        now: u64,
+    ) {
         let print = r["fingerprint"].as_str().unwrap_or("").to_owned();
         if r["in_effect"] == true {
-            col.push(Shown::Line(format!("{name} is back, on their new device."), &["dim-label"]));
+            col.push(Shown::Line(
+                format!("{name} is back, on their new device."),
+                &["dim-label"],
+            ));
             return;
         }
         let endorsed = r["endorsed"].as_u64().unwrap_or(0);
@@ -1123,8 +1129,8 @@ pub mod old {
             (
                 format!(
                     "Someone asked to recover {name} keeping some of their old devices. \
-                     Guardians never agree to that: someone else may be trying to take their \
-                     identity."
+                     Guardians never agree to that: someone else may be trying to pass \
+                     themselves off as {name}."
                 ),
                 None,
             )
@@ -2464,11 +2470,11 @@ fn groups_hosts_and_adding_are_said_from_what_services_send() {
     assert_eq!(rejoined.len(), 2, "{rejoined:?}");
     assert!(
         rejoined.contains(
-            &"You are back in Orchard. Its people can see your always-on device's address."
+            &"You are back in Orchard. Your always-on device is still shared with Orchard."
                 .to_owned()
-        ) && rejoined
-            .iter()
-            .any(|l| l.starts_with("You are back in Shed.") && l.contains("is not shared with it")),
+        ) && rejoined.iter().any(
+            |l| l.starts_with("You are back in Shed.") && l.contains("is not shared with Shed")
+        ),
         "{rejoined:?}"
     );
     let offered: Vec<Vec<String>> = captured("app-offers")
@@ -2506,18 +2512,32 @@ fn names_are_said_with_whose_each_is_from_what_services_send() {
     let none = |_: &iface::SameName| None;
     let mut seen = [0usize; 9];
     for c in captured("accept") {
-        let Some(r) = typed::<iface::AcceptArgs>(c) else { continue };
+        let Some(r) = typed::<iface::AcceptArgs>(c) else {
+            continue;
+        };
         if r.own == Some(false) && r.same_name.is_some() {
-            let said = model::named_after(&r.name, false, r.suggested.as_deref(), r.same_name.as_deref());
-            assert_eq!(said[0], format!("They call themselves “{}”.", r.name), "{}", c.at);
+            let said = model::named_after(
+                &r.name,
+                false,
+                r.suggested.as_deref(),
+                r.same_name.as_deref(),
+            );
+            assert_eq!(
+                said[0],
+                format!("They call themselves “{}”.", r.name),
+                "{}",
+                c.at
+            );
             assert!(said[1].starts_with("Same name as "), "{}: {said:?}", c.at);
             seen[0] += 1;
         }
     }
     for c in captured("group-members") {
-        let Some(r) = typed::<iface::GroupMembersArgs>(c) else { continue };
+        let Some(r) = typed::<iface::GroupMembersArgs>(c) else {
+            continue;
+        };
         for m in &r.members {
-            let n = model::in_group(m, &r.name, None, &none);
+            let n = model::in_group(m, &r.name, &none);
             if let Some(p) = m.public_name.as_deref().filter(|_| m.contact) {
                 assert_eq!(n.lead, model::Named::own(p), "{}", c.at);
                 seen[1] += 1;
@@ -3115,6 +3135,7 @@ const READ_TYPED: &[&str] = &[
     "app-offers", "app-join",
     "review", "review-keep", "remove-device", "names",
     "contact-move", "group-move", "starts-at-boot", "journal-replace",
+    "recover-steps", "app-decline",
 ];
 
 /// Optional fields no real service sends in what [`READ_TYPED`] asks, with
