@@ -1451,6 +1451,18 @@ fn divider_above(ui: &Rc<Ui>, m: &Message) -> Option<model::PartDivider> {
     }))
 }
 
+/// What the row of `all[i]` was drawn from, in every place that draws
+/// one: the message and its neighbours, who wrote it as the group shows
+/// them, and the divider above it.
+fn message_row_key(ui: &Rc<Ui>, all: &[Message], i: usize, name: &str, size: u32) -> String {
+    format!(
+        "{}{:?}{:?}",
+        message_key(all, i, name, size),
+        writer_of(ui, &all[i]),
+        divider_above(ui, &all[i])
+    )
+}
+
 /// What a message widget was drawn from: drawn again only when it changes.
 fn message_key(all: &[Message], i: usize, name: &str, size: u32) -> String {
     let near = |j: Option<usize>| {
@@ -8728,12 +8740,7 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
         let mut rows = 0;
         let mut child = chat.messages.first_child();
         for (i, m) in said.iter().enumerate().skip(from) {
-            let key = format!(
-                "{}{:?}{:?}",
-                message_key(&said, i, &c.name, size),
-                writer_of(ui, m),
-                divider_above(ui, m)
-            );
+            let key = message_row_key(ui, &said, i, &c.name, size);
             let same = child
                 .as_ref()
                 .is_some_and(|w| w.widget_name() == hex(&m.id));
@@ -8912,11 +8919,7 @@ fn fill_some(ui: &Rc<Ui>, id: &str) -> bool {
     while from > 0 && began.elapsed() < FILL_FOR {
         from -= 1;
         let w = message_widget(ui, &said[from], &said, &c.name, &now);
-        let key = format!(
-            "{}{:?}",
-            message_key(&said, from, &c.name, size),
-            writer_of(ui, &said[from])
-        );
+        let key = message_row_key(ui, &said, from, &c.name, size);
         set_widget_key(w.upcast_ref(), key);
         chat.messages.insert(&w, 0);
     }
