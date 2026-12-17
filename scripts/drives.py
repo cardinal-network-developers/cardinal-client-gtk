@@ -66,6 +66,7 @@ PARTS = [
     ("groups", ("groups",), 400, ()),
     ("succession", ("groups",), 240, ()),
     ("adding", ("groups", "apps"), 300, ()),
+    ("moving", ("contacts", "groups"), 360, ()),
     ("guardians", ("recovery",), 300, ("read_qr",)),
     ("guarding", ("recovery",), 240, ("read_qr",)),
     ("recovering", ("recovery", "contacts"), 600, ("read_qr",)),

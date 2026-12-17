@@ -109,7 +109,15 @@ given, two of CARDINAL_OLD_BIN (a release the later ones cannot read; the
   debug builds, D276): Una's service contests her and Wes's freezes him
   as each checks their words, and Vic, who made Yard with both, lists
   which; Xan's leaves Yul out of a new key for Loft, and counts his
-  notice.
+  notice;
+- a conversation moved (D206, D225): Zia and Abe meet in suite 1 and
+  talk; Zia moves their conversation to suite 2 (`contact-move`, refused
+  first for a suite that replaces nothing, and again once moved), Abe's
+  device takes it, and they talk in the new part (`messages`' `parts`,
+  the old with its cut); Zia moves Shore, hers, to suite 2 (`group-move`,
+  refused first to Abe, who does not own it); and Zia's device says it
+  starts before anyone signs in, and not, and starts its journal afresh
+  (`starts-at-boot`, `journal-replace`).
 
 After each step every request the window makes that only reads is asked
 of each, as it is and with pages small enough to need `next` (`limit`);
@@ -1523,6 +1531,55 @@ def main():
                 kept.look(p)
                 kept.ask(p, {"cmd": "locked-out"})
         step("contested, frozen and locked out, by the test switches", by_the_switches)
+
+        def moved():
+            # Zia and Abe meet in suite 1 and talk; Zia moves their
+            # conversation to suite 2 (`contact-move`), Abe's device takes
+            # it, and they talk in the new part: `messages`' `parts`, the
+            # old one with its cut (D225). Zia makes Shore in suite 1 with
+            # Abe and moves it (`group-move`); what cannot be moved is
+            # refused (a suite that replaces nothing, a group not hers).
+            zia, abe = fresh(root, "Zia"), fresh(root, "Abe")
+            people.extend([zia, abe])
+            code = kept.ask(zia, {"cmd": "invite", "address": f"127.0.0.1:{zia.port}", "name": "Zia",
+                                  "suite": 1})["code"]
+            kept.ask(abe, {"cmd": "accept", "code": code, "name": "Zia"})
+            until(lambda: (contact(zia, abe) or {}).get("connected"), "Zia meets Abe", 40)
+            abe_id, zia_id = ident(zia, abe), ident(abe, zia)
+            kept.ask(abe, {"cmd": "say", "who": zia_id, "text": "before the move"})
+            until(lambda: zia.ask({"cmd": "messages", "who": abe_id}).get("messages"), "Zia reads it", 40)
+            for p in (zia, abe):
+                kept.look(p)
+            kept.ask(zia, {"cmd": "contact-move", "who": abe_id, "suite": 3})
+            kept.ask(zia, {"cmd": "contact-move", "who": abe_id, "suite": 2})
+            until(lambda: (contact(abe, zia) or {}).get("suite") == 2, "Abe's device takes the move", 90)
+            kept.ask(zia, {"cmd": "contact-move", "who": abe_id, "suite": 2})
+            for p in (zia, abe):
+                kept.look(p)
+            kept.ask(abe, {"cmd": "say", "who": zia_id, "text": "after the move"})
+            until(lambda: len(zia.ask({"cmd": "messages", "who": abe_id}).get("messages") or []) == 2,
+                  "Zia reads it in the new part", 60)
+            g = kept.ask(zia, {"cmd": "group-create", "name": "Shore", "people": [abe_id],
+                               "suite": 1})["group"]
+            until(lambda: any(o["group"] == g for o in abe.ask({"cmd": "groups"})["offers"]),
+                  "Abe is offered Shore", 40)
+            kept.ask(abe, {"cmd": "group-join", "group": bytes.fromhex(g)})
+            kept.ask(abe, {"cmd": "group-move", "group": bytes.fromhex(g), "suite": 2})
+            kept.ask(zia, {"cmd": "group-move", "group": bytes.fromhex(g), "suite": 2})
+            until(lambda: any(x.get("suite") == 2 and x["name"] == "Shore"
+                              for x in abe.ask({"cmd": "groups"})["groups"]),
+                  "Abe follows Shore to suite 2", 90)
+            for p in (zia, abe):
+                kept.look(p)
+            # This device's settings (piece 8): starting before anyone signs
+            # in, said and asked (no keyring here: the secrets stay files),
+            # and the journal started afresh (D249).
+            kept.ask(zia, {"cmd": "starts-at-boot"})
+            kept.ask(zia, {"cmd": "starts-at-boot", "on": True})
+            kept.ask(zia, {"cmd": "starts-at-boot", "on": False})
+            kept.ask(zia, {"cmd": "journal-replace"})
+            kept.look(zia)
+        step("a conversation moved", moved)
     finally:
         for p in people:
             p.stop()
