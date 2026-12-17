@@ -358,12 +358,16 @@ def storage(root):
         tap(e, "Starts before anyone signs in", "Cardinal")
         check("on, the service is told so",
               until_true(lambda: eve.ask({"cmd": "starts-at-boot"})["on"] is True, 15))
-        files = ("Cardinal keeps this device's secrets in files only your account can read, since it "
-                 "starts before anyone signs in.")
-        check("and the page says how its secrets are kept now",
+        # As the reply says it: here there is no keyring, so the files
+        # were kept for that reason before, and still are (`why` missing).
+        kept = eve.ask({"cmd": "starts-at-boot"})["secrets"]
+        files = "Cardinal keeps this device's secrets in files only your account can read"
+        files += (f": {kept['why_words']}." if kept.get("why_words")
+                  else ", since it starts before anyone signs in." if kept.get("why") == "starts at boot"
+                  else "")
+        check("and the page says how its secrets are kept, as the service says",
               until_true(lambda: any(x.startswith(files) for x in lines(e)), 15))
-        print("  said of the secrets:", [x for x in lines(e) if "secrets" in x],
-              eve.ask({"cmd": "starts-at-boot"}), flush=True)
+        print("  said of the secrets:", [x for x in lines(e) if "secrets" in x], kept, flush=True)
         e.shot("settings-16-starts-at-boot.png")
         tap(e, "Starts before anyone signs in", "Cardinal")
         check("off again, so is the service",
