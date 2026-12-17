@@ -165,10 +165,28 @@ class Person:
         return r.stdout
 
     def ask(self, req):
-        """The service's whole answer, by the tables' names (scripts/api.py)."""
+        """The service's whole answer, by the tables' names (scripts/api.py).
+        What a test says of this device's `conditions` is said on a
+        connection held until the service stops, as a window holds its
+        own: a word said on one that closes lapses with it (D291)."""
+        told = req.get("cmd") == "conditions" and any(
+            req.get(f) is not None for f in ("plugged_in", "metered"))
+        if told:
+            held = getattr(self, "held", None)
+            if held is None:
+                held = self.held = api.connect(self.sock)
+            try:
+                return api.exchange(held, req)
+            except OSError:
+                self.held = api.connect(self.sock)
+                return api.exchange(self.held, req)
         return api.ask(self.sock, req)
 
     def stop(self):
+        held = getattr(self, "held", None)
+        if held is not None:
+            held.close()
+            self.held = None
         self.proc.terminate()
         try:
             self.proc.wait(10)

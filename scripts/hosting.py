@@ -44,6 +44,11 @@ import call
 from call import check
 from guardians import finish, found, lines, meet, people, tap, until_true, window
 
+# This drive says each device's conditions itself (`conditions`, on a
+# connection held open: scene.py); a window says nothing of them, since a
+# window's word replaces the drive's (D291).
+os.environ.setdefault("CARDINAL_UI_METERED", "none")
+
 OUT = Path(out_arg or scene.HERE / "shots")
 call.OUT = OUT
 DISPLAYS = os.environ.get("HOST_DISPLAYS", ":171,:172").split(",")

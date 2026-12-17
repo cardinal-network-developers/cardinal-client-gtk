@@ -10,7 +10,8 @@ is lost. A new device's window, from its welcome page ("I lost my devices",
 key, typed as a person copies them off the sheet (spaced, in capitals), and
 restores (`restore-from-host`): the device is Ana's, and the window goes on
 at step 5, where her other devices are still hers: the nuc, which she still
-has, and the laptop, which she removes as lost, with her words since it
+has, which her account then holds and the nuc reads back (`recover-steps`,
+D296), and the laptop, which she removes as lost, with her words since it
 could manage her others (error 5). Step 6 has nobody to reach, and step 7
 the review, Keep all until none wait; then the sequence ends, and opened
 again the window stays on her conversations. Judged by what the services
@@ -111,6 +112,17 @@ def main():
         tap(n, f"I still have {kept}")
         check("the nuc, still had, is said so",
               until_true(lambda: "You still have it." in lines(n), 10))
+        # Held in her account (`recover-steps`, D296): the nuc, one of her
+        # devices, reads that she came back by the sheet, and that she still
+        # has it.
+        nuc_key = next(d["key"] for d in nuc.ask({"cmd": "status"})["devices"] if d.get("this"))[:16]
+        check("her account holds that she still has the nuc",
+              until_true(lambda: nuc_key in (new.ask({"cmd": "recover"}).get("still_had") or []), 20))
+        check("and the nuc reads it back: the sheet's way, the nuc still had",
+              until_true(lambda: (lambda r: r.get("restored") is True
+                                  and nuc_key in (r.get("still_had") or []))(nuc.ask({"cmd": "recover"})), 60)
+              or print("  the nuc's recover:", {k: nuc.ask({"cmd": "recover"}).get(k)
+                                                 for k in ("restored", "still_had", "set_aside")}))
         tap(n, f"Remove {lost}")
         tap(n, "It was lost or stolen")
         # The laptop could manage her others: only her words remove it.

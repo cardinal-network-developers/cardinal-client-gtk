@@ -5313,9 +5313,11 @@ fn listen(ui: Rc<Ui>) {
     // Whether the network is metered, from GNetworkMonitor, said to the
     // service while the window is open (D291); power is the service's own
     // reading. `CARDINAL_UI_METERED` (1 or 0) stands in for the network,
-    // for tests.
+    // for tests, and `none` says nothing, for a test that says the
+    // device's conditions itself: a window's word replaces it.
     let stand_in = std::env::var("CARDINAL_UI_METERED").ok();
     match stand_in.as_deref() {
+        Some("none") => {}
         Some(m) => watching.set_metered(m == "1"),
         None => {
             let monitor = gio::NetworkMonitor::default();

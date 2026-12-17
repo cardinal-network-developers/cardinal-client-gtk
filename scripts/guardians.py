@@ -256,7 +256,7 @@ def main():
         # Bo sees the request in his window and accepts it there.
         tap(b, "Accept")
         probe("asked", b)
-        check("Bo accepts in the window",
+        check("Bo accepts in the window, naming Ana by the id `guarding` gives (D283)",
               until_true(lambda: "Ana" in bo.ask({"cmd": "guarding"})["accepted"], 20))
         time.sleep(1.5)
         b.shot("guardians-4-bo-accepted.png")
@@ -269,6 +269,10 @@ def main():
         a.shot("guardians-4b-ana-ready.png")
         tap(a, "Choose guardians…")
         time.sleep(1)
+        # Each who accepted is found by id (`ready_ids`, D283), not by name.
+        check("Choose guardians says each of the three accepted, matched by id",
+              until_true(lambda: lines(a, "Choose guardians").count("accepted") == 3, 10)
+              and len(ana.ask({"cmd": "guardians"}).get("ready_ids") or []) == 3)
         a.shot("guardians-4c-ana-choose-ready.png")
         tap(a, "Cancel", "Choose guardians")
 

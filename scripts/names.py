@@ -10,7 +10,9 @@ leads with the person's own name, a check mark, and the name they give
 themselves beneath; Introduce as is kept; the names sheet says each name
 with whose it is; someone who calls themselves what Ana calls Bo is warned
 of, as Same name as, in the list and on every message of his in a group,
-which leads with Introduce as; and People you have seen lists both.
+which leads with Introduce as; once both are shown by one name, each
+message says whose it is (`author`, D283) and the window tells the two
+apart; and People you have seen lists both.
 Judged by what the services hold, with screenshots to read. Same isolation
 as scene.py.
 
@@ -355,6 +357,28 @@ def main():
         check("People you have seen lists Ana's contacts, each with the check mark",
               "Robert" in shown and "Rob" in shown and shown.count("✓") >= 2)
         tap("Done")
+        # D283: Ana gives Cy no name of hers again, so the service shows
+        # both as Robert; each message says whose it is (`author`), and the
+        # window tells them apart.
+        ana.ask({"cmd": "contact", "who": bytes.fromhex(cy_id), "name": ""})
+        until(lambda: next(c for c in ana.ask({"cmd": "contacts"})["contacts"]
+                           if c["identity"] == cy_id)["name"] == "Robert", "Cy is Robert again", 20)
+        cy.ask({"cmd": "say", "group": bytes.fromhex(porch), "text": "hello from cy"})
+        both = lambda: [m for m in ana.ask({"cmd": "messages", "group": bytes.fromhex(porch)})["messages"]  # noqa: E731
+                        if m["text"] in ("hello porch", "hello from cy")]
+        until(lambda: len(both()) == 2, "Ana has Cy's message", 40)
+        ms = both()
+        check("the service shows both by one name, each with its writer (`author`, D283)",
+              len({m.get("from") for m in ms}) == 1 and len({m.get("author") for m in ms}) == 2
+              and all(m.get("author") for m in ms))
+        tap("Porch")
+        time.sleep(2.5)
+        shown = guardians.lines(W, "Cardinal")
+        shot("names-gtk-13b-same-name-apart.png")
+        check("and the window tells them apart: Bo's leads with Introduce as, Cy's with his own, quoted",
+              guardians.until_true(lambda: any(w.startswith("Bob from the shop")
+                                               for w in guardians.lines(W, "Cardinal"))
+                                   and any(w.startswith("“Robert”") for w in guardians.lines(W, "Cardinal")), 15))
     finally:
         stop(client)
         if xvfb:

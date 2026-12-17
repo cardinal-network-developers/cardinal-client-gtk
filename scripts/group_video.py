@@ -41,6 +41,11 @@ from call import Screen, check, results
 from video import pixels, measure
 import guardians
 
+# This drive says each device's conditions itself (`conditions`, on a
+# connection held open: scene.py); a window says nothing of them, since a
+# window's word replaces the drive's (D291).
+os.environ.setdefault("CARDINAL_UI_METERED", "none")
+
 OUT = Path(out_arg or scene.HERE / "shots")
 call.OUT = OUT
 # The windows: a desktop's, and Cy's made tall.

@@ -79,11 +79,12 @@ purpose (below).
   is named by id wherever the window has one, since any name may be
   another's too (D141): `group-create`, `group-add`, `group-role`,
   `group-remove`, `group-connect`, `introduce`, `accept`'s `for`,
-  `guardians-ask`, `guardians-set` and every `guarding-*` but `-accept`
-  (piece 5). Where the way by name named someone by text and no id is at
-  hand (someone who asked this person to guard them, whom `guarding`'s
-  `asked` names by name alone; the asker of an introduction request), the
-  typed way names them so too
+  `guardians-ask`, `guardians-set` and every `guarding-*` (piece 5;
+  `guarding-accept` by `guarding`'s `asked_ids` since node 1c40cff, D283).
+  A request to introduce is answered by its own id (`introduction-accept`,
+  D284). Where the way by name named someone by text and no id is at hand
+  (someone who asked this person to guard them, from a service that gives
+  no `asked_ids`), the typed way names them so too
   (`Reference::Typed`), so that the bytes stay the same; and
   `group-rejoin` still names its group by its id as text, on purpose
   (`ui::rejoin`).

@@ -40,6 +40,11 @@ import call_groups
 from call_groups import answer, tap_last, meet, group, offer, the_call, shown_as, keep_shot
 from video import drawn, stir
 
+# This drive says each device's conditions itself (`conditions`, on a
+# connection held open: scene.py); a window says nothing of them, since a
+# window's word replaces the drive's (D291).
+os.environ.setdefault("CARDINAL_UI_METERED", "none")
+
 OUT = Path(out_arg or scene.HERE / "shots")
 call.OUT = OUT
 guardians.OUT = OUT

@@ -147,8 +147,9 @@ def main():
         # Details of Bo: the suite, and the move offered.
         check("Details of Bo says Suite 1 (D206)", shows("Suite 1")
               and shows("Signed in a way that holds against today's computers."))
-        check("and offers to move to a stronger suite",
-              guardians.until_true(lambda: guardians.found(W, MOVE, "Cardinal"), 10))
+        check("and offers to move to a stronger suite, where the service says one goes (D290)",
+              guardians.until_true(lambda: guardians.found(W, MOVE, "Cardinal"), 10)
+              and contact(ana, "Bo").get("move_to") == 2)
         shot("moving-1-details.png")
         tap(MOVE)
         check("it asks first, saying what moving does",
@@ -161,9 +162,10 @@ def main():
               guardians.until_true(lambda: contact(ana, "Bo").get("suite") == 2, 30))
         check("and Bo's device takes the move on its own",
               guardians.until_true(lambda: contact(bo, "Ana").get("suite") == 2, 90))
-        check("Details says Suite 2, and offers no move",
+        check("Details says Suite 2, and offers no move, as the service says none goes",
               shows("Suite 2", 30)
-              and guardians.until_true(lambda: not guardians.found(W, MOVE, "Cardinal"), 10))
+              and guardians.until_true(lambda: not guardians.found(W, MOVE, "Cardinal"), 10)
+              and contact(ana, "Bo").get("move_to") is None)
 
         # The parts: after the last message while the new one has none.
         check("the conversation says where it moved, after its last message (D225)",
@@ -188,9 +190,10 @@ def main():
         time.sleep(0.8)
         tap("Details")
         time.sleep(0.8)
-        check("Details of Shore, hers, says Suite 1 and offers the move",
+        check("Details of Shore, hers, says Suite 1 and offers the move, as the service says",
               shows("Suite 1") and guardians.until_true(
-                  lambda: guardians.found(W, MOVE, "Cardinal"), 10))
+                  lambda: guardians.found(W, MOVE, "Cardinal"), 10)
+              and group(ana, "Shore").get("move_to") == 2)
         shot("moving-5-group.png")
         tap(MOVE)
         check("it asks first", shows("Move Shore to suite 2?", 10))
@@ -206,8 +209,9 @@ def main():
         tap("Details")
         time.sleep(0.8)
         check("Details of Dock, Bo's, says Suite 1", shows("Suite 1"))
-        check("and offers her no move: only its owner moves a group",
-              not guardians.until_true(lambda: guardians.found(W, MOVE, "Cardinal"), 3))
+        check("and offers her no move: the service says none for one not her own",
+              not guardians.until_true(lambda: guardians.found(W, MOVE, "Cardinal"), 3)
+              and group(ana, "Dock").get("move_to") is None)
         shot("moving-6-not-hers.png")
     except (TimeoutError, SystemExit) as e:
         check(f"timed out: {e}", False)

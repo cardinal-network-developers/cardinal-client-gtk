@@ -3208,7 +3208,6 @@ const NOT_CAPTURED: &[(&str, &str)] = &[
         "recover reply.finished",
         "a finish the service stopped before its end, said again by `recover`; no capture stops one",
     ),
-    ("recover reply.words", "the same"),
     (
         "kept change.undone",
         "a kept change undone; on node 4320b4e the capture's undo is refused (as nothing left to \
@@ -3264,6 +3263,17 @@ const NOT_CAPTURED: &[(&str, &str)] = &[
          (D258): the capture's recovery asks `contacts` with `seen`, and finds nobody so",
     ),
     ("past name.old_devices", "as contact.old_devices"),
+    // Node 1c40cff (D270, D296): shown, in states no capture brings about;
+    // the drives recovering.py and restoring.py bring each about.
+    (
+        "pair again.back",
+        "a device paired again after a recovery by guardians: the capture's lost phone and laptop \
+         are never paired again",
+    ),
+    (
+        "recover reply.restored",
+        "a way back by the recovery sheet (`restore-from-host`), which no capture takes",
+    ),
     // Node a715ea0 (D282): shown, in a state no capture brings about.
     (
         "group change.lost",
@@ -3547,4 +3557,147 @@ fn moved_conversations_are_said_from_what_services_send() {
             .unwrap()
             .is_ok()
     }));
+}
+
+/// This round's fields from what real services sent
+/// (`states-1c40cff-2026-12-17.txt`): a request introduced, then refused
+/// (D284, D286); a group's messages each with its writer (D283); the
+/// guardian lists with their ids; a move offered only where `move_to`
+/// says (D290); Storage's kinds (D291); and what the account holds of
+/// steps 5 to 7 (D296).
+#[test]
+fn this_rounds_fields_are_said_from_what_services_send() {
+    let ok = |c: &Captured| {
+        Record::decode(&c.reply)
+            .unwrap()
+            .get(0)
+            .and_then(Wire::as_uint)
+            == Some(iface::status::OK)
+    };
+    let mut stands = BTreeSet::new();
+    for c in captured("introductions").filter(|c| ok(c)) {
+        let r = iface::typed::read_reply::<iface::IntroductionsArgs>(&c.reply)
+            .unwrap()
+            .unwrap();
+        for q in r.requests.iter().flatten() {
+            let s = model::request_stands(q);
+            if s == model::RequestStands::Refused {
+                // Whom it names as this person calls them: theirs quoted.
+                let named = if q.own {
+                    q.name.clone()
+                } else {
+                    format!("“{}”", q.name)
+                };
+                assert_eq!(
+                    model::request_refused_line(q),
+                    format!("{named} said no."),
+                    "{}",
+                    c.at
+                );
+            }
+            stands.insert(format!("{s:?}"));
+        }
+    }
+    assert!(
+        stands.contains("Introduced") && stands.contains("Refused") && stands.contains("Open"),
+        "{stands:?}"
+    );
+    // Each message of another's in a group says whose it is, the
+    // person's own none; and its writer is found by it.
+    let (mut by, mut mine) = (0, 0);
+    for c in captured("messages").filter(|c| ok(c)) {
+        let r = iface::typed::read_reply::<iface::MessagesArgs>(&c.reply)
+            .unwrap()
+            .unwrap();
+        for m in &r.messages {
+            match (m.mine, m.author) {
+                (true, a) => {
+                    assert_eq!(a, None, "{}", c.at);
+                    mine += 1;
+                }
+                (false, Some(_)) => by += 1,
+                _ => {}
+            }
+        }
+    }
+    assert!(by > 0 && mine > 0, "{by} {mine}");
+    let mut paired = 0;
+    for c in captured("guardians").filter(|c| ok(c)) {
+        let r = iface::typed::read_reply::<iface::GuardiansArgs>(&c.reply)
+            .unwrap()
+            .unwrap();
+        for (ids, names) in [
+            (&r.asked_ids, &r.asked),
+            (&r.ready_ids, &r.ready),
+            (&r.ids, &r.names),
+        ] {
+            if let Some(ids) = ids {
+                assert_eq!(ids.len(), names.len(), "{}", c.at);
+                for (id, name) in ids.iter().zip(names.iter()) {
+                    assert!(model::listed(id, name, Some(ids), names));
+                    assert!(!model::listed(&[0xee; 8], name, Some(ids), names));
+                }
+                paired += names.len();
+            }
+        }
+    }
+    assert!(paired > 0);
+    let moves = captured("contacts")
+        .filter(|c| ok(c))
+        .flat_map(|c| {
+            iface::typed::read_reply::<iface::ContactsArgs>(&c.reply)
+                .unwrap()
+                .unwrap()
+                .contacts
+        })
+        .filter(|x| x.move_to.is_some())
+        .count();
+    assert!(moves > 0);
+    let kinds: BTreeSet<String> = captured("space-usage")
+        .filter(|c| ok(c))
+        .flat_map(|c| {
+            iface::typed::read_reply::<iface::SpaceUsageArgs>(&c.reply)
+                .unwrap()
+                .unwrap()
+                .spaces
+        })
+        .filter_map(|u| model::usage_kind(&(&u).into(), None).map(str::to_owned))
+        .collect();
+    assert!(
+        kinds.contains("journal") && kinds.contains("account"),
+        "{kinds:?}"
+    );
+    // What the account holds of steps 5 to 7 stands in for the notes.
+    let status = captured("status")
+        .find_map(|c| {
+            iface::typed::read_reply::<iface::StatusArgs>(&c.reply)
+                .ok()
+                .and_then(Result::ok)
+        })
+        .unwrap();
+    let mut held = 0;
+    for c in captured("recover").filter(|c| ok(c)) {
+        let r = iface::typed::read_reply::<iface::RecoverArgs>(&c.reply)
+            .unwrap()
+            .unwrap();
+        if r.set_aside.is_none() {
+            continue;
+        }
+        let seen = crate::steps::Seen::of(Some(&r), &status, &[]);
+        let n = crate::steps::held(&crate::steps::Notes::default(), &seen);
+        let want: Vec<u8> = r.set_aside.iter().flatten().map(|x| *x as u8).collect();
+        assert_eq!(n.aside, want, "{}", c.at);
+        held += 1;
+    }
+    assert!(held > 0);
+    let steps: Vec<iface::RecoverStepsReply> = captured("recover-steps")
+        .filter_map(|c| {
+            iface::typed::read_reply::<iface::RecoverStepsArgs>(&c.reply)
+                .unwrap()
+                .ok()
+        })
+        .collect();
+    assert!(steps
+        .iter()
+        .any(|s| !s.no_longer_had.is_empty() && !s.still_had.is_empty()));
 }

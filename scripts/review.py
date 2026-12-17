@@ -16,8 +16,10 @@ before the laptop hears of what the phone wrote, and then:
 - tells her whom she guards whose keys the phone held, above the chats
   and under People you guard, only on this device (D247, D259);
 - says in Garden club that the phone's change was undone (D252, D260);
-- Review your spaces lists her conversation with Bo with what the phone
-  wrote; she marks "not mine" Not me from here and keeps the rest, then
+- Review your spaces lists her conversation with Bo with the latest of
+  what the phone wrote, and leads to it (D281): each of her messages
+  awaiting review offers Not me from here there; she marks "not mine",
+  the one before the latest, and back in the review keeps the rest, then
   Keep all for Cy's, and for any other space listed: the count goes, the
   service says none wait, Bo's service and window say "not mine" was not
   hers and "mine" is no longer marked, and Cy's says "for Cy" is hers.
@@ -94,18 +96,18 @@ def waiting_shown(screen):
     return next((p["words"] for p in listed if WAITING.match(p["words"])), None)
 
 
-def tick_beside(screen, line_end):
-    """Ticks Not me from here on the line of the review that ends so."""
+def below(screen, window, line, words):
+    """Clicks `words` nearest below the line that says `line`, in `window`."""
     for _ in range(40):
         try:
             listed = json.loads(screen.places.read_text())
         except (OSError, ValueError):
             listed = []
-        line = [p for p in listed if p["window"] == REVIEW and p.get("label")
-                and p["words"].endswith(line_end)]
-        ticks = [p for p in listed if p["window"] == REVIEW and p["words"] == "Not me from here"]
-        if line and ticks:
-            near = min(ticks, key=lambda t: abs(t["y"] - line[0]["y"]))
+        at = [p for p in listed if p["window"] == window and p.get("label") and p["words"] == line]
+        hits = [p for p in listed if p["window"] == window and p["words"] == words
+                and not p.get("label") and at and p["y"] >= at[0]["y"]]
+        if at and hits:
+            near = min(hits, key=lambda t: t["y"] - at[0]["y"])
             screen.click((int(near["x"]), int(near["y"])))
             return True
         time.sleep(0.5)
@@ -157,7 +159,7 @@ def main():
         stop(phone)
         start(phone)
         bo_at = f"127.0.0.1:{bo.port}"
-        for t in ("mine", "not mine"):
+        for t in ("mine", "not mine", "not mine either"):
             r = phone.ask({"cmd": "say", "who": "Bo", "text": t})
             print("the phone says", t, r.get("ok"), r.get("error"), flush=True)
         # And to Cy, which she keeps whole.
@@ -236,7 +238,7 @@ def main():
         def bo_listed():
             look(laptop, bo_at)
             r = laptop.ask({"cmd": "review"})
-            return any(s["name"] == "Bo" and any(m["text"] == "not mine" for m in s["latest"])
+            return any(s["name"] == "Bo" and any(m["text"] == "not mine either" for m in s["latest"])
                        for s in r["spaces"])
         until(bo_listed, "the review lists what the phone wrote to Bo", 90)
 
@@ -248,11 +250,28 @@ def main():
         tap(n, waiting_shown(n))
         check("the count leads to the review",
               until_true(lambda: found(n, "Close", REVIEW), 20))
-        check("which shows what the phone wrote to Bo",
-              until_true(lambda: any(x.endswith(": not mine") for x in lines(n, REVIEW)), 20))
+        check("which shows the latest of what the phone wrote to Bo",
+              until_true(lambda: any(x.endswith(": not mine either") for x in lines(n, REVIEW)), 20))
         time.sleep(1)
         n.shot("review-5-page.png")
-        check("Not me from here is ticked beside it", tick_beside(n, ": not mine"))
+        # D281: the review leads to the conversation, where each of her
+        # messages awaiting review offers Not me from here; she marks the
+        # one before the latest, which the review does not show.
+        check("and leads to the conversation (D281)",
+              below(n, REVIEW, "Bo", "See them in the conversation"))
+        check("which opens, the review closed",
+              until_true(lambda: not found(n, "Close", REVIEW) and "not mine" in lines(n, "Cardinal"), 20))
+        check("each of her three messages awaiting review offers Not me from here, in place",
+              until_true(lambda: len(found(n, "Not me from here", "Cardinal")) == 3, 20))
+        time.sleep(1)
+        n.shot("review-5b-conversation.png")
+        check("she marks \"not mine\" there", below(n, "Cardinal", "not mine", "Not me from here"))
+        time.sleep(1)
+        n.shot("review-5c-marked-there.png")
+        until(lambda: waiting_shown(n), "the count is shown", 20)
+        tap(n, waiting_shown(n))
+        check("back in the review, Bo's says one more is marked in the conversation",
+              until_true(lambda: "1 more marked Not me from here in the conversation." in lines(n, REVIEW), 20))
         check("and the keep button says Keep the rest",
               until_true(lambda: found(n, "Keep the rest", REVIEW), 10))
         n.shot("review-6-marked.png")
@@ -281,10 +300,11 @@ def main():
         n.shot("review-8-back.png")
 
         # Bo: "mine" counts, "not mine" was not hers.
-        check("Bo's service says \"not mine\" was not hers, and \"mine\" is hers",
+        check("Bo's service says \"not mine\" and what came after were not hers, and \"mine\" is hers",
               until_true(lambda: look(laptop, bo_at) or (
                   (said(bo, "Ana", "mine") or (0, 1, 1))[1:] == (False, False)
-                  and (said(bo, "Ana", "not mine") or (0, 1, 0))[1:] == (False, True)), 90))
+                  and (said(bo, "Ana", "not mine") or (0, 1, 0))[1:] == (False, True)
+                  and (said(bo, "Ana", "not mine either") or (0, 1, 0))[1:] == (False, True)), 90))
         check("Bo's window says so, in place",
               until_true(lambda: NOT_THEIRS in lines(b) and UNCONFIRMED not in lines(b), 30))
         time.sleep(1)

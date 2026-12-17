@@ -259,7 +259,10 @@ nothing connects them with someone (`reach` `none`, or `reaches_you`
 false), a quiet line above the field says so: "You can't reach Kids right
 now: nobody in Test Group connects you." A group the person owned or looked
 after and left is listed beneath the chats, under Groups you left, with
-Rejoin (`rejoin` in `groups`, `group-rejoin`).
+Rejoin (`rejoin` in `groups`, `group-rejoin`). Rejoining asks nothing: a
+yes about the always-on device given before leaving stands (D280), and
+the window says "Your always-on device is still shared with *group*",
+with Change, which opens the group's Details.
 
 ## Guardians and recovery
 
@@ -273,8 +276,10 @@ answered lately is not heard from and not counted until it answers
 
 Guardians are in Preferences › Recovery. A person asks contacts they trust to be
 guardians (`guardians-ask`); each accepts on their own device, under People
-you guard (`guarding-accept`). The page and the choosing dialog say who was
-asked and who accepted (`asked`, `ready`). The first guardians are chosen
+you guard (`guarding-accept`, by the id `guarding` gives, `asked_ids`,
+D283). The page and the choosing dialog say who was asked and who accepted
+(`asked`, `ready`), matched to each contact by id (`asked_ids`,
+`ready_ids`, `ids`). The first guardians are chosen
 with the 24 words; a later change asks none, and waits for the guardians in
 office to confirm it: each change under way is shown as the service lists
 it (`changes`), with "It is not me". So is a recovery of the person's.
@@ -343,7 +348,17 @@ answer. Preferences › Programs lists every approval of the person's, on
 every device, under what it covers (the space's name; `approvals`), what
 the program may do there and on which device, with Revoke
 (`approval-revoke`); one made before approvals were for one space covers
-nothing now and is listed apart, as such.
+nothing now and is listed apart, as such. A program's space someone shared
+with the person waits as a card, with Join (asking about the always-on
+device where there is one) and No thanks (`app-decline`, D282), after
+which it is listed no longer, offered again or not.
+
+A request to introduce two people (`introductions`' `requests`) waits as
+a card with Introduce them, the request's own yes (`introduction-accept`
+of its id, D284), where the one it names is a contact, and No thanks. It
+says, as the service does, that it was introduced and waits for the
+other's answer (`introduced`), or that the other said no (`refused`,
+D286), and is then not offered again.
 
 Recovery is one guided sequence, step by step (clients.md), drawn from
 `recover`, `status` and `contacts` (`src/steps.rs`): each page says which of
@@ -361,17 +376,18 @@ sheet".
    effect, the account given back. Another guardian's invitation can be
    added, or one made here (`recover-invite`). Nothing is asked of when the
    devices were lost (D212).
-3. **Wait**, once enough agreed: nothing needs doing. In effect, Finish
+3. **Wait**, once enough agreed: nothing needs doing, and about how long
+   is left (`confirm_from_ms`, `now_ms`). In effect, Finish
    (`recover-finish`); with no account given back yet, it asks plainly
    before going on without it.
 4. **Write down your new words.** The 24 words, then two of them asked
    back; right, the service is told (`recover-words-written`, D199) and
    forgets them. Until then a start asks `recover-finish` for them again.
 5. **Pair your devices again.** The devices the account remembers
-   (`pair_again`), each back once one of the person's devices has its
-   name, or left off ("I no longer have it"); a code typed here pairs one.
-   A removed device's own window offers "Pair it again" (`pair-again`,
-   D268), and then shows its code.
+   (`pair_again`), each back as the service says (`back`, D270), or left
+   off ("I no longer have it"); a code typed here pairs one. A removed
+   device's own window offers "Pair it again" (`pair-again`, D268), on
+   its own once it is told it was removed (D287), and then shows its code.
 6. **Reach your people.** Every contact not reached yet (`unreached`), with
    the device that recorded them (`added_by`), and beside each Invite…,
    Ask someone… (a contact already reached, `group-connect` `via`), and
@@ -383,9 +399,12 @@ your conversations", after which a line at the foot leads back. The
 sequence ends once each is done or set aside. The sheet's way
 (`restore-from-host`, the key read as the sheet writes it) skips 1 to 4,
 and step 5 there lists the person's other devices, still theirs, with I
-still have it and Remove…. What the service does not hold, the steps set
-aside, the devices left off and the names `pair_again` gave, the window
-notes in `recovery.json` in its config folder.
+still have it and Remove…. The steps set aside and the devices left off or
+still had the service holds in the person's account (`recover-steps`,
+D296), so that any device of theirs reads them back from `recover`; the
+window notes in `recovery.json` in its config folder only the step looked
+at last, being away, the names `pair_again` gave, and the end, and stands
+in with its notes where a service holds nothing.
 
 Back in, a line above the page lists the group changes the person's old
 devices confirmed before they were lost (`recover`, `kept_changes`, D84),
@@ -546,13 +565,12 @@ The check is a note, never a failing test (D275).
 
 Details says which space suite a conversation or group uses (`suite`,
 D206), "Suite 1" or "Suite 2", with what it holds against, beneath
-Connection for a person and above Leave group for a group. Where a suite
-replaces it (suite 2 replaces 1, as `suites/space-2.md` says) and the
-person may move it (a person's conversation, or a group they own, still
-open), it offers Move to a stronger suite…, asks first, and sends
-`contact-move` or `group-move` only on the person's Move. Which suites
-replace which the window knows from the suites' documents: the service
-does not say (gtk2-7.md proposes it should). A conversation that moved
+Connection for a person and above Leave group for a group. Where the
+service says a move is possible (`move_to` of a contact or a group, D290:
+a suite this software has that replaces it, which every member's devices
+list a key for, and of a group only for its owner), it offers Move to a
+stronger suite…, asks first, and sends `contact-move` or `group-move`
+only on the person's Move. A conversation that moved
 draws a divider where each part ends (`messages`' `parts`, D225): what
 changed ("Moved from suite 1 to suite 2", and what that holds against)
 and, from the earlier part's `cut`, that nothing reaching it afterwards is
@@ -563,10 +581,16 @@ On this computer, in Preferences, says whether this device starts before
 anyone signs in (`starts-at-boot`), which the person turns on where the
 computer starts Cardinal at boot, with how its secrets are then kept, as
 the reply says. Storage names the person's own spaces by their kind
-(Your account, Your journal, Your files), the journal with what it notes
-and Start afresh (`journal-replace`). The window does not send
-`conditions`: the service reads Linux's power supplies itself, and
-`metered` cannot be said alone.
+(Your account, Your journal, Your files), as `space-usage` gives each
+`kind` (D291), the journal with what it notes and Start afresh
+(`journal-replace`). Whether the network is metered, from GNetworkMonitor,
+is said (`conditions` with `metered` alone, D291) on the watch connection
+before its `watch`, so that it stands while the window is open and lapses
+as it closes; power is left to the service, which reads Linux's power
+supplies itself. `CARDINAL_UI_METERED` (1, 0, or `none` to say nothing)
+stands in for tests; the drives that say a device's conditions themselves
+hold a connection open for them (`scene.Person.ask`) and set it to `none`,
+since a window's word replaces theirs.
 
 ## After a loss: the review
 
@@ -577,13 +601,15 @@ clients.md's step 7, and what comes with removing a lost device:
   (`reviews_waiting`, D243): "2 of your spaces wait for your review." It
   opens **Review your spaces**: each space `review` lists, with the latest
   of what the removed devices wrote there, Not me from here beside each,
-  and Keep all, which reads Keep the rest once any is marked and sends
+  See them in the conversation (D281), and Keep all, which reads Keep the
+  rest once any is marked, there or in the conversation, and sends
   `review-keep` with those marked (`not_me`). Nothing is written until the
   person presses it. The journal is one line, with the people and past
   names only the old devices noted, marked (`contacts` with `seen`,
   `old_devices`, D258); a space not here yet is reviewed when it arrives.
 - **Marks in place:** a message `unconfirmed` or `not_theirs` says so in
-  its bubble, in spaces.md's words, never hidden (D212, D230).
+  its bubble, in spaces.md's words, never hidden (D212, D230); each of the
+  person's own awaiting review offers Not me from here there (D281).
 - **Removing a device:** Remove… beside each other device on Your devices,
   as lost or stolen or no longer used; where the service needs the
   recovery words (error 5) it asks for them; what the removed device added

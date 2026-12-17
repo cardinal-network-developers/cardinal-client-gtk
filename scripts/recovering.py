@@ -23,15 +23,17 @@ opened again at steps 2, 4 and 6, the window lands on the same step.
 
 4. The new words, until two of them are typed back right; then the service
    is told they are written down (`recover-words-written`) and forgets them.
-5. Her lost laptop, listed to pair again: started again, it has not heard
-   it was removed, and on her word (Pair again… under Your devices) it
-   pairs again (`pair-again`, D268), keeping what it holds; the code it
-   shows is typed on the new device, and step 5 says it is back.
+5. Her lost laptop, listed to pair again: started again, it is told it
+   was removed by a contact who knows (D287), and its window says so and
+   offers to pair it again on its own (`pair-again`, D268), keeping what it
+   holds; the code it shows is typed on the new device, and step 5 says it
+   is back.
 6. Every contact, each with the laptop that recorded them (`unreached`,
    `added_by`). An invitation reaches Dee again and takes her off; Eve is
    refused and goes too; Dee, back in touch, is asked to put her back in
    touch with Fay (`group-connect` `via`), and is asked. The rest are set
-   aside.
+   aside, which her account holds (`recover-steps`, D296): her laptop reads
+   it back, and the window, its own notes gone, still says so.
 7. The review, from the step: Keep all until none wait.
 
 Then the sequence ends, the window shows her conversations, and opened
@@ -234,6 +236,12 @@ def main():
         check("with both agreed, the window says to wait (step 3), and that nothing needs doing",
               until_true(lambda: step_shown(n, 3) and any("Nothing needs doing" in x for x in lines(n)), 20)
               or new.ask({"cmd": "recover"}).get("in_effect"))
+        # About how long is left, from the service (`confirm_from_ms`, D296).
+        left = [x for x in lines(n) if "Your guardians can confirm it" in x]
+        print("  step 3 says:", left, new.ask({"cmd": "recover"}).get("confirm_from_ms"), flush=True)
+        check("and about how long is left, as the service says it",
+              until_true(lambda: any("Your guardians can confirm it" in x for x in lines(n)), 10)
+              or new.ask({"cmd": "recover"}).get("in_effect"))
         n.shot("recovering-7-agreed.png")
         tap_open(b, "Confirm…", CONFIRM, "I understand", secs=40)
         tap(b, "I understand", CONFIRM)
@@ -302,16 +310,25 @@ def main():
         print("pair again", again_list, flush=True)
         check("the service lists it to pair again", any(p["name"] == ana_device for p in again_list))
         n.shot("recovering-12-pair-again.png")
-        # The laptop was not lost after all: started again, it has not
-        # heard it was removed (nobody who knows tells a removed key), and
-        # on Ana's word its window pairs it again (D268).
+        # The laptop was not lost after all: started again, it reaches a
+        # contact who knows, is told it was removed (D287), and its window
+        # says so and offers to pair it again on its own (D268); where it
+        # hears from nobody, Pair again… on Ana's word.
         start_again(ana)
         everyone.append(ana)
         a = window(":96", ana, root, "devices")
         screens.append(a)
-        tap_open(a, "Pair again…", "Pair this device again", "Pair it again")
-        a.shot("recovering-13-laptop-pair-again.png")
-        tap(a, "Pair it again", "Pair this device again")
+        told = until_true(lambda: ana.ask({"cmd": "status"}).get("removed"), 90)
+        check("started again, the laptop is told it was removed, by someone who knows (D287)", told)
+        if told:
+            check("and its window says so, offering to pair it again, on its own",
+                  until_true(lambda: "This device was removed" in lines(a) and found(a, "Pair it again"), 20))
+            a.shot("recovering-13-laptop-pair-again.png")
+            tap(a, "Pair it again")
+        else:
+            tap_open(a, "Pair again…", "Pair this device again", "Pair it again")
+            a.shot("recovering-13-laptop-pair-again.png")
+            tap(a, "Pair it again", "Pair this device again")
         check("on her word, the laptop starts again with no identity, keeping what it holds, and shows a code",
               until_true(lambda: pairing(ana).get("state") == "showing", 90))
         code = ana.ask({"cmd": "pair-status"}).get("code") or ""
@@ -375,9 +392,26 @@ def main():
               until_true(lambda: dee.ask({"cmd": "introductions"}).get("requests"), 60)
               or print("  ", dee.ask({"cmd": "introductions"})))
         n.shot("recovering-18-asked-dee.png")
-        # Those left wait: set aside.
+        # Those left wait: set aside, held in her account (D296), so that
+        # the window, its own notes gone, and her laptop read it back.
         tap(n, "Set this aside")
         check("set aside, step 6 says so", until_true(lambda: "Set aside" in lines(n), 10))
+        check("and her account holds it (`recover-steps`)",
+              until_true(lambda: new.ask({"cmd": "recover"}).get("set_aside") == [6], 20))
+        check("which her laptop, paired again, reads back from the account",
+              until_true(lambda: ana.ask({"cmd": "recover"}).get("set_aside") == [6], 90)
+              or print("  laptop:", {k: ana.ask({"cmd": "recover"}).get(k) for k in ("set_aside", "no_longer_had")}))
+        display = n.display
+        n.close()
+        notes = new.home / "config" / "cardinal2-gtk" / "recovery.json"
+        print("  the window's notes:", notes.read_text() if notes.exists() else None, flush=True)
+        notes.unlink(missing_ok=True)
+        time.sleep(0.5)
+        n = window(display, new, root, "")
+        screens[0] = n
+        tap(n, "6. Reach your people")
+        check("opened again with its notes gone, the window says step 6 is set aside, from the service",
+              until_true(lambda: step_shown(n, 6) and "Set aside" in lines(n), 20))
 
         # Step 7: the review, from the step.
         tap(n, "7. Review your spaces")

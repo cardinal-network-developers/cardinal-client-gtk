@@ -9,18 +9,22 @@ what the services hold:
 - Add people says the same of Cy as he is ticked, and adds him;
 - in Details of Garden, which Ana owns, Introduce people who ask to meet
   (D167): off, Bo's request to meet Cy there waits above her chats, saying
-  whom he means beside whom it names; Introduce them asks Cy, who says yes,
-  and Bo and Cy are contacts; Dee's request is declined with No thanks;
+  whom he means beside whom it names; Introduce them, the request's own yes
+  (D284), asks Cy, who says yes, and Bo and Cy are contacts; Dee's is
+  introduced to Bo, who says no, and the card says so, untold to Dee
+  (D286), and is declined with No thanks;
 - Bo asks Ana to put him back in touch with Cy (`group-connect` `via`, D244,
   D256): Introduce them, and Cy's window says Ana says Bo wants to reach
   him again, his contact “Bo” (D257, D282); Meet again makes nothing new;
-- Ana leaves Garden and comes back from Groups you left: the window says how
-  the group stands for her always-on device, as the service answers (D278);
+- Ana leaves Garden and comes back from Groups you left: the window says her
+  always-on device is still shared with it, as the service answers (D278,
+  D280), and Change opens Garden's Details;
 - with the calendar (`cardinal-calendar`, beside CARDINAL2_BIN): Ana's share
   question says, of Bo as he is ticked, that he will see Kitchen's whole
   history (the space by her name for it, D282); Bo's calendar shared with Ana waits above her chats, asking
-  about her always-on device, and Join and share it takes it up (`app-join`
-  `reach`).
+  about her always-on device, saying what sharing is for (D280), and Join
+  and share it takes it up (`app-join` `reach`); another, No thanks
+  (`app-decline`, D282).
 
 Same isolation as scene.py.
 
@@ -139,6 +143,11 @@ def new_group(ana, at):
           guardians.until_true(lambda: guardians.found(drive.W, SHARE_HERE, "New group", label=True), 10))
     check("and says what the group would see",
           any(l.endswith(f"can see its address, {at}.") for l in lines("New group")))
+    asked = [l for l in lines("New group") if l.endswith(f"can see its address, {at}.")]
+    check("and what sharing is for, never that a no is safer (D280)",
+          any(l.startswith("Sharing your always-on device helps the people in this group reach you "
+                           "when your other devices are off.") for l in asked)
+          and not any("safe" in l for l in asked))
     before = ("Whoever you add, and anyone added later, will see the group's whole history: its "
               "messages and files, current and deleted.")
     check("the note on every add, before anyone is ticked (D254)", shows(before, "New group", 5))
@@ -212,10 +221,12 @@ def requests_wait(ana, bo, cy, dee):
     time.sleep(0.5)
     shot(OUT / "adding-5-request.png")
     tap("Introduce them")
-    check("Introduce them asks Cy whether to meet Bo",
+    check("Introduce them, the request's own yes, asks Cy whether to meet Bo (D284)",
           guardians.until_true(lambda: cy.ask({"cmd": "introductions"})["introductions"], 30))
-    check("and the card says it waits for Cy",
-          shows("You asked Cy whether to meet Bo. This waits for their answer."))
+    check("the service says the request was introduced, and the card that it waits for Cy",
+          guardians.until_true(lambda: any(r.get("introduced") for r in requests(ana)), 20)
+          and shows("You asked Cy whether to meet Bo. This waits for their answer."))
+    check("and offers it no more", not guardians.found(drive.W, "Introduce them", "Cardinal"))
     i = cy.ask({"cmd": "introductions"})["introductions"][0]
     cy.ask({"cmd": "introduction-accept", "id": i["id"]})
     check("Cy says yes, and Bo and Cy are contacts",
@@ -224,10 +235,21 @@ def requests_wait(ana, bo, cy, dee):
     check("and the request is no longer shown",
           guardians.until_true(lambda: first not in lines(), 30))
 
-    # Dee, in Garden too, asks to meet Bo: No thanks.
+    # Dee, in Garden too, asks to meet Bo: Ana introduces them, and Bo says
+    # no (D286): the card says so, untold to Dee, and offers it no more;
+    # then No thanks.
     dee.ask({"cmd": "group-connect", "group": garden, "who": member_id(dee, garden, "Bo")})
     until(lambda: requests(ana), "Ana is asked to introduce Dee to Bo", 60)
     check("Dee's request waits", shows("Dee asks to meet Bo, in Garden."))
+    tap("Introduce them")
+    until(lambda: bo.ask({"cmd": "introductions"})["introductions"], "Bo is asked to meet Dee", 30)
+    for i in bo.ask({"cmd": "introductions"})["introductions"]:
+        bo.ask({"cmd": "introduction-decline", "id": i["id"]})
+    check("Bo says no: the service says the request was refused (D286)",
+          guardians.until_true(lambda: any(r.get("refused") for r in requests(ana)), 60))
+    check("and the card says Bo said no, offering Introduce them no more",
+          shows("Bo said no.") and not guardians.found(drive.W, "Introduce them", "Cardinal"))
+    shot(OUT / "adding-5b-refused.png")
     tap("No thanks")
     check("No thanks declines it: the service lists it no longer",
           guardians.until_true(lambda: not requests(ana), 20)
@@ -274,12 +296,19 @@ def rejoin(ana, root):
     back = lambda: [l for l in said(root)[n:] if l.startswith("You are back in Garden.")]  # noqa: E731
     guardians.until_true(back, 10)
     r = group(ana, "Garden")["reach"]
-    words = {True: "Its people can see your always-on device's address.",
-             False: "Your always-on device is not shared with it."}
+    words = {True: "Your always-on device is still shared with Garden.",
+             False: "Your always-on device is not shared with Garden."}
     expect = "Your always-on device cannot be reached right now." if r.get("waiting") else words[r["shared"]]
     print("  rejoined:", back(), "reach", r, flush=True)
-    check("back in Garden, the window says how it stands for her always-on device (D278)",
+    check("back in Garden, the window says how it stands for her always-on device (D278, D280)",
           back() and expect in back()[0])
+    check("a yes given before leaving stands (D280)", r["shared"] is True or r.get("waiting") is True)
+    shot(OUT / "adding-7b-rejoined.png")
+    tap("Change")
+    check("Change opens Garden's Details, where the choice is",
+          guardians.until_true(lambda: guardians.found(drive.W, SHARE_HERE, "Cardinal"), 15))
+    shot(OUT / "adding-7c-change.png")
+    tap("Details")
 
 
 def programs(ana, bo, root):
@@ -334,13 +363,34 @@ def programs(ana, bo, root):
     check("the offer waits above her chats",
           guardians.until_true(lambda: any(l.startswith("Bo shared Picking days with you")
                                            for l in lines("Cardinal")), 20))
-    check("asking about her always-on device (D166: asked in the window that accepts it)",
-          any(l.startswith("If you share your always-on device with Picking days") for l in lines("Cardinal"))
+    check("asking about her always-on device (D166: asked in the window that accepts it, D280)",
+          any(l.startswith("Sharing your always-on device helps the people in Picking days reach you")
+              for l in lines("Cardinal"))
           and guardians.found(drive.W, "Join and share it", "Cardinal"))
     shot(OUT / "adding-9-app-offer.png")
     tap("Join and share it")
     check("Join and share it takes it up",
           guardians.until_true(lambda: not ana.ask({"cmd": "app-offers"})["offers"], 30))
+
+    # Another of Bo's, which Ana does not want: No thanks (D282).
+    started = calendar(bo, "new", "Mowing days")
+    until(lambda: questions(bo), "Bo is asked", 30)
+    bo.cli("approve", str(questions(bo)[0]["id"]))
+    finished(started, "Bo's calendar starts Mowing days")
+    sharing = calendar(bo, "share", "Mowing days")
+    until(lambda: questions(bo), "Bo is asked whom with", 30)
+    bo.cli("approve", str(questions(bo)[0]["id"]), "--with", "Ana")
+    finished(sharing, "and shares it with Ana")
+    until(lambda: ana.ask({"cmd": "app-offers"})["offers"], "Ana is offered Mowing days", 60)
+    check("Mowing days waits above her chats, with No thanks",
+          guardians.until_true(lambda: any(l.startswith("Bo shared Mowing days with you")
+                                           for l in lines("Cardinal")), 20)
+          and guardians.found(drive.W, "No thanks", "Cardinal"))
+    tap("No thanks")
+    check("No thanks says no to it: the service lists it no longer (`app-decline`)",
+          guardians.until_true(lambda: not ana.ask({"cmd": "app-offers"})["offers"], 30)
+          and guardians.until_true(lambda: not any(l.startswith("Bo shared Mowing days")
+                                                   for l in lines("Cardinal")), 15))
 
 
 def main():

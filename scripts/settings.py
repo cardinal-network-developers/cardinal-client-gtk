@@ -372,6 +372,32 @@ def storage(root):
         tap(e, "Starts before anyone signs in", "Cardinal")
         check("off again, so is the service",
               until_true(lambda: eve.ask({"cmd": "starts-at-boot"})["on"] is False, 15))
+
+        # D291: whether the network is metered, as the window knows it
+        # (GNetworkMonitor; CARDINAL_UI_METERED stands in), said while the
+        # window is open, power left to the service; it lapses as the window
+        # closes.
+        def closed(screen):
+            screen.close()
+            for line in screen.errors:
+                if "panicked" in line or "CRITICAL" in line:
+                    results.append((line, False))
+        closed(e)
+        e = None
+        metered = lambda: eve.ask({"cmd": "status"})["conditions"]["metered"]  # noqa: E731
+        check("with no window open, the service's own reading: not metered",
+              until_true(lambda: metered() is False, 15))
+        os.environ["CARDINAL_UI_METERED"] = "1"
+        try:
+            e = window(":89", eve, root, "settings")
+        finally:
+            os.environ.pop("CARDINAL_UI_METERED", None)
+        check("a window on a metered network says so, and the service takes it (`metered` alone)",
+              until_true(lambda: metered() is True, 20))
+        closed(e)
+        e = None
+        check("closed, the window's word lapses with its connection",
+              until_true(lambda: metered() is False, 20))
     finally:
         if e:
             e.close()

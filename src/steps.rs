@@ -114,7 +114,7 @@ pub struct Seen {
     pub endorsed: u64,
     pub confirmed: u64,
     pub in_effect: bool,
-    /// A finish the service stopped before its end: the words, once more.
+    /// The new words, until written down (`recover`'s `words`).
     pub words: Option<String>,
     pub pair_again: Vec<Remembered>,
     /// The person's other devices, as `status` lists them.
@@ -174,10 +174,9 @@ impl Seen {
             s.endorsed = n(r.endorsed);
             s.confirmed = n(r.confirmed);
             s.in_effect = r.in_effect == Some(true);
-            s.words = r
-                .words
-                .clone()
-                .filter(|w| r.finished == Some(true) && !w.trim().is_empty());
+            // Until written down (D199): after a recovery here, or a finish
+            // cut short (node 1c40cff gives them for both, D296).
+            s.words = r.words.clone().filter(|w| !w.trim().is_empty());
             s.pair_again = r
                 .pair_again
                 .iter()
