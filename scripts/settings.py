@@ -334,6 +334,38 @@ def storage(root):
             print("  shown:", shown, "\n  service:", [usage_line(u) for u in used()])
         time.sleep(1)
         e.shot("settings-14-storage.png")
+
+        # Piece 8: the journal named in Storage, and started afresh
+        # (`journal-replace`, D249); starting before anyone signs in, in
+        # General, with how the secrets are then kept (`starts-at-boot`).
+        journal = lambda: next((x["id"] for x in eve.ask({"cmd": "status"})["spaces"]
+                                if x["kind"] == "journal"), None)
+        was = journal()
+        check("Storage names her journal, and what it notes",
+              until_true(lambda: "Your journal" in lines(e)
+                         and any(x.startswith("What your devices note for you alone") for x in lines(e)), 10))
+        tap(e, "Start afresh")
+        check("Start afresh starts it again: another journal, and the page says so",
+              until_true(lambda: journal() not in (None, was), 20)
+              and until_true(lambda: "Your journal started afresh. It keeps what it noted, in less room."
+                             in lines(e), 10))
+        e.shot("settings-15-journal-afresh.png")
+        tap(e, "General", "Cardinal")
+        time.sleep(0.8)
+        check("General says whether this device starts before anyone signs in, off",
+              until_true(lambda: "Starts before anyone signs in" in lines(e), 10)
+              and eve.ask({"cmd": "starts-at-boot"})["on"] is False)
+        tap(e, "Starts before anyone signs in", "Cardinal")
+        check("on, the service is told so",
+              until_true(lambda: eve.ask({"cmd": "starts-at-boot"})["on"] is True, 15))
+        files = ("Cardinal keeps this device's secrets in files only your account can read, since it "
+                 "starts before anyone signs in.")
+        check("and the page says how its secrets are kept now",
+              until_true(lambda: any(x.startswith(files) for x in lines(e)), 15))
+        e.shot("settings-16-starts-at-boot.png")
+        tap(e, "Starts before anyone signs in", "Cardinal")
+        check("off again, so is the service",
+              until_true(lambda: eve.ask({"cmd": "starts-at-boot"})["on"] is False, 15))
     finally:
         if e:
             e.close()
