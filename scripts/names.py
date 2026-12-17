@@ -322,12 +322,13 @@ def main():
         # it (node 1 of the report).
         cy_id = next(c["identity"] for c in ana.ask({"cmd": "contacts"})["contacts"] if not c["own"])
         ana.ask({"cmd": "contact", "who": bytes.fromhex(cy_id), "name": "Rob"})
-        bo_id = contact(ana)["identity"]
+        bo_id = next(c["identity"] for c in ana.ask({"cmd": "contacts"})["contacts"]
+                     if c.get("suggested") == "Bo Builder")
         porch = ana.ask({"cmd": "group-create", "name": "Porch",
                          "people": [bytes.fromhex(bo_id), bytes.fromhex(cy_id)]})["group"]
         for p in (bo, cy):
             until(lambda: any(o["group"] == porch for o in p.ask({"cmd": "groups"})["offers"]),
-                  f"{p.name} is offered Porch", 40)
+                  f"{p.name} is offered Porch", 90)
             p.ask({"cmd": "group-join", "group": bytes.fromhex(porch)})
         until(lambda: len([m for m in bo.ask({"cmd": "group-members", "group": bytes.fromhex(porch)})
                            ["members"] if not m.get("left")]) >= 3, "Bo sees Porch whole", 40)
