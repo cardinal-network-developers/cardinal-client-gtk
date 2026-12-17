@@ -41,7 +41,9 @@ pub struct Notices {
 
 /// Where what has been told of is kept: the window's config directory.
 fn told_at() -> PathBuf {
-    glib::user_config_dir().join("cardinal-gtk/notices.json")
+    glib::user_config_dir()
+        .join(crate::DIR)
+        .join("notices.json")
 }
 
 pub(crate) fn now_ms() -> u64 {
@@ -402,9 +404,10 @@ pub fn desktop_entry(exe: &std::path::Path, at_login: bool) -> String {
         exe
     };
     format!(
-        "[Desktop Entry]\nType=Application\nName=Cardinal\nComment=Messages, calls and files with \
+        "[Desktop Entry]\nType=Application\nName={}\nComment=Messages, calls and files with \
          the people you know\nExec={exec}\nIcon=mail-send-receive\nTerminal=false\n\
          Categories=Network;InstantMessaging;\nStartupNotify=true\n{}",
+        crate::NAME,
         if at_login {
             "X-GNOME-Autostart-enabled=true\n"
         } else {
@@ -451,7 +454,7 @@ pub fn set_autostart(app_id: &str, on: bool) -> std::io::Result<()> {
 }
 
 /// The name the item has in Files' right-click menu, under Scripts.
-pub const FILES_ITEM: &str = "Share with Cardinal…";
+pub const FILES_ITEM: &str = "Share with Cardinal 2…";
 
 /// Where Files (Nautilus) looks for what its Scripts menu offers.
 pub fn files_item_path() -> PathBuf {
@@ -512,6 +515,24 @@ mod tests {
         assert!(turned_off(
             "[Desktop Entry]\nX-GNOME-Autostart-enabled=false\n"
         ));
+    }
+
+    /// The 2 line's window is its own application beside the 0.1.x one:
+    /// its id, folders, desktop entry, autostart and Files item are all
+    /// named apart, so that installing one changes nothing of the other.
+    #[test]
+    fn the_window_is_named_apart_from_the_0_1_window() {
+        assert_eq!(crate::APP_ID, "network.cardinal.Client2");
+        assert_eq!(crate::DIR, "cardinal2-gtk");
+        let at = autostart_path(crate::APP_ID);
+        assert!(
+            at.ends_with("autostart/network.cardinal.Client2.desktop"),
+            "{at:?}"
+        );
+        assert!(told_at().ends_with("cardinal2-gtk/notices.json"));
+        assert!(files_item_path().ends_with("nautilus/scripts/Share with Cardinal 2…"));
+        let e = desktop_entry(std::path::Path::new("/x"), false);
+        assert!(e.contains("\nName=Cardinal 2\n"), "{e}");
     }
 
     #[test]

@@ -52,7 +52,7 @@ def main():
                                 stderr=subprocess.DEVNULL)
         time.sleep(0.6)
         env = {**os.environ, "DISPLAY": notify.DISPLAY, "GDK_BACKEND": "x11", "GSK_RENDERER": "cairo",
-               "CARDINAL_SOCKET": str(desk.sock), "CARDINAL_UI_UNIQUE": "1", "NO_AT_BRIDGE": "1",
+               "CARDINAL2_SOCKET": str(desk.sock), "CARDINAL_UI_UNIQUE": "1", "NO_AT_BRIDGE": "1",
                "XDG_DATA_HOME": str(desk.home / "data"), "XDG_CONFIG_HOME": str(desk.home / "config"),
                "CARDINAL_UI_ALWAYS_ACTIVE": "1", "GTK_A11Y": "none",
                "CARDINAL_UI_SOUND": "none"}

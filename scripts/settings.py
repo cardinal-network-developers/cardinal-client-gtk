@@ -2,7 +2,7 @@
 """"Is this your network?" and settings, by real clicks, judged by the service.
 
 Ana's service is told her router is one hardware address and Cy's another
-(CARDINAL_TEST_ROUTER_MAC), so each asks; a router asked is on loopback,
+(CARDINAL2_TEST_ROUTER_MAC), so each asks; a router asked is on loopback,
 where nothing answers, so no real router is ever asked. Ana says No to the
 quiet notice; Cy says Yes. In Settings, opened from the menu, Ana's network
 is marked hers and not again, asking routers is turned off and on for all
@@ -14,8 +14,8 @@ so the part is run only where the service says its radio cannot be used
 (`available: false`), and the page is to say why in the service's words,
 read off the window from the selection (python3-gi with GTK 4, as in
 refused.py). Di's service has a simulated radio too old for the long
-advertisements Cardinal needs (CARDINAL_TEST_BLE_ETHER with
-CARDINAL_TEST_BLE_TOO_OLD, which reach no real radio): her page says so,
+advertisements Cardinal needs (CARDINAL2_TEST_BLE_ETHER with
+CARDINAL2_TEST_BLE_TOO_OLD, which reach no real radio): her page says so,
 and its switch stays off. Storage (D85): Eve writes a file twice, so the
 first version is history; her page says, for each space, what this device
 holds of it ("Files X, history Y, log Z", read off the window as it reports
@@ -94,11 +94,11 @@ def found_all(screen):
 
 def person(root, name, router):
     if router:
-        os.environ["CARDINAL_TEST_ROUTER_MAC"] = router
+        os.environ["CARDINAL2_TEST_ROUTER_MAC"] = router
     else:
-        os.environ.pop("CARDINAL_TEST_ROUTER_MAC", None)
+        os.environ.pop("CARDINAL2_TEST_ROUTER_MAC", None)
     p = Person(root, name)
-    os.environ.pop("CARDINAL_TEST_ROUTER_MAC", None)
+    os.environ.pop("CARDINAL2_TEST_ROUTER_MAC", None)
     return p
 
 
@@ -223,12 +223,12 @@ def too_old(root):
     stays off when clicked."""
     ether = Path(root) / "ether"
     ether.mkdir()
-    os.environ.update({"CARDINAL_TEST_BLE_ETHER": str(ether), "CARDINAL_TEST_BLE_TOO_OLD": "1"})
+    os.environ.update({"CARDINAL2_TEST_BLE_ETHER": str(ether), "CARDINAL2_TEST_BLE_TOO_OLD": "1"})
     try:
         di = person(root, "Di", "02:00:5e:00:00:03")
     finally:
-        os.environ.pop("CARDINAL_TEST_BLE_ETHER", None)
-        os.environ.pop("CARDINAL_TEST_BLE_TOO_OLD", None)
+        os.environ.pop("CARDINAL2_TEST_BLE_ETHER", None)
+        os.environ.pop("CARDINAL2_TEST_BLE_TOO_OLD", None)
     d = None
     try:
         di.cli("init", "--yes", "--name", "Di")
@@ -283,11 +283,11 @@ def usage_line(u):
 
 def storage(root):
     """What each space costs on Eve's device, and Empty now (D85)."""
-    os.environ["CARDINAL_TEST_FREE_MIN_AGE_MS"] = "0"
+    os.environ["CARDINAL2_TEST_FREE_MIN_AGE_MS"] = "0"
     try:
         eve = person(root, "Eve", None)
     finally:
-        os.environ.pop("CARDINAL_TEST_FREE_MIN_AGE_MS", None)
+        os.environ.pop("CARDINAL2_TEST_FREE_MIN_AGE_MS", None)
     e = None
     try:
         eve.cli("init", "--yes", "--name", "Eve")

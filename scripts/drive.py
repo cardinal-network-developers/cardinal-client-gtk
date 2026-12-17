@@ -58,7 +58,7 @@ results = []
 def first_run(root, out, env):
     """A person with no command line sets up in the window."""
     fresh = Person(root, "Fresh")
-    client = subprocess.Popen([CLIENT], env={**env, "CARDINAL_SOCKET": str(fresh.sock)},
+    client = subprocess.Popen([CLIENT], env={**env, "CARDINAL2_SOCKET": str(fresh.sock)},
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         time.sleep(2)
@@ -121,7 +121,7 @@ def joining(root, out, env, ana):
     says the power it joins at, which its service then holds."""
     new = Person(root, "Second")
     said = Path(root) / "second-said"
-    client = subprocess.Popen([CLIENT], env={**env, "CARDINAL_SOCKET": str(new.sock),
+    client = subprocess.Popen([CLIENT], env={**env, "CARDINAL2_SOCKET": str(new.sock),
                                              "CARDINAL_UI_SAID": str(said)},
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
@@ -222,7 +222,7 @@ def main():
         time.sleep(0.6)
         places = Path(root) / "places.json"
         env = {**os.environ, "DISPLAY": DISPLAY, "GDK_BACKEND": "x11", "GSK_RENDERER": "cairo",
-               "CARDINAL_SOCKET": str(ana.sock), "NO_AT_BRIDGE": "1", "XDG_DATA_HOME": str(Path(root) / "data"),
+               "CARDINAL2_SOCKET": str(ana.sock), "NO_AT_BRIDGE": "1", "XDG_DATA_HOME": str(Path(root) / "data"),
                "CARDINAL_UI_ALWAYS_ACTIVE": "1", "CARDINAL_UI_PLACES": str(places)}
         global W
         W = Win(DISPLAY, places, xdo, out)

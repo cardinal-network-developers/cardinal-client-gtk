@@ -106,7 +106,7 @@ struct State {
     /// that cannot say.
     hosting: Option<model::HostingList>,
     /// Each hosting as a card in the conversation, as this device saw it,
-    /// and whose they are (kept under `cardinal-gtk` in the data directory).
+    /// and whose they are (kept under `cardinal2-gtk` in the data directory).
     host_cards: Vec<model::HostCard>,
     host_cards_whose: Option<String>,
     /// The network this device is on, by its router, as last said.
@@ -122,9 +122,6 @@ struct State {
     narrow: bool,
     /// Files is too narrow for its time column, beside Chats or alone.
     files_narrow: bool,
-    /// What `hello` said of the interface: groups made for a call, and
-    /// ringing some of a group, are offered only from 3 on.
-    api: u64,
     /// Who is in each group made for a call, and each one offered, by the
     /// group's id, as `group-members` last said: how each is shown, and
     /// which holds just the people wanted.
@@ -546,10 +543,8 @@ struct SettingsPage {
 }
 
 struct Add {
-    /// Whom the invitation is for, as the person calls them (D110): shown
-    /// to a service that keeps it.
+    /// Whom the invitation is for, as the person calls them (D110).
     meant_for: gtk::Entry,
-    meant_for_box: gtk::Box,
     /// "Your invitation (for Bob) is ready."
     ready: gtk::Label,
     hosts_only: gtk::CheckButton,
@@ -601,11 +596,9 @@ struct Setup {
     /// recovery has come.
     fingerprint: gtk::Label,
     progress: gtk::Box,
-    /// Shown once the recovery is in effect: when the devices were lost,
-    /// and Finish.
+    /// Shown once the recovery is in effect: Finish. Nothing is asked of
+    /// when the devices were lost: the review after it replaces that (D212).
     finishing: gtk::Box,
-    lost_part: gtk::Box,
-    lost_when: gtk::DropDown,
     recover_finish: gtk::Button,
     finish_said: gtk::Label,
     /// More guardians: their invitation, or one made here for a guardian
@@ -3436,7 +3429,6 @@ fn build_add() -> (gtk::ScrolledWindow, Add) {
     meant_for.update_property(&[Property::Label("Who the invitation is for")]);
     meant_for.set_activates_default(false);
     meant_for_box.append(&meant_for);
-    meant_for_box.set_visible(false);
     invite.append(&meant_for_box);
     let make = gtk::Button::with_label("Invite someone");
     make.add_css_class("suggested-action");
@@ -3511,7 +3503,6 @@ fn build_add() -> (gtk::ScrolledWindow, Add) {
         s.clone(),
         Add {
             meant_for,
-            meant_for_box,
             ready,
             hosts_only,
             address,
@@ -3613,21 +3604,6 @@ fn build_setup() -> (gtk::ScrolledWindow, Setup) {
     let progress = column(4);
     reading.append(&progress);
     let finishing = column(8);
-    // Asked only where the recovery removes devices.
-    let lost_part = column(8);
-    lost_part.append(&label("When did you lose your devices?", &["heading"]));
-    let lost_how = label(
-        "What they wrote before then is kept. Anything written with them after that \
-         is set aside, since someone else may have them now.",
-        &["dim-label"],
-    );
-    lost_how.set_wrap(true);
-    lost_how.set_max_width_chars(WORDS_WIDE);
-    lost_part.append(&lost_how);
-    let lost_when = gtk::DropDown::from_strings(&LOST_WHEN.map(|(w, _)| w));
-    lost_when.update_property(&[Property::Label("When did you lose your devices?")]);
-    lost_part.append(&lost_when);
-    finishing.append(&lost_part);
     let recover_finish = gtk::Button::with_label("Finish");
     recover_finish.add_css_class("suggested-action");
     finishing.append(&recover_finish);
@@ -3801,8 +3777,6 @@ fn build_setup() -> (gtk::ScrolledWindow, Setup) {
         fingerprint,
         progress,
         finishing,
-        lost_part,
-        lost_when,
         recover_finish,
         finish_said,
         another_code,
@@ -4294,7 +4268,6 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
             files_narrow: false,
             prefs_open: false,
             drafts: Default::default(),
-            api: 0,
             call_members: Default::default(),
             call_names: Default::default(),
             call_group: None,
@@ -4475,9 +4448,7 @@ fn app_actions(ui: &Rc<Ui>) {
     let u = ui.clone();
     group.connect_activate(move |_, _| new_group(&u));
     app.add_action(&group);
-    // Offered once the service says it can (`api` 3).
     let group_call = gio::SimpleAction::new("new-group-call", None);
-    group_call.set_enabled(false);
     let u = ui.clone();
     group_call.connect_activate(move |_, _| new_group_call(&u));
     app.add_action(&group_call);
@@ -4749,7 +4720,7 @@ fn refresh_app_toggles(app: &gtk::Application) {
 
 /// Where this device keeps its conversation text size.
 fn text_size_at() -> std::path::PathBuf {
-    glib::user_data_dir().join("cardinal-gtk").join("text-size")
+    glib::user_data_dir().join(crate::DIR).join("text-size")
 }
 
 fn read_text_size() -> u32 {
@@ -5081,14 +5052,14 @@ const AWAY: &str = "Cardinal isn't running";
 /// And where one is there and says nothing.
 const SILENT: &str = "Cardinal isn't answering";
 /// And where a service answers that this window cannot speak with.
-const ANOTHER_VERSION: &str = "Update Cardinal";
+const ANOTHER_VERSION: &str = "Cardinal speaks something else";
 
 /// Where this window notes the always-on devices it has seen for one
 /// person's data, so that it asks about a new one once.
 fn seen_devices_at(whose: &str) -> std::path::PathBuf {
     let name: String = whose.chars().filter(char::is_ascii_alphanumeric).collect();
     glib::user_data_dir()
-        .join("cardinal-gtk")
+        .join(crate::DIR)
         .join(format!("always-on-{name}"))
 }
 
@@ -5629,34 +5600,23 @@ async fn load(ui: &Rc<Ui>) {
     let hello = service::asked(iface::HelloArgs::new()).await;
     let api_said = hello.as_ref().ok().map(|h| h.api);
     let fits = service::fits(api_said);
-    // A service older than the records this window reads: what it says
-    // cannot be read, so nothing is asked of it but to be updated.
+    // A service of the 2 line's interface, but before the line's first
+    // version: what it says cannot be read, so nothing is asked of it.
     if let Some(h) = hello.as_ref().ok().filter(|h| fits && !service::new_enough(&h.version)) {
-        eprintln!("cardinal-gtk: the service is {}, older than {}", h.version, iface::MIN_SERVICE);
-        ui.away.set_text(service::UPDATE_THE_SERVICE);
+        let [a, b, c] = service::FIRST;
+        eprintln!("cardinal2-gtk: the service is {}, before {a}.{b}.{c}", h.version);
+        ui.away.set_text(service::NOT_READ);
         ui.away_page.set_title(ANOTHER_VERSION);
         ui.whole.set_visible_child_name("away");
         return;
     }
-    if fits {
-        let api = api_said.unwrap_or(service::API);
-        ui.state.borrow_mut().api = api;
-        ui.add.meant_for_box.set_visible(api >= service::API_SIMPLIFIED);
-        if let Some(a) = ui
-            .app
-            .lookup_action("new-group-call")
-            .and_downcast::<gio::SimpleAction>()
-        {
-            a.set_enabled(api >= service::API_CALL_GROUPS);
-        }
-    }
     if !fits {
-        // A service too old to know `hello` answers, and that is not the same
-        // as nothing being there.
+        // A service that answers `hello` with another interface, or does
+        // not answer it at all, is not the same as nothing being there.
         let running = service::running();
         ui.away_page.set_title(if running { ANOTHER_VERSION } else { AWAY });
         ui.away.set_text(if running {
-            "Cardinal on this computer is a different version. Update it with `cardinal update`."
+            service::NOT_READ
         } else {
             "Cardinal is not running on this computer."
         });
@@ -5857,7 +5817,7 @@ fn network_dismissed_at(network: &str) -> std::path::PathBuf {
         .filter(char::is_ascii_alphanumeric)
         .collect();
     glib::user_data_dir()
-        .join("cardinal-gtk")
+        .join(crate::DIR)
         .join(format!("network-not-now-{name}"))
 }
 
@@ -7600,7 +7560,6 @@ fn answer_with_reach(ui: &Rc<Ui>, share: bool) {
 fn draw_group_call(ui: &Rc<Ui>, call: &iface::Call, state: &str) {
     let c = &ui.calling;
     let group = call.group;
-    let calls_here = ui.state.borrow().api >= service::API_CALL_GROUPS;
     let members: Vec<iface::Member> = {
         let st = ui.state.borrow();
         st.call_group
@@ -7637,10 +7596,10 @@ fn draw_group_call(ui: &Rc<Ui>, call: &iface::Call, state: &str) {
     let live = state == "live";
     let mine = members.iter().find(|m| m.you).map_or("", |m| &*m.role);
     let may = group.is_none() || model::may_add_people(mine);
-    c.add_offered.set((calls_here && live, may));
+    c.add_offered.set((live, may));
     c.in_group.set(group.is_some());
     let admins: Vec<String> = call.admins.iter().flatten().map(|m| m.name.clone()).collect();
-    let why = (calls_here && live && !may).then(|| model::who_adds_line(&admins));
+    let why = (live && !may).then(|| model::who_adds_line(&admins));
     c.add_why.set_text(why.as_deref().unwrap_or(""));
     // The list Who is in it opens: the group as it is shown, then each
     // member with their role mark, on the call, or Ring for a contact who
@@ -7650,7 +7609,7 @@ fn draw_group_call(ui: &Rc<Ui>, call: &iface::Call, state: &str) {
     let on_call: std::collections::HashSet<[u8; 8]> =
         call.voices.iter().flatten().map(|v| v.identity).collect();
     type Shown = ([u8; 8], String, String, Option<String>, bool, bool);
-    let shown: Vec<Shown> = if calls_here && live && group.is_some() {
+    let shown: Vec<Shown> = if live && group.is_some() {
         members
             .iter()
             .filter(|m| !m.you && model::still_in(m))
@@ -8014,9 +7973,7 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
         chat.no_route.set_visible(false);
     }
     chat.add_people.set_visible(c.admin && c.open());
-    let calls_here = ui.state.borrow().api >= service::API_CALL_GROUPS;
-    chat.keep
-        .set_visible(calls_here && c.for_call && c.admin && c.open());
+    chat.keep.set_visible(c.for_call && c.admin && c.open());
     draw_moves(ui, c);
     // A group that ended here is kept to read, and nothing more.
     draw_writing(ui, c);
@@ -8720,7 +8677,7 @@ fn hosting_card(ui: &Rc<Ui>, h: &model::Hosting, list: &model::HostingList) -> g
 fn host_cards_at(whose: &str) -> std::path::PathBuf {
     let name: String = whose.chars().filter(char::is_ascii_alphanumeric).collect();
     glib::user_data_dir()
-        .join("cardinal-gtk")
+        .join(crate::DIR)
         .join(format!("host-cards-{name}.json"))
 }
 
@@ -11229,7 +11186,7 @@ fn file_popover(
 
 /// A folder of this window's own cache.
 fn cache(what: &str) -> std::path::PathBuf {
-    glib::user_cache_dir().join("cardinal-gtk").join(what)
+    glib::user_cache_dir().join(crate::DIR).join(what)
 }
 
 /// Opens a file in the application this computer opens such files with.
@@ -12712,33 +12669,6 @@ fn choose_guardians(ui: &Rc<Ui>) {
 /// How wide, in characters, the words of the recovery pages grow.
 const WORDS_WIDE: i32 = 64;
 
-/// When the person says they lost their devices, as offered: what they
-/// wrote before then is kept (`recover-finish`, `lost_at`).
-const LOST_WHEN: [(&str, u8); 5] = [
-    ("I am not sure, or more than a week ago", 0),
-    ("Within the last hour", 1),
-    ("Earlier today", 2),
-    ("Yesterday", 3),
-    ("In the last week", 4),
-];
-
-/// The moment, in ms, the choice made of [`LOST_WHEN`] stands for: the
-/// start of the day or hour, so that nothing after the loss is kept.
-fn lost_at(choice: u32) -> Option<u64> {
-    let now = glib::DateTime::now_local().ok()?;
-    let midnight = |d: &glib::DateTime| {
-        glib::DateTime::from_local(d.year(), d.month(), d.day_of_month(), 0, 0, 0.0).ok()
-    };
-    let at = match LOST_WHEN.get(choice as usize)?.1 {
-        1 => now.add_hours(-1).ok()?,
-        2 => midnight(&now)?,
-        3 => midnight(&now.add_days(-1).ok()?)?,
-        4 => midnight(&now.add_days(-7).ok()?)?,
-        _ => return None,
-    };
-    u64::try_from(at.to_unix()).ok().map(|s| s * 1000)
-}
-
 /// How far a recovery has come, a line a step, as the service says.
 fn draw_progress(ui: &Rc<Ui>, v: &iface::RecoverReply) {
     let s = &ui.setup;
@@ -12758,7 +12688,6 @@ fn draw_progress(ui: &Rc<Ui>, v: &iface::RecoverReply) {
     }
     let in_effect = shown.in_effect;
     s.finishing.set_visible(in_effect);
-    s.lost_part.set_visible(shown.lost);
     s.another_code.set_sensitive(!in_effect);
     s.another.set_sensitive(!in_effect);
     s.invite_here.set_sensitive(!in_effect);
@@ -12795,8 +12724,7 @@ fn show_new_words(ui: &Rc<Ui>, v: &model::NewWords) {
 /// Finishes a recovery in effect: this device becomes the person's.
 fn finish_recovery(ui: &Rc<Ui>, without_account: bool) {
     let s = &ui.setup;
-    let asked = s.lost_part.is_visible();
-    let req = recover_finish(lost_at(s.lost_when.selected()).filter(|_| asked), without_account);
+    let req = recover_finish(without_account);
     s.busy.set(true);
     s.recover_finish.set_sensitive(false);
     s.finish_said.set_text("Finishing…");
@@ -13429,12 +13357,11 @@ pub(crate) fn recover_start(code: Option<&str>) -> iface::RecoverStartArgs {
     }
 }
 
-/// Finishing a recovery in effect: from when the devices were lost, and
-/// whether without the account.
-pub(crate) fn recover_finish(lost_at: Option<u64>, without_account: bool) -> iface::RecoverFinishArgs {
+/// Finishing a recovery in effect: whether without the account. Nothing
+/// says when the devices were lost (D212).
+pub(crate) fn recover_finish(without_account: bool) -> iface::RecoverFinishArgs {
     iface::RecoverFinishArgs {
         without_account: without_account.then_some(true),
-        lost_at,
     }
 }
 
@@ -14121,12 +14048,7 @@ fn undo_refusal(ui: &Rc<Ui>) {
 fn make_invitation(ui: &Rc<Ui>) {
     let hosts_only = ui.add.hosts_only.is_active();
     let address = ui.add.address.text().trim().to_owned();
-    // Whom it is for, only to a service that keeps it.
-    let meant_for = if ui.state.borrow().api >= service::API_SIMPLIFIED {
-        ui.add.meant_for.text().trim().to_owned()
-    } else {
-        String::new()
-    };
+    let meant_for = ui.add.meant_for.text().trim().to_owned();
     let req = invite_for(hosts_only, &address, &meant_for);
     let ui = ui.clone();
     glib::spawn_future_local(async move {

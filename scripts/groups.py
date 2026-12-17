@@ -396,7 +396,7 @@ def main():
                                 stderr=subprocess.DEVNULL)
         time.sleep(0.6)
         env = {**os.environ, "DISPLAY": drive.DISPLAY, "GDK_BACKEND": "x11", "GSK_RENDERER": "cairo",
-               "CARDINAL_SOCKET": str(ana.sock), "NO_AT_BRIDGE": "1", "XDG_DATA_HOME": str(Path(root) / "data"),
+               "CARDINAL2_SOCKET": str(ana.sock), "NO_AT_BRIDGE": "1", "XDG_DATA_HOME": str(Path(root) / "data"),
                "CARDINAL_UI_ALWAYS_ACTIVE": "1", "XDG_CACHE_HOME": str(root / "cache"),
                "CARDINAL_UI_PLACES": str(root / "places.json")}
         drive.W = Win(drive.DISPLAY, root / "places.json", xdo, OUT)
@@ -414,7 +414,7 @@ def main():
                 except subprocess.TimeoutExpired:
                     client.kill()
                 (root / "places.json").unlink(missing_ok=True)
-            client = subprocess.Popen([CLIENT], env={**env, "CARDINAL_SOCKET": str(p.sock)},
+            client = subprocess.Popen([CLIENT], env={**env, "CARDINAL2_SOCKET": str(p.sock)},
                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             time.sleep(2)
             win = xdo("search", "--name", "^Cardinal$").split()

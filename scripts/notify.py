@@ -218,7 +218,7 @@ def main():
                                 stderr=subprocess.DEVNULL)
         time.sleep(0.6)
         env = {**os.environ, "DISPLAY": DISPLAY, "GDK_BACKEND": "x11", "GSK_RENDERER": "cairo",
-               "CARDINAL_SOCKET": str(ana.sock), "CARDINAL_UI_UNIQUE": "1", "NO_AT_BRIDGE": "1",
+               "CARDINAL2_SOCKET": str(ana.sock), "CARDINAL_UI_UNIQUE": "1", "NO_AT_BRIDGE": "1",
                "XDG_DATA_HOME": str(ana.home / "data"), "XDG_CONFIG_HOME": str(ana.home / "config"),
                "CARDINAL_UI_ALWAYS_ACTIVE": "1", "GTK_A11Y": "none",
                "CARDINAL_UI_SOUND": str(player),
@@ -242,7 +242,7 @@ def main():
         shot("notify-1-window.png")
         check("the backlog at first start is not told of", server.notes() == [])
         check("a desktop entry is made where there is none, so GNOME can name the app",
-              (ana.home / "data/applications/network.cardinal.Client.desktop").exists())
+              (ana.home / "data/applications/network.cardinal.Client2.desktop").exists())
 
         # Closed, it goes on.
         click(CLOSE)
@@ -260,7 +260,7 @@ def main():
         check("it offers Mark as read and Open", set(first["actions"].values()) >= {"Mark as read", "Open"}
               and "default" in first["actions"])
         check("it is a message, from this app", first["hints"].get("category") == "im.received"
-              and first["hints"].get("desktop-entry") == "network.cardinal.Client")
+              and first["hints"].get("desktop-entry") == "network.cardinal.Client2")
         until(lambda: sounds.exists() and "message-new-instant" in sounds.read_text(), "a sound", 5)
         check("with the sound theme's new message sound", True)
 
@@ -319,7 +319,7 @@ def main():
         check("and the window already running shows itself", client.poll() is None)
 
         # Open at login, in Preferences › General.
-        autostart = ana.home / "config/autostart/network.cardinal.Client.desktop"
+        autostart = ana.home / "config/autostart/network.cardinal.Client2.desktop"
         key("ctrl+comma")
         time.sleep(1.2)
         shot("notify-3-menu.png")

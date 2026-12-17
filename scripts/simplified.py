@@ -11,21 +11,23 @@ by what the services hold, with screenshots to read:
   (D109): "Reached Bob again.", and nothing new made; and one of hers
   that he takes up, which her window tells of as it happens;
 - what programs ask (D105), answered in the window: the calendar
-  (`cardinal-calendar`, beside CARDINAL_BIN) starts one of Ana's, shares
+  (`cardinal-calendar`, beside CARDINAL2_BIN) starts one of Ana's, shares
   it with Ben, and asks to see one of the two of Ben's she has joined,
   which she picks; Preferences › Programs lists what each program may see
   by what it is, and Revoke revokes one;
-- with CARDINAL_OLD_BIN, the release before: if it is from after D113
-  (0.1.30 on), Quinn's laptop, updated, and her phone left on it: what
-  either writes reaches the other, and neither is said to run older
-  software, by the service or in Your devices;
-- with software from before D113 (0.1.29 and earlier: CARDINAL_PRE_D113_BIN,
-  or CARDINAL_OLD_BIN if it is that old): Olga's laptop, updated, and her
-  phone left on it, which cannot sync with it (D113): Your devices says to
-  update the phone; and Pat's laptop, on this software, adding a phone on
-  it, which Your devices says to update from the pairing on, and still
-  after the laptop's service restarts.
-  Without either, that part says SKIP.
+- with CARDINAL_OLD_BIN, the release before, of the 2 line (0.2.0 on):
+  Quinn's laptop, updated, and her phone left on it: what either writes
+  reaches the other, and neither is said to run other software, by the
+  service or in Your devices;
+- with software from before D113 (0.1.29 and earlier: CARDINAL_PRE_D113_BIN):
+  Olga's laptop, updated, and her phone left on it, which cannot sync with
+  it (D113): Your devices says so of the phone; and Pat's laptop, on this
+  software, adding a phone on it, which Your devices says so of from the
+  pairing on, and still after the laptop's service restarts.
+  These are the cross-version checks. The 2 line has no earlier release
+  yet, and a 2 line service never meets 1 line software (D194), so
+  without them each says CROSS-VERSION SKIPPED, which a release run
+  reports and does not count as failed (scripts/drives.py).
 
 Same isolation as scene.py.
 
@@ -55,9 +57,10 @@ OLD_BIN = os.environ.get("CARDINAL_OLD_BIN")
 
 
 def version(bin_):
-    """What `bin_ --version` says, as numbers: (0, 1, 30) for "cardinal 0.1.30"."""
+    """What `bin_ --version` says, as numbers: (0, 2, 0) for "cardinal2 0.2.0",
+    (0, 1, 29) for "cardinal 0.1.29"."""
     out = subprocess.run([bin_, "--version"], capture_output=True, text=True, timeout=20).stdout
-    m = re.fullmatch(r"cardinal (\d+)\.(\d+)\.(\d+)", out.strip())
+    m = re.fullmatch(r"cardinal2? (\d+)\.(\d+)\.(\d+)", out.strip())
     if not m:
         raise SystemExit(f"{bin_} --version: {out!r}, not cardinal and a version")
     return tuple(map(int, m.groups()))
@@ -66,12 +69,22 @@ def version(bin_):
 # D113 (0.1.30) changed how devices compare what they hold: software from
 # before it cannot sync with this, and the service says so (old_software).
 D113 = (0, 1, 30)
+# The 2 line's first release: the release before is of the line or nothing.
+FIRST = (0, 2, 0)
 OLD_VERSION = version(OLD_BIN) if OLD_BIN else None
+if OLD_VERSION and OLD_VERSION < FIRST:
+    raise SystemExit(f"CARDINAL_OLD_BIN is {OLD_VERSION}, not of the 2 line")
 PRE_D113_BIN = os.environ.get("CARDINAL_PRE_D113_BIN")
 if PRE_D113_BIN and version(PRE_D113_BIN) >= D113:
     raise SystemExit(f"CARDINAL_PRE_D113_BIN is {version(PRE_D113_BIN)}, not from before D113")
-if not PRE_D113_BIN and OLD_VERSION and OLD_VERSION < D113:
-    PRE_D113_BIN = OLD_BIN
+# What Your devices says of a device on software from before D113.
+OLD_SOFTWARE = "Speaks something this app doesn't, so the two sync nothing."
+
+
+def cross_skipped(what):
+    """A cross-version check with nothing to run against, said and not
+    counted (scripts/drives.py)."""
+    print(f"CROSS-VERSION SKIPPED {what}", flush=True)
 CALENDAR = Path(scene.BIN).with_name("cardinal-calendar")
 results = []
 skipped = []
@@ -119,7 +132,7 @@ def shot(name):
 
 def window(root, sock, said):
     env = {**os.environ, "DISPLAY": DISPLAY, "GDK_BACKEND": "x11", "GSK_RENDERER": "cairo",
-           "CARDINAL_SOCKET": str(sock), "NO_AT_BRIDGE": "1",
+           "CARDINAL2_SOCKET": str(sock), "NO_AT_BRIDGE": "1",
            "CARDINAL_UI_ALWAYS_ACTIVE": "1", "XDG_DATA_HOME": str(root / "data"),
            "XDG_CACHE_HOME": str(root / "cache"), "XDG_CONFIG_HOME": str(root / "config"),
            "CARDINAL_UI_PLACES": str(root / "places.json"), "CARDINAL_UI_SAID": str(said)}
@@ -182,7 +195,7 @@ def contacts(p):
 def calendar(p, *args):
     """The calendar program, at `p`'s application socket (beside its
     control socket, `s`, as the service puts it)."""
-    env = {**p.env, "CARDINAL_APP_SOCKET": str(p.sock.with_name(p.sock.name + "-apps"))}
+    env = {**p.env, "CARDINAL2_APP_SOCKET": str(p.sock.with_name(p.sock.name + "-apps"))}
     return subprocess.Popen([str(CALENDAR), *args], env=env, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, text=True)
 
@@ -451,8 +464,8 @@ def pair(new, old):
         if not line:
             raise SystemExit("pair ended early")
         line = line.strip()
-        if line.startswith("cardinal pair "):
-            code = line.removeprefix("cardinal pair ").split()[0]
+        if line.startswith("cardinal2 pair "):
+            code = line.removeprefix("cardinal2 pair ").split()[0]
         m = re.search(r"--at \S*:(\d+)", line)
         if m:
             at = f"127.0.0.1:{m.group(1)}"
@@ -463,8 +476,8 @@ def older_device(root, out):
     """Olga's phone and laptop on the release before; the laptop updated."""
     global W
     if not PRE_D113_BIN:
-        skipped.append("older device: no software from before D113 (CARDINAL_PRE_D113_BIN)")
-        print("SKIP older device: no software from before D113 (CARDINAL_PRE_D113_BIN, v0.1.29)")
+        cross_skipped("older device: a 2 line service never meets software from before D113 "
+                      "(D194; CARDINAL_PRE_D113_BIN)")
         return None
     phone = fresh(root, "Olga", PRE_D113_BIN)
     laptop = fresh(root, "Laptop", PRE_D113_BIN, init=False)
@@ -526,7 +539,7 @@ def release_before(root):
 
 
 def restart(p):
-    """`p`'s service stopped and started again, on CARDINAL_BIN."""
+    """`p`'s service stopped and started again, on CARDINAL2_BIN."""
     p.stop()
     p.sock.unlink(missing_ok=True)
     p.bin = scene.BIN
@@ -576,8 +589,8 @@ def main():
         guardians.call.OUT = OUT
         log = root / "said"
         client = window(root, ana.sock, log)
-        check("the window speaks the service's interface (api 4)",
-              ana.ask({"cmd": "hello"})["api"] == 4 and guardians.found(W, "New chat", "Cardinal"))
+        check("the window speaks the service's interface (api 5)",
+              ana.ask({"cmd": "hello"})["api"] == 5 and guardians.found(W, "New chat", "Cardinal"))
 
         invitations(root, ana, thunder, log)
         programs(root, ana, ben)
@@ -586,7 +599,9 @@ def main():
         stop(client)
         client = None
 
-        if OLD_VERSION and OLD_VERSION >= D113:
+        if not OLD_VERSION:
+            cross_skipped("release before: the 2 line has no earlier release yet (CARDINAL_OLD_BIN)")
+        else:
             quinn = release_before(root)
             people.extend(quinn)
             client = window(root, quinn[1].sock, root / "said-quinn")
@@ -609,8 +624,7 @@ def main():
             client = window(root, olga[1].sock, root / "said-olga")
             tap("Your devices")
             check("Your devices says to update the phone",
-                  guardians.until_true(lambda: "Runs an older version, which cannot sync with this "
-                                       "one: update it." in lines(), 30))
+                  guardians.until_true(lambda: OLD_SOFTWARE in lines(), 30))
             time.sleep(0.8)
             shot("simplified-10-older-device.png")
             check("the window stays up", client.poll() is None)
@@ -624,7 +638,7 @@ def main():
             people.extend([laptop, phone])
             client = window(root, laptop.sock, root / "said-pat")
             tap("Your devices")
-            sentence = "Runs an older version, which cannot sync with this one: update it."
+            sentence = OLD_SOFTWARE
             check("Your devices says to update the phone that paired",
                   guardians.until_true(lambda: sentence in lines(), 30))
             time.sleep(0.8)

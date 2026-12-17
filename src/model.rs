@@ -703,9 +703,10 @@ pub struct DeviceShown {
 }
 
 /// What is said of one of the person's devices that runs software the
-/// service cannot sync with (`old_software`, D113).
-pub const OLD_SOFTWARE: &str =
-    "Runs an older version, which cannot sync with this one: update it.";
+/// service cannot sync with (`old_software`, D113): what is known, and
+/// nothing of updating (D132). A service of the 2 line never meets the
+/// software D113 names (D194), so it is not said there.
+pub const OLD_SOFTWARE: &str = "Speaks something this app doesn't, so the two sync nothing.";
 
 impl From<&iface::Device> for DeviceShown {
     fn from(d: &iface::Device) -> Self {
@@ -928,6 +929,8 @@ pub fn no_guarding() -> iface::GuardingReply {
         named_in_change: Vec::new(),
         now_ms: 0,
         no_longer_needed: Vec::new(),
+        lost_held: None,
+        lost_held_words: None,
     }
 }
 
@@ -1373,8 +1376,6 @@ pub struct Progress {
     /// Each step, whether it is done, and what is said of it.
     pub steps: Vec<(bool, String)>,
     pub in_effect: bool,
-    /// Whether the service asks when the devices were lost.
-    pub lost: bool,
     /// How much of the person's the guardians gave back.
     pub held: u64,
 }
@@ -1453,7 +1454,6 @@ pub fn progress(r: &iface::RecoverReply) -> Progress {
             n(r.held),
         ),
         in_effect,
-        lost: r.lost_devices.as_ref().is_some_and(|l| !l.is_empty()),
         held: n(r.held),
     }
 }
@@ -1633,23 +1633,24 @@ impl Conversation {
     }
 
     /// Whether the group moved on to something this software cannot
-    /// check (D112): closed here until Cardinal is updated, not ended.
-    pub fn needs_update(&self) -> bool {
+    /// check (D112): closed here, not ended. The service says so in D132's
+    /// words: "This app can't follow Garden club: it uses a format this app
+    /// doesn't read".
+    pub fn cannot_follow(&self) -> bool {
         self.ended
             .as_deref()
-            .is_some_and(|e| e.trim().starts_with("Update to "))
+            .is_some_and(|e| e.trim().starts_with("This app can't follow "))
     }
 
     /// Why a group ended here, and that it stays to read. One this
-    /// software cannot follow (D112) has not ended: the service says to
-    /// update ("Update to follow Garden club"), and it stays as it was
-    /// until then.
+    /// software cannot follow (D112) has not ended: the service's sentence,
+    /// and that it stays as it was.
     pub fn ended_line(&self) -> Option<String> {
         let why = self.ended.as_deref()?.trim().trim_end_matches('.');
-        if self.needs_update() {
+        if self.cannot_follow() {
             return Some(format!(
-                "{why}. Until then, what was written here stays, to read, and nothing new can \
-                 be written here."
+                "{why}. What was written here stays, to read, and nothing new can be written \
+                 here."
             ));
         }
         Some(format!(
@@ -2086,8 +2087,8 @@ impl Conversation {
     /// connected"), how many for a group. How they are reached is said one
     /// level down, in Details › Connection ([`Conversation::connection`]).
     pub fn standing(&self) -> String {
-        if self.needs_update() {
-            "Update Cardinal to follow it".to_owned()
+        if self.cannot_follow() {
+            "This app can't follow it".to_owned()
         } else if self.ended.is_some() {
             "Ended".to_owned()
         } else if self.is_group() {
@@ -6034,18 +6035,19 @@ mod tests {
         assert_eq!(club.standing(), "Ended");
         assert!(club.moved_line().is_none());
         // A successor this software cannot follow (D112): the service's
-        // sentence, said once, and not as an ending.
+        // sentence (D132's words), said once, and not as an ending; nothing
+        // of updating.
         let newer = Conversation {
             name: "Family".into(),
-            ended: Some("Update to follow Family".into()),
+            ended: Some("This app can't follow Family: it uses a format this app doesn't read".into()),
             ..club.clone()
         };
         assert_eq!(
             newer.ended_line().unwrap(),
-            "Update to follow Family. Until then, what was written here stays, to read, and \
-             nothing new can be written here."
+            "This app can't follow Family: it uses a format this app doesn't read. What was \
+             written here stays, to read, and nothing new can be written here."
         );
-        assert_eq!(newer.standing(), "Update Cardinal to follow it");
+        assert_eq!(newer.standing(), "This app can't follow it");
         assert!(!newer.open());
         // A service that says none of it says nothing.
         for line in [

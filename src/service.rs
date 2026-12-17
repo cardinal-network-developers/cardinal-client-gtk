@@ -21,34 +21,49 @@ use crate::api::Value;
 #[cfg(test)]
 use crate::named;
 
-/// The interface this client was written for.
-pub const API: u64 = 2;
-/// The interface with groups made for a call and ringing some of a group
-/// (D92 to D94): against an older service the window offers neither, since
-/// it would ignore their arguments.
-pub const API_CALL_GROUPS: u64 = 3;
-/// The simplified specification (D102 to D113): a program asks for one
-/// space, picked by the person (`spaces`, `space`); an invitation may say
-/// whom it is meant for (`meant_for`). Against an older service the window
-/// offers neither: it would ignore what it does not know.
-pub const API_SIMPLIFIED: u64 = 4;
+/// The line this window belongs to (`cardinal_update::LINE` in the node):
+/// its service's command, socket and environment are named by it, so that
+/// it runs beside a 0.1.x window and service, whose are `cardinal`.
+pub const LINE: &str = "cardinal2";
+
+/// The interface this window speaks: the 2 line's, from its fresh start
+/// (D194). Every service of the line says 5; none says less.
+pub const API: u64 = 5;
 
 /// Whether this window speaks the interface a service says (`hello`'s
-/// `api`): the one it was written for, the one with call groups, or the
-/// simplified one.
+/// `api`): 5, and only 5.
 pub fn fits(api: Option<u64>) -> bool {
-    api.is_some_and(|a| (API..=API_SIMPLIFIED).contains(&a))
+    api == Some(API)
 }
-/// What the window says, in place of everything, to a service older than
-/// the records it reads ([`new_enough`]): it cannot read what one says.
-pub const UPDATE_THE_SERVICE: &str = "Cardinal's service on this computer is older than this \
-     window. Update the service with `cardinal update`.";
+
+/// What the window says, in place of everything, to a service it cannot
+/// read: one whose `hello` says an interface other than this window's, or
+/// a version before the line's first ([`new_enough`]). It says what it
+/// knows, and nothing of what to do (D132).
+pub const NOT_READ: &str = "Cardinal's service on this computer speaks something this window \
+     doesn't.";
+
+/// The first version of the 2 line: a service that says less is not of it.
+pub const FIRST: [u64; 3] = [0, 2, 0];
 
 /// Whether this window can read what a service says, by `hello`'s
-/// `version`: `cardinal_interface::MIN_SERVICE` (0.1.27) or newer, read as
-/// the crate reads a version (a pre-release is older than its release).
+/// `version`: a version as the interface crate reads one, strictly
+/// (`cardinal_interface::new_enough`), and [`FIRST`] or later, a pre-release
+/// coming before its release.
 pub fn new_enough(version: &str) -> bool {
-    cardinal_interface::new_enough(version)
+    if !cardinal_interface::new_enough(version) {
+        return false;
+    }
+    let (numbers, pre) = match version.split_once('-') {
+        Some((n, pre)) => (n, Some(pre)),
+        None => (version, None),
+    };
+    let have: Vec<u64> = numbers.split('.').filter_map(|n| n.parse().ok()).collect();
+    match have.as_slice().cmp(&FIRST[..]) {
+        std::cmp::Ordering::Greater => true,
+        std::cmp::Ordering::Equal => pre.is_none(),
+        std::cmp::Ordering::Less => false,
+    }
 }
 
 /// How long a reply is waited for before the person is told that it is (the
@@ -60,16 +75,21 @@ pub const NO_ANSWER_YET: &str = "Cardinal has not answered yet. It may still be 
 /// How often to look for a service that went away.
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
 
-/// Where the service listens, as `cardinal` itself works it out.
+/// Where the service listens, as `cardinal2` itself works it out for its
+/// default data: `CARDINAL2_SOCKET`, else `cardinal2.sock` in the runtime
+/// directory, else `control.sock` in `~/.local/share/cardinal2`.
 pub fn socket() -> PathBuf {
-    if let Some(s) = std::env::var_os("CARDINAL_SOCKET").filter(|s| !s.is_empty()) {
+    if let Some(s) = std::env::var_os("CARDINAL2_SOCKET").filter(|s| !s.is_empty()) {
         return s.into();
     }
     if let Some(d) = std::env::var_os("XDG_RUNTIME_DIR").filter(|s| !s.is_empty()) {
-        return PathBuf::from(d).join("cardinal.sock");
+        return PathBuf::from(d).join(format!("{LINE}.sock"));
     }
     let home = std::env::var_os("HOME").unwrap_or_default();
-    PathBuf::from(home).join(".local/share/cardinal/control.sock")
+    PathBuf::from(home)
+        .join(".local/share")
+        .join(LINE)
+        .join("control.sock")
 }
 
 /// Whether anything is listening there at all, whatever it then answers:
@@ -118,22 +138,26 @@ pub fn recv(s: &Socket) -> io::Result<Option<Vec<u8>>> {
     Ok(Some(buf))
 }
 
+/// What is said of a request the service does not know.
+pub const UNKNOWN_HERE: &str = "Cardinal's service on this computer doesn't know how to do \
+     this: it speaks something this window doesn't.";
+
 /// How long the service's program may take to say what data is there.
 const SAYS_WITHIN: Duration = Duration::from_secs(20);
 
-/// The `cardinal` command: `CARDINAL_BIN` names it for a test, and it is
+/// The `cardinal2` command: `CARDINAL2_BIN` names it for a test, and it is
 /// otherwise the one a person would run. Every Linux install has it; the
-/// service's own program, `cardinald`, is not shipped beside it.
+/// service's own program, `cardinald2`, is not shipped beside it.
 fn program() -> Option<PathBuf> {
-    let named = std::env::var_os("CARDINAL_BIN").filter(|s| !s.is_empty());
+    let named = std::env::var_os("CARDINAL2_BIN").filter(|s| !s.is_empty());
     named.map(PathBuf::from).or_else(|| {
         let path = std::env::var_os("PATH")?;
-        let mut found = std::env::split_paths(&path).map(|dir| dir.join("cardinal"));
+        let mut found = std::env::split_paths(&path).map(|dir| dir.join(LINE));
         found.find(|c| c.is_file())
     })
 }
 
-/// What `cardinal store` says of the data the service would start on, as
+/// What `cardinal2 store` says of the data the service would start on, as
 /// the record `cardinald --store` writes (`apps.md`, What the program
 /// says), asked when no service answers: a socket says nothing of why
 /// nothing listens on it. It starts nothing and changes nothing. Nothing,
@@ -155,7 +179,7 @@ pub(crate) fn store_said(msg: &[u8]) -> Option<cardinal_interface::StoreReply> {
     reply_fields(&mut w, msg, &At::Top("--store")).ok()
 }
 
-/// What `cardinal status` says when no service answers: that one is
+/// What `cardinal2 status` says when no service answers: that one is
 /// starting on the data, or why the data cannot be held, or that none is
 /// running. It answers at once, and starts and changes nothing. Nothing,
 /// if it cannot be asked, or if a service answered it after all.
@@ -164,7 +188,7 @@ pub fn why_not_answering() -> Option<String> {
     (!ok).then_some(err)
 }
 
-/// Runs the `cardinal` command with one argument: whether it succeeded,
+/// Runs the `cardinal2` command with one argument: whether it succeeded,
 /// what it wrote to its standard output as it is, and to its standard
 /// error as text. Nothing, if it cannot be asked about
 /// the same Cardinal as the window, or takes too long.
@@ -173,7 +197,7 @@ fn run(what: &str) -> Option<(bool, Vec<u8>, String)> {
     // only when both are named, or neither: asked with one of them, it
     // would speak of some other Cardinal's data.
     let named = |v: &str| std::env::var_os(v).is_some_and(|s| !s.is_empty());
-    if named("CARDINAL_SOCKET") != named("CARDINAL_HOME") {
+    if named("CARDINAL2_SOCKET") != named("CARDINAL2_HOME") {
         return None;
     }
     let mut child = std::process::Command::new(program()?)
@@ -285,7 +309,7 @@ pub(crate) fn pages(s: &Socket, req: &Value) -> Result<Value, api::Refused> {
     }
     if left_out > 0 {
         let cmd = req["cmd"].as_str().unwrap_or("");
-        eprintln!("cardinal-gtk: {left_out} of {cmd}'s items too large for a message left out");
+        eprintln!("cardinal2-gtk: {left_out} of {cmd}'s items too large for a message left out");
     }
     let mut whole = whole.unwrap_or_default();
     if let Some(m) = whole.as_object_mut() {
@@ -299,13 +323,11 @@ pub(crate) fn pages(s: &Socket, req: &Value) -> Result<Value, api::Refused> {
 #[cfg(test)]
 const MOST_PAGES: usize = 10_000;
 
-/// What the service said, for a person: a request the service does not know
-/// means the service is older than this window, which a person can fix.
+/// What the service said, for a person: of a request the service does not
+/// know, what is known, and nothing of what to do (D132).
 fn said(r: &api::Refused) -> String {
     if r.status == api::UNKNOWN_REQUEST {
-        "The Cardinal service on this computer is older than this window. Update it \
-         (cardinal update) to do this."
-            .to_owned()
+        UNKNOWN_HERE.to_owned()
     } else {
         r.why.clone()
     }
@@ -316,25 +338,77 @@ mod tests {
     use super::*;
     use cardinal_encoding::Record;
 
-    /// A service older than 0.1.27, or one whose version this window
-    /// cannot read, is told to be updated; 0.1.27 and later are read.
+    /// Only a service of the 2 line is read: one that says interface 5 and
+    /// is 0.2.0 or later. Earlier versions, a pre-release of 0.2.0, one
+    /// whose version cannot be read, and every other interface, the 1
+    /// line's 2 to 4 among them, are said in the same words, with nothing
+    /// of updating (D132).
     #[test]
-    fn a_service_older_than_the_records_is_to_be_updated() {
-        for old in ["0.1.26", "0.1.27-rc1", "0.0.99", "v0.1.27", "stand-in", "", "0.1"] {
+    fn only_a_service_of_the_2_line_is_read() {
+        for old in [
+            "0.1.31",
+            "0.1.27",
+            "0.2.0-rc1",
+            "0.0.99",
+            "v0.2.0",
+            "stand-in",
+            "",
+            "0.2",
+        ] {
             assert!(!new_enough(old), "{old}");
         }
-        for new in ["0.1.27", "0.1.28", "0.2.0", "1.0.0"] {
+        for new in ["0.2.0", "0.2.1", "0.3.0", "1.0.0", "0.2.1-rc1"] {
             assert!(new_enough(new), "{new}");
         }
-        assert!(UPDATE_THE_SERVICE.contains("Update the service"));
+        for api in [None, Some(2), Some(3), Some(4), Some(6)] {
+            assert!(!fits(api), "{api:?}");
+        }
+        assert!(fits(Some(5)));
+        for words in [NOT_READ, UNKNOWN_HERE] {
+            let l = words.to_lowercase();
+            for never in ["update", "older", "newer", "cardinal update"] {
+                assert!(!l.contains(never), "{words}");
+            }
+        }
     }
 
     #[test]
-    fn a_request_an_older_service_does_not_know_is_said_plainly() {
+    fn a_request_the_service_does_not_know_is_said_plainly() {
         let unknown = api::Refused::new(api::UNKNOWN_REQUEST, "this service has no request 105");
-        assert!(said(&unknown).starts_with("The Cardinal service on this computer is older"));
+        assert_eq!(said(&unknown), UNKNOWN_HERE);
         let failed = api::Refused::new(1, "Ana is not listed");
         assert_eq!(said(&failed), "Ana is not listed");
+    }
+
+    /// The service is looked for where `cardinal2` puts it, never where
+    /// the 0.1.x service is: `CARDINAL2_SOCKET`, else `cardinal2.sock` in
+    /// the runtime directory. `CARDINAL_SOCKET` is the other line's.
+    #[test]
+    fn the_service_is_looked_for_where_cardinal2_listens() {
+        // No other test asks where the service is but the one of streams,
+        // which sets CARDINAL2_SOCKET; this one runs in a child, alone.
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "service::tests::where_the_service_is",
+                "--nocapture",
+            ])
+            .env_remove("CARDINAL2_SOCKET")
+            .env("CARDINAL_SOCKET", "/nowhere/cardinal.sock")
+            .env("XDG_RUNTIME_DIR", "/run/user/1000")
+            .env("CARDINAL_GTK_WHERE", "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(said.contains("AT /run/user/1000/cardinal2.sock\n"), "{said}");
+    }
+
+    /// For the test above, in its own process.
+    #[test]
+    fn where_the_service_is() {
+        if std::env::var_os("CARDINAL_GTK_WHERE").is_some() {
+            println!("AT {}", socket().display());
+        }
     }
 
     /// A service older than this interface, on a socket of a stream, is
@@ -351,7 +425,7 @@ mod tests {
             "a socket of messages reaches no stream"
         );
         // No other test asks where the service is.
-        std::env::set_var("CARDINAL_SOCKET", &path);
+        std::env::set_var("CARDINAL2_SOCKET", &path);
         assert!(running());
         let _ = std::fs::remove_dir_all(&dir);
         assert!(!running());
@@ -970,7 +1044,7 @@ mod tests {
         assert_eq!(asked_job, asked(s, served));
         assert_eq!(by_job[0].as_ref().unwrap().name, "Ana");
         assert_eq!(by_job[2].as_ref().unwrap_err().why, "the service refused me (7)");
-        assert!(by_job[3].as_ref().unwrap_err().why.contains("older than this window"));
+        assert_eq!(by_job[3].as_ref().unwrap_err().why, UNKNOWN_HERE);
         assert_eq!(by_job[4].as_ref().unwrap_err().status, api::MALFORMED);
     }
 
@@ -1445,7 +1519,7 @@ pub(crate) fn whole_on<A: Ask>(s: &Socket, args: &A) -> Result<A::Reply, api::Re
 /// each too large for a message on its own.
 fn left_out(name: &str, n: usize) {
     if n > 0 {
-        eprintln!("cardinal-gtk: {n} of {name}'s items too large for a message left out");
+        eprintln!("cardinal2-gtk: {n} of {name}'s items too large for a message left out");
     }
 }
 

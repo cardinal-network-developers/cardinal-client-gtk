@@ -12,8 +12,8 @@ whom it is for. The window shows the five words to read out and how far the
 recovery has come, and adds Bo's recovery invitation, read from the QR code
 in Bo's window. Bo agrees and confirms in his
 window, with the five words; Cy through the service. The new device's window
-says when it is in effect and the account is back, asks when the devices
-were lost, and Finish makes the device Ana's: new words, then "Pair your
+says when it is in effect and the account is back, asks nothing of when the
+devices were lost (D212), and Finish makes the device Ana's: new words, then "Pair your
 other devices again". Her contacts are back; Bo's window says, under her
 name, that she was recovered by guardians she chose. No camera, no
 microphone; same isolation as scene.py.
@@ -161,17 +161,13 @@ def main():
         check("the new device sees it in effect, its account given back",
               until_true(lambda: (lambda v: v.get("in_effect") and v.get("held"))(new.ask({"cmd": "recover"})), 60))
 
-        # When were the devices lost, and Finish.
+        # Finish, and nothing asked of when the devices were lost: the
+        # review after it replaces that (D212).
         until(lambda: found(n, "Finish"), "the window offers to finish", 10)
         probe("finish", n)
         n.shot("recovering-8-in-effect.png")
-        tap(n, "I am not sure, or more than a week ago")
-        time.sleep(0.6)
-        n.xdo("key", "Down")
-        n.xdo("key", "Return")
-        check("the window asks when the devices were lost",
-              until_true(lambda: found(n, "Within the last hour"), 5))
-        n.shot("recovering-9-lost-when.png")
+        check("the window asks nothing of when the devices were lost (D212)",
+              not found(n, "I am not sure, or more than a week ago", sensitive=None))
         tap(n, "Finish")
         check("Finish makes the new device Ana's",
               until_true(lambda: new.ask({"cmd": "status"}).get("identity") == ana_id, 60))

@@ -1,8 +1,8 @@
 [package]
-name = "cardinal-gtk"
+name = "cardinal2-gtk"
 version = "0.1.0"
 edition = "2021"
-description = "Cardinal for the Linux desktop: a thin window on the Cardinal service"
+description = "Cardinal for the Linux desktop, the 2 line: a thin window on the cardinal2 service"
 license = "MIT OR Apache-2.0"
 
 [dependencies]

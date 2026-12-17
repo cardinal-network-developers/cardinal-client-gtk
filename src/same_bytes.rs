@@ -148,7 +148,7 @@ fn files_requests_say_what_they_said_by_name() {
     same(named!({"cmd": "put", "from": disk.clone(), "to": "Trip"}), ui::put(&disk.to_string_lossy(), "Trip"));
     same(named!({"cmd": "put", "from": "/home/a/x.txt", "to": "People/Ana"}), ui::put("/home/a/x.txt", "People/Ana"));
     same(named!({"cmd": "copy", "from": "People/Ana/x.txt", "to": ""}), ui::copy_to_mine("People/Ana/x.txt"));
-    let out = std::path::PathBuf::from("/home/a/.cache/cardinal-gtk/open/17/plan.txt");
+    let out = std::path::PathBuf::from("/home/a/.cache/cardinal2-gtk/open/17/plan.txt");
     same(named!({"cmd": "save", "path": from, "to": out.clone()}), ui::save_out(from, &out, None));
     let version = 3u64;
     same(
@@ -445,7 +445,7 @@ fn message_changes_say_what_they_said_by_name() {
             ui::about("edit-message", &key, named!({"id": api::id(M), "text": "lunch at one?"})),
             ui::edit_message(whose.clone(), &m(), "lunch at one?"),
         );
-        let kept = std::path::PathBuf::from("/home/a/.cache/cardinal-gtk/conversations/x/0/plan.pdf");
+        let kept = std::path::PathBuf::from("/home/a/.cache/cardinal2-gtk/conversations/x/0/plan.pdf");
         for (index, to) in [(0usize, kept), (3, std::path::PathBuf::from("/tmp/a photo.jpg"))] {
             same(
                 ui::about("save-attachment", &key, named!({"id": api::id(M), "index": index, "to": to.clone()})),
@@ -688,17 +688,13 @@ fn guardian_and_recovery_requests_say_what_they_said_by_name() {
     for code in ["cardinal:AAAA", ""] {
         same(named!({"cmd": "recover-start", "code": code}), ui::recover_start(Some(code)));
     }
-    for lost in [None, Some(1_767_225_600_000u64)] {
-        for without in [false, true] {
-            let mut old = named!({"cmd": "recover-finish"});
-            if let Some(at) = lost {
-                old["lost_at"] = named!(at);
-            }
-            if without {
-                old["without_account"] = named!(true);
-            }
-            same(old, ui::recover_finish(lost, without));
+    // Nothing says when the devices were lost (D212): `lost_at` is gone.
+    for without in [false, true] {
+        let mut old = named!({"cmd": "recover-finish"});
+        if without {
+            old["without_account"] = named!(true);
         }
+        same(old, ui::recover_finish(without));
     }
     // A kept change, by the group it moved to; those shown, seen.
     same(named!({"cmd": "recover-undo", "to": api::id(&g())}), ui::recover_undo(&gb()));

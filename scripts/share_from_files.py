@@ -29,7 +29,7 @@ OUT = Path(out_arg or scene.HERE / "shots")
 # Dialogs open at the screen's corner, with no window manager here.
 SHARE_SEARCH = (190, 70)
 SHARE_MESSAGE = (190, 383)
-APP = ("network.cardinal.Client", "/network/cardinal/Client")
+APP = ("network.cardinal.Client2", "/network/cardinal/Client2")
 results = []
 
 
@@ -102,7 +102,7 @@ def main():
         time.sleep(0.6)
         data = root / "data"
         env = {**os.environ, "DISPLAY": drive.DISPLAY, "GDK_BACKEND": "x11", "GSK_RENDERER": "cairo",
-               "CARDINAL_SOCKET": str(ana.sock), "CARDINAL_UI_UNIQUE": "1", "NO_AT_BRIDGE": "1",
+               "CARDINAL2_SOCKET": str(ana.sock), "CARDINAL_UI_UNIQUE": "1", "NO_AT_BRIDGE": "1",
                "XDG_DATA_HOME": str(data), "XDG_CONFIG_HOME": str(root / "config"),
                "XDG_CACHE_HOME": str(root / "cache"),
                "CARDINAL_UI_ALWAYS_ACTIVE": "1"}
@@ -110,7 +110,7 @@ def main():
         client = subprocess.Popen([CLIENT], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         time.sleep(2.5)
 
-        script = data / "nautilus" / "scripts" / "Share with Cardinal…"
+        script = data / "nautilus" / "scripts" / "Share with Cardinal 2…"
         set_item(True)
         until(script.exists, "the item in Files' menu", 10)
         check("Share from Files puts an item in Files' Scripts menu", os.access(script, os.X_OK))

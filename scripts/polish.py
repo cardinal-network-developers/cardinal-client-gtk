@@ -154,7 +154,7 @@ def names(p, path=""):
 
 def window(root, sock, extra, wrap=()):
     env = {**os.environ, "DISPLAY": DISPLAY, "GDK_BACKEND": "x11", "GSK_RENDERER": "cairo",
-           "CARDINAL_SOCKET": str(sock), "NO_AT_BRIDGE": "1",
+           "CARDINAL2_SOCKET": str(sock), "NO_AT_BRIDGE": "1",
            "CARDINAL_UI_ALWAYS_ACTIVE": "1", "XDG_DATA_HOME": str(root / "data"),
            "XDG_CACHE_HOME": str(root / "cache"), "XDG_CONFIG_HOME": str(root / "config"),
            "CARDINAL_UI_OPENED": str(root / "opened.txt"),
@@ -221,7 +221,7 @@ def main():
             print("holding: DISPLAY", DISPLAY, "root", root, flush=True)
             time.sleep(int(HOLD))
             return 0
-        thumbs = root / "cache/cardinal-gtk/thumbs"
+        thumbs = root / "cache/cardinal2-gtk/thumbs"
         files_drawn = lambda: [t for t in thumbs.glob("file-*.png")] if thumbs.exists() else []
 
         # Files: small pictures, two columns, who added what.
@@ -359,7 +359,7 @@ def main():
         seen = Path(opened.read_text().split()[-1])
         check(f"a click on it opens it, under its own name ({seen.name})", seen.name == "photo.jpg")
         check("kept in a folder of the conversation's, as it came",
-              (root / "cache/cardinal-gtk/conversations") in seen.parents
+              (root / "cache/cardinal2-gtk/conversations") in seen.parents
               and seen.read_bytes() == (root / "photo.jpg").read_bytes())
         click(place("photo.jpg", label=False), 3)
         shot("polish-gtk-11b-picture-menu.png")

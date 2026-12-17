@@ -126,7 +126,7 @@ def main():
                                 stderr=subprocess.DEVNULL)
         time.sleep(0.6)
         env = {**os.environ, "DISPLAY": drive.DISPLAY, "GDK_BACKEND": "x11", "GSK_RENDERER": "cairo",
-               "CARDINAL_SOCKET": str(ana.sock), "NO_AT_BRIDGE": "1", "XDG_DATA_HOME": str(Path(root) / "data"),
+               "CARDINAL2_SOCKET": str(ana.sock), "NO_AT_BRIDGE": "1", "XDG_DATA_HOME": str(Path(root) / "data"),
                "CARDINAL_UI_ALWAYS_ACTIVE": "1", "XDG_CACHE_HOME": str(root / "cache"),
                "CARDINAL_UI_OPENED": str(opened), "CARDINAL_UI_PICK": str(root / "photo.jpg"),
                "CARDINAL_UI_PLACES": str(root / "places.json"), "CARDINAL_UI_SAID": str(said_log)}
@@ -168,7 +168,7 @@ def main():
         got = versions_of("plan.txt", title, "By Bo", "the plan\n")
         shot(OUT / "files-1b-shared-versions.png")
         check("an earlier version is opened from the conversation's folder",
-              "/cardinal-gtk/conversations/" in str(got))
+              "/cardinal2-gtk/conversations/" in str(got))
         check("and opening it brings nothing back", saved(ana, "People/Bo/plan.txt") == "Bo's plan\n")
         tap("Restore", title)
         until(lambda: saved(bo, "People/Ana/plan.txt") == "the plan\n", "restored for Bo too", 20)
@@ -262,7 +262,7 @@ def main():
         got = last_opened()
         check(f"an earlier version of one's own opens under its own name, as it was ({got})",
               got.name == "plan-2.txt" and got.read_text() == "the plan\n"
-              and "/cardinal-gtk/open/" in str(got))
+              and "/cardinal2-gtk/open/" in str(got))
         check("and opening it brings nothing back", content() == "a changed plan\n")
         tap("Restore", title)
         until(lambda: content() == "the plan\n", "the earlier version restored", 15)
@@ -349,7 +349,7 @@ def main():
         bo.ask({"cmd": "say", "who": "Ana", "text": "a picture", "attach": [str(root / "photo.jpg")]})
         until(lambda: ana.ask({"cmd": "conversations"})["conversations"][0]["unread"], "the picture arrives", 15)
         click(place("Bo", label=False, where=lambda p: p["x"] < 330))
-        kept = lambda: list((root / "cache/cardinal-gtk/conversations").glob("*/*/photo.jpg"))
+        kept = lambda: list((root / "cache/cardinal2-gtk/conversations").glob("*/*/photo.jpg"))
         until(kept, "the picture kept to show", 15)
         time.sleep(1)
         shot(OUT / "files-5-picture.png")
@@ -396,7 +396,7 @@ def main():
         got = versions_of("list.txt", "Versions of list.txt", "By Bo", "eggs\n")
         shot(OUT / "files-9-group-versions.png")
         check("an earlier version in a group's folder is opened from its conversation's folder",
-              "/cardinal-gtk/conversations/g_" in str(got))
+              "/cardinal2-gtk/conversations/g_" in str(got))
         tap("Close", "Versions of list.txt")
     finally:
         if client:

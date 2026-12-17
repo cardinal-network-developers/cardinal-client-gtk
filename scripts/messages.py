@@ -103,7 +103,7 @@ def main():
                                 stderr=subprocess.DEVNULL)
         time.sleep(0.6)
         env = {**os.environ, "DISPLAY": DISPLAY, "GDK_BACKEND": "x11", "GSK_RENDERER": "cairo",
-               "CARDINAL_SOCKET": str(ana.sock), "NO_AT_BRIDGE": "1", "XDG_DATA_HOME": str(Path(root) / "data"),
+               "CARDINAL2_SOCKET": str(ana.sock), "NO_AT_BRIDGE": "1", "XDG_DATA_HOME": str(Path(root) / "data"),
                "CARDINAL_UI_ALWAYS_ACTIVE": "1", "CARDINAL_UI_OPEN": "person:Ben",
                "CARDINAL_UI_PICK": str(Path(root) / "plans.pdf"),
                "CARDINAL_UI_SAVE_DIR": str(Path(root) / "saved"),
@@ -137,7 +137,7 @@ def main():
         guardians.until_true(lambda: not guardians.found(W, "Reply", "Cardinal"), 5)
 
         # The conversation's text size, from the keyboard, kept per device.
-        kept = Path(root) / "data/cardinal-gtk/text-size"
+        kept = Path(root) / "data/cardinal2-gtk/text-size"
         xdo("key", "ctrl+plus")
         check("Ctrl+plus makes the conversation's text larger, and says so",
               guardians.until_true(lambda: "Text size 115%" in guardians.lines(W, "Cardinal"), 5))

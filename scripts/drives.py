@@ -21,7 +21,13 @@ does not pass by skipping: a part that cannot run here (no Xvfb, no
 xdotool, no GStreamer, a script that says SKIP) is counted as failed, with
 the reason. Otherwise a skip is said as one, and is not a pass.
 
-CARDINAL_BIN, CARDINAL_TMP and the scripts' other settings pass through.
+A cross-version check with nothing to run against (the 2 line has no
+earlier release yet, and never meets 1 line software, D194) says
+CROSS-VERSION SKIPPED: the part still passes on its other checks, even
+in a release run, and the table and the last line say what was skipped.
+
+CARDINAL2_BIN, CARDINAL_TMP, DRIVE_PORTS (the block of ports the services
+listen on, scripts/scene.py) and the scripts' other settings pass through.
 Each part uses fixed X display numbers; DRIVE_DISPLAY_OFFSET (default 0)
 adds to every one, so that two runs on one machine can each have their own.
 """
@@ -74,6 +80,7 @@ PARTS = [
 BY_NAME = {p[0]: p for p in PARTS}
 SUMMARY = re.compile(r"^\s*(\d+) passed, (\d+) failed\s*$", re.MULTILINE)
 SKIP = re.compile(r"^SKIP\b.*$", re.MULTILINE)
+CROSS = re.compile(r"^CROSS-VERSION SKIPPED (.*)$", re.MULTILINE)
 
 
 def words(var):
@@ -96,12 +103,12 @@ def chosen():
 def missing(needs):
     """Why a part cannot run here, or None."""
     tools = ROOT.parent / ".tools/root/usr/bin/xdotool"
-    client = ROOT / "target/debug/cardinal-gtk"
-    daemon = Path(os.environ.get("CARDINAL_BIN", ROOT.parent / "node/target/debug/cardinal"))
+    client = ROOT / "target/debug/cardinal2-gtk"
+    daemon = Path(os.environ.get("CARDINAL2_BIN", ROOT.parent / "node/target/debug/cardinal2"))
     if not client.is_file():
         return f"no window built at {client}"
     if not daemon.is_file():
-        return f"no service at {daemon} (CARDINAL_BIN)"
+        return f"no service at {daemon} (CARDINAL2_BIN)"
     if not shutil.which("Xvfb"):
         return "no Xvfb"
     if not shutil.which("dbus-run-session"):
@@ -172,7 +179,9 @@ def run(part, logs, release):
             passed = len(re.findall(r"^PASS\b", text, re.MULTILINE))
             failed = len(re.findall(r"^FAIL\b", text, re.MULTILINE))
         skips = SKIP.findall(text)
-        r = {"name": name, "secs": time.monotonic() - began, "passed": passed, "failed": failed}
+        cross = CROSS.findall(text)
+        r = {"name": name, "secs": time.monotonic() - began, "passed": passed, "failed": failed,
+             "cross": cross}
         if timer_hit:
             r["state"], r["why"] = "FAIL", f"timed out after {secs} s"
         elif code != 0:
@@ -184,10 +193,12 @@ def run(part, logs, release):
             r["state"], r["why"] = "FAIL", f"a release run does not skip: {skips[0]}"
         elif skips:
             r["state"], r["why"] = "SKIP", f"passed, but skipped: {skips[0]}"
+        elif cross:
+            r["state"], r["why"] = "ok", f"cross-version skipped: {'; '.join(cross)}"
         else:
             r["state"], r["why"] = "ok", ""
     print(f"TIME {name} {r['secs']:.0f}", flush=True)
-    if r["state"] != "ok":
+    if r["state"] != "ok" or r["why"]:
         print(f"{r['state']} {name}: {r['why']}", flush=True)
     return r
 
@@ -213,8 +224,10 @@ def main():
               + (f"  {r['why']}" if r["why"] else ""))
     bad = [r for r in rs if r["state"] == "FAIL"]
     skipped = [r for r in rs if r["state"] == "SKIP"]
+    cross = sum(len(r.get("cross", ())) for r in rs)
     print(f"\n{len(rs) - len(bad) - len(skipped)} parts passed, {len(bad)} failed, {len(skipped)} skipped; "
           f"{sum(r['passed'] for r in rs)} checks passed, {sum(r['failed'] for r in rs)} failed; "
+          f"{cross} cross-version checks skipped, with nothing to run against; "
           f"{time.monotonic() - began:.0f} s")
     return 1 if bad or not rs else 0
 

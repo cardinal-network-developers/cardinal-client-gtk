@@ -12,7 +12,7 @@ conversation with a last message and one without, a message that replies,
 is edited, has a reaction and a file and one that has none of them, a
 group's message with who wrote it, a call ringing, live, in a group with
 who rings, and how one ended, folders of people, of groups and plain ones.
-CARDINAL_BIN picks the service, as in every drive.
+CARDINAL2_BIN picks the service, as in every drive.
 """
 import os
 import sys

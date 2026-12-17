@@ -141,7 +141,7 @@ def main():
         # the program it asks speaks of this data and no other.
         env = {**ana.env, "DISPLAY": drive.DISPLAY, "GDK_BACKEND": "x11", "GSK_RENDERER": "cairo",
                "NO_AT_BRIDGE": "1", "XDG_DATA_HOME": str(Path(root) / "data"), "CARDINAL_UI_ALWAYS_ACTIVE": "1",
-               "CARDINAL_BIN": BIN, "XDG_CACHE_HOME": str(root / "cache"),
+               "CARDINAL2_BIN": BIN, "XDG_CACHE_HOME": str(root / "cache"),
                "CARDINAL_UI_PLACES": str(root / "places.json")}
         global PLACES
         PLACES = root / "places.json"

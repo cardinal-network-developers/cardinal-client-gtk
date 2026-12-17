@@ -36,7 +36,14 @@ use std::rc::Rc;
 use gtk::prelude::*;
 use gtk::{gio, glib};
 
-pub const APP_ID: &str = "network.cardinal.Client";
+/// The window's own id, beside the 0.1.x window's `network.cardinal.Client`:
+/// both may be installed, each with its own desktop entry and autostart.
+pub const APP_ID: &str = "network.cardinal.Client2";
+/// The window's own folder in the config, data and cache directories,
+/// beside the 0.1.x window's `cardinal-gtk`.
+pub const DIR: &str = "cardinal2-gtk";
+/// What the desktop calls it, told apart from the 0.1.x window's "Cardinal".
+pub const NAME: &str = "Cardinal 2";
 
 fn main() -> glib::ExitCode {
     // Listing cameras starts libcamera, which says what it is and what it
@@ -51,7 +58,7 @@ fn main() -> glib::ExitCode {
     let mut flags = gio::ApplicationFlags::HANDLES_OPEN;
     // Beside a real one, or a second window on a test service; a test of
     // starting twice asks to be the one.
-    if std::env::var_os("CARDINAL_SOCKET").is_some()
+    if std::env::var_os("CARDINAL2_SOCKET").is_some()
         && std::env::var_os("CARDINAL_UI_UNIQUE").is_none()
     {
         flags |= gio::ApplicationFlags::NON_UNIQUE;

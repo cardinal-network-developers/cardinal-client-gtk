@@ -6,10 +6,13 @@ and socket under a temporary directory, and the binary is chosen by path.
 
     scripts/scene.py [shots-directory]
 
-CARDINAL_BIN picks the daemon, GTK_THEMES the themes to shoot, and
+CARDINAL2_BIN picks the daemon, GTK_THEMES the themes to shoot, and
 CARDINAL_TMP where the temporary directory is made (/tmp if not given).
+DRIVE_PORTS, such as 24000-25499, is the block of ports the services listen
+on (any free port if not given): each is one free for both TCP and UDP.
 """
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -22,8 +25,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import api  # noqa: E402
 
 HERE = Path(__file__).resolve().parent.parent
-BIN = os.environ.get("CARDINAL_BIN", str(HERE.parent / "node/target/debug/cardinal"))
-CLIENT = str(HERE / "target/debug/cardinal-gtk")
+BIN = os.environ.get("CARDINAL2_BIN", str(HERE.parent / "node/target/debug/cardinal2"))
+CLIENT = str(HERE / "target/debug/cardinal2-gtk")
 SHOTS = Path(sys.argv[1] if len(sys.argv) > 1 else HERE / "shots")
 THEMES = os.environ.get("GTK_THEMES", "Yaru,Yaru-dark,Adwaita,HighContrast").split(",")
 SIZE = "1120x720"
@@ -74,12 +77,51 @@ def xdisplay(name):
     return f":{int(name[1:]) + int(os.environ.get('DRIVE_DISPLAY_OFFSET') or 0)}"
 
 
+def ports(block):
+    """The block DRIVE_PORTS names, "24000-25499", as its first and last."""
+    m = re.fullmatch(r"\s*(\d+)\s*-\s*(\d+)\s*", block)
+    lo, hi = (int(m.group(1)), int(m.group(2))) if m else (0, -1)
+    if not 1024 <= lo <= hi <= 65535:
+        raise SystemExit(f"DRIVE_PORTS {block!r}: a block such as 24000-25499")
+    return lo, hi
+
+
+def bindable(port):
+    """Whether nothing has `port` on loopback, by TCP or by UDP."""
+    for kind in (socket.SOCK_STREAM, socket.SOCK_DGRAM):
+        s = socket.socket(socket.AF_INET, kind)
+        try:
+            s.bind(("127.0.0.1", port))
+        except OSError:
+            return False
+        finally:
+            s.close()
+    return True
+
+
+# The next port of the block to try: each run starts at a place of its own
+# (by its process id), so two runs in one block seldom try the same ones.
+_next = []
+
+
 def free_port():
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    p = s.getsockname()[1]
-    s.close()
-    return p
+    block = os.environ.get("DRIVE_PORTS")
+    if not block:
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        p = s.getsockname()[1]
+        s.close()
+        return p
+    lo, hi = ports(block)
+    n = hi - lo + 1
+    if not _next:
+        _next.append(lo + (os.getpid() * 7919) % n)
+    for _ in range(n):
+        p = _next[0]
+        _next[0] = lo + (p - lo + 1) % n
+        if bindable(p):
+            return p
+    raise SystemExit(f"no free port in DRIVE_PORTS {block}")
 
 
 class Person:
@@ -93,19 +135,19 @@ class Person:
         self.sock = self.home / "s"
         self.env = {
             **os.environ,
-            "CARDINAL_HOME": str(self.home),
-            "CARDINAL_SOCKET": str(self.sock),
+            "CARDINAL2_HOME": str(self.home),
+            "CARDINAL2_SOCKET": str(self.sock),
             "HOME": str(self.home),
             # No real router is looked at or asked: none is seen unless a
             # test names one, and a router asked is on loopback, where
             # nothing answers.
-            "CARDINAL_TEST_ROUTER_MAC": os.environ.get("CARDINAL_TEST_ROUTER_MAC", "none"),
-            "CARDINAL_TEST_GATEWAY": os.environ.get("CARDINAL_TEST_GATEWAY", "127.0.0.1:9"),
+            "CARDINAL2_TEST_ROUTER_MAC": os.environ.get("CARDINAL2_TEST_ROUTER_MAC", "none"),
+            "CARDINAL2_TEST_GATEWAY": os.environ.get("CARDINAL2_TEST_GATEWAY", "127.0.0.1:9"),
             # Nothing is said on this machine's networks: a service up to
             # 0.1.28 advertises a pairing code by multicast DNS even with
             # --no-discovery. Nor are releases looked for on the internet:
             # asked through loopback, where nothing answers.
-            "CARDINAL_TEST_MDNS_INTERFACE": "127.0.0.1",
+            "CARDINAL2_TEST_MDNS_INTERFACE": "127.0.0.1",
             "ALL_PROXY": "http://127.0.0.1:9",
         }
         self.proc = subprocess.Popen(
@@ -198,7 +240,7 @@ def main():
             "DISPLAY": display,
             "GDK_BACKEND": "x11",
             "GSK_RENDERER": "cairo",
-            "CARDINAL_SOCKET": str(ana.sock),
+            "CARDINAL2_SOCKET": str(ana.sock),
             "CARDINAL_UI_ALWAYS_ACTIVE": "1",
             "NO_AT_BRIDGE": "1", "XDG_DATA_HOME": str(ana.home / "data"),
         }

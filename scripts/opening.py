@@ -64,7 +64,7 @@ class Window:
 
     def __init__(self, sock, data, **more):
         env = {**os.environ, "DISPLAY": DISPLAY, "GDK_BACKEND": "x11", "GSK_RENDERER": "cairo",
-               "CARDINAL_SOCKET": str(sock), "NO_AT_BRIDGE": "1", "XDG_DATA_HOME": str(data / "data"),
+               "CARDINAL2_SOCKET": str(sock), "NO_AT_BRIDGE": "1", "XDG_DATA_HOME": str(data / "data"),
                "XDG_CACHE_HOME": str(data / "cache"), "CARDINAL_UI_ALWAYS_ACTIVE": "1",
                "CARDINAL_UI_TIMES": "1", "CARDINAL_UI_REPORT": "1", **more}
         env.pop("WAYLAND_DISPLAY", None)
@@ -183,9 +183,9 @@ def again(root, person):
     p = object.__new__(Person)
     p.name, p.home = person, root / person
     p.mount, p.sock, p.port = p.home / "files", p.home / "s", ports[person]
-    p.env = {**os.environ, "CARDINAL_HOME": str(p.home), "CARDINAL_SOCKET": str(p.sock), "HOME": str(p.home),
-             "CARDINAL_TEST_ROUTER_MAC": "none", "CARDINAL_TEST_GATEWAY": "127.0.0.1:9",
-             "CARDINAL_TEST_MDNS_INTERFACE": "127.0.0.1", "ALL_PROXY": "http://127.0.0.1:9"}
+    p.env = {**os.environ, "CARDINAL2_HOME": str(p.home), "CARDINAL2_SOCKET": str(p.sock), "HOME": str(p.home),
+             "CARDINAL2_TEST_ROUTER_MAC": "none", "CARDINAL2_TEST_GATEWAY": "127.0.0.1:9",
+             "CARDINAL2_TEST_MDNS_INTERFACE": "127.0.0.1", "ALL_PROXY": "http://127.0.0.1:9"}
     start(p)
     return p
 

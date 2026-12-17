@@ -9,7 +9,7 @@ understand", and the five words the new device shows; words that are not
 the ones shown are refused, in the service's words. Cy agrees through the
 service; after the wait Bo confirms in the window, Cy through the service,
 and the recovery is in effect. Bo and Cy give back no account (the
-service's CARDINAL_TEST_GIVE_NO_ACCOUNT), so the new device's window, opened
+service's CARDINAL2_TEST_GIVE_NO_ACCOUNT), so the new device's window, opened
 then, asks before going on without it. No camera, no microphone; same isolation as
 scene.py.
 
@@ -53,9 +53,9 @@ def main():
         (ana,), said = people(root, "Ana")
         # Bo and Cy give back no account in a recovery (a test hook of the
         # service's), so the new device must ask before going on without.
-        os.environ["CARDINAL_TEST_GIVE_NO_ACCOUNT"] = "1"
+        os.environ["CARDINAL2_TEST_GIVE_NO_ACCOUNT"] = "1"
         (bo, cy), _ = people(root, "Bo", "Cy")
-        os.environ.pop("CARDINAL_TEST_GIVE_NO_ACCOUNT")
+        os.environ.pop("CARDINAL2_TEST_GIVE_NO_ACCOUNT")
         everyone = [ana, bo, cy]
         meet(ana, bo)
         meet(ana, cy)

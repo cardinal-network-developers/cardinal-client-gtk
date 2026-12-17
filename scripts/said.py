@@ -176,7 +176,7 @@ def simplified(root, env):
     threading.Thread(target=serve, args=(listener, SAYS_4, TOLD), daemon=True).start()
     log = root / "said-4"
     places = root / "places-4.json"
-    env = {**env, "CARDINAL_SOCKET": str(root / "s4"), "CARDINAL_UI_SAID": str(log),
+    env = {**env, "CARDINAL2_SOCKET": str(root / "s4"), "CARDINAL_UI_SAID": str(log),
            "CARDINAL_UI_PLACES": str(places)}
     checks = []
     try:
@@ -258,7 +258,7 @@ def told_to_update(root, env):
 
     threading.Thread(target=serve, args=(listener, Noting()), daemon=True).start()
     places = root / "places-old.json"
-    client = subprocess.Popen([CLIENT], env={**env, "CARDINAL_SOCKET": str(root / "old"),
+    client = subprocess.Popen([CLIENT], env={**env, "CARDINAL2_SOCKET": str(root / "old"),
                                              "CARDINAL_UI_PLACES": str(places), "CARDINAL_UI_OPEN": ""},
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
@@ -300,7 +300,7 @@ def main():
                                 stderr=subprocess.DEVNULL)
         time.sleep(0.6)
         env = {**os.environ, "DISPLAY": drive.DISPLAY, "GDK_BACKEND": "x11", "GSK_RENDERER": "cairo",
-               "CARDINAL_SOCKET": str(root / "s"), "NO_AT_BRIDGE": "1",
+               "CARDINAL2_SOCKET": str(root / "s"), "NO_AT_BRIDGE": "1",
                "XDG_DATA_HOME": str(root / "data"), "XDG_CACHE_HOME": str(root / "cache"),
                "CARDINAL_UI_ALWAYS_ACTIVE": "1", "CARDINAL_UI_OPEN": "about:Choir"}
         env.pop("WAYLAND_DISPLAY", None)

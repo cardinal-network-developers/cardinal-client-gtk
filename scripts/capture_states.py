@@ -2,7 +2,7 @@
 """Replies of real services in states the drives seldom bring about, for the
 test that reads every captured reply the old way, by name, and typed
 (src/same_reading.rs): the fields a reply may leave out, there. No window
-is started; services of CARDINAL_BIN on this computer, and two of
+is started; services of CARDINAL2_BIN on this computer, and two of
 CARDINAL_OLD_BIN (v0.1.18, a release the later ones cannot read):
 
 - Ana meets Bo by a QR code (`accept` with `via`), and Cy and Dee;
@@ -70,7 +70,7 @@ CARDINAL_OLD_BIN (v0.1.18, a release the later ones cannot read):
 - the simplified interface (api 4, node `simplify`): Ana's invitation
   meant for Bo, which Bo, her contact already, takes up (`again`); one
   meant for Evelyn, which Eve takes up, a new contact; programs asking:
-  the calendar (`cardinal-calendar`, beside CARDINAL_BIN) starts two
+  the calendar (`cardinal-calendar`, beside CARDINAL2_BIN) starts two
   calendars of Ana's, she shares both with Bo, who joins both and allows
   his calendar program to see one he picks (a `space` question with its
   `spaces`), says no to it once, and revokes an approval; and, with
@@ -83,7 +83,7 @@ and each request a step makes is kept with its reply. Each reply kept once,
 as the drives keep them: a line of the request's name, its message and the
 reply, in hex.
 
-    CARDINAL_BIN=…/cardinal CARDINAL_OLD_BIN=…/cardinal CARDINAL_TMP=/tmp \\
+    CARDINAL2_BIN=…/cardinal CARDINAL_OLD_BIN=…/cardinal CARDINAL_TMP=/tmp \\
         scripts/capture_states.py tests/replies/states-<day>.txt
 
 CAPTURE_ONLY names the steps to take, by words of what each says (`groups
@@ -193,8 +193,8 @@ def pair(new, old):
         if not line:
             raise RuntimeError("pair ended early")
         line = line.strip()
-        if line.startswith("cardinal pair "):
-            code = line.removeprefix("cardinal pair ").split()[0]
+        if line.startswith("cardinal2 pair "):
+            code = line.removeprefix("cardinal2 pair ").split()[0]
         m = re.search(r"--at \S*:(\d+)", line)
         if m:
             at = f"127.0.0.1:{m.group(1)}"
@@ -426,10 +426,10 @@ def main():
         step("Bo hosts Ana", hosting)
 
         def status_states():
-            quick = {"CARDINAL_TEST_CHECK_INTERVAL_MS": "1500", "CARDINAL_TEST_CHECK_MIN_AGE_MS": "2000"}
+            quick = {"CARDINAL2_TEST_CHECK_INTERVAL_MS": "1500", "CARDINAL2_TEST_CHECK_MIN_AGE_MS": "2000"}
             saved = dict(os.environ)
-            os.environ.update({**quick, "CARDINAL_TEST_BLOB_DELAY_MS": "2000",
-                               "CARDINAL_TEST_ROUTER_MAC": "02:00:5e:00:00:01"})
+            os.environ.update({**quick, "CARDINAL2_TEST_BLOB_DELAY_MS": "2000",
+                               "CARDINAL2_TEST_ROUTER_MAC": "02:00:5e:00:00:01"})
             try:
                 kai = person(root, "Kai")
                 lou = person(root, "Lou")
@@ -1048,7 +1048,7 @@ def main():
 
             def calendar(p, *args):
                 # beside the control socket, `s`, as the service puts it
-                env = {**p.env, "CARDINAL_APP_SOCKET": str(p.sock.with_name(p.sock.name + "-apps"))}
+                env = {**p.env, "CARDINAL2_APP_SOCKET": str(p.sock.with_name(p.sock.name + "-apps"))}
                 return subprocess.Popen([str(cal), *args], env=env, stdout=subprocess.PIPE,
                                         stderr=subprocess.STDOUT, text=True)
 

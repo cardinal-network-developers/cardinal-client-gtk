@@ -68,8 +68,8 @@ def pair(a, b, device):
         if not line:
             raise SystemExit("pair ended early")
         line = line.strip()
-        if line.startswith("cardinal pair "):
-            code = line.removeprefix("cardinal pair ").split()[0]
+        if line.startswith("cardinal2 pair "):
+            code = line.removeprefix("cardinal2 pair ").split()[0]
         m = re.search(r"--at \S*:(\d+)", line)
         if m:
             at = f"127.0.0.1:{m.group(1)}"

@@ -1207,7 +1207,6 @@ pub mod old {
             fingerprint: v["fingerprint"].as_str().unwrap_or("").to_owned(),
             steps,
             in_effect,
-            lost: v["lost_devices"].as_array().is_some_and(|l| !l.is_empty()),
             held: n("held"),
         }
     }
@@ -2337,7 +2336,12 @@ fn the_rest_reads_the_same() {
         assert_eq!(v["api"].as_u64(), Some(h.api), "{}", c.at);
         assert_eq!(v["version"].as_str(), Some(&*h.version), "{}", c.at);
         assert!(crate::service::fits(Some(h.api)), "{}", c.at);
-        assert!(iface::new_enough(&h.version), "{}: {}", c.at, h.version);
+        assert!(
+            crate::service::new_enough(&h.version),
+            "{}: {}",
+            c.at,
+            h.version
+        );
     });
     both_ways::<iface::SayArgs>(|c, v, said| {
         assert_eq!(v["reachable"].as_bool(), said.reachable, "{}", c.at);

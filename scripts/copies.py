@@ -28,7 +28,7 @@ from scene import BIN, CLIENT, Person, until
 
 OUT = Path(out_arg or scene.HERE / "shots")
 results = []
-QUICK = {"CARDINAL_TEST_CHECK_INTERVAL_MS": "1500", "CARDINAL_TEST_CHECK_MIN_AGE_MS": "2000"}
+QUICK = {"CARDINAL2_TEST_CHECK_INTERVAL_MS": "1500", "CARDINAL2_TEST_CHECK_MIN_AGE_MS": "2000"}
 
 
 def check(what, ok):
@@ -74,8 +74,8 @@ def pair(a, b):
         if not line:
             raise SystemExit("pair ended early")
         line = line.strip()
-        if line.startswith("cardinal pair "):
-            code = line.removeprefix("cardinal pair ").split()[0]
+        if line.startswith("cardinal2 pair "):
+            code = line.removeprefix("cardinal2 pair ").split()[0]
         m = re.search(r"--at \S*:(\d+)", line)
         if m:
             at = f"127.0.0.1:{m.group(1)}"
@@ -94,7 +94,7 @@ def main():
     root = Path(tempfile.mkdtemp(prefix="cc", dir=scene.TMP))
     people, xvfb, client = [], None, None
     try:
-        alpha = person(root, "Alpha", CARDINAL_TEST_BLOB_DELAY_MS="3000")
+        alpha = person(root, "Alpha", CARDINAL2_TEST_BLOB_DELAY_MS="3000")
         people.append(alpha)
         alpha.cli("init", "--yes", "--name", "alpha")
         until(lambda: alpha.ask({"cmd": "status"}).get("mounted"), "alpha mounts")
@@ -107,7 +107,7 @@ def main():
                                 stderr=subprocess.DEVNULL)
         time.sleep(0.6)
         env = {**os.environ, "DISPLAY": drive.DISPLAY, "GDK_BACKEND": "x11", "GSK_RENDERER": "cairo",
-               "CARDINAL_SOCKET": str(alpha.sock), "NO_AT_BRIDGE": "1",
+               "CARDINAL2_SOCKET": str(alpha.sock), "NO_AT_BRIDGE": "1",
                "XDG_DATA_HOME": str(root / "data"), "XDG_CACHE_HOME": str(root / "cache"),
                "CARDINAL_UI_ALWAYS_ACTIVE": "1", "CARDINAL_UI_OPEN": "devices"}
         env.pop("WAYLAND_DISPLAY", None)
