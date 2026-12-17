@@ -135,10 +135,12 @@ purpose (below).
    `every_optional_field_read_typed_is_seen_present` fails while an
    optional field of what is read typed, or of a record in it, is in no
    captured reply; `NEVER_SENT` names the few no service sends there,
-   `NOT_CAPTURED` those no capture brings about, and `KNOWN_UNREAD` the 2
-   line's that no capture brings about and the window does not show yet,
-   each with the piece of the port that will; each is held to be absent
-   everywhere.
+   `NOT_CAPTURED` those no capture brings about (what a window MUST tell
+   among them: a real service is brought to a contest, a freeze or a member
+   locked out by no request, so `scripts/trust.py` shows those to the
+   window from a stand-in), and `KNOWN_UNREAD` the 2 line's that no
+   capture brings about and the window does not show yet, each with the
+   piece of the port that will; each is held to be absent everywhere.
 3. `service::tests`: the typed pager, against services of the tests' own
    on a real socket, asks and joins as the way by name did (pages, back
    from the newest, past an item too large, every item too large), and

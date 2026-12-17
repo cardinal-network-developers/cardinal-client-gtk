@@ -54,6 +54,7 @@ PARTS = [
     ("opening", ("basics",), 300, ()),
     ("writing", ("basics",), 180, ()),
     ("said", ("basics",), 180, ()),
+    ("trust", ("basics", "contacts", "groups"), 180, ()),
     ("names", ("basics", "contacts"), 240, ()),
     ("simplified", ("contacts", "apps", "settings"), 400, ()),
     ("notify", ("basics",), 240, ("gi",)),

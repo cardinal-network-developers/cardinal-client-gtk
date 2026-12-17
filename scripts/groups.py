@@ -13,7 +13,9 @@ where everyone else is her contact, is not shown it, and comes unticked;
 ticked, Share shares it there.
 Someone who leaves a group is no longer counted in it. Refusing someone who
 is in a group that sees the address asks about that then, and Stop sharing
-it there empties what the group sees. Then D89, the Test Group story: Ana
+it there empties what the group sees; once Bo, refused, is added to a
+group of hers, her window says someone she refused is in it, naming
+nobody, until her OK (D179). Then D89, the Test Group story: Ana
 owns a group with Kids and Claude, who are her contacts and not each
 other's. Details says how she reaches each. Leaving, she is asked who looks
 after it, Leave greyed until someone is ticked, and told with "may" that her
@@ -274,6 +276,39 @@ def refusing(ana, bo, client):
     shot(OUT / "groups-15-stopped.png")
 
 
+def refused_added(ana, bo, dee):
+    """Dee makes Book club with Ana, who joins, and then adds Bo, whom Ana
+    refused. Ana's window tells her someone she refused is in it, naming
+    nobody (D179), until her OK says she saw it (`group-refused-seen`)."""
+    def ident(p, name):
+        return bytes.fromhex(next(c["identity"] for c in p.ask({"cmd": "contacts"})["contacts"]
+                                  if c["name"].lower() == name.lower()))
+
+    def book():
+        return next((g for g in ana.ask({"cmd": "groups"})["groups"] if g["name"] == "Book club"), {})
+
+    made = dee.ask({"cmd": "group-create", "name": "Book club", "people": [ident(dee, "Ana")]})
+    until(lambda: any(o["group"] == made["group"] for o in ana.ask({"cmd": "groups"})["offers"]),
+          "ana is offered book club", 30)
+    ana.ask({"cmd": "group-join", "group": made["group"]})
+    until(lambda: joined(ana, "Book club"), "ana joins book club", 30)
+    check("before, nobody she refused is in it", not book().get("refused"))
+    dee.ask({"cmd": "group-add", "group": made["group"], "people": [ident(dee, "Bo")]})
+    check("Dee adds Bo, whom she refused: the service says so, counted (D179)",
+          guardians.until_true(lambda: book().get("refused") == 1 and book().get("refused_added"), 60))
+    told = "1 person you refused is in Book club."
+    lines = lambda: guardians.lines(drive.W, "Cardinal")
+    check("her window says so above the chats, naming nobody",
+          guardians.until_true(lambda: told in lines(), 20))
+    time.sleep(0.5)
+    shot(OUT / "groups-15b-refused-added.png")
+    tap("OK")
+    check("OK says she saw it: the service no longer says it was added",
+          guardians.until_true(lambda: not book().get("refused_added"), 20))
+    check("and the window no longer tells it, while the count stands",
+          guardians.until_true(lambda: told not in lines(), 20) and book().get("refused") == 1)
+
+
 def tap_dialog(words):
     """Clicks the rightmost of what shows `words`: in a dialog over the
     window, not the chat of the same name in the list beside it."""
@@ -516,6 +551,7 @@ def main():
         always_on(ana, bo, root, people)
         someone_leaves(ana, cy, group)
         refusing(ana, bo, client)
+        refused_added(ana, bo, dee)
         kids, claude = Person(root, "Kids"), Person(root, "Claude")
         people += [kids, claude]
         for p in (kids, claude):

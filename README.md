@@ -9,7 +9,8 @@ own files are under `cardinal2-gtk` in the user's config, data and cache
 directories. The 0.1.x window is `cardinal-gtk`, `network.cardinal.Client`
 and `cardinal-gtk`, on the client's `main` branch. What the 2 line adds that
 the window does not show yet is listed in
-`night-builds/2026-12-16.1/survey-gtk.md` (pieces 2 to 8).
+`night-builds/2026-12-16.1/survey-gtk.md` (pieces 3 to 8; piece 2, what a
+window MUST tell, is below).
 
 A window on the Cardinal service, in GTK 4 and libadwaita. It speaks the service's
 local interface (`apps.md#the-local-interface` in the specification): one
@@ -470,6 +471,48 @@ added and rung alone. Nothing of it is laid out under the call.
 Details of a call group has Keep this group, for its owner and admins;
 every group's members show Owner, Admin or Reader, with Make admin.
 
+## What a window MUST tell
+
+What the service says a window MUST tell its person is shown as it comes,
+in clients.md's words where it gives them, and otherwise in the service's
+or plain words of the same voice:
+
+- **Above the chats, as cards until they no longer hold:** that what the
+  person writes and offers waits while their own identity is contested or
+  frozen (`status` `writes_wait`, in the service's words); a space they own
+  with someone in it who can no longer be trusted (`succeed_without`); a
+  space this device cannot read what is new in, with since when
+  (`locked_out`, `locked_out_since`, D144), with Let everyone in again
+  (`refresh`, on the person's word only, D145); every member who says they
+  cannot read a space (`locked-out`, asked at most every 20 seconds), to
+  readers too, with who last changed who can read it, and the yes only
+  where `may_rotate` says, why not where not; "1 person you refused is in
+  Choir" (`refused_added`, D179) until OK (`group-refused-seen`); a group
+  handed on, in the service's words, with Stay in it and No thanks; and what
+  `watch` told of an invitation refused (event 5, in the service's words),
+  a key refused (event 6) and two moves at once (event 7, D219), each until
+  OK. Event 4, a contact renamed by their folder, is said in passing:
+  "Saved as Robert.", with Open.
+- **People:** in the list, Can no longer be trusted (frozen) or Contested,
+  from `contacts`, asked only while a conversation says `untrusted`; in the
+  conversation, the service's words; and "Ana's identity says the device
+  you met was removed. Meet Ana again to talk." (`met_device_removed`,
+  D199). Beside a member's name in Details, the service's words.
+- **Groups:** a member who can no longer be trusted, in clients.md's words,
+  with Take them out (by their id, asked first) for the owner, and, where
+  they own it, that nobody can take them out and any of them can start
+  again; whom they added; how many people the person refused are in it;
+  a group moved here by an owner who can no longer be trusted; and what it
+  held before the person came, put there by someone on a state their
+  devices could not check (`carried_by`), with "Put here by Hal; your
+  devices could not check it" on each message and file it carried.
+- **This device,** on Your devices: how its secrets are kept, and whether
+  the disk they are on is encrypted, a warning where it is not or is not
+  known to be (`secrets`, D147).
+
+"Can no longer be trusted" is clients.md's phrase, so the glossary's check
+lets it stand though "trusted" is a word never said on everyday screens.
+
 ## Tests
 
     cargo test             # the words a person sees
@@ -499,7 +542,8 @@ every group's members show Owner, Admin or Reader, with Make admin.
     scripts/groups.py      # a group made, joined and talked in, an introduction, and what a
                            # group is told of an always-on device: asked first, kept, stopped,
                            # a new one offered to the groups, named in none of them unasked
-                           # (D166), and asked about on refusing someone
+                           # (D166), and asked about on refusing someone; someone refused
+                           # added to a group told of, naming nobody, until OK (D179)
     scripts/succession.py  # the owner takes someone out by clicks: the others follow and keep
                            # talking, the one taken out sees it ended; a role lowered the same way;
                            # the owner's second device asks for her OK, which keeps the move
@@ -507,7 +551,8 @@ every group's members show Owner, Admin or Reader, with Make admin.
                            # and nothing changed; a service still starting, and data that
                            # cannot be locked
     scripts/copies.py      # a second device still copying, counted, then missing pieces, as
-                           # Your devices says it (screenshots to read)
+                           # Your devices says it (screenshots to read); and how its secrets
+                           # are kept, with whether their disk is encrypted (D147)
     scripts/said.py        # a stand-in service: changes that could not be saved, and a yes
                            # that waits for the always-on device; someone nearby, with an
                            # always-on device named to them; settings with read markers off;
@@ -516,6 +561,14 @@ every group's members show Owner, Admin or Reader, with Make admin.
                            # to pick, Programs with an old approval; screenshots, and what
                            # watch tells said; a service of interface 4, and one of 5 before
                            # 0.2.0, said to speak something this window doesn't
+    scripts/trust.py       # a stand-in service: what a window MUST tell that no request
+                           # brings a real service to: writes that wait, spaces this device
+                           # cannot read and members who cannot (refresh on Let everyone in
+                           # again), someone refused added (group-refused-seen), a group
+                           # handed on (Stay in it), people contested or frozen in the list,
+                           # a conversation, a group (Take them out asks group-remove by id)
+                           # and Details, a group moved by someone frozen, a message carried,
+                           # a disk not encrypted, and watch's events 4 to 7
     scripts/settings.py    # "Is this your network?" answered No and Yes; Settings from the
                            # menu: the network marked and unmarked, routers off and on for all
                            # devices and this one, read markers off (not seen as read) and on;
@@ -568,7 +621,8 @@ every group's members show Owner, Admin or Reader, with Make admin.
                            # are strangers, with no host: an invitation for the one there, who
                            # says whom it is for; Finish, asking nothing of when the devices
                            # were lost (D212); new words, devices to pair again; no group
-                           # change kept from before the loss, and no list of them shown
+                           # change kept from before the loss, and no list of them shown;
+                           # Bo's window says the device he met Ana through was removed (D199)
 
 The scripts run their own daemons in a temporary directory and never touch a
 person's own Cardinal. They ask the service as the window does, through

@@ -15,7 +15,8 @@ window, with the five words; Cy through the service. The new device's window
 says when it is in effect and the account is back, asks nothing of when the
 devices were lost (D212), and Finish makes the device Ana's: new words, then "Pair your
 other devices again". Her contacts are back; Bo's window says, under her
-name, that she was recovered by guardians she chose. No camera, no
+name, that she was recovered by guardians she chose, and that the device
+he met her through was removed, so they meet again to talk (D199). No camera, no
 microphone; same isolation as scene.py.
 
     scripts/recovering.py [shots-directory]
@@ -47,6 +48,10 @@ CONFIRM = "Confirm Ana's recovery"
 
 KEPT = ("These changes were confirmed by your old devices before you lost them. "
         "Undo any you don't recognise.")
+
+
+# What a window says where the device met was removed (interface.md, D199).
+REMOVED_MET = "Ana's identity says the device you met was removed. Meet Ana again to talk."
 
 
 def shown(g, who):
@@ -204,9 +209,17 @@ def main():
         check("Bo's service says Ana was recovered by guardians she chose",
               until_true(lambda: any(x["name"] == "Ana" and x.get("recovered")
                                      for x in bo.ask({"cmd": "contacts"})["contacts"]), 60))
+        # The device Bo met her through is gone from her identity, and
+        # nothing kept what it wrote with him: to talk, they meet again
+        # (D178, D199).
+        check("Bo's service says the device he met Ana through was removed (D199)",
+              until_true(lambda: any(x["name"] == "Ana" and x.get("met_device_removed")
+                                     for x in bo.ask({"cmd": "contacts"})["contacts"]), 60))
         b = window(":93", bo, root, "person:Ana")
         screens.append(b)
-        time.sleep(2.5)
+        check("and his window says so, in D199's words",
+              until_true(lambda: REMOVED_MET in lines(b), 20))
+        time.sleep(1)
         b.shot("recovering-13-bo-sees-ana-recovered.png")
     except Probe:
         pass

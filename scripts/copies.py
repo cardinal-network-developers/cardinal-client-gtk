@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """What Your devices says of a second device that keeps everything: still
 copying while it fetches, counted once it passes checks, and missing
-pieces after it loses its disk. Two real daemons that check every 1.5 s
+pieces after it loses its disk; and how this device keeps its secrets,
+with whether their disk is encrypted (D147). Two real daemons that check every 1.5 s
 and count content older than 2 s, as the node's own test of copies runs
 them; the first serves pieces slowly, so a check sees the second copying.
 The words are judged off the screen, by a person reading the screenshots;
@@ -23,8 +24,10 @@ out_arg = sys.argv[1] if len(sys.argv) > 1 else None
 sys.argv = sys.argv[:1]
 import drive
 from drive import shot, xdo
+import guardians
 import scene
 from scene import BIN, CLIENT, Person, until
+from words import Win
 
 OUT = Path(out_arg or scene.HERE / "shots")
 results = []
@@ -109,7 +112,8 @@ def main():
         env = {**os.environ, "DISPLAY": drive.DISPLAY, "GDK_BACKEND": "x11", "GSK_RENDERER": "cairo",
                "CARDINAL2_SOCKET": str(alpha.sock), "NO_AT_BRIDGE": "1",
                "XDG_DATA_HOME": str(root / "data"), "XDG_CACHE_HOME": str(root / "cache"),
-               "CARDINAL_UI_ALWAYS_ACTIVE": "1", "CARDINAL_UI_OPEN": "devices"}
+               "CARDINAL_UI_ALWAYS_ACTIVE": "1", "CARDINAL_UI_OPEN": "devices",
+               "CARDINAL_UI_PLACES": str(root / "places.json")}
         env.pop("WAYLAND_DISPLAY", None)
         client = subprocess.Popen([CLIENT], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         time.sleep(2)
@@ -117,6 +121,21 @@ def main():
         if win:
             xdo("windowfocus", win[0])
         shot(OUT / "copies-1-alone.png")
+        # How this device keeps its secrets, and whether the disk they are
+        # on is encrypted, which a window tells its person (D147): as the
+        # service says it here, the disk not encrypted or not known to be.
+        disk = (alpha.ask({"cmd": "status"}).get("secrets") or {}).get("disk")
+        screen = Win(drive.DISPLAY, root / "places.json", xdo, OUT)
+        secrets = lambda: [x for x in guardians.lines(screen, "Cardinal")
+                           if x.startswith("Cardinal keeps this device's secrets in files")
+                           or x.startswith("This device's secrets are kept safe by")]
+        check("This device says how its secrets are kept",
+              guardians.until_true(lambda: len(secrets()) == 1, 20))
+        told = {"not encrypted": "The disk they are on is not encrypted: encrypting it protects them.",
+                "encrypted": "The disk they are on is encrypted."}
+        said = (secrets() or [""])[0]
+        check(f"and that the disk they are on is {disk or 'not known to be encrypted'}",
+              said.endswith(told.get(disk, "encrypting it protects them.")) or said.startswith("This device"))
 
         beta = person(root, "Beta")
         people.append(beta)
