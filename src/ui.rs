@@ -10696,9 +10696,11 @@ fn draw_requests(ui: &Rc<Ui>, requests: &[iface::IntroductionRequest]) {
     };
     for r in requests {
         let mut says = model::request_lines(r);
-        // Introduced by this person, here or on another of their devices,
-        // as the service says (D282), or by this window.
-        if model::request_introduced(r, introduced.contains(&r.id)) {
+        // Introduced from this window. Not yet from the request's
+        // `introduced` (D282): node a715ea0 says it also of an
+        // introduction answered yes long ago, which would hide Introduce
+        // them from someone asking again to be put back in touch (gtk2-7).
+        if introduced.contains(&r.id) {
             says.push(model::request_introduced_line(r));
             waiting_card(ui, &says, Vec::new());
             continue;

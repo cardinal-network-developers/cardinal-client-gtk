@@ -3371,13 +3371,6 @@ pub fn request_lines(r: &iface::IntroductionRequest) -> Vec<String> {
 /// whom it names is a contact.
 pub const INTRODUCE_THEM: &str = "Introduce them";
 
-/// Whether this person introduced them already and the other has not
-/// answered: by this window (`here`), or as the service says, on any of
-/// their devices (D282). Introduce them is then not offered again.
-pub fn request_introduced(r: &iface::IntroductionRequest, here: bool) -> bool {
-    here || r.introduced == Some(true)
-}
-
 /// Said of a request this person has answered with an introduction, while
 /// the other has not said yes yet: the service lists it until they do.
 pub fn request_introduced_line(r: &iface::IntroductionRequest) -> String {
@@ -10356,9 +10349,8 @@ mod tests {
     }
 
     /// Node a715ea0 (D282, gtk2-6's rows): D257's sentence names the
-    /// contact as this person calls them; a request introduced on another
-    /// device is not offered again; a lost device's change that fell is
-    /// said so by the service's word alone.
+    /// contact as this person calls them; a lost device's change that fell
+    /// is said so by the service's word alone.
     #[test]
     fn what_node_a715ea0_says_is_read() {
         let mut i = iface::new!(iface::Introduction {
@@ -10379,19 +10371,6 @@ mod tests {
             reintroduction_line(&i).as_deref(),
             Some("Carol says Ana wants to reach you again. This is your contact “Mum”.")
         );
-        let mut r = iface::new!(iface::IntroductionRequest {
-            from: "Ana".into(),
-            id: [2; 16],
-            asked_for: "Jo".into(),
-            identity: [3; 8],
-            name: "Jo".into(),
-            own: true,
-            contact: true
-        });
-        assert!(!request_introduced(&r, false));
-        assert!(request_introduced(&r, true));
-        r.introduced = Some(true);
-        assert!(request_introduced(&r, false));
         let typed = iface::GroupChange {
             device: Some("phone".into()),
             lost: Some(true),
