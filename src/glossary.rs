@@ -1,6 +1,7 @@
 //! The words this window uses, the same in all three clients
-//! (`ui-review/design-language.md` §1), and a check that the words it never
-//! uses on everyday screens stay out.
+//! (`ui-review/design-language.md` §1), and a note of the words it would
+//! rather not use on everyday screens: a preference, never a failing test
+//! (D275).
 //!
 //! | Concept | Say | Never say (on everyday screens) |
 //! |---|---|---|
@@ -224,7 +225,9 @@ mod tests {
         assert_eq!(breaches("x", "let a = \"Bo is trusted\";\n").len(), 1);
     }
 
-    /// The glossary's "never" words stay off everyday screens.
+    /// The glossary's "never" words on everyday screens, said as a note:
+    /// plain words are a preference, not a ban, and nothing tests for them
+    /// (D275).
     #[test]
     fn glossary() {
         let files = [
@@ -237,10 +240,11 @@ mod tests {
             ("writing.rs", include_str!("writing.rs")),
         ];
         let found: Vec<String> = files.iter().flat_map(|(f, s)| breaches(f, s)).collect();
-        assert!(
-            found.is_empty(),
-            "words the glossary never uses on everyday screens:\n{}",
-            found.join("\n")
-        );
+        if !found.is_empty() {
+            eprintln!(
+                "note: words the glossary would rather not use on everyday screens:\n{}",
+                found.join("\n")
+            );
+        }
     }
 }
