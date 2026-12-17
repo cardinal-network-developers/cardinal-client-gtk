@@ -272,7 +272,9 @@ def main():
         time.sleep(1)
         n.shot("review-5c-marked-there.png")
         until(lambda: waiting_shown(n), "the count is shown", 20)
-        tap(n, waiting_shown(n))
+        # Clicked where it is: at the foot, where tap() would scroll first.
+        count = next(p for p in json.loads(n.places.read_text()) if p["words"] == waiting_shown(n))
+        n.click((int(count["x"]), int(count["y"])))
         check("back in the review, Bo's says one more is marked in the conversation",
               until_true(lambda: "1 more marked Not me from here in the conversation." in lines(n, REVIEW), 20))
         check("and the keep button says Keep the rest",
