@@ -509,6 +509,57 @@ mod tests {
                 meant_for: Some("Bob".into()),
             }
         );
+        // Events 4 to 7, as the interface's table gives them: a contact
+        // renamed, an invitation refused, a key refused (MUST tell), and
+        // two moves at once (MUST tell).
+        let renamed = Record::new()
+            .with(0, 4u64)
+            .with(1, [9u8; 8])
+            .with(2, "Robert");
+        send(&shown, &renamed.encode()).unwrap();
+        assert_eq!(
+            rx.recv_blocking().unwrap(),
+            News::Renamed {
+                identity: [9; 8],
+                name: "Robert".into()
+            }
+        );
+        let refused = Record::new()
+            .with(0, 5u64)
+            .with(1, [10u8; 8])
+            .with(2, "“Eve” used your invitation; nothing was made");
+        send(&shown, &refused.encode()).unwrap();
+        assert_eq!(
+            rx.recv_blocking().unwrap(),
+            News::InvitationRefused {
+                identity: [10; 8],
+                text: "“Eve” used your invitation; nothing was made".into()
+            }
+        );
+        let key = Record::new()
+            .with(0, 6u64)
+            .with(1, [11u8; 8])
+            .with(2, "Ana")
+            .with(3, [12u8; 32])
+            .with(4, 2u64);
+        send(&shown, &key.encode()).unwrap();
+        assert_eq!(
+            rx.recv_blocking().unwrap(),
+            News::SpaceKeyRefused {
+                identity: [11; 8],
+                name: "Ana".into(),
+                suite: 2
+            }
+        );
+        let moved = Record::new().with(0, 7u64).with(1, [13u8; 8]).with(2, "Bo");
+        send(&shown, &moved.encode()).unwrap();
+        assert_eq!(
+            rx.recv_blocking().unwrap(),
+            News::MovedAtOnce {
+                identity: [13; 8],
+                name: "Bo".into()
+            }
+        );
         // The same again changes nothing.
         w.set_shown(true);
         w.set_shown(false);
@@ -1604,6 +1655,28 @@ pub enum News {
         suggested: Option<String>,
         meant_for: Option<String>,
     },
+    /// A contact was renamed where no reply could say so, as by renaming
+    /// their folder (event 4): the start of their identity and the new
+    /// name. Told once, as `Reached` is.
+    Renamed { identity: [u8; 8], name: String },
+    /// Someone this device knows to be contested or frozen used one of
+    /// this person's invitations, and nothing was made (event 5): the
+    /// start of their identity, and what the person is told, in the
+    /// service's words.
+    InvitationRefused { identity: [u8; 8], text: String },
+    /// A key someone listed for one of their devices was refused by the
+    /// suite it was listed for (event 6): whose, by the start of their
+    /// identity and the name the person knows them by, and the suite. A
+    /// window MUST tell its person.
+    SpaceKeyRefused {
+        identity: [u8; 8],
+        name: String,
+        suite: u64,
+    },
+    /// This person and a contact both moved their relationship at once,
+    /// and neither move was taken (event 7, D219): a window MUST tell its
+    /// person that nothing changed and either may move it again.
+    MovedAtOnce { identity: [u8; 8], name: String },
 }
 
 /// Says on the watch connection whether the window is shown: the service
@@ -1636,8 +1709,9 @@ fn watch_request(window: bool) -> cardinal_interface::WatchArgs {
 }
 
 /// What a `watch` event says, read by its key 0: that something changed,
-/// whatever its count, or what an invitation did (D109, D110). One this
-/// window does not know says nothing.
+/// whatever its count; what an invitation did (D109, D110), or was refused
+/// (event 5); a contact renamed (event 4); a key refused (event 6); or two
+/// moves at once (event 7). One this window does not know says nothing.
 fn news_of(msg: &[u8]) -> Option<News> {
     match Event::read(msg) {
         Ok(Some(Event::Changed(_))) => Some(News::Changed),
@@ -1650,6 +1724,23 @@ fn news_of(msg: &[u8]) -> Option<News> {
             name: c.name,
             suggested: c.suggested,
             meant_for: c.meant_for,
+        }),
+        Ok(Some(Event::Renamed(r))) => Some(News::Renamed {
+            identity: r.identity,
+            name: r.name,
+        }),
+        Ok(Some(Event::InvitationRefused(r))) => Some(News::InvitationRefused {
+            identity: r.identity,
+            text: r.text,
+        }),
+        Ok(Some(Event::SpaceKeyRefused(r))) => Some(News::SpaceKeyRefused {
+            identity: r.identity,
+            name: r.name,
+            suite: r.suite,
+        }),
+        Ok(Some(Event::MovedAtOnce(m))) => Some(News::MovedAtOnce {
+            identity: m.identity,
+            name: m.name,
         }),
         _ => None,
     }

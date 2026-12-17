@@ -55,6 +55,12 @@ pub const NEVER: &[&str] = &[
     "about this group",
 ];
 
+/// Phrases the specification gives whole (clients.md's words), in which a
+/// "never" word stands: "can no longer be trusted" is said of someone
+/// whose identity is frozen, not of the 0.1 window's Trusted.
+#[cfg(test)]
+pub const SPEC_PHRASES: &[&str] = &["can no longer be trusted"];
+
 /// Never as a whole label.
 #[cfg(test)]
 pub const NEVER_LABEL: &[&str] = &["End", "People", "About", "Info"];
@@ -171,8 +177,12 @@ mod tests {
             if marked || !shown(&text) {
                 continue;
             }
+            let mut said = text.to_lowercase();
+            for p in SPEC_PHRASES {
+                said = said.replace(p, "");
+            }
             for w in NEVER {
-                if has_word(&text, w) {
+                if has_word(&said, w) {
                     found.push(format!("{file}:{line}: {w:?} in {text:?}"));
                 }
             }
@@ -209,6 +219,9 @@ mod tests {
         )
         .is_empty());
         assert_eq!(breaches("x", "let a = \"End\";\n").len(), 1);
+        // clients.md's own phrase, and only it
+        assert!(breaches("x", "let a = \"Bo can no longer be trusted.\";\n").is_empty());
+        assert_eq!(breaches("x", "let a = \"Bo is trusted\";\n").len(), 1);
     }
 
     /// The glossary's "never" words stay off everyday screens.

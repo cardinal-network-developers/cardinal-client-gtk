@@ -752,6 +752,7 @@ pub mod old {
             online: d["this"] == true || d["online"] == true,
             key: d["key"].as_str().unwrap_or_default().to_owned(),
             old_software: d["old_software"] == true,
+            this: d["this"] == true,
         }
     }
 
@@ -2823,6 +2824,45 @@ const NOT_CAPTURED: &[(&str, &str)] = &[
     ("status reply.mount_unavailable", "a folder that cannot be mounted (no FUSE)"),
     ("status reply.moved_from", "a service that moved off a port another program took"),
     ("unreadable.version", "the version an unreadable device says, which v0.1.18 does not say"),
+    // What a window MUST tell (piece 2 of the port, gtk2-2): shown, in
+    // states no capture brings about. A contest needs two root
+    // replacements and a freeze two of them with no guardians, or
+    // guardians who decided both ways: the reference service writes
+    // neither on any request (only its tests do), and honest guardian
+    // software never confirms both ways. Locking a member out needs a
+    // writer to leave them out, which it does only of someone contested
+    // or frozen. scripts/trust.py shows each to the window from a
+    // stand-in instead.
+    ("status reply.writes_wait", "this person's own identity contested or frozen (D146)"),
+    ("space.locked_out", "this device left out of a space's newest epoch (D144)"),
+    ("space.locked_out_since", "as space.locked_out"),
+    ("space.name", "said only with space.locked_out or space.succeed_without"),
+    ("space.succeed_without", "someone frozen in a space this person owns (D146)"),
+    ("secrets.key_in", "secrets kept under a key the platform keeps; the captures run with no keyring"),
+    ("contact.contested", "a contact whose identity is contested"),
+    ("contact.frozen", "a contact whose identity is frozen"),
+    ("contact.untrusted", "as contact.contested"),
+    ("conversation.untrusted", "as contact.contested"),
+    ("member.untrusted", "as contact.contested, in a group"),
+    ("group.frozen", "a member of a group frozen"),
+    ("group.moved_by_frozen", "a group moved by an owner since known to be frozen"),
+    (
+        "group.refused_added",
+        "someone this person refuses added to a group they are in; the captures' refusals come \
+         after every adding",
+    ),
+    (
+        "message.carried",
+        "a group opened on a state this device could not check (`carried_by`); the captures' \
+         successors are all checked",
+    ),
+    ("file.carried", "as message.carried"),
+    (
+        "offer.handed_on",
+        "a group handed on to another owner, which no request does (`make_handed` is the \
+         service's own, in its tests), or moved by an owner known to be frozen",
+    ),
+    ("offer.was", "as offer.handed_on"),
 ];
 
 /// Optional fields of the 2 line (cardinal2, node 984613c) that no
@@ -2832,25 +2872,6 @@ const NOT_CAPTURED: &[(&str, &str)] = &[
 /// [`NOT_CAPTURED`], each is checked to be absent from every reply
 /// captured, so that one captured is moved off this list.
 const KNOWN_UNREAD: &[(&str, &str)] = &[
-    // piece 2 (what a window MUST tell)
-    ("status reply.writes_wait", "piece 2 (what a window MUST tell): writes that wait, said as they come"),
-    ("space.locked_out", "piece 2 (what a window MUST tell): a space this device is locked out of (D144, D145)"),
-    ("space.locked_out_since", "piece 2 (what a window MUST tell): as space.locked_out"),
-    ("space.succeed_without", "piece 2 (what a window MUST tell): as space.locked_out"),
-    ("space.name", "piece 2 (what a window MUST tell): a space named in Storage and the locked-out notice"),
-    ("secrets.key_in", "piece 2 (what a window MUST tell): where this device's secrets are kept (D147, D235 onward)"),
-    ("contact.contested", "piece 2 (what a window MUST tell): a contact whose identity is contested (D179, D180)"),
-    ("contact.frozen", "piece 2 (what a window MUST tell): a contact frozen (D146)"),
-    ("contact.untrusted", "piece 2 (what a window MUST tell): a contact not trusted"),
-    ("conversation.untrusted", "piece 2 (what a window MUST tell): as contact.untrusted"),
-    ("member.untrusted", "piece 2 (what a window MUST tell): as contact.untrusted"),
-    ("group.frozen", "piece 2 (what a window MUST tell): a group with frozen members: Take them out, or start again"),
-    ("group.moved_by_frozen", "piece 2 (what a window MUST tell): a group moved by someone frozen"),
-    ("group.refused_added", "piece 2 (what a window MUST tell): people the person refused added to a group (group-refused-seen)"),
-    ("message.carried", "piece 2 (what a window MUST tell): put here by someone whose devices could not check it (carried_by)"),
-    ("file.carried", "piece 2 (what a window MUST tell): as message.carried"),
-    ("offer.handed_on", "piece 2 (what a window MUST tell): an offer handed on by someone who left"),
-    ("offer.was", "piece 2 (what a window MUST tell): the group an offer took the place of"),
     // piece 3 (after a loss: the review)
     ("message.not_theirs", "piece 3 (after a loss: the review): a message marked as not theirs after a loss (D212, D230)"),
     ("guarding reply.lost_held", "piece 3 (after a loss: the review): those whose guardian keys the lost device held (D247, D259)"),
@@ -2863,6 +2884,12 @@ const KNOWN_UNREAD: &[(&str, &str)] = &[
     ("guarding-endorse reply.lost_held_words", "piece 3 (after a loss: the review): as guarding reply.lost_held"),
     ("guarding-never reply.lost_held", "piece 3 (after a loss: the review): as guarding reply.lost_held"),
     ("guarding-never reply.lost_held_words", "piece 3 (after a loss: the review): as guarding reply.lost_held"),
+    // piece 4 (recovery, step by step)
+    (
+        "guarded.persona_devices",
+        "piece 4 (recovery, step by step): how many of the guardian's devices act as the persona \
+         (D265, D266; node e50664f, after the captures)",
+    ),
     // piece 5 (names)
     ("accept reply.same_name", "piece 5 (names): the same-name warning (D141, D143)"),
     ("contact reply.same_name", "piece 5 (names): as accept reply.same_name"),
@@ -2887,7 +2914,6 @@ const KNOWN_UNREAD: &[(&str, &str)] = &[
     ("seen in.name", "piece 5 (names): as contact.heard"),
     ("contact.old_devices", "piece 5 (names): noted only by the old devices after a recovery (D258, node only)"),
     ("past name.old_devices", "piece 5 (names): as contact.old_devices"),
-    ("past name.space", "piece 5 (names): a past name's space, on the names sheet (`names`)"),
     // piece 6 (groups, hosts and adding)
     ("group-create reply.shared", "piece 6 (groups, hosts and adding): the creator's answer about their host (D166, D182)"),
     ("group-create reply.waiting", "piece 6 (groups, hosts and adding): as group-create reply.shared"),

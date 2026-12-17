@@ -215,6 +215,19 @@ impl From<&iface::Offer> for model::Offer {
             members: o.members,
             for_call: o.for_call.unwrap_or(false),
             last_call: o.last_call.as_ref().map(Into::into),
+            handed_on: o.handed_on.clone(),
+            was: o.was,
+        }
+    }
+}
+
+impl From<&iface::FrozenMember> for model::FrozenShown {
+    fn from(f: &iface::FrozenMember) -> Self {
+        model::FrozenShown {
+            id: f.id,
+            name: f.name.clone(),
+            owner: f.owner,
+            added: f.added.clone(),
         }
     }
 }
@@ -259,6 +272,7 @@ impl From<&iface::Conversation> for Conversation {
             own: Some(c.own),
             suggested: c.suggested.clone(),
             picture: c.picture.clone(),
+            untrusted: c.untrusted.clone(),
             ..Conversation::default()
         }
     }
@@ -291,6 +305,11 @@ impl From<&iface::Group> for Conversation {
             role: g.role.as_ref().map(|r| r.to_string()),
             for_call: g.for_call.unwrap_or(false),
             last_call: g.last_call.as_ref().map(Into::into),
+            frozen: g.frozen.iter().flatten().map(Into::into).collect(),
+            refused: g.refused.unwrap_or(0),
+            refused_added: g.refused_added,
+            moved_by_frozen: g.moved_by_frozen == Some(true),
+            carried_by: g.carried_by.clone(),
             ..Conversation::default()
         }
     }

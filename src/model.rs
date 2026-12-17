@@ -144,6 +144,32 @@ pub struct Conversation {
     /// about it names. `id` is the window's key for it, made from this.
     #[cfg_attr(test, serde(skip))]
     pub chat: ChatId,
+    /// For a person this device knows to be contested or frozen: what the
+    /// service says of it, in its words (`untrusted`).
+    pub untrusted: Option<String>,
+    /// For a person, from `contacts`: their identity is contested.
+    #[cfg_attr(test, serde(skip))]
+    pub contested: bool,
+    /// For a person, from `contacts`: their identity is frozen.
+    #[cfg_attr(test, serde(skip))]
+    pub is_frozen: bool,
+    /// For a person, from `contacts`: the device this person met them
+    /// through was removed (D199).
+    #[cfg_attr(test, serde(skip))]
+    pub met_device_removed: bool,
+    /// For a group: its members this device knows to be frozen.
+    pub frozen: Vec<FrozenShown>,
+    /// For a group: how many people this person refused are in it.
+    pub refused: u64,
+    /// For a group: when someone this person refused was last added, until
+    /// they say they have seen it (`group-refused-seen`).
+    pub refused_added: Option<u64>,
+    /// For a group: it was moved here by an owner this device has since
+    /// learned is frozen.
+    pub moved_by_frozen: bool,
+    /// For a group opened on a state this device could not check: who
+    /// wrote it.
+    pub carried_by: Option<String>,
 }
 
 /// A call that ended on this device, as the service says it (*call
@@ -740,6 +766,8 @@ pub struct DeviceShown {
     /// It was seen running software from before this one's way of
     /// syncing (D113): the two sync nothing until it is updated.
     pub old_software: bool,
+    /// It is this device.
+    pub this: bool,
 }
 
 /// What is said of one of the person's devices that runs software the
@@ -759,6 +787,7 @@ impl From<&iface::Device> for DeviceShown {
             online: d.this || d.online,
             key: crate::records::hex(&d.key),
             old_software: d.old_software == Some(true),
+            this: d.this,
         }
     }
 }
@@ -2188,11 +2217,34 @@ pub struct Offer {
     pub for_call: bool,
     /// The last call in it that ended on this device.
     pub last_call: Option<CallEnded>,
+    /// Where it is offered in place of a group the person is in, handed on
+    /// or moved by an owner who can no longer be trusted: what the service
+    /// says of it, as it is.
+    pub handed_on: Option<String>,
+    /// And the group it takes the place of.
+    #[cfg_attr(test, serde(deserialize_with = "crate::same_reading::ids::opt"))]
+    pub was: Option<[u8; 32]>,
 }
 
 impl Offer {
+    /// What the offer says: who added the person, or, for one in place of
+    /// a group they are in, the service's words of how it was handed on
+    /// (clients.md: *name* handed *group* to *name*).
     pub fn line(&self) -> String {
-        format!("{} added you to {}.", self.from, self.name)
+        match said_text(self.handed_on.as_deref()) {
+            Some(h) => sentence(&h),
+            None => format!("{} added you to {}.", self.from, self.name),
+        }
+    }
+
+    /// clients.md's yes: to a group handed on, Stay in it; to any other,
+    /// Join.
+    pub fn yes(&self) -> &'static str {
+        if self.was.is_some() || said_text(self.handed_on.as_deref()).is_some() {
+            STAY_IN_IT
+        } else {
+            "Join"
+        }
     }
 }
 
@@ -4615,8 +4667,756 @@ pub fn may_make_admin(mine: &str, theirs: &str, them_you: bool) -> bool {
     may_add_people(mine) && !them_you && !matches!(theirs, "owner" | "admin")
 }
 
+// ---- What a window MUST tell: trust, reading, and what was refused ----
+//
+// clients.md's words where it gives them; where it gives none, plain words
+// in the same voice, with none of experience.md's "never" words (key,
+// epoch, identity, session) but in a sentence the spec or the service
+// gives whole.
+
+/// A member of a group this device knows to be frozen (`groups`' `frozen`):
+/// the start of their identity, what this person calls them, whether they
+/// own the group, and whom their additions brought in.
+#[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(test, derive(Deserialize), serde(default))]
+pub struct FrozenShown {
+    #[cfg_attr(test, serde(deserialize_with = "crate::same_reading::ids::one"))]
+    pub id: [u8; 8],
+    pub name: String,
+    pub owner: bool,
+    pub added: Vec<String>,
+}
+
+/// clients.md: someone in a group who can no longer be trusted, beside
+/// their name.
+pub fn no_longer_trusted(name: &str) -> String {
+    format!("{name} can no longer be trusted")
+}
+
+/// clients.md's answer, to the owner, for a member who can no longer be
+/// trusted.
+pub const TAKE_THEM_OUT: &str = "Take them out";
+
+/// What a group says of one of its frozen members (clients.md): that they
+/// can no longer be trusted; where they own it, that nobody can take them
+/// out and any member can start again; beneath, whom they added. Whether
+/// Take them out is offered is [`offers_take_them_out`].
+pub fn frozen_lines(f: &FrozenShown) -> Vec<String> {
+    let mut out = vec![if f.owner {
+        format!(
+            "{}. Nobody can take them out. Any of you can start again in a new group.",
+            no_longer_trusted(&f.name)
+        )
+    } else {
+        format!("{}.", no_longer_trusted(&f.name))
+    }];
+    if !f.added.is_empty() {
+        out.push(format!("They added {}.", and_list(&f.added)));
+    }
+    out
+}
+
+/// Take them out is offered to the group's owner, for a frozen member who
+/// does not own it (`groups`, `group-remove`).
+pub fn offers_take_them_out(my_role: Option<&str>, f: &FrozenShown) -> bool {
+    my_role == Some("owner") && !f.owner
+}
+
+/// clients.md: people the person refused in a group, counted, never named.
+pub fn refused_line(n: u64, group: &str) -> Option<String> {
+    match n {
+        0 => None,
+        1 => Some(format!("1 person you refused is in {group}.")),
+        n => Some(format!("{n} people you refused are in {group}.")),
+    }
+}
+
+/// Says the person has been told someone they refused was added
+/// (`group-refused-seen`).
+pub const REFUSED_SEEN: &str = "OK";
+
+/// clients.md: what a group held before the person came, that their
+/// devices could not check, on each message and file it carried.
+pub fn carried_line(by: Option<&str>) -> String {
+    let by = by
+        .map(str::trim)
+        .filter(|b| !b.is_empty())
+        .unwrap_or("someone");
+    format!("Put here by {by}; your devices could not check it")
+}
+
+impl Conversation {
+    /// clients.md: a group moved here by an owner who can no longer be
+    /// trusted, by who moved it as the service says, or its owner.
+    pub fn moved_by_frozen_line(&self) -> Option<String> {
+        if !self.moved_by_frozen || !self.open() {
+            return None;
+        }
+        let by = self
+            .moved
+            .as_ref()
+            .map(|m| m.by.trim())
+            .filter(|b| !b.is_empty())
+            .unwrap_or("Its owner");
+        Some(format!(
+            "{by} moved {} here, and can no longer be trusted.",
+            self.name
+        ))
+    }
+
+    /// What a group held before the person came was put there by someone
+    /// on a state their devices could not check (`carried_by`): said once
+    /// for the group, and on each message and file it carried.
+    pub fn carried_by_line(&self) -> Option<String> {
+        let by = self
+            .carried_by
+            .as_deref()
+            .map(str::trim)
+            .filter(|b| !b.is_empty())?;
+        Some(format!(
+            "What {} held before you came was put here by {by}; your devices could not check it.",
+            self.name
+        ))
+    }
+
+    /// How many people this person refused are in the group, standing.
+    pub fn refused_standing(&self) -> Option<String> {
+        refused_line(self.refused, &self.name).filter(|_| self.open())
+    }
+
+    /// Someone this person refused was added since they last said they
+    /// had seen it: a window MUST tell (D179), until `group-refused-seen`.
+    pub fn refused_added_line(&self) -> Option<String> {
+        self.refused_added?;
+        refused_line(self.refused.max(1), &self.name)
+    }
+
+    /// Beneath a person's name in the list: that they can no longer be
+    /// trusted (clients.md), or are contested (identity.md: "MUST display
+    /// the identity as contested"), where `contacts` says which; otherwise
+    /// nothing, and the conversation says what the service says.
+    pub fn untrusted_mark(&self) -> Option<String> {
+        if self.is_frozen {
+            Some("Can no longer be trusted".to_owned())
+        } else if self.contested {
+            Some("Contested".to_owned())
+        } else {
+            None
+        }
+    }
+
+    /// In the conversation with them: what the service says of someone it
+    /// knows to be contested or frozen, as it is (`untrusted`).
+    pub fn untrusted_line(&self) -> Option<String> {
+        self.untrusted
+            .as_deref()
+            .and_then(|u| said_text(Some(u)))
+            .map(|u| sentence(&u))
+    }
+
+    /// D199's sentence, where the device this person met them through was
+    /// removed from who they are (`met_device_removed`).
+    pub fn met_device_removed_line(&self) -> Option<String> {
+        self.met_device_removed
+            .then(|| met_device_removed_line(&self.name))
+    }
+}
+
+/// D199 (interface.md, `contacts`): the device this person met a contact
+/// through was removed.
+pub fn met_device_removed_line(name: &str) -> String {
+    format!("{name}'s identity says the device you met was removed. Meet {name} again to talk.")
+}
+
+/// A group offered in place of one the person is in, handed on or moved by
+/// an owner who can no longer be trusted (`offer`'s `handed_on`): the
+/// service's words, as they are. clients.md's answers.
+pub const STAY_IN_IT: &str = "Stay in it";
+
+/// While this person's own identity is contested or frozen: what they
+/// write and offer waits (`status`'s `writes_wait`), as the service says it.
+pub fn writes_wait_line(said: Option<&str>) -> Option<String> {
+    said_text(said).map(|s| sentence(&s))
+}
+
+/// How this device keeps its secrets at rest (`status`'s `secrets`,
+/// D147): under a key the platform keeps, or as files only the person's
+/// account can read, why, and whether the disk is encrypted, which a window
+/// tells its person. Whether it is a warning: a disk not known to be
+/// encrypted.
+pub fn secrets_line(s: Option<&iface::SecretsShown>) -> Option<(String, bool)> {
+    let s = s?;
+    if let Some(by) = s.key_in.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
+        return Some((
+            format!("This device's secrets are kept safe by {by}."),
+            false,
+        ));
+    }
+    let why = match (s.why.as_deref(), s.why_words.as_deref().map(str::trim)) {
+        (_, Some(w)) if !w.is_empty() => format!(": {w}"),
+        (Some("chosen"), _) => ", as you chose".to_owned(),
+        (Some("starts at boot"), _) => ", since it starts before anyone signs in".to_owned(),
+        _ => String::new(),
+    };
+    let first =
+        format!("Cardinal keeps this device's secrets in files only your account can read{why}.");
+    let (disk, warn) = match s.disk.as_deref() {
+        Some("encrypted") => ("The disk they are on is encrypted.", false),
+        Some("not encrypted") => (
+            "The disk they are on is not encrypted: encrypting it protects them.",
+            true,
+        ),
+        _ => (
+            "Whether the disk they are on is encrypted is not known: encrypting it protects them.",
+            true,
+        ),
+    };
+    Some((format!("{first} {disk}"), warn))
+}
+
+/// A space this device cannot read what is new in (`status`' `spaces`:
+/// `locked_out`, `locked_out_since`, `name`), which a window MUST tell its
+/// person, with since when (D144).
+pub fn locked_out_line(space: &str, since: Option<u64>, now: &glib::DateTime) -> String {
+    let since = since.map(|t| when(t, now)).filter(|t| !t.is_empty());
+    let since = since.map(|t| format!(" since {t}")).unwrap_or_default();
+    format!(
+        "You can't read what is new in {space}{since}: when someone last changed who can read \
+         it, you were left out. The others in it are told, and any of them can let you in again."
+    )
+}
+
+/// What the person may do where they are locked out themselves (D145):
+/// let everyone in again, from what they can read, where they write there.
+pub const LOCKED_OUT_YOURSELF: &str = "If you write there, you can let everyone in again from \
+     here on, yourself too. What you could not read stays so.";
+
+/// The answer to a space someone cannot read (`refresh`): only on the
+/// person's word.
+pub const LET_IN_AGAIN: &str = "Let everyone in again";
+
+/// A member who says they cannot read a space (`locked-out`'s `notices`):
+/// who and where, since when, who last changed who can read it, whether
+/// that is still so here, why the person may not answer it, and what a new
+/// one would do of someone contested or frozen. Whether it is answered is
+/// `may_rotate`, alone.
+pub fn locked_out_notice_lines(n: &iface::LockedOutNotice, now: &glib::DateTime) -> Vec<String> {
+    let since = n.said_at.map(|t| when(t, now)).filter(|t| !t.is_empty());
+    let since = since.map(|t| format!(", since {t}")).unwrap_or_default();
+    let mut out = vec![format!(
+        "{} can't read what is new in {}{since}.",
+        n.name, n.space_name
+    )];
+    if let Some(by) = n
+        .started_by_name
+        .as_deref()
+        .filter(|b| !b.trim().is_empty())
+    {
+        let at = n.started_at.map(|t| when(t, now)).filter(|t| !t.is_empty());
+        let at = at.map(|t| format!(", {t}")).unwrap_or_default();
+        out.push(format!("{by} last changed who can read it{at}."));
+    }
+    if !n.current {
+        out.push("It has been changed again since.".to_owned());
+    }
+    if n.frozen {
+        out.push(format!(
+            "{}, so letting everyone in again would leave them out as well.",
+            no_longer_trusted(&n.name)
+        ));
+    } else if n.contested {
+        out.push(format!(
+            "{} is contested: two people hold their recovery words. Letting everyone in again \
+             would leave them out as well.",
+            n.name
+        ));
+    }
+    if !n.may_rotate {
+        if let Some(why) = said_text(n.why_not.as_deref()) {
+            out.push(sentence(&why));
+        }
+    }
+    out
+}
+
+/// Said once everyone was let in again (`refresh`'s reply): whom it left
+/// out, by what this person calls them.
+pub fn let_in_line(space: &str, left_out: &[String]) -> String {
+    if left_out.is_empty() {
+        format!("Everyone in {space} can read it again.")
+    } else {
+        format!(
+            "Everyone in {space} can read it again, but {}.",
+            and_list(left_out)
+        )
+    }
+}
+
+/// Spaces this person owns with members who can no longer be trusted
+/// (`status`' `succeed_without`): the person is told to take them out,
+/// which alone stops what someone holding their devices could still write
+/// there.
+pub fn succeed_without_line(space: &str, who: &[String]) -> Option<String> {
+    (!who.is_empty()).then(|| {
+        format!(
+            "{} can no longer be trusted, in {space}, which you own. Take them out: until then, \
+             whoever holds their devices can still write there.",
+            and_list(who)
+        )
+    })
+}
+
+/// Event 4, `renamed`: a contact renamed where no reply could say so, as
+/// by renaming their folder (clients.md: Saved as).
+pub fn renamed_line(name: &str) -> String {
+    format!("Saved as {name}.")
+}
+
+/// Event 6, `space key refused`, which a window MUST tell.
+pub fn space_key_refused_line(name: &str) -> String {
+    format!(
+        "One of {name}'s devices listed something this app refused, so what that device writes \
+         in some of your conversations is not accepted here."
+    )
+}
+
+/// Event 7, `moved at once`, which a window MUST tell (D219): nothing
+/// changed, and either may move it again.
+pub fn moved_at_once_line(name: &str) -> String {
+    format!(
+        "You and {name} both moved your conversation at once, in ways that don't fit together. \
+         Nothing changed: either of you may move it again."
+    )
+}
+
+/// Says the person has read what an event told.
+pub const TOLD_SEEN: &str = "OK";
+
 #[cfg(test)]
 mod tests {
+    /// A group as `groups` lists it, by name, and with nothing to say.
+    fn group_record(name: &str) -> iface::Group {
+        let reach = iface::new!(iface::GroupReach {
+            added: Vec::new(),
+            ask: false,
+            said_no: false,
+            set: false,
+            shared: false,
+            waiting: false,
+            what: Vec::new(),
+            who: Vec::new()
+        });
+        iface::new!(iface::Group {
+            admin: false,
+            did_not_stand: Vec::new(),
+            did_not_stand_changes: Vec::new(),
+            group: [7; 32],
+            held_back: 0,
+            introductions: false,
+            members: 4,
+            name: name.into(),
+            not_posted: 0,
+            reach,
+            unread: 0
+        })
+    }
+
+    fn frozen_record(id: u8, name: &str, owner: bool, added: &[&str]) -> iface::FrozenMember {
+        iface::new!(iface::FrozenMember {
+            added: added.iter().map(|a| a.to_string()).collect(),
+            id: [id; 8],
+            name: name.into(),
+            owner
+        })
+    }
+
+    /// clients.md, "someone in a group who can no longer be trusted": the
+    /// words beside their name, Take them out to the owner only, and
+    /// where they own it, that nobody can and any of them can start again;
+    /// beneath, whom they added.
+    #[test]
+    fn a_member_who_can_no_longer_be_trusted_is_said_as_clients_md_says() {
+        let g = iface::Group {
+            frozen: Some(vec![
+                frozen_record(1, "Bo", false, &["Cy", "Dee"]),
+                frozen_record(2, "Eve", true, &[]),
+            ]),
+            role: Some("owner".into()),
+            ..group_record("Choir")
+        };
+        let c = Conversation::from(&g);
+        assert_eq!(c.frozen.len(), 2);
+        assert_eq!(c.frozen[0].id, [1; 8], "taken out by their id");
+        assert_eq!(
+            frozen_lines(&c.frozen[0]),
+            ["Bo can no longer be trusted.", "They added Cy and Dee."]
+        );
+        assert_eq!(
+            frozen_lines(&c.frozen[1]),
+            ["Eve can no longer be trusted. Nobody can take them out. Any of you can start again \
+              in a new group."]
+        );
+        assert_eq!(TAKE_THEM_OUT, "Take them out");
+        assert!(offers_take_them_out(Some("owner"), &c.frozen[0]));
+        assert!(
+            !offers_take_them_out(Some("owner"), &c.frozen[1]),
+            "nobody can take an owner out"
+        );
+        assert!(
+            !offers_take_them_out(Some("admin"), &c.frozen[0]),
+            "only the owner"
+        );
+        assert!(!offers_take_them_out(None, &c.frozen[0]));
+        // None frozen: nothing said.
+        assert!(Conversation::from(&group_record("Choir")).frozen.is_empty());
+    }
+
+    /// clients.md, "people the person refused in a group": counted, never
+    /// named; told while `refused_added` stands, until `group-refused-seen`
+    /// (D179), and the count stands on its own after.
+    #[test]
+    fn people_refused_in_a_group_are_counted_and_told_until_seen() {
+        let g = iface::Group {
+            refused: Some(2),
+            refused_added: Some(1_765_000_000_000),
+            ..group_record("Choir")
+        };
+        let c = Conversation::from(&g);
+        assert_eq!(
+            c.refused_added_line().as_deref(),
+            Some("2 people you refused are in Choir.")
+        );
+        assert_eq!(c.refused_standing(), c.refused_added_line());
+        let one = Conversation::from(&iface::Group {
+            refused: Some(1),
+            ..g.clone()
+        });
+        assert_eq!(
+            one.refused_added_line().as_deref(),
+            Some("1 person you refused is in Choir.")
+        );
+        // Seen: nothing more is told, and the count still stands.
+        let seen = Conversation::from(&iface::Group {
+            refused_added: None,
+            ..g.clone()
+        });
+        assert_eq!(seen.refused_added_line(), None);
+        assert_eq!(
+            seen.refused_standing().as_deref(),
+            Some("2 people you refused are in Choir.")
+        );
+        assert_eq!(
+            Conversation::from(&group_record("Choir")).refused_standing(),
+            None
+        );
+        assert_eq!(REFUSED_SEEN, "OK");
+    }
+
+    /// clients.md, "a group moved by an owner who can no longer be
+    /// trusted" and "what a group held before the person came, that their
+    /// devices could not check": by who moved it, and by whom the group
+    /// says, on each message and file it carried.
+    #[test]
+    fn a_group_moved_by_someone_frozen_and_what_was_carried_are_said() {
+        let moved = iface::GroupChange {
+            by: Some("Bo".into()),
+            ..iface::new!(iface::GroupChange {
+                roles: Vec::new(),
+                taken_out: Vec::new()
+            })
+        };
+        let g = iface::Group {
+            moved_by_frozen: Some(true),
+            moved: Some(moved),
+            carried_by: Some("Bo".into()),
+            ..group_record("Choir")
+        };
+        let c = Conversation::from(&g);
+        assert_eq!(
+            c.moved_by_frozen_line().as_deref(),
+            Some("Bo moved Choir here, and can no longer be trusted.")
+        );
+        assert_eq!(
+            c.carried_by_line().as_deref(),
+            Some(
+                "What Choir held before you came was put here by Bo; your devices could not \
+                  check it."
+            )
+        );
+        assert_eq!(
+            carried_line(c.carried_by.as_deref()),
+            "Put here by Bo; your devices could not check it"
+        );
+        let plain = Conversation::from(&group_record("Choir"));
+        assert_eq!(plain.moved_by_frozen_line(), None);
+        assert_eq!(plain.carried_by_line(), None);
+        // A message or file says so whatever the group says.
+        let mut m = iface::new!(iface::Message {
+            attachments: Vec::new(),
+            edited: false,
+            id: [1; 16],
+            mine: false,
+            reactions: Vec::new(),
+            text: "hello".into()
+        });
+        m.carried = Some(true);
+        assert_eq!(m.carried, Some(true));
+        assert_eq!(
+            carried_line(None),
+            "Put here by someone; your devices could not check it"
+        );
+    }
+
+    /// clients.md, "a group handed on": the service's words, as they are,
+    /// with Stay in it and No thanks; any other offer, who added them, and
+    /// Join.
+    #[test]
+    fn a_group_handed_on_is_offered_in_the_services_words() {
+        let reach = group_record("x").reach;
+        let o = iface::new!(iface::Offer {
+            from: "Ana".into(),
+            group: [3; 32],
+            members: 3,
+            name: "Family".into(),
+            reach
+        });
+        let plain = Offer::from(&o);
+        assert_eq!(plain.line(), "Ana added you to Family.");
+        assert_eq!(plain.yes(), "Join");
+        let handed = Offer::from(&iface::Offer {
+            handed_on: Some("Ana handed Family to Bo".into()),
+            was: Some([4; 32]),
+            ..o.clone()
+        });
+        assert_eq!(handed.line(), "Ana handed Family to Bo.");
+        assert_eq!(handed.yes(), "Stay in it");
+        assert_eq!(handed.was, Some([4; 32]));
+    }
+
+    /// interface.md, `conversations` and `contacts`: someone this device
+    /// knows to be contested or frozen is marked in the list in a word
+    /// (clients.md's for frozen, identity.md's for contested), and the
+    /// service's words stand in the conversation; D199's sentence for a
+    /// device met that was removed.
+    #[test]
+    fn someone_contested_or_frozen_is_marked_and_the_service_says_why() {
+        let reach = iface::new!(iface::ContactReach {
+            named: Vec::new(),
+            said_no: false,
+            shared: false,
+            waiting: false
+        });
+        let said = "Bo can no longer be trusted: whoever holds their keys may not be them. The \
+                    way on is a new identity of theirs, recognized in person";
+        let rec = iface::Conversation {
+            untrusted: Some(said.into()),
+            ..iface::new!(iface::Conversation {
+                connected: false,
+                id: [1; 8],
+                introductions: false,
+                name: "Bo".into(),
+                nearby: false,
+                own: true,
+                reach,
+                relayed: false,
+                trusted: false,
+                unread: 0
+            })
+        };
+        let mut c = Conversation::from(&rec);
+        assert_eq!(c.untrusted_line().as_deref(), Some(&*format!("{said}.")));
+        // Which it is, `contacts` says.
+        assert_eq!(c.untrusted_mark(), None);
+        c.is_frozen = true;
+        assert_eq!(
+            c.untrusted_mark().as_deref(),
+            Some("Can no longer be trusted")
+        );
+        c.is_frozen = false;
+        c.contested = true;
+        assert_eq!(c.untrusted_mark().as_deref(), Some("Contested"));
+        assert_eq!(c.met_device_removed_line(), None);
+        c.met_device_removed = true;
+        assert_eq!(
+            c.met_device_removed_line().as_deref(),
+            Some("Bo's identity says the device you met was removed. Meet Bo again to talk.")
+        );
+        let plain = Conversation::from(&iface::Conversation {
+            untrusted: None,
+            ..rec
+        });
+        assert_eq!(plain.untrusted_line(), None);
+        assert_eq!(plain.untrusted_mark(), None);
+    }
+
+    /// `status`: what the person writes waits, as the service says it
+    /// (D146); and how this device keeps its secrets, said whatever the
+    /// disk is, a warning where it is not known to be encrypted (D147).
+    #[test]
+    fn writes_waiting_and_secrets_on_a_disk_not_encrypted_are_told() {
+        assert_eq!(writes_wait_line(None), None);
+        assert_eq!(writes_wait_line(Some(" ")), None);
+        assert_eq!(
+            writes_wait_line(Some("Your identity is contested: what you write waits")).as_deref(),
+            Some("Your identity is contested: what you write waits.")
+        );
+        let files = |why: &str, words: Option<&str>, disk: &str| iface::SecretsShown {
+            why: Some(why.to_owned().into()),
+            why_words: words.map(str::to_owned),
+            disk: Some(disk.to_owned().into()),
+            ..iface::new!(iface::SecretsShown {})
+        };
+        let s = files(
+            "missing",
+            Some("there is no Secret Service (desktop keyring) in this session"),
+            "not encrypted",
+        );
+        assert_eq!(
+            secrets_line(Some(&s)),
+            Some((
+                "Cardinal keeps this device's secrets in files only your account can read: there \
+                 is no Secret Service (desktop keyring) in this session. The disk they are on is \
+                 not encrypted: encrypting it protects them."
+                    .to_owned(),
+                true
+            ))
+        );
+        let (says, warn) = secrets_line(Some(&files("chosen", None, "encrypted"))).unwrap();
+        assert!(!warn);
+        assert!(
+            says.contains("only your account can read, as you chose."),
+            "{says}"
+        );
+        assert!(
+            says.ends_with("The disk they are on is encrypted."),
+            "{says}"
+        );
+        let (says, warn) = secrets_line(Some(&files("starts at boot", None, "unknown"))).unwrap();
+        assert!(warn);
+        assert!(
+            says.contains("since it starts before anyone signs in"),
+            "{says}"
+        );
+        assert!(
+            says.contains("Whether the disk they are on is encrypted is not known"),
+            "{says}"
+        );
+        let kept = iface::SecretsShown {
+            key_in: Some("the Secret Service (the desktop keyring)".into()),
+            ..iface::new!(iface::SecretsShown {})
+        };
+        assert_eq!(
+            secrets_line(Some(&kept)),
+            Some((
+                "This device's secrets are kept safe by the Secret Service (the desktop keyring)."
+                    .to_owned(),
+                false
+            ))
+        );
+        assert_eq!(secrets_line(None), None);
+    }
+
+    /// D144, D145: a space this device cannot read what is new in, which
+    /// space and since when; every member who says they cannot read one,
+    /// to readers too, with who last changed who can read it, and the
+    /// person's yes offered only where the service says they may give it.
+    #[test]
+    fn locked_out_spaces_and_notices_say_which_and_since_when() {
+        let now = glib::DateTime::now_local().unwrap();
+        let ms = |d: &glib::DateTime| d.to_unix() as u64 * 1000;
+        let at = now.add_minutes(-5).unwrap();
+        let line = locked_out_line("Choir", Some(ms(&at)), &now);
+        assert!(
+            line.starts_with(&format!(
+                "You can't read what is new in Choir since {}:",
+                when(ms(&at), &now)
+            )),
+            "{line}"
+        );
+        assert!(
+            line.ends_with("any of them can let you in again."),
+            "{line}"
+        );
+        assert!(locked_out_line("Choir", None, &now)
+            .starts_with("You can't read what is new in Choir: "));
+        let n = iface::new!(iface::LockedOutNotice {
+            contested: false,
+            current: true,
+            epoch: [1; 16],
+            frozen: false,
+            identity: [2; 32],
+            may_rotate: true,
+            name: "Bo".into(),
+            owner: true,
+            space: [3; 32],
+            space_name: "Choir".into()
+        });
+        assert_eq!(
+            locked_out_notice_lines(&n, &now),
+            ["Bo can't read what is new in Choir."]
+        );
+        let full = iface::LockedOutNotice {
+            said_at: Some(ms(&at)),
+            started_by_name: Some("Cy".into()),
+            started_at: Some(ms(&at)),
+            current: false,
+            frozen: true,
+            may_rotate: false,
+            why_not: Some("only a writer may do that".into()),
+            ..n.clone()
+        };
+        let t = when(ms(&at), &now);
+        assert_eq!(
+            locked_out_notice_lines(&full, &now),
+            [
+                format!("Bo can't read what is new in Choir, since {t}."),
+                format!("Cy last changed who can read it, {t}."),
+                "It has been changed again since.".to_owned(),
+                "Bo can no longer be trusted, so letting everyone in again would leave them out \
+                 as well."
+                    .to_owned(),
+                "Only a writer may do that.".to_owned(),
+            ]
+        );
+        let contested = iface::LockedOutNotice {
+            contested: true,
+            ..n.clone()
+        };
+        assert!(locked_out_notice_lines(&contested, &now)[1].starts_with("Bo is contested"));
+        assert_eq!(LET_IN_AGAIN, "Let everyone in again");
+        assert_eq!(
+            let_in_line("Choir", &[]),
+            "Everyone in Choir can read it again."
+        );
+        assert_eq!(
+            let_in_line("Choir", &["Bo".into()]),
+            "Everyone in Choir can read it again, but Bo."
+        );
+        assert_eq!(succeed_without_line("Choir", &[]), None);
+        assert!(succeed_without_line("Choir", &["Bo".into()])
+            .unwrap()
+            .starts_with("Bo can no longer be trusted, in Choir, which you own. Take them out"));
+    }
+
+    /// `watch` events 4, 6 and 7: Saved as (clients.md), a key refused,
+    /// and two moves at once, which say nothing changed and either may move
+    /// it again (D219).
+    #[test]
+    fn what_watch_tells_is_said_in_plain_words() {
+        assert_eq!(renamed_line("Robert"), "Saved as Robert.");
+        let refused = space_key_refused_line("Ana");
+        assert!(refused.starts_with("One of Ana's devices listed something this app refused"));
+        assert_eq!(
+            moved_at_once_line("Bo"),
+            "You and Bo both moved your conversation at once, in ways that don't fit together. \
+             Nothing changed: either of you may move it again."
+        );
+        for said in [refused, moved_at_once_line("Bo"), renamed_line("Bo")] {
+            for never in ["key", "epoch", "session", "suite"] {
+                assert!(!said.to_lowercase().contains(never), "{never} in {said}");
+            }
+        }
+    }
     /// A conversation in front is marked read once for what is unread in
     /// it, and again only once something new comes or the count changes:
     /// never again and again for a count the service keeps (node 984613c

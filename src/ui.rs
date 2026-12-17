@@ -131,6 +131,16 @@ struct State {
     call_names: std::collections::HashMap<[u8; 32], String>,
     /// Who is in the group whose call is under way, and its id.
     call_group: Option<([u8; 32], Vec<iface::Member>)>,
+    /// What `watch` told that a window MUST tell (events 5 to 7), each
+    /// shown until the person says OK.
+    told: Vec<String>,
+    /// The spaces `status` says this device cannot read what is new in.
+    locked_you: Vec<iface::SpaceShown>,
+    /// The spaces this device cannot read what is new in, and the members
+    /// who say they cannot (`locked-out`), as last asked; and when it was
+    /// asked, so that it is not asked on every refresh.
+    locked: Option<iface::LockedOutReply>,
+    locked_asked: Option<std::time::Instant>,
 }
 
 /// The page a call takes over.
@@ -287,6 +297,10 @@ struct Chat {
     /// Under the name of someone whose device speaks a Cardinal this one
     /// cannot read, as the service says it; it clears once they sync.
     unreadable: gtk::Label,
+    /// Under the name of someone this device knows to be contested or
+    /// frozen, as the service says it, and of someone the device this
+    /// person met them through was removed from (D199).
+    trust: gtk::Label,
     /// Above the field in a group: whom nothing connects this person to
     /// there, as their own device finds it (D89).
     no_route: gtk::Label,
@@ -684,6 +698,10 @@ struct Ui {
     sync: gtk::Label,
     /// Changes in the folder that could not be saved, where there are any.
     not_saved: gtk::Label,
+    /// Beneath the chats, while it is so: that what the person writes
+    /// waits (`writes_wait`), and spaces of theirs with someone in them who
+    /// can no longer be trusted (`succeed_without`).
+    trust: gtk::Label,
     stack: gtk::Stack,
     away: gtk::Label,
     /// The page it is on, whose title says whether a service answers.
@@ -890,9 +908,18 @@ fn fill_person_row(r: &gtk::ListBoxRow, c: &Conversation, offer: bool) {
     }
     words.append(&top);
     let bottom = row(6);
+    // Someone this device knows to be contested or frozen says so here,
+    // in place of what was said last (clients.md, identity.md).
+    let mark = c.untrusted_mark();
+    let preview = match &mark {
+        Some(m) => format!("{m}. {preview}"),
+        None => preview,
+    };
     let shown = one_line(
-        &preview,
-        if unread > 0 {
+        mark.as_deref().unwrap_or(&preview),
+        if mark.is_some() {
+            &["warning"]
+        } else if unread > 0 {
             &["unread"]
         } else {
             &["dim-label"]
@@ -1152,6 +1179,16 @@ fn message_widget(
             foot.append(&s);
         }
         bubble.append(&foot);
+    }
+    // Put here on a state this person's devices could not check
+    // (clients.md), by whom the group says.
+    if m.carried == Some(true) {
+        let by = who(ui)
+            .and_then(|id| person(ui, &id))
+            .and_then(|c| c.carried_by);
+        let carried = label(&model::carried_line(by.as_deref()), &["bubble-time"]);
+        carried.set_halign(gtk::Align::End);
+        bubble.append(&carried);
     }
     // At most 80% of the column, 88% at large text.
     let large = ui.state.borrow().text_size >= 150;
@@ -1965,10 +2002,16 @@ fn build_chat() -> (adw::OverlaySplitView, Chat) {
     unreadable.set_margin_end(12);
     unreadable.set_margin_bottom(8);
     unreadable.set_visible(false);
+    let trust = label("", &["warning", "small"]);
+    trust.set_margin_start(12);
+    trust.set_margin_end(12);
+    trust.set_margin_bottom(8);
+    trust.set_visible(false);
 
     let body = column(0);
     body.append(&recovered);
     body.append(&unreadable);
+    body.append(&trust);
     let moves = column(6);
     margins(&moves, 0, 12);
     moves.set_margin_bottom(8);
@@ -2271,6 +2314,7 @@ fn build_chat() -> (adw::OverlaySplitView, Chat) {
         standing,
         recovered,
         unreadable,
+        trust,
         no_route,
         moves,
         compose,
@@ -3982,6 +4026,11 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
     not_saved.set_margin_bottom(8);
     not_saved.set_visible(false);
     foot.append(&not_saved);
+    let trust = label("", &["caption", "warning"]);
+    margins(&trust, 0, 18);
+    trust.set_margin_bottom(8);
+    trust.set_visible(false);
+    foot.append(&trust);
 
     // New chat: Invite someone · Use an invitation · New group.
     let new_menu = gio::Menu::new();
@@ -4227,6 +4276,7 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
         places,
         sync,
         not_saved,
+        trust,
         stack,
         away,
         away_page,
@@ -4280,6 +4330,10 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
             call_members: Default::default(),
             call_names: Default::default(),
             call_group: None,
+            told: Vec::new(),
+            locked_you: Vec::new(),
+            locked: None,
+            locked_asked: None,
         }),
     });
     connect(&ui);
@@ -5026,6 +5080,20 @@ fn listen(ui: Rc<Ui>) {
                         say_open(&ui, &line, &identity);
                     }
                 }
+                // A contact renamed by their folder: Saved as, with Open.
+                News::Renamed { identity, name } => {
+                    say_open(&ui, &model::renamed_line(&name), &identity)
+                }
+                // What a window MUST tell stays until the person says OK.
+                News::InvitationRefused { text, .. } => {
+                    if let Some(says) = model::said_text(Some(&text)) {
+                        tell(&ui, &says);
+                    }
+                }
+                News::SpaceKeyRefused { name, .. } => {
+                    tell(&ui, &model::space_key_refused_line(&name))
+                }
+                News::MovedAtOnce { name, .. } => tell(&ui, &model::moved_at_once_line(&name)),
             }
         }
     });
@@ -5280,9 +5348,9 @@ fn say_open(ui: &Rc<Ui>, text: &str, identity: &[u8; 8]) {
 /// A note's one button: its words, and what it does.
 type NoteButton<'a> = (&'a str, Box<dyn Fn()>);
 
-/// A passing note, with at most one button.
-fn note(ui: &Rc<Ui>, text: &str, undo: Option<String>, button: Option<NoteButton>) {
-    // `CARDINAL_UI_SAID` names a file each note is added to, for tests.
+/// `CARDINAL_UI_SAID` names a file each note, and each thing told that
+/// stays until OK, is added to, for tests.
+fn log_said(text: &str) {
     if let Some(log) = std::env::var_os("CARDINAL_UI_SAID") {
         use std::io::Write;
         if let Ok(mut f) = std::fs::OpenOptions::new()
@@ -5293,6 +5361,26 @@ fn note(ui: &Rc<Ui>, text: &str, undo: Option<String>, button: Option<NoteButton
             let _ = writeln!(f, "{text}");
         }
     }
+}
+
+/// Something `watch` told that a window MUST tell its person (events 5 to
+/// 7): a card above the chats that stays until they say OK, not a note
+/// that passes. Told once, as the service tells it.
+fn tell(ui: &Rc<Ui>, text: &str) {
+    log_said(text);
+    {
+        let mut s = ui.state.borrow_mut();
+        if !s.told.iter().any(|t| t == text) {
+            s.told.push(text.to_owned());
+        }
+    }
+    announce(ui, text);
+    refresh(ui);
+}
+
+/// A passing note, with at most one button.
+fn note(ui: &Rc<Ui>, text: &str, undo: Option<String>, button: Option<NoteButton>) {
+    log_said(text);
     ui.state.borrow_mut().undo = undo;
     let toast = adw::Toast::builder()
         .title(text)
@@ -5667,6 +5755,7 @@ async fn load(ui: &Rc<Ui>) {
     let not_saved = model::not_saved_line(status.not_saved, status.not_saved_undone);
     ui.not_saved.set_text(not_saved.as_deref().unwrap_or(""));
     ui.not_saved.set_visible(not_saved.is_some());
+    draw_trust(ui, &status);
     look_for_new_devices(ui, &status).await;
     let view = ui.state.borrow().view.clone();
     draw_network(ui, &status, &view);
@@ -5690,6 +5779,23 @@ async fn load(ui: &Rc<Ui>) {
     let groups = service::asked(iface::GroupsArgs::new()).await;
     if let (Ok(v), Ok(groups)) = (people, groups) {
         let mut list: Vec<Conversation> = v.conversations.iter().map(Into::into).collect();
+        // Which of those the service says it cannot trust are contested,
+        // and which can no longer be trusted: `contacts` says.
+        if list.iter().any(|c| c.untrusted.is_some()) {
+            if let Ok(all) = service::asked(iface::ContactsArgs::new()).await {
+                for c in &mut list {
+                    if let Some(x) = all
+                        .contacts
+                        .iter()
+                        .find(|x| c.chat == ChatId::Person(x.identity))
+                    {
+                        c.contested = x.contested == Some(true);
+                        c.is_frozen = x.frozen == Some(true);
+                        c.met_device_removed = x.met_device_removed == Some(true);
+                    }
+                }
+            }
+        }
         let mut theirs: Vec<Conversation> = groups.groups.iter().map(Into::into).collect();
         let mut offers: Vec<model::Offer> = groups.offers.iter().map(Into::into).collect();
         name_call_groups(ui, &mut theirs, &mut offers).await;
@@ -5721,6 +5827,7 @@ async fn load(ui: &Rc<Ui>) {
             .rejoin
             .as_ref()
             .map_or_else(Vec::new, |r| r.iter().map(Into::into).collect());
+        look_locked_out(ui).await;
         draw_waiting(ui, &list, offers, intros);
         draw_app_questions(ui, &list, questions);
         draw_calls(ui, &list, &call_offers);
@@ -5803,6 +5910,73 @@ async fn load(ui: &Rc<Ui>) {
             draw_approvals(ui, approvals.map(|a| a.approvals));
         }
     }
+}
+
+/// Beneath the chats, from `status`: that what the person writes and
+/// offers waits while their own identity is contested or frozen, in the
+/// service's words (D146); and each space they own with someone in it who
+/// can no longer be trusted, but for a group, which says so itself with
+/// Take them out. And the spaces this device cannot read what is new in,
+/// kept for the cards above the chats.
+fn draw_trust(ui: &Rc<Ui>, status: &iface::StatusReply) {
+    let groups: Vec<[u8; 32]> = ui
+        .state
+        .borrow()
+        .conversations
+        .iter()
+        .filter(|c| !c.frozen.is_empty())
+        .filter_map(|c| c.group)
+        .collect();
+    let mut lines: Vec<String> = model::writes_wait_line(status.writes_wait.as_deref())
+        .into_iter()
+        .collect();
+    for sp in &status.spaces {
+        let a_group = groups.iter().any(|g| g.starts_with(&sp.id));
+        let who = sp.succeed_without.as_deref().unwrap_or_default();
+        let name = sp.name.as_deref().unwrap_or("a space");
+        if let Some(line) = model::succeed_without_line(name, who).filter(|_| !a_group) {
+            lines.push(line);
+        }
+    }
+    ui.trust.set_text(&lines.join("\n"));
+    ui.trust.set_visible(!lines.is_empty());
+    ui.state.borrow_mut().locked_you = status
+        .spaces
+        .iter()
+        .filter(|s| s.locked_out.is_some())
+        .cloned()
+        .collect();
+}
+
+/// How long the members who say they cannot read a space are not asked
+/// again, where nothing here says it changed.
+const LOCKED_OUT_AGAIN: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Asks who says they cannot read a space (`locked-out`), at most every
+/// [`LOCKED_OUT_AGAIN`], and at once after the person answered one or this
+/// device found itself unable to read one.
+async fn look_locked_out(ui: &Rc<Ui>) {
+    let due = {
+        let s = ui.state.borrow();
+        let mut mine: Vec<&[u8]> = s.locked_you.iter().map(|x| &x.id[..]).collect();
+        let mut was: Vec<&[u8]> = s
+            .locked
+            .iter()
+            .flat_map(|l| l.you.iter().map(|y| &y.space[..8]))
+            .collect();
+        mine.sort();
+        was.sort();
+        mine != was
+            || s.locked_asked
+                .is_none_or(|t| t.elapsed() >= LOCKED_OUT_AGAIN)
+    };
+    if !due {
+        return;
+    }
+    let asked = service::asked(iface::LockedOutArgs::new()).await.ok();
+    let mut s = ui.state.borrow_mut();
+    s.locked_asked = Some(std::time::Instant::now());
+    s.locked = asked;
 }
 
 /// "Is this your network?", above the page, where the service says to
@@ -7921,6 +8095,21 @@ async fn load_chat(ui: &Rc<Ui>, id: &str) {
             .unreadable
             .set_text(unreadable.as_deref().unwrap_or(""));
         ui.chat.unreadable.set_visible(unreadable.is_some());
+        // Someone this device knows to be contested or frozen, in the
+        // service's words; and one the device this person met them
+        // through was removed from, in D199's.
+        let mut known = c.clone();
+        if let Some(x) = theirs {
+            known.untrusted = x.untrusted.clone().or(known.untrusted);
+            known.met_device_removed = x.met_device_removed == Some(true);
+        }
+        let trust: Vec<String> = known
+            .untrusted_line()
+            .into_iter()
+            .chain(known.met_device_removed_line())
+            .collect();
+        ui.chat.trust.set_text(&trust.join("\n"));
+        ui.chat.trust.set_visible(!trust.is_empty());
         // Whether they can be reached now, plainly (D86).
         let status = service::asked(contact_status(c.chat, id)).await.ok();
         if who(ui).as_deref() == Some(id) {
@@ -7982,6 +8171,7 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
     if c.is_group() {
         chat.recovered.set_visible(false);
         chat.unreadable.set_visible(false);
+        chat.trust.set_visible(false);
     } else {
         chat.no_route.set_visible(false);
     }
@@ -8331,7 +8521,7 @@ fn draw_moves(ui: &Rc<Ui>, c: &Conversation) {
     // Drawn again only when it changes: a button made again as it is
     // pressed would not be pressed.
     let key = format!(
-        "{}{owner}{:?}{:?}{}{}{:?}{:?}{:?}{:?}{:?}",
+        "{}{owner}{:?}{:?}{}{}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}",
         c.id,
         c.ended_line(),
         c.moved_line(),
@@ -8342,6 +8532,10 @@ fn draw_moves(ui: &Rc<Ui>, c: &Conversation) {
         c.did_not_stand_lines(),
         c.not_posted_line(),
         c.held_back_line(),
+        c.frozen,
+        c.refused_standing(),
+        c.moved_by_frozen_line(),
+        c.carried_by_line(),
     );
     if widget_key(moves.upcast_ref()) == key {
         return;
@@ -8351,6 +8545,48 @@ fn draw_moves(ui: &Rc<Ui>, c: &Conversation) {
     let mut any = false;
     if let Some(line) = c.ended_line() {
         moves.append(&label(&line, &["dim-label", "small"]));
+        any = true;
+    }
+    // Whom the people here can trust, as the service says: members who can
+    // no longer be trusted, with Take them out for the owner (clients.md);
+    // a move by an owner who can no longer be trusted; what was put here
+    // that this person's devices could not check; and how many people they
+    // refused are in it.
+    if let Some(group) = c.group.filter(|_| c.open()) {
+        let mine = if owner {
+            Some("owner")
+        } else {
+            c.role.as_deref()
+        };
+        for f in &c.frozen {
+            let lines = model::frozen_lines(f);
+            let note = row(8);
+            let says = label(&lines.join(" "), &["warning", "small"]);
+            says.set_hexpand(true);
+            note.append(&says);
+            if model::offers_take_them_out(mine, f) {
+                let out = gtk::Button::with_label(model::TAKE_THEM_OUT);
+                out.set_valign(gtk::Align::Center);
+                out.update_property(&[Property::Label(&format!(
+                    "{}: {}",
+                    model::TAKE_THEM_OUT,
+                    f.name
+                ))]);
+                let (u, f, name) = (ui.clone(), f.clone(), c.name.clone());
+                out.connect_clicked(move |_| take_frozen_out(&u, &group, &name, &f));
+                note.append(&out);
+            }
+            moves.append(&note);
+            any = true;
+        }
+    }
+    let trust = c
+        .moved_by_frozen_line()
+        .into_iter()
+        .chain(c.carried_by_line())
+        .chain(c.refused_standing());
+    for line in trust {
+        moves.append(&label(&line, &["warning", "small"]));
         any = true;
     }
     // Who moved it and what that changed, with OK, which the service
@@ -9312,6 +9548,81 @@ fn draw_waiting(
         let each = answers.into_iter().map(|(w, req)| (w, vec![req], None));
         ask_all(says, each.collect());
     };
+    // What a window MUST tell comes first. What `watch` told, until OK.
+    let told = ui.state.borrow().told.clone();
+    for t in told {
+        let says = [t.clone()];
+        let done: Done = Some(Rc::new(move |u: &Rc<Ui>| {
+            u.state.borrow_mut().told.retain(|x| *x != t)
+        }));
+        ask_all(&says, vec![(model::TOLD_SEEN, Vec::new(), done)]);
+    }
+    // Spaces this device cannot read what is new in (D144), with since
+    // when, and, on the person's word only, letting everyone in again
+    // from what this device can read (D145).
+    let now = glib::DateTime::now_local().unwrap_or_else(|_| glib::DateTime::now_utc().unwrap());
+    let (you, notices) = {
+        let s = ui.state.borrow();
+        let notices = s
+            .locked
+            .as_ref()
+            .map(|l| l.notices.clone())
+            .unwrap_or_default();
+        (s.locked_you.clone(), notices)
+    };
+    for sp in &you {
+        let name = sp.name.clone().unwrap_or_else(|| "a space".to_owned());
+        let says = [
+            model::locked_out_line(&name, sp.locked_out_since, &now),
+            model::LOCKED_OUT_YOURSELF.to_owned(),
+        ];
+        let args = iface::RefreshArgs {
+            space: Some(records::id(&sp.id)),
+        };
+        ask_one(
+            &says,
+            vec![(model::LET_IN_AGAIN, Answer::Refresh(args, name))],
+        );
+    }
+    // Every member who says they cannot read a space, to readers too; the
+    // answer only where the service says this person may give it.
+    for n in &notices {
+        let says = model::locked_out_notice_lines(n, &now);
+        if n.may_rotate {
+            let args = iface::RefreshArgs {
+                space: Some(records::id(&n.space)),
+            };
+            ask_one(
+                &says,
+                vec![(
+                    model::LET_IN_AGAIN,
+                    Answer::Refresh(args, n.space_name.clone()),
+                )],
+            );
+        } else {
+            let card = column(6);
+            card.add_css_class("card");
+            margins(&card, 8, 10);
+            for s in &says {
+                card.append(&label(s, &[]));
+            }
+            ui.waiting.append(&card);
+        }
+    }
+    // Someone this person refused was added to a group (D179), named by
+    // nobody, until they say they have seen it.
+    for g in groups.iter().filter(|g| g.open()) {
+        let (Some(line), Some(group)) = (g.refused_added_line(), g.group) else {
+            continue;
+        };
+        let seen = iface::GroupRefusedSeenArgs {
+            group: Some(records::id(&group)),
+        };
+        ask_one(
+            &[line],
+            vec![(model::REFUSED_SEEN, Answer::RefusedSeen(seen))],
+        );
+    }
     // Someone just refused who is in groups that can see the address: part
     // of refusing them, asked here once, and not brought up again.
     let refused = ui.state.borrow().refused.clone();
@@ -9340,7 +9651,8 @@ fn draw_waiting(
             let without = (model::JOIN_NOT_SHARING, join(Some(false)));
             ask_one(&says, vec![yes, without, no]);
         } else {
-            ask_one(&says, vec![("Join", join(None)), no]);
+            // A group handed on is stayed in (clients.md); any other joined.
+            ask_one(&says, vec![(o.yes(), join(None)), no]);
         }
     }
     // Someone added who can see the address: the person is told, and
@@ -9430,6 +9742,11 @@ enum Answer {
     Reach(iface::GroupReachArgs),
     Meet(iface::IntroductionAcceptArgs),
     NotMeet(iface::IntroductionDeclineArgs),
+    /// The person's yes to letting everyone in a space read it again, by
+    /// the space's name for what is said after.
+    Refresh(iface::RefreshArgs, String),
+    /// The person has seen that someone they refused was added.
+    RefusedSeen(iface::GroupRefusedSeenArgs),
 }
 
 impl Answer {
@@ -9451,6 +9768,16 @@ impl Answer {
             }
             Answer::Meet(args) => service::asked(args).await.map(|_| (None, None, None)),
             Answer::NotMeet(args) => service::asked(args).await.map(|_| (None, None, None)),
+            Answer::Refresh(args, name) => match service::asked(args).await {
+                Ok(r) => {
+                    say(ui, &model::let_in_line(&name, &r.left_out), None);
+                    // what the notices say has changed: asked again at once
+                    ui.state.borrow_mut().locked_asked = None;
+                    Ok((None, None, None))
+                }
+                Err(e) => Err(e),
+            },
+            Answer::RefusedSeen(args) => service::asked(args).await.map(|_| (None, None, None)),
         };
         match done {
             Ok((waiting, named, Some(g))) => say_if_waiting(ui, waiting, named, &g),
@@ -9779,6 +10106,11 @@ fn draw_members(ui: &Rc<Ui>, c: &Conversation, members: &[iface::Member]) {
         words.set_hexpand(true);
         words.set_valign(gtk::Align::Center);
         words.append(&one_line(&name, &[]));
+        // Someone this device knows to be contested or frozen, beside
+        // their name, in the service's words.
+        if let Some(untrusted) = model::said_text(m.untrusted.as_deref()) {
+            words.append(&label(&untrusted, &["warning", "caption"]));
+        }
         // How this person reaches them, in words (D89).
         if let Some(reach) = model::reach_words(m) {
             words.append(&one_line(&reach, &["dim-label", "caption"]));
@@ -9925,6 +10257,26 @@ fn take_out_of_group(ui: &Rc<Ui>, group: &[u8; 32], name: &str, who: &str) {
         ui,
         &model::take_out_title(who, name),
         &model::take_out_says(who, name),
+        None,
+        model::TAKE_OUT,
+        true,
+        move || send_change(&u, req.clone(), done.clone()),
+    );
+}
+
+/// Takes a member who can no longer be trusted out of a group this person
+/// owns, by their id, asked first as any taking out is.
+fn take_frozen_out(ui: &Rc<Ui>, group: &[u8; 32], name: &str, f: &model::FrozenShown) {
+    let req = iface::GroupRemoveArgs {
+        group: Some(records::id(group)),
+        who: Some(records::id(&f.id)),
+    };
+    let done = model::taken_out_line(&f.name, name);
+    let u = ui.clone();
+    asking(
+        ui,
+        &model::take_out_title(&f.name, name),
+        &model::take_out_says(&f.name, name),
         None,
         model::TAKE_OUT,
         true,
@@ -10785,6 +11137,18 @@ fn file_row(
         words.append(&one_line(
             &format!("Added by {by}"),
             &["dim-label", "small"],
+        ));
+    }
+    // Put here on a state this person's devices could not check
+    // (clients.md): by whom, as the group it is in says.
+    if e.carried == Some(true) {
+        let by = e
+            .group
+            .and_then(|g| person(ui, &ChatId::Group(g).key()))
+            .and_then(|c| c.carried_by);
+        words.append(&label(
+            &model::carried_line(by.as_deref()),
+            &["warning", "small"],
         ));
     }
     line.append(&words);
@@ -13018,6 +13382,14 @@ fn draw_devices(ui: &Rc<Ui>, status: &iface::StatusReply) {
         // It runs software this one cannot sync with (D113).
         if d.old_software {
             words.append(&label(model::OLD_SOFTWARE, &["warning", "small"]));
+        }
+        // How this device keeps its secrets, and whether its disk is
+        // encrypted, which a window tells its person (D147).
+        if d.this {
+            if let Some((says, warn)) = model::secrets_line(status.secrets.as_ref()) {
+                let class = if warn { "warning" } else { "dim-label" };
+                words.append(&label(&says, &[class, "small"]));
+            }
         }
         inner.append(&words);
         let seen = if d.online { "Online" } else { "Offline" };
