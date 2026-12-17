@@ -125,7 +125,9 @@ purpose (below).
    the 1 line's (2026-11-26 and 2026-12-04), kept: they still read both
    ways. The 2 line's are `*.bin`, captured again, and
    `states-2026-12-16.txt`, every step of `capture_states.py` against
-   `cardinal2` (node 984613c, 0.2.0); `the_rest_reads_the_same` holds that
+   `cardinal2` (node 984613c, 0.2.0), and `states-refused-2026-12-17.txt`,
+   its step "someone refused added to a group" against node e50664f
+   (`refused_added`, then `group-refused-seen`); `the_rest_reads_the_same` holds that
    the window speaks to every `hello` of the 2 line captured and to none of
    the 1 line's.
    A request whose reply the window reads nothing of but that it was done

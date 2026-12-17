@@ -62,6 +62,9 @@ given, two of CARDINAL_OLD_BIN (a release the later ones cannot read; the
   (refused, on node 4320b4e) and dismissed;
 - setting up: the words, asked back wrong and then right; then always
   on, which the recovery sheet names;
+- someone refused added to a group: Bo makes Duet with Ana, who refuses
+  Cy, and then adds Cy; Ana's device says so until she has seen it
+  (`group-refused-seen`, D179);
 - settings as the window changes them: Ana's name, read markers, her
   network, a copy for her devices, history emptied (of all, of one space,
   of none) and kept for a while (and not, and wrong), her device renamed
@@ -976,6 +979,27 @@ def main():
             kept.ask(pat, {"cmd": "recovery-sheet"})
             kept.look(pat)
         step("setting up", setting_up)
+
+        def refused_added():
+            # Bo meets Cy, makes Duet with Ana, who refuses Cy; then he adds
+            # Cy: Ana's device says someone she refused is in it, until she
+            # says she has seen it (D179).
+            if contact(bo, cy) is None:
+                meet(kept, bo, cy)
+            g = kept.ask(bo, {"cmd": "group-create", "name": "Duet", "people": [ident(bo, ana)]})["group"]
+            until(lambda: any(o["group"] == g for o in ana.ask({"cmd": "groups"})["offers"]),
+                  "Ana is offered Duet", 40)
+            kept.ask(ana, {"cmd": "group-join", "group": bytes.fromhex(g)})
+            cy_id = ident(ana, cy)
+            kept.ask(ana, {"cmd": "contact", "who": cy_id, "setting": "refuse"})
+            kept.ask(bo, {"cmd": "group-add", "group": bytes.fromhex(g), "people": [ident(bo, cy)]})
+            duet = lambda: next((x for x in ana.ask({"cmd": "groups"})["groups"] if x["group"] == g), {})
+            until(lambda: duet().get("refused_added"), "Ana hears Cy was added to Duet", 60)
+            kept.look(ana)
+            kept.ask(ana, {"cmd": "group-refused-seen", "group": bytes.fromhex(g)})
+            kept.look(ana)
+            kept.ask(ana, {"cmd": "contact", "who": cy_id, "setting": "unrefuse"})
+        step("someone refused added to a group", refused_added)
 
         def settings_changed():
             # What the window asks of the service's settings, as it asks it.

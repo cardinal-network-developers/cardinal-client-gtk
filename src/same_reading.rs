@@ -2832,7 +2832,8 @@ const NOT_CAPTURED: &[(&str, &str)] = &[
     // software never confirms both ways. Locking a member out needs a
     // writer to leave them out, which it does only of someone contested
     // or frozen. scripts/trust.py shows each to the window from a
-    // stand-in instead.
+    // stand-in instead. (Someone refused added to a group is captured,
+    // `states-refused-2026-12-17.txt`.)
     ("status reply.writes_wait", "this person's own identity contested or frozen (D146)"),
     ("space.locked_out", "this device left out of a space's newest epoch (D144)"),
     ("space.locked_out_since", "as space.locked_out"),
@@ -2846,11 +2847,6 @@ const NOT_CAPTURED: &[(&str, &str)] = &[
     ("member.untrusted", "as contact.contested, in a group"),
     ("group.frozen", "a member of a group frozen"),
     ("group.moved_by_frozen", "a group moved by an owner since known to be frozen"),
-    (
-        "group.refused_added",
-        "someone this person refuses added to a group they are in; the captures' refusals come \
-         after every adding",
-    ),
     (
         "message.carried",
         "a group opened on a state this device could not check (`carried_by`); the captures' \
