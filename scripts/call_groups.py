@@ -350,7 +350,13 @@ def main():
         time.sleep(1)
         check("Remove from calls asks first, as leaving does",
               until_true(lambda: f"Leave {shown}?" in lines(a, "Cardinal"), 10))
-        tap(a, "Leave group", "Cardinal")
+        # Where Ana's devices have passed messages between the others, and
+        # none of them named a host in the group (D166: Cy answered without
+        # sharing hers), the dialog says so and leaves with Leave anyway.
+        until_true(lambda: found(a, "Leave anyway", "Cardinal") or found(a, "Leave group", "Cardinal"), 10)
+        leave = "Leave anyway" if found(a, "Leave anyway", "Cardinal") else "Leave group"
+        print(f"   leaving with {leave}", flush=True)
+        tap(a, leave, "Cardinal")
         until(lambda: group(ana, gid) is None, "ana left", 15)
         check("and leaves the group", group(ana, gid) is None)
         for s in screens:
