@@ -423,8 +423,9 @@ struct Chat {
     group_suite_row: adw::ActionRow,
     group_move_suite: gtk::Button,
     /// Where a moved conversation's parts meet (D225): the dividers of
-    /// the conversation on show, and those after its last message.
-    dividers: RefCell<Vec<model::PartDivider>>,
+    /// the conversation on show, by its key, and those after its last
+    /// message.
+    dividers: RefCell<(String, Vec<model::PartDivider>)>,
     moved_end: gtk::Box,
     /// Back to the name they gave themselves.
     clear_name: gtk::Button,
@@ -1440,7 +1441,7 @@ fn fraction_of(child: &impl IsA<gtk::Widget>, end: bool, fraction: f64) -> gtk::
 /// conversation begins with it (D225).
 fn divider_above(ui: &Rc<Ui>, m: &Message) -> Option<model::PartDivider> {
     let all = ui.chat.dividers.borrow();
-    let mut here = all.iter().filter(|d| d.before == Some(m.id));
+    let mut here = all.1.iter().filter(|d| d.before == Some(m.id));
     let first = here.next()?.clone();
     // Two moves with nothing said between: one line, the later's suite.
     Some(here.fold(first, |a, b| model::PartDivider {
@@ -8429,7 +8430,7 @@ async fn load_messages(ui: &Rc<Ui>, id: &str) -> bool {
     let page = (said[newest..].to_vec(), older || newest > 0);
     ui.chat.kept.borrow_mut().insert(id.to_owned(), page);
     let now = glib::DateTime::now_local().expect("the time");
-    *ui.chat.dividers.borrow_mut() = model::part_dividers(&parts, &now);
+    *ui.chat.dividers.borrow_mut() = (id.to_owned(), model::part_dividers(&parts, &now));
     let (drawing, n) = (times::start(), said.len());
     draw_chat(ui, &c, said);
     drawing.done(|| format!("draw-chat {n}"));
@@ -8544,6 +8545,10 @@ async fn load_chat(ui: &Rc<Ui>, id: &str) {
 
 fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
     let chat = &ui.chat;
+    // Another conversation's dividers are not this one's.
+    if chat.dividers.borrow().0 != c.id {
+        *chat.dividers.borrow_mut() = (c.id.clone(), Vec::new());
+    }
     // Which name leads, as the list shows it: the name they give
     // themselves in quotation marks where the person has given none.
     let lead = model::list_lead(c);
@@ -8767,6 +8772,7 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
     let after: Vec<model::PartDivider> = chat
         .dividers
         .borrow()
+        .1
         .iter()
         .filter(|d| d.before.is_none())
         .cloned()
