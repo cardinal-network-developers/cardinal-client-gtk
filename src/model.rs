@@ -782,8 +782,8 @@ pub const STARTING: &str = "Starting Cardinal";
 pub const NOT_RUNNING: &str = "Cardinal is not running on this computer.\n\
     Start it, and this window will pick up by itself.";
 
-/// What to say where no service answers, from what the `cardinal` command
-/// said of the data (`cardinal store`) and of the service (`cardinal
+/// What to say where no service answers, from what the `cardinal2` command
+/// said of the data (`cardinal2 store`) and of the service (`cardinal2
 /// status`, which failed). Data this version will not read comes first.
 /// A service that holds the data and has not answered yet is starting. A
 /// data directory that cannot be held is said in the command's own words,
@@ -799,7 +799,7 @@ pub fn away_words(store: Option<&iface::StoreReply>, status: Option<&str>) -> St
     if status.contains("Cardinal cannot lock its data directory") {
         // Its own sentence, without the name of the program before it.
         let said = status
-            .strip_prefix("cardinal:")
+            .strip_prefix("cardinal2:")
             .or(status.strip_prefix("Error:"));
         return said.unwrap_or(status).trim().to_owned();
     }
@@ -5754,11 +5754,12 @@ mod tests {
         let starting = "Error: a Cardinal service is starting on /h/x, or listens somewhere \
             other than /h/x/s: it holds the data and does not answer here yet. Try again in a \
             moment. Nothing was changed.\n";
+        // As `cardinal2` says it, its name before it.
         let cannot =
-            "cardinal: Cardinal cannot lock its data directory /h/x (No locks available), \
+            "cardinal2: Cardinal cannot lock its data directory /h/x (No locks available), \
             which is how it keeps two services off the same data. Some file systems do not \
             allow it, network ones among them: keep the data on a local disk \
-            (`CARDINAL_HOME`). Nothing was changed.\n";
+            (`CARDINAL2_HOME`). Nothing was changed.\n";
         let gone = "Error: the cardinal daemon is not running. Start it with `cardinal daemon`";
         assert_eq!(
             away_words(Some(current), Some(starting)),
