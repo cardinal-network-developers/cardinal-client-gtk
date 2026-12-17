@@ -80,7 +80,15 @@ given, two of CARDINAL_OLD_BIN (a release the later ones cannot read; the
   his calendar program to see one he picks (a `space` question with its
   `spaces`), says no to it once, and revokes an approval; and, with
   CARDINAL_OLD_BIN (v0.1.29 here), one of a person's devices on it after
-  the other is updated, which cannot sync with it (`old_software`).
+  the other is updated, which cannot sync with it (`old_software`);
+- asked of the always-on device: Hana, who has one, makes Orchard sharing
+  it and Shed not (`group-create` `reach`), leaves each and rejoins it
+  (`shared`, `waiting`, D278), turns introducing unasked off in Orchard,
+  where Ivo's request to meet Jo then waits for her (`requests`), and she
+  introduces them by hand; Ivo asks her to put him back in touch with Jo
+  (`group-connect` `via`), and Jo is told Ivo is a contact (D257); and
+  Ivo's calendar shares a space with her, which she takes up sharing it
+  (`app-offers`, `app-join` `reach`).
 
 After each step every request the window makes that only reads is asked
 of each, as it is and with pages small enough to need `next` (`limit`);
@@ -1169,6 +1177,97 @@ def main():
                 until(old, "Olga's device runs older software", 150)
                 kept.look(pia)
         step("the simplified interface", simplified)
+
+        def asked_of_the_host():
+            # Hana has an always-on device: she is asked about it as she
+            # makes a group, yes for one and no for another (D166, D182),
+            # and as she takes up a program's space Ivo shares with her;
+            # she leaves the group she said yes to and rejoins it, asked
+            # nothing (D278). She does not introduce unasked in Orchard
+            # (D167): Ivo's request to meet Jo there waits for her, and she
+            # introduces them by hand; then Ivo asks her to put him back in
+            # touch with Jo (D244, D256), and Jo is told it is a contact
+            # (D257).
+            hana, ivo, jo = (fresh(root, n) for n in ("Hana", "Ivo", "Jo"))
+            people.extend([hana, ivo, jo])
+            meet(kept, hana, ivo)
+            meet(kept, hana, jo)
+            kept.ask(hana, {"cmd": "host", "addresses": [f"127.0.0.1:{hana.port}"]})
+            kept.look(hana)
+            both = [ident(hana, ivo), ident(hana, jo)]
+            orchard = kept.ask(hana, {"cmd": "group-create", "name": "Orchard", "people": both,
+                                      "reach": True})["group"]
+            shed = kept.ask(hana, {"cmd": "group-create", "name": "Shed", "people": both[:1],
+                                   "reach": False})["group"]
+            for p, gs in ((ivo, (orchard, shed)), (jo, (orchard,))):
+                for g in gs:
+                    until(lambda: any(o["group"] == g for o in p.ask({"cmd": "groups"})["offers"]),
+                          f"{p.name} is offered a group of Hana's", 40)
+                    kept.ask(p, {"cmd": "group-join", "group": bytes.fromhex(g)})
+            kept.ask(hana, {"cmd": "group-set", "group": bytes.fromhex(orchard), "introduce_unasked": False})
+            kept.look(hana)
+            members = ivo.ask({"cmd": "group-members", "group": bytes.fromhex(orchard)})["members"]
+            jo_id = next(m["id"] for m in members if m["name"].lower().startswith("jo"))
+            kept.ask(ivo, {"cmd": "group-connect", "group": bytes.fromhex(orchard),
+                           "who": bytes.fromhex(jo_id), "note": "from the orchard"})
+            asked = lambda: hana.ask({"cmd": "introductions"}).get("requests")  # noqa: E731
+            until(asked, "Hana is asked to introduce Ivo to Jo", 60)
+            kept.look(hana)
+            kept.ask(hana, {"cmd": "introduce", "who": ident(hana, ivo), "to": ident(hana, jo)})
+            until(lambda: jo.ask({"cmd": "introductions"})["introductions"], "Jo is asked", 60)
+            kept.look(jo)
+            until(lambda: take_up(kept, jo) and (contact(ivo, jo) or {}).get("connected"),
+                  "Ivo meets Jo", 90)
+            kept.look(ivo)
+            # Put back in touch: Hana is asked, and Jo hears it is a contact.
+            kept.ask(ivo, {"cmd": "group-connect", "via": ident(ivo, hana), "who": ident(ivo, jo)})
+            until(asked, "Hana is asked to put Ivo back in touch with Jo", 60)
+            kept.look(hana)
+            kept.ask(hana, {"cmd": "introduce", "who": ident(hana, ivo), "to": ident(hana, jo)})
+            again = lambda: [i for i in jo.ask({"cmd": "introductions"})["introductions"]  # noqa: E731
+                             if i.get("contact")]
+            until(again, "Jo hears Ivo wants to reach Jo again", 60)
+            kept.look(jo)
+            take_up(kept, jo)
+            # Shed, which Hana said no to, left and rejoined.
+            members = hana.ask({"cmd": "group-members", "group": bytes.fromhex(shed)})["members"]
+            admins = [bytes.fromhex(m["id"]) for m in members if not m.get("you") and not m.get("left")]
+            kept.ask(hana, {"cmd": "group-leave", "group": bytes.fromhex(shed), "admins": admins[:1],
+                            "anyway": True})
+            kept.ask(hana, {"cmd": "group-rejoin", "group": shed})
+            # Orchard, which she said yes to, the same.
+            members = hana.ask({"cmd": "group-members", "group": bytes.fromhex(orchard)})["members"]
+            admins = [bytes.fromhex(m["id"]) for m in members if not m.get("you") and not m.get("left")]
+            kept.ask(hana, {"cmd": "group-leave", "group": bytes.fromhex(orchard), "admins": admins[:1],
+                            "anyway": True})
+            kept.ask(hana, {"cmd": "group-rejoin", "group": orchard})
+            kept.look(hana)
+            # A program's space: Ivo's calendar, shared with Hana, taken up
+            # with her answer.
+            cal = Path(scene.BIN).with_name("cardinal-calendar")
+            if not cal.exists():
+                print(f"   no {cal}: the program's space is not captured")
+                return
+            env = {**ivo.env, "CARDINAL2_APP_SOCKET": str(ivo.sock.with_name(ivo.sock.name + "-apps"))}
+            for args in (("new", "Picking days"), ("share", "Picking days")):
+                prog = subprocess.Popen([str(cal), *args], env=env, stdout=subprocess.PIPE,
+                                        stderr=subprocess.STDOUT, text=True)
+                until(lambda: ivo.ask({"cmd": "app-questions"}).get("questions"), "Ivo is asked", 40)
+                q = ivo.ask({"cmd": "app-questions"})["questions"][0]
+                answer = {"cmd": "app-answer", "id": q["id"], "yes": True}
+                if args[0] == "share":
+                    answer.update(people=[ident(ivo, hana)], role="writer")
+                kept.ask(ivo, answer)
+                out, _ = prog.communicate(timeout=60)
+                if prog.returncode:
+                    raise RuntimeError(f"cardinal-calendar: {out}")
+            offered = lambda: kept.ask(hana, {"cmd": "app-offers"}).get("offers")  # noqa: E731
+            until(offered, "Hana is offered Picking days", 60)
+            kept.ask(hana, {"cmd": "app-offers", "limit": 1})
+            o = offered()[0]
+            kept.ask(hana, {"cmd": "app-join", "space": bytes.fromhex(o["space"]), "reach": True})
+            kept.ask(hana, {"cmd": "app-offers"})
+        step("asked of the always-on device", asked_of_the_host)
     finally:
         for p in people:
             p.stop()
