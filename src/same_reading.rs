@@ -974,10 +974,32 @@ pub mod old {
             .filter_map(|n| n["name"].as_str())
             .map(model::no_longer_needed)
             .collect();
-        if asked.is_empty() && accepted.is_empty() && people.is_empty() && gone.is_empty() {
+        // whom the lost device held guardian keys for (D247)
+        let held = strings(&theirs["lost_held"]);
+        let lost = match theirs["lost_held_words"].as_str().map(str::trim) {
+            Some(w) if !w.is_empty() => Some(match w.ends_with('.') {
+                true => w.to_owned(),
+                false => format!("{w}."),
+            }),
+            _ if !held.is_empty() => Some(format!(
+                "Your lost device held your guardian keys for {}. Tell them, so they can renew \
+                 you as their guardian.",
+                model::and_list(&held)
+            )),
+            _ => None,
+        };
+        if asked.is_empty()
+            && accepted.is_empty()
+            && people.is_empty()
+            && gone.is_empty()
+            && lost.is_none()
+        {
             return out;
         }
         out.push(Shown::Line("People you guard".to_owned(), &["heading"]));
+        if let Some(l) = lost {
+            out.push(Shown::Line(l, &["warning"]));
+        }
         for name in asked {
             out.push(Shown::AskedBy(name));
         }

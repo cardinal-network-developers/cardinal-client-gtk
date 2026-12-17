@@ -8047,6 +8047,19 @@ async fn load_messages(ui: &Rc<Ui>, id: &str) -> bool {
         return false;
     };
     let said: Vec<Message> = v.messages;
+    // Whether they were recovered, known before a message of a removed
+    // device of theirs is first marked, so that it is marked one way.
+    let marked = said.iter().any(|m| m.unconfirmed == Some(true));
+    let known = ui.state.borrow().after_loss.recovered.contains_key(id);
+    if marked && !known && !c.is_group() {
+        if let Ok(all) = service::asked(iface::ContactsArgs::new()).await {
+            let mut s = ui.state.borrow_mut();
+            for x in &all.contacts {
+                let key = ChatId::Person(x.identity).key();
+                s.after_loss.recovered.insert(key, x.recovered.is_some());
+            }
+        }
+    }
     if who(ui).as_deref() != Some(id) {
         return false;
     }

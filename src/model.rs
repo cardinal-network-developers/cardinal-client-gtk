@@ -1823,14 +1823,11 @@ pub fn removed_lines(r: &iface::RemoveDeviceReply, lost: bool) -> Vec<String> {
     let name = &r.name;
     let mut out = vec![if lost {
         format!(
-            "Removed {name}. It can no longer read or change anything of yours. What it wrote \
-             that your other devices had not seen waits for your review."
+            "Removed {name}. What it wrote that your other devices had not seen waits for your \
+             review."
         )
     } else {
-        format!(
-            "Removed {name}. It can no longer read or change anything of yours; what it wrote \
-             that reached your other devices is kept."
-        )
+        format!("Removed {name}. What it wrote that reached your other devices is kept.")
     }];
     if let Some(keys) = r.keys_added.as_deref().filter(|k| !k.is_empty()) {
         out.push(format!(
@@ -7946,7 +7943,10 @@ mod tests {
         };
         let lines = removed_lines(&quiet, false);
         assert_eq!(lines.len(), 1);
-        assert!(lines[0].ends_with("what it wrote that reached your other devices is kept."));
+        assert_eq!(
+            lines[0],
+            "Removed phone. What it wrote that reached your other devices is kept."
+        );
         assert_eq!(
             set_aside_line(3, "phone"),
             "3 things written with phone wait for your review, and are shown marked until then."

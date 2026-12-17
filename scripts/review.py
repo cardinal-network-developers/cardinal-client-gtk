@@ -6,8 +6,8 @@ from here bring it to none").
 
 Ana has a laptop and a phone. Her laptop makes Garden club with Bo and Cy,
 and accepts guarding Lu. While the laptop is away, the phone says "mine"
-and "not mine" to Bo and takes Cy out of Garden club; then the phone is
-lost. Her laptop's window removes it from Your devices, as lost or stolen,
+and "not mine" to Bo and "for Cy" to Cy, and takes Cy out of Garden club;
+then the phone is lost. Her laptop's window removes it from Your devices, as lost or stolen,
 before the laptop hears of what the phone wrote, and then:
 
 - shows how many of her spaces wait for her review, at the foot, and Bo's
@@ -17,10 +17,10 @@ before the laptop hears of what the phone wrote, and then:
   and under People you guard, only on this device (D247, D259);
 - says in Garden club that the phone's change was undone (D252, D260);
 - Review your spaces lists her conversation with Bo with what the phone
-  wrote; she marks "not mine" Not me from here and keeps the rest, and
-  keeps all of every other space listed: the count goes, the service says
-  none wait, and Bo's service and window say "not mine" was not hers, and
-  "mine" is no longer marked.
+  wrote; she marks "not mine" Not me from here and keeps the rest, then
+  Keep all for Cy's, and for any other space listed: the count goes, the
+  service says none wait, Bo's service and window say "not mine" was not
+  hers and "mine" is no longer marked, and Cy's says "for Cy" is hers.
 
 Judged by what the services hold, and by what the windows show. Same
 isolation as scene.py.
@@ -69,9 +69,9 @@ def stop(p):
     p.sock.unlink(missing_ok=True)
 
 
-def look(p, at):
-    """`p` reaches the person at `at` now, rather than when it next would."""
-    subprocess.run([BIN, "contacts", "Bo", "--look", "--at", at], env=p.env, capture_output=True,
+def look(p, at, who="Bo"):
+    """`p` reaches `who` at `at` now, rather than when it next would."""
+    subprocess.run([BIN, "contacts", who, "--look", "--at", at], env=p.env, capture_output=True,
                    timeout=30)
 
 
@@ -156,16 +156,32 @@ def main():
         stop(phone)
         start(phone)
         bo_at = f"127.0.0.1:{bo.port}"
-        phone.ask({"cmd": "say", "who": "Bo", "text": "mine"})
-        phone.ask({"cmd": "say", "who": "Bo", "text": "not mine"})
-        g2 = phone.ask({"cmd": "group-remove", "group": bytes.fromhex(g), "who": "Cy"})["group"]
-        until(lambda: look(phone, bo_at) or (said(bo, "Ana", "mine") and said(bo, "Ana", "not mine")
-                                             and any(x["group"] == g2 for x in bo.ask({"cmd": "groups"})["groups"])),
+        for t in ("mine", "not mine"):
+            r = phone.ask({"cmd": "say", "who": "Bo", "text": t})
+            print("the phone says", t, r.get("ok"), r.get("error"), flush=True)
+        # And to Cy, which she keeps whole.
+        cy_at = f"127.0.0.1:{cy.port}"
+        phone.ask({"cmd": "say", "who": "Cy", "text": "for Cy"})
+        until(lambda: look(phone, cy_at, "Cy") or said(cy, "Ana", "for Cy"), "Cy has what the phone wrote", 120)
+        # Taking someone out asks that someone who holds the group is in
+        # touch: Bo, once the phone has reached him.
+        moved = {}
+
+        def take_cy_out():
+            look(phone, bo_at)
+            moved.update(phone.ask({"cmd": "group-remove", "group": bytes.fromhex(g), "who": "Cy"}))
+            return moved.get("ok")
+        until(take_cy_out, f"the phone takes Cy out of Garden club: {moved.get('error')}", 90)
+        g2 = moved["group"]
+        until(lambda: look(phone, bo_at) or (said(bo, "Ana", "mine") and said(bo, "Ana", "not mine")),
               "Bo has what the phone wrote", 120)
+        until(lambda: look(phone, bo_at) or any(x["group"] == g2 for x in bo.ask({"cmd": "groups"})["groups"]),
+              "Bo has the phone's move of Garden club", 120)
         # Lost: the laptop removes it before it hears of any of that.
         stop(phone)
         everyone.remove(phone)
         stop(bo)
+        stop(cy)
         start(laptop)
         n = window(":85", laptop, root, "devices")
         screens.append(n)
@@ -181,6 +197,7 @@ def main():
               laptop.ask({"cmd": "guarding"}).get("lost_held") == ["Lu"])
 
         start(bo)
+        start(cy)
         everyone_bo = bo
         # What the phone wrote reaches the laptop from Bo; it waits for her
         # review, counted at the foot of the window until none does.
@@ -221,6 +238,11 @@ def main():
             return any(s["name"] == "Bo" and any(m["text"] == "not mine" for m in s["latest"])
                        for s in r["spaces"])
         until(bo_listed, "the review lists what the phone wrote to Bo", 90)
+
+        def cy_listed():
+            look(laptop, cy_at, "Cy")
+            return any(s["name"] == "Cy" for s in laptop.ask({"cmd": "review"})["spaces"])
+        check("and what it wrote to Cy", until_true(cy_listed, 90))
         until(lambda: waiting_shown(n), "the count is shown", 20)
         tap(n, waiting_shown(n))
         check("the count leads to the review",
@@ -236,6 +258,10 @@ def main():
         tap(n, "Keep the rest", REVIEW)
         check("Keep the rest reviews Bo's conversation",
               until_true(lambda: not any(s["name"] == "Bo" for s in laptop.ask({"cmd": "review"})["spaces"]), 30))
+        check("and Keep all is offered for Cy's", until_true(lambda: found(n, "Keep all", REVIEW), 15))
+        tap(n, "Keep all", REVIEW)
+        check("Keep all reviews Cy's conversation",
+              until_true(lambda: not any(s["name"] == "Cy" for s in laptop.ask({"cmd": "review"})["spaces"]), 30))
         # Keep all, for every other space, until none is listed.
         for _ in range(10):
             if not laptop.ask({"cmd": "review"})["spaces"]:
@@ -262,6 +288,9 @@ def main():
               until_true(lambda: NOT_THEIRS in lines(b) and UNCONFIRMED not in lines(b), 30))
         time.sleep(1)
         b.shot("review-9-bo-not-theirs.png")
+        check("Cy's service says what the phone wrote to Cy is hers",
+              until_true(lambda: look(laptop, cy_at, "Cy") or (said(cy, "Ana", "for Cy") or (0, 1, 1))[1:]
+                         == (False, False), 90))
     except SystemExit as stopped:
         check(f"stopped: {stopped.code}", False)
     finally:
