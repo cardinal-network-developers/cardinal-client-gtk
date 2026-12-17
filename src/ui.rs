@@ -322,6 +322,10 @@ struct Chat {
     /// What each conversation was marked read at: its count of unread and
     /// its last message, as the list said them then ([`model::mark_again`]).
     marked: RefCell<std::collections::HashMap<String, model::MarkedAt>>,
+    /// Whose members are drawn, and from what: the conversation and its
+    /// name, whether it
+    /// is open, this person's role there, and who is in it.
+    members_drawn: RefCell<Option<(String, bool, String, Vec<iface::Member>)>>,
     /// The hosting cards among the messages, and what they were drawn from.
     host_cards: RefCell<Vec<gtk::Widget>>,
     host_cards_drawn: RefCell<Option<(String, Vec<model::HostCard>, Vec<String>)>>,
@@ -2342,6 +2346,7 @@ fn build_chat() -> (adw::OverlaySplitView, Chat) {
         asked: Cell::new(0),
         drawn: Cell::new(0),
         marked: RefCell::default(),
+        members_drawn: RefCell::default(),
         older: Cell::new(false),
         doing,
         doing_says,
@@ -9726,8 +9731,11 @@ fn draw_new_devices(ui: &Rc<Ui>, groups: &[Conversation]) {
 /// beneath them who has left it.
 fn draw_members(ui: &Rc<Ui>, c: &Conversation, members: &[iface::Member]) {
     let list = &ui.chat.members;
-    clear(list);
-    let Some(group) = c.group else { return };
+    let Some(group) = c.group else {
+        clear(list);
+        *ui.chat.members_drawn.borrow_mut() = None;
+        return;
+    };
     // What this person may do about each is what their role is in it, and
     // nothing in a group that ended for them.
     let mine = members
@@ -9739,6 +9747,23 @@ fn draw_members(ui: &Rc<Ui>, c: &Conversation, members: &[iface::Member]) {
     *ui.chat.my_role.borrow_mut() = (c.id.clone(), mine.to_owned());
     draw_writing(ui, c);
     draw_moves(ui, c);
+    // Drawn again only where something of it changed: a refresh for
+    // anything else leaves the lines, and a menu open on one, as they are.
+    // The service may list the same people in another order. The group's
+    // name is in what its menus say, so it is part of it.
+    let whose = format!("{}\n{}", c.id, c.name);
+    let now = (whose, c.open(), mine.to_owned(), members.to_vec());
+    let same = ui
+        .chat
+        .members_drawn
+        .borrow()
+        .as_ref()
+        .is_some_and(|was| model::same_people(was, &now));
+    if same {
+        return;
+    }
+    *ui.chat.members_drawn.borrow_mut() = Some(now);
+    clear(list);
     // The service goes on listing someone who has left, or was taken out
     // when it moved on, and says so of them. They are not in it, so they
     // are not shown among its members.

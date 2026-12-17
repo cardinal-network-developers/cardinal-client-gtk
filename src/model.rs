@@ -47,6 +47,19 @@ pub fn mark_again(before: Option<&MarkedAt>, now: &MarkedAt) -> bool {
     now.unread > 0 && before != Some(now)
 }
 
+/// Whether two drawings of a group's members are of the same: the same
+/// conversation, as open, with the same role for this person, and the same
+/// members, in whatever order the service listed them.
+pub fn same_people<M: PartialEq>(
+    was: &(String, bool, String, Vec<M>),
+    now: &(String, bool, String, Vec<M>),
+) -> bool {
+    (&was.0, was.1, &was.2) == (&now.0, now.1, &now.2)
+        && was.3.len() == now.3.len()
+        && was.3.iter().all(|m| now.3.contains(m))
+        && now.3.iter().all(|m| was.3.contains(m))
+}
+
 /// One person this person talks to, or a group.
 #[derive(Clone, Debug, Default, PartialEq)]
 #[cfg_attr(test, derive(Deserialize), serde(default))]
@@ -4626,6 +4639,23 @@ mod tests {
         // Something new, or another count: asked.
         assert!(mark_again(Some(&at(1, last(1))), &at(1, last(2))));
         assert!(mark_again(Some(&at(1, last(1))), &at(2, last(1))));
+    }
+
+    /// The same members, listed in another order, are the same drawing;
+    /// one changed, added or gone, or another role or conversation, is not.
+    #[test]
+    fn the_same_members_in_another_order_are_not_drawn_again() {
+        let d = |id: &str, open, role: &str, m: &[&str]| {
+            (id.to_owned(), open, role.to_owned(), m.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+        };
+        let was = d("g", true, "owner", &["You", "Cy", "Bo"]);
+        assert!(same_people(&was, &d("g", true, "owner", &["Cy", "You", "Bo"])));
+        assert!(!same_people(&was, &d("g", true, "owner", &["You", "Cy"])));
+        assert!(!same_people(&was, &d("g", true, "owner", &["You", "Cy", "Bo", "Dee"])));
+        assert!(!same_people(&was, &d("g", true, "owner", &["You", "Cy", "Cy"])));
+        assert!(!same_people(&was, &d("g", false, "owner", &["You", "Cy", "Bo"])));
+        assert!(!same_people(&was, &d("g", true, "admin", &["You", "Cy", "Bo"])));
+        assert!(!same_people(&was, &d("h", true, "owner", &["You", "Cy", "Bo"])));
     }
 
     /// A clock years ahead counts as now: its conversation is not held at
