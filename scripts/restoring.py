@@ -57,6 +57,11 @@ def main():
         until(lambda: laptop.ask({"cmd": "status"}).get("mounted"), "the laptop mounts", 60)
         pair(laptop, nuc)
         until(lambda: nuc.ask({"cmd": "status"}).get("identity"), "the nuc joins", 60)
+        # Each named apart: both would be called after this computer.
+        for d in laptop.ask({"cmd": "status"})["devices"]:
+            laptop.cli("rename-device", d["key"], "laptop" if d.get("this") else "nuc")
+        until(lambda: {d["name"] for d in nuc.ask({"cmd": "status"})["devices"]} == {"laptop", "nuc"},
+              "the nuc knows both names", 30)
         meet(laptop, bo)
         # The nuc is her always-on device: the sheet names it.
         r = nuc.ask({"cmd": "host", "addresses": [f"127.0.0.1:{nuc.port}"]})
@@ -103,7 +108,7 @@ def main():
               until_true(lambda: lost in lines(n) and kept in lines(n), 60)
               or print("  ", lines(n)))
         n.shot("restoring-2-devices.png")
-        tap(n, "I still have it")
+        tap(n, f"I still have {kept}")
         check("the nuc, still had, is said so",
               until_true(lambda: "You still have it." in lines(n), 10))
         tap(n, f"Remove {lost}")

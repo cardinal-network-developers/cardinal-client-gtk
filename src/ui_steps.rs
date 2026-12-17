@@ -626,6 +626,7 @@ fn draw_pairing(ui: &Rc<Ui>, seen: &Seen, notes: &Notes) {
             }
             (Pairing::Settled, false) => {
                 let b = gtk::Button::with_label("I have it after all");
+                called(&b, &format!("I have {name} after all"));
                 b.add_css_class("flat");
                 b.set_valign(gtk::Align::Center);
                 let u = ui.clone();
@@ -638,6 +639,7 @@ fn draw_pairing(ui: &Rc<Ui>, seen: &Seen, notes: &Notes) {
             }
             (Pairing::Waiting, true) => {
                 let keep = gtk::Button::with_label("I still have it");
+                called(&keep, &format!("I still have {name}"));
                 keep.add_css_class("flat");
                 keep.set_valign(gtk::Align::Center);
                 let (u, k) = (ui.clone(), key.clone());
