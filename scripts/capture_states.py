@@ -104,7 +104,12 @@ given, two of CARDINAL_OLD_BIN (a release the later ones cannot read; the
   whom Rae knows only as Tom's name in Porch, and both take it up; Tom to
   Rae, who leaves it waiting; Sol asks her to introduce him to Rae, which
   waits for her (`requests`, `asker`); everyone's `contacts` with `seen`
-  and `names` of each.
+  and `names` of each;
+- contested, frozen and locked out, by the test switches (node 792078d's
+  debug builds, D276): Una's service contests her and Wes's freezes him
+  as each checks their words, and Vic, who made Yard with both, lists
+  which; Xan's leaves Yul out of a new key for Loft, and counts his
+  notice.
 
 After each step every request the window makes that only reads is asked
 of each, as it is and with pages small enough to need `next` (`limit`);
@@ -1444,6 +1449,80 @@ def main():
             for p in (pia, quin, rae, sol, tom):
                 kept.look(p)
         step("names and same names", names_and_same_names)
+
+        def by_the_switches():
+            # Node 792078d's debug switches (D276): Una's service set to
+            # contest and Wes's to freeze, each checks their words; Vic,
+            # who made Yard with both, lists which, as contact,
+            # conversation and member; and Xan's service, set to leave Yul
+            # out, starts a new key for their group: Yul finds himself
+            # locked out, and Xan's `status` counts his notice.
+            vic = fresh(root, "Vic")
+            una, una_words = fresh_words(root, "Una")
+            wes, wes_words = fresh_words(root, "Wes")
+            people.extend([vic, una, wes])
+            meet(kept, vic, una)
+            meet(kept, vic, wes)
+            g = kept.ask(vic, {"cmd": "group-create", "name": "Yard",
+                               "people": [ident(vic, una), ident(vic, wes)]})["group"]
+            for p in (una, wes):
+                until(lambda: any(o["group"] == g for o in p.ask({"cmd": "groups"})["offers"]),
+                      f"{p.name} is offered Yard", 40)
+                kept.ask(p, {"cmd": "group-join", "group": bytes.fromhex(g)})
+            until(lambda: len([m for m in vic.ask({"cmd": "group-members", "group": bytes.fromhex(g)})["members"]
+                               if not m.get("left")]) == 3, "Yard is whole", 60)
+            for p, how, words in ((una, "contested", una_words), (wes, "frozen", wes_words)):
+                p.stop()
+                p.sock.unlink(missing_ok=True)
+                p.env["CARDINAL2_TEST_CONTEST"] = how
+                p.proc = subprocess.Popen(
+                    [p.bin, "daemon", "--no-discovery", "--listen", f"127.0.0.1:{p.port}", "--mount",
+                     str(p.mount)], env=p.env, stdout=open(p.home / "log", "ab"), stderr=subprocess.STDOUT)
+                until(lambda: answers(p, {"cmd": "status"}).get("identity"), f"{p.name} starts again", 30)
+                r = subprocess.run([p.bin, "recovery", "check"], input=f"{words}\n", env=p.env,
+                                   capture_output=True, text=True, timeout=60)
+                if r.returncode:
+                    raise RuntimeError(f"{p.name} recovery check: {r.stdout}{r.stderr}")
+                until(lambda: p.ask({"cmd": "status"}).get("writes_wait"), f"{p.name} is {how}", 30)
+            until(lambda: (contact(vic, una) or {}).get("contested") and (contact(vic, wes) or {}).get("frozen"),
+                  "Vic learns which", 60)
+            for p in (vic, una, wes):
+                kept.look(p)
+            yul = fresh(root, "Yul")
+            people.append(yul)
+            his = yul.ask({"cmd": "status"})["identity"]
+            xan = person(root, "Xan")
+            xan.stop()
+            xan.sock.unlink(missing_ok=True)
+            xan.env["CARDINAL2_TEST_LEAVE_OUT"] = his
+            xan.proc = subprocess.Popen(
+                [xan.bin, "daemon", "--no-discovery", "--listen", f"127.0.0.1:{xan.port}", "--mount",
+                 str(xan.mount)], env=xan.env, stdout=open(xan.home / "log", "ab"), stderr=subprocess.STDOUT)
+            until(lambda: answers(xan, {"cmd": "status"}).get("ok") is not False and xan.sock.exists(),
+                  "Xan starts", 30)
+            xan.cli("init", "--yes", "--name", "Xan")
+            people.append(xan)
+            meet(kept, xan, yul)
+            g2 = kept.ask(xan, {"cmd": "group-create", "name": "Loft", "people": [ident(xan, yul)]})["group"]
+            until(lambda: any(o["group"] == g2 for o in yul.ask({"cmd": "groups"})["offers"]),
+                  "Yul is offered Loft", 40)
+            kept.ask(yul, {"cmd": "group-join", "group": bytes.fromhex(g2)})
+            until(lambda: any(m.get("reach") for m in xan.ask({"cmd": "group-members", "group": bytes.fromhex(g2)})["members"]
+                              if not m.get("you")), "Xan sees Yul joined", 60)
+            kept.ask(xan, {"cmd": "refresh", "space": bytes.fromhex(g2)})
+            kept.ask(xan, {"cmd": "say", "group": bytes.fromhex(g2), "text": "only me now"})
+            yul.stop()
+            yul.sock.unlink(missing_ok=True)
+            yul.proc = subprocess.Popen(
+                [yul.bin, "daemon", "--no-discovery", "--listen", f"127.0.0.1:{yul.port}", "--mount",
+                 str(yul.mount)], env=yul.env, stdout=open(yul.home / "log", "ab"), stderr=subprocess.STDOUT)
+            until(lambda: any(sp.get("locked_out") for sp in answers(yul, {"cmd": "status"}).get("spaces") or []),
+                  "Yul finds himself locked out", 90)
+            until(lambda: xan.ask({"cmd": "status"}).get("locked_out_notices") == 1, "Xan counts his notice", 90)
+            for p in (xan, yul):
+                kept.look(p)
+                kept.ask(p, {"cmd": "locked-out"})
+        step("contested, frozen and locked out, by the test switches", by_the_switches)
     finally:
         for p in people:
             p.stop()

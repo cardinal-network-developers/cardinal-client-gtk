@@ -1493,9 +1493,19 @@ fn both_ways<A: Ask>(mut each: impl FnMut(&Captured, &Value, &A::Reply)) -> (usi
 fn conversations_show_the_same() {
     let mut seen = (0, 0);
     both_ways::<iface::ConversationsArgs>(|c, v, reply| {
-        let mut old: Vec<Conversation> = api::from_value(v["conversations"].clone()).unwrap();
+        // A person's `frozen` is whether they are (D276), a group's its
+        // frozen members: read apart, as the window reads each.
+        let mut raws = v["conversations"].clone();
+        if let Value::List(list) = &mut raws {
+            for r in list.iter_mut().filter_map(Value::as_object_mut) {
+                r.remove("frozen");
+            }
+        }
+        let mut old: Vec<Conversation> = api::from_value(raws).unwrap();
         for (c, raw) in old.iter_mut().zip(v["conversations"].as_array().unwrap()) {
             c.reach_said = raw.get("reach").is_some_and(Value::is_object);
+            c.contested = raw.get("contested").is_some_and(|x| *x == true);
+            c.is_frozen = raw.get("frozen").is_some_and(|x| *x == true);
             // The old way had only the key; the typed way keeps the bytes too.
             c.chat = ChatId::of_key(&c.id);
         }
@@ -2999,6 +3009,64 @@ fn what_the_simplified_interface_says_reads_the_same() {
     assert!(seen.iter().all(|n| *n > 0), "{seen:?}");
 }
 
+/// Recovery, step by step, from what services send (`crate::steps`): each
+/// `recover` captured, on a device not set up yet, is step 1, 2 or 3 while
+/// a recovery is under way there, and none otherwise; on the person's
+/// device, the contacts each `contacts` captured lists unreached are those
+/// step 6 lists, each with the device that recorded them.
+#[test]
+fn the_steps_are_read_from_what_services_send() {
+    use crate::steps::{self, Notes, Seen, Step};
+    let typed = |c: &Captured| {
+        iface::typed::read_reply::<iface::StatusArgs>(&c.reply)
+            .ok()
+            .and_then(Result::ok)
+    };
+    let mut status = captured("status").find_map(typed).unwrap();
+    status.identity = None;
+    let notes = Notes::default();
+    let (mut under_way, mut none) = (0, 0);
+    for c in captured("recover") {
+        let Ok(Ok(r)) = iface::typed::read_reply::<iface::RecoverArgs>(&c.reply) else {
+            continue;
+        };
+        let step = steps::step(&Seen::of(Some(&r), &status, &[]), None, &notes);
+        if r.under_way {
+            assert!(matches!(step.number(), Some(1..=3)), "{}: {step:?}", c.at);
+            under_way += 1;
+        } else {
+            assert_eq!(step, Step::None, "{}", c.at);
+            none += 1;
+        }
+    }
+    status.identity = Some([1; 8]);
+    let mut listed = 0;
+    for c in captured("contacts") {
+        let Ok(Ok(r)) = iface::typed::read_reply::<iface::ContactsArgs>(&c.reply) else {
+            continue;
+        };
+        let seen = Seen::of(None, &status, &r.contacts);
+        let unreached: Vec<_> = r
+            .contacts
+            .iter()
+            .filter(|x| x.unreached == Some(true) && !x.refused)
+            .collect();
+        assert_eq!(seen.unreached.len(), unreached.len(), "{}", c.at);
+        for (u, x) in seen.unreached.iter().zip(&unreached) {
+            assert_eq!(u.name, x.name);
+            assert_eq!(u.added_by, x.added_by);
+        }
+        if let Step::After(a) = steps::step(&seen, None, &notes) {
+            assert_eq!(a.reach, steps::Left::Some(unreached.len()), "{}", c.at);
+            listed += 1;
+        }
+    }
+    assert!(
+        under_way > 0 && none > 0 && listed > 0,
+        "{under_way} {none} {listed}"
+    );
+}
+
 /// The requests the window reads typed: every optional field of their
 /// replies, and of the records in them, is to be seen present in some
 /// reply captured from a real service (`scripts/capture_states.py` brings
@@ -3114,36 +3182,12 @@ const NOT_CAPTURED: &[(&str, &str)] = &[
     ("status reply.moved_from", "a service that moved off a port another program took"),
     ("unreadable.version", "the version an unreadable device says, which v0.1.18 does not say"),
     // What a window MUST tell (piece 2 of the port, gtk2-2): shown, in
-    // states no capture brings about. A contest needs two root
-    // replacements and a freeze two of them with no guardians, or
-    // guardians who decided both ways: the reference service writes
-    // neither on any request (only its tests do), and honest guardian
-    // software never confirms both ways. Locking a member out needs a
-    // writer to leave them out, which it does only of someone contested
-    // or frozen. scripts/trust.py shows each to the window from a
-    // stand-in instead. (Someone refused added to a group is captured,
-    // `states-refused-2026-12-17.txt`.)
-    ("status reply.writes_wait", "this person's own identity contested or frozen (D146)"),
-    ("space.locked_out", "this device left out of a space's newest epoch (D144)"),
-    ("space.locked_out_since", "as space.locked_out"),
-    ("space.name", "said only with space.locked_out or space.succeed_without"),
-    ("space.succeed_without", "someone frozen in a space this person owns (D146)"),
+    // states no capture brings about. Contested, frozen and locked out
+    // are captured since node 792078d's debug switches bring them about
+    // (`states-792078d-2026-12-17.txt`, D276), and someone refused added
+    // to a group in `states-refused-2026-12-17.txt`; scripts/trust.py
+    // shows the rest to the window from a stand-in.
     ("secrets.key_in", "secrets kept under a key the platform keeps; the captures run with no keyring"),
-    ("contact.contested", "a contact whose identity is contested"),
-    ("conversation.contested", "as contact.contested (D276)"),
-    ("conversation.frozen", "as contact.frozen (D276)"),
-    ("member.contested", "as contact.contested, in a group (D276)"),
-    ("member.frozen", "as contact.frozen, in a group (D276)"),
-    (
-        "status reply.locked_out_notices",
-        "a member's notice that they cannot read a space (D276), said only where there is one: \
-         as space.locked_out",
-    ),
-    ("contact.frozen", "a contact whose identity is frozen"),
-    ("contact.untrusted", "as contact.contested"),
-    ("conversation.untrusted", "as contact.contested"),
-    ("member.untrusted", "as contact.contested, in a group"),
-    ("group.frozen", "a member of a group frozen"),
     ("group.moved_by_frozen", "a group moved by an owner since known to be frozen"),
     (
         "message.carried",

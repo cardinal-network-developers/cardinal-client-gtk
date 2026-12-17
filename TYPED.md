@@ -144,10 +144,8 @@ purpose (below).
    `every_optional_field_read_typed_is_seen_present` fails while an
    optional field of what is read typed, or of a record in it, is in no
    captured reply; `NEVER_SENT` names the few no service sends there,
-   `NOT_CAPTURED` those no capture brings about (what a window MUST tell
-   among them: a real service is brought to a contest, a freeze or a member
-   locked out by no request, so `scripts/trust.py` shows those to the
-   window from a stand-in), and `KNOWN_UNREAD` the 2 line's that no
+   `NOT_CAPTURED` those no capture brings about (`scripts/trust.py` shows
+   those a window MUST tell to the window from a stand-in), and `KNOWN_UNREAD` the 2 line's that no
    capture brings about and the window does not show yet, each with the
    piece of the port that will; each is held to be absent everywhere.
    `tests/replies/states-review-2026-12-17.txt` (626 replies, node
@@ -159,6 +157,14 @@ purpose (below).
    list that gives it but `group-rejoin`'s, with each source, `public_name`,
    `contacts` with `seen`, and `names` of each person seen and each member;
    `names_are_said_with_whose_each_is_from_what_services_send` reads it.
+   `tests/replies/states-792078d-2026-12-17.txt` (858 replies, node
+   792078d, a debug build) holds a contest, a freeze and a member locked
+   out, brought about by the node's test switches (`CARDINAL2_TEST_CONTEST`,
+   `CARDINAL2_TEST_LEAVE_OUT`), with D276's `contested` and `frozen` of a
+   conversation and a member and `status`' `locked_out_notices`; and a
+   recovery and a lost device's removal again, in 792078d's words.
+   `the_steps_are_read_from_what_services_send` reads every `recover` and
+   `contacts` captured as the steps of a recovery (`src/steps.rs`).
 3. `service::tests`: the typed pager, against services of the tests' own
    on a real socket, asks and joins as the way by name did (pages, back
    from the newest, past an item too large, every item too large), and
