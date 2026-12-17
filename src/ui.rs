@@ -9668,8 +9668,23 @@ fn people_seen(ui: &Rc<Ui>) {
             .content_height(560)
             .child(&view)
             .build();
+        let done = done_button(&d);
+        col.append(&done);
+        d.set_focus(Some(&done));
         d.present(Some(&u.window));
     });
+}
+
+/// Done, at the foot of a dialog that only shows: it closes it, and has
+/// the keyboard, so that Escape does too.
+fn done_button(d: &adw::Dialog) -> gtk::Button {
+    let done = gtk::Button::with_label("Done");
+    done.set_halign(gtk::Align::End);
+    let w = d.clone();
+    done.connect_clicked(move |_| {
+        w.close();
+    });
+    done
 }
 
 /// The names of the person whose conversation is open, as tapping their
@@ -9745,6 +9760,9 @@ fn show_names(ui: &Rc<Ui>, who: Reference, group: Option<[u8; 32]>) {
             .content_width(420)
             .child(&view)
             .build();
+        let done = done_button(&d);
+        col.append(&done);
+        d.set_focus(Some(&done));
         d.present(Some(&u.window));
     });
 }

@@ -293,8 +293,9 @@ def main():
         check("the names sheet says Saved as, Introduce as and Calls themselves, each with its name",
               all(w in shown for w in ("Saved as", "Robert", "Introduce as", "Bob from the shop",
                                        "Calls themselves", "“Bo Builder”", "Your contact")))
-        key("Escape")
-        time.sleep(0.8)
+        tap("Done")
+        guardians.until_true(lambda: "Saved as" not in guardians.lines(W, "Cardinal"), 10)
+        time.sleep(0.5)
         # Cy calls himself Robert, which is what Ana calls Bo: taken up
         # with no name of hers, he is shown by his own, and both are warned
         # of (D141).
@@ -352,7 +353,7 @@ def main():
         shot("names-gtk-14-people-seen.png")
         check("People you have seen lists Ana's contacts, each with the check mark",
               "Robert" in shown and "Rob" in shown and shown.count("✓") >= 2)
-        key("Escape")
+        tap("Done")
     finally:
         stop(client)
         if xvfb:
