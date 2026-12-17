@@ -3320,6 +3320,8 @@ pub fn request_lines(r: &iface::IntroductionRequest) -> Vec<String> {
         format!("That is {named}, who is not your contact, so you cannot introduce them.")
     };
     let mut lines = vec![first, second];
+    // Whose names match the one the asker gave (D141), as a warning.
+    lines.extend(same_name_said(r.same_name.as_deref()));
     if let Some(note) = r.note.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
         lines.push(format!("“{note}”"));
     }
@@ -6328,6 +6330,10 @@ mod tests {
                 "That is your contact Jane Smith."
             ]
         );
+        // A same-name warning follows, where one stands.
+        r.same_name = Some(vec![group_named_same("Mom", 8)]);
+        assert_eq!(request_lines(&r)[2], "Same name as Mom.");
+        r.same_name = None;
         r.group = None;
         r.note = Some("we lost touch".into());
         assert_eq!(
@@ -8183,6 +8189,14 @@ mod tests {
             Named::others("Robert H.", "Garden club").whole_markup(),
             "Garden club calls them <i>Robert H.</i>"
         );
+    }
+
+    fn group_named_same(name: &str, id: u8) -> iface::SameName {
+        iface::new!(iface::SameName {
+            identity: [id; 8],
+            name: name.into(),
+            source: "asker".into()
+        })
     }
 
     fn group_member(name: &str, id: u8, contact: bool) -> iface::Member {
