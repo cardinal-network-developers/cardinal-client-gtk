@@ -1,0 +1,720 @@
+//! Recovery, step by step (clients.md): where a recovery has got to, as a
+//! pure function of what the service says (`recover`, `status`,
+//! `contacts`), the new words while it still gives them, and what this
+//! window keeps of the person's own choices, which the service does not
+//! hold: the steps of 5 to 7 they set aside, the devices they no longer
+//! have, and whether they stepped out to their conversations.
+//!
+//! The steps: Ask your guardians; Read the words to each guardian; Wait;
+//! Write down your new words; Pair your devices again; Reach your people;
+//! Review your spaces. The last three come in any order; the sequence ends
+//! when each is done or set aside. The sheet's way (`restore-from-host`)
+//! skips the first four.
+
+use std::collections::BTreeMap;
+
+use cardinal_interface as iface;
+use serde::{Deserialize, Serialize};
+
+use crate::records::hex;
+
+/// What clients.md calls each step, by its number.
+pub const TITLES: [&str; 7] = [
+    "Ask your guardians",
+    "Read the words to each guardian",
+    "Wait",
+    "Write down your new words",
+    "Pair your devices again",
+    "Reach your people",
+    "Review your spaces",
+];
+
+/// The title of step `n` (1 to 7).
+pub fn title(n: u8) -> &'static str {
+    TITLES[usize::from(n.clamp(1, 7)) - 1]
+}
+
+/// Above each step's page: which of the seven it is.
+pub fn step_of(n: u8) -> String {
+    format!("Step {n} of 7")
+}
+
+/// What the window keeps of a recovery between runs, in its own folder,
+/// for one identity: what the service does not hold.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Notes {
+    /// Back by the recovery sheet (`restore-from-host`): steps 1 to 4 were
+    /// skipped, and nothing was removed.
+    pub sheet: bool,
+    /// Of steps 5 to 7, those the person set aside.
+    pub aside: Vec<u8>,
+    /// The step of 5 to 7 the person last looked at.
+    pub at: Option<u8>,
+    /// The person went to their conversations with steps left: a line at
+    /// the foot brings them back.
+    pub away: bool,
+    /// The devices to pair again the person said they no longer have (or,
+    /// after the sheet, that they still have), by the start of their key.
+    pub settled: Vec<String>,
+    /// The names `recover` gave the devices to pair again, by the start of
+    /// their key: once one is paired again, the service names it no more.
+    pub names: BTreeMap<String, String>,
+    /// The sequence ended: steps 5 to 7 are not shown again.
+    pub over: bool,
+}
+
+/// The window's notes of every identity recovered on this device, by the
+/// start of the identity in hex.
+pub fn read_notes(text: &str) -> BTreeMap<String, Notes> {
+    serde_json::from_str(text).unwrap_or_default()
+}
+
+pub fn write_notes(all: &BTreeMap<String, Notes>) -> String {
+    serde_json::to_string_pretty(all).unwrap_or_default()
+}
+
+/// A contact to reach again after a recovery by guardians.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Unreached {
+    pub id: [u8; 8],
+    pub name: String,
+    /// The person's device that recorded them, by its name (D242, D261).
+    pub added_by: Option<String>,
+}
+
+/// A device the account remembers, to pair again (`recover`'s
+/// `pair_again`), or after the sheet one of the person's devices still
+/// listed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Remembered {
+    /// The start of its key, in hex.
+    pub key: String,
+    pub name: Option<String>,
+}
+
+/// What the three replies say, as far as the steps go.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Seen {
+    /// This device belongs to the person (`status`' `identity`).
+    pub identity: bool,
+    /// `recover`: a recovery under way here, and how far it has come.
+    pub under_way: bool,
+    /// The identity recovered is known: a guardian's invitation named it.
+    pub known: bool,
+    pub asked: bool,
+    pub guardians: u64,
+    pub threshold: u64,
+    pub endorsed: u64,
+    pub confirmed: u64,
+    pub in_effect: bool,
+    /// A finish the service stopped before its end: the words, once more.
+    pub words: Option<String>,
+    pub pair_again: Vec<Remembered>,
+    /// The person's other devices, as `status` lists them.
+    pub devices: Vec<Remembered>,
+    /// This device's key was removed from the person's (D268).
+    pub removed: bool,
+    pub reviews: u64,
+    /// `contacts`: those not reached yet, and those reached, whom the
+    /// person may ask to put them back in touch (D244).
+    pub unreached: Vec<Unreached>,
+    pub reached: Vec<([u8; 8], String)>,
+}
+
+impl Seen {
+    /// From the replies of `recover`, `status` and `contacts`; any the
+    /// service did not answer is taken to say nothing.
+    pub fn of(
+        r: Option<&iface::RecoverReply>,
+        status: &iface::StatusReply,
+        contacts: &[iface::Contact],
+    ) -> Seen {
+        let n = |v: Option<u64>| v.unwrap_or(0);
+        let mut s = Seen {
+            identity: status.identity.is_some(),
+            removed: status.removed,
+            reviews: n(status.reviews_waiting),
+            devices: status
+                .devices
+                .iter()
+                .filter(|d| !d.this)
+                .map(|d| Remembered {
+                    key: hex(&d.key),
+                    name: Some(d.name.clone()),
+                })
+                .collect(),
+            ..Seen::default()
+        };
+        if let Some(r) = r {
+            s.under_way = r.under_way;
+            s.known = r.identity.is_some();
+            s.asked = r.asked == Some(true);
+            s.guardians = n(r.guardians);
+            s.threshold = n(r.threshold);
+            s.endorsed = n(r.endorsed);
+            s.confirmed = n(r.confirmed);
+            s.in_effect = r.in_effect == Some(true);
+            s.words = r
+                .words
+                .clone()
+                .filter(|w| r.finished == Some(true) && !w.trim().is_empty());
+            s.pair_again = r
+                .pair_again
+                .iter()
+                .flatten()
+                .map(|p| Remembered {
+                    key: hex(&p.key),
+                    name: p.name.clone().filter(|n| !n.is_empty()),
+                })
+                .collect();
+        }
+        for c in contacts.iter().filter(|c| !c.refused) {
+            if c.unreached == Some(true) {
+                s.unreached.push(Unreached {
+                    id: c.identity,
+                    name: c.name.clone(),
+                    added_by: c.added_by.clone().filter(|n| !n.is_empty()),
+                });
+            } else {
+                s.reached.push((c.identity, c.name.clone()));
+            }
+        }
+        s
+    }
+}
+
+/// How much of one of steps 5 to 7 is left.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Left {
+    Done,
+    Aside,
+    /// So many devices, people or spaces.
+    Some(usize),
+}
+
+impl Left {
+    pub fn open(self) -> bool {
+        matches!(self, Left::Some(_))
+    }
+}
+
+/// Steps 5 to 7, and the one shown.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct After {
+    pub shown: u8,
+    pub pair: Left,
+    pub reach: Left,
+    pub review: Left,
+    /// The person went to their conversations meanwhile.
+    pub away: bool,
+}
+
+impl After {
+    pub fn left(&self, n: u8) -> Left {
+        match n {
+            5 => self.pair,
+            6 => self.reach,
+            _ => self.review,
+        }
+    }
+}
+
+/// Where the recovery has got to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// None under way, or the sequence is over.
+    None,
+    /// 1: no guardian is in touch yet.
+    Ask,
+    /// 2: guardians in touch, reading the words, agreeing.
+    Read,
+    /// 3: enough agreed, and their delay runs; `in_effect` once they
+    /// confirmed, when Finish makes the device the person's.
+    Wait { in_effect: bool },
+    /// 4: the new words, until proved.
+    Words,
+    /// 5 to 7.
+    After(After),
+}
+
+impl Step {
+    /// Its number, 1 to 7; none for none.
+    pub fn number(&self) -> Option<u8> {
+        Some(match self {
+            Step::None => return None,
+            Step::Ask => 1,
+            Step::Read => 2,
+            Step::Wait { .. } => 3,
+            Step::Words => 4,
+            Step::After(a) => a.shown,
+        })
+    }
+}
+
+/// Whether a device to pair again is back: one of the person's devices
+/// now has its name (a device paired again keeps its node's name, D270).
+fn back(d: &Remembered, notes: &Notes, devices: &[Remembered]) -> bool {
+    let name = d.name.as_ref().or_else(|| notes.names.get(&d.key));
+    name.is_some_and(|n| devices.iter().any(|x| x.name.as_ref() == Some(n)))
+}
+
+/// The devices of step 5, each with whether it is still to do: after a
+/// recovery by guardians, those the account remembers, less those back
+/// and those the person no longer has; after the sheet, the person's
+/// other devices, less those they said they still have.
+pub fn to_pair<'a>(s: &'a Seen, notes: &Notes) -> Vec<(&'a Remembered, Pairing)> {
+    let list = if notes.sheet {
+        &s.devices
+    } else {
+        &s.pair_again
+    };
+    list.iter()
+        .map(|d| {
+            let state = if !notes.sheet && back(d, notes, &s.devices) {
+                Pairing::Back
+            } else if notes.settled.contains(&d.key) {
+                Pairing::Settled
+            } else {
+                Pairing::Waiting
+            };
+            (d, state)
+        })
+        .collect()
+}
+
+/// How a device of step 5 stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pairing {
+    Waiting,
+    /// Paired again.
+    Back,
+    /// Left off (no longer had), or after the sheet still had.
+    Settled,
+}
+
+/// Where the recovery has got to: `s` from the three replies, `words` the
+/// new words as `recover-finish` last gave them on this device, `notes`
+/// the window's own.
+pub fn step(s: &Seen, words: Option<&str>, notes: &Notes) -> Step {
+    if !s.identity {
+        if !s.under_way {
+            return Step::None;
+        }
+        if s.in_effect {
+            return Step::Wait { in_effect: true };
+        }
+        if s.threshold > 0 && s.endorsed >= s.threshold {
+            return Step::Wait { in_effect: false };
+        }
+        if s.known || s.asked || s.guardians > 0 {
+            return Step::Read;
+        }
+        return Step::Ask;
+    }
+    if s.words.is_some() || words.is_some_and(|w| !w.trim().is_empty()) {
+        return Step::Words;
+    }
+    let recovered = notes.sheet || !s.pair_again.is_empty() || !s.unreached.is_empty();
+    if !recovered || notes.over {
+        return Step::None;
+    }
+    let left = |n: u8, count: usize| {
+        if count == 0 {
+            Left::Done
+        } else if notes.aside.contains(&n) {
+            Left::Aside
+        } else {
+            Left::Some(count)
+        }
+    };
+    let pairing = to_pair(s, notes)
+        .iter()
+        .filter(|(_, p)| *p == Pairing::Waiting)
+        .count();
+    // After the sheet, the account, which lists the person's devices,
+    // comes from the always-on device, itself one of them: until it is
+    // here, step 5 waits for it, and is not done.
+    let arriving = notes.sheet && s.devices.is_empty();
+    let a = After {
+        shown: 5,
+        pair: if arriving {
+            Left::Some(0)
+        } else {
+            left(5, pairing)
+        },
+        reach: left(6, s.unreached.len()),
+        review: left(7, s.reviews as usize),
+        away: notes.away,
+    };
+    let open: Vec<u8> = (5..=7).filter(|n| a.left(*n).open()).collect();
+    if open.is_empty() {
+        return Step::None;
+    }
+    let shown = notes.at.filter(|n| (5..=7).contains(n)).unwrap_or(open[0]);
+    Step::After(After { shown, ..a })
+}
+
+/// What is left of one of steps 5 to 7, in a few words.
+pub fn left_words(n: u8, left: Left) -> String {
+    match left {
+        Left::Done => "Done".to_owned(),
+        Left::Aside => "Set aside".to_owned(),
+        Left::Some(k) => match (n, k) {
+            (5, 0) => "Arriving".to_owned(),
+            (5, 1) => "1 device left".to_owned(),
+            (5, k) => format!("{k} devices left"),
+            (6, 1) => "1 person left".to_owned(),
+            (6, k) => format!("{k} people left"),
+            (_, 1) => "1 space left".to_owned(),
+            (_, k) => format!("{k} spaces left"),
+        },
+    }
+}
+
+/// At the foot of the main page while steps are left and the person is
+/// away from them.
+pub fn away_line(a: &After) -> String {
+    let left: Vec<String> = (5..=7)
+        .filter(|n| a.left(*n).open())
+        .map(|n| format!("{} ({})", title(n), left_words(n, a.left(n)).to_lowercase()))
+        .collect();
+    format!("Getting back: {}.", left.join(", "))
+}
+
+/// Which two of the new words are asked back, the same each time for the
+/// same words: proved as at first setup, two of them.
+pub fn proof_at(words: &[String]) -> [usize; 2] {
+    let n = words.len().max(2);
+    let h = blake3::hash(words.join(" ").as_bytes());
+    let b = h.as_bytes();
+    let first = usize::from(u16::from_le_bytes([b[0], b[1]])) % n;
+    let mut second = usize::from(u16::from_le_bytes([b[2], b[3]])) % (n - 1);
+    if second >= first {
+        second += 1;
+    }
+    let mut at = [first, second];
+    at.sort();
+    at
+}
+
+/// Whether the two words typed are those asked, however they are cased or
+/// spaced.
+pub fn proved(words: &[String], at: [usize; 2], typed: [&str; 2]) -> bool {
+    at.iter().zip(typed).all(|(i, t)| {
+        words
+            .get(*i)
+            .is_some_and(|w| w.eq_ignore_ascii_case(t.trim()))
+    })
+}
+
+/// How a device to pair again is named.
+pub fn device_name(d: &Remembered, notes: &Notes) -> String {
+    d.name
+        .clone()
+        .or_else(|| notes.names.get(&d.key).cloned())
+        .unwrap_or_else(|| "A device whose name is not remembered".to_owned())
+}
+
+/// Beneath a device of step 5, how it stands.
+pub fn pairing_words(p: Pairing, sheet: bool) -> &'static str {
+    match (p, sheet) {
+        (Pairing::Back, _) => "Paired again.",
+        (Pairing::Settled, false) => "Left off: you no longer have it.",
+        (Pairing::Settled, true) => "You still have it.",
+        (Pairing::Waiting, false) => {
+            "On it, choose Pair again… under Your devices, then type the code it shows here."
+        }
+        (Pairing::Waiting, true) => {
+            "Still one of your devices. Remove it if it was lost or stolen."
+        }
+    }
+}
+
+/// Step 5 after the sheet, before the account arrived.
+pub const ARRIVING: &str = "Your devices are listed once your account arrives from your \
+     always-on device.";
+
+/// Beneath a contact of step 6: the device that recorded them (D242).
+pub fn recorded_by(u: &Unreached) -> String {
+    match &u.added_by {
+        Some(d) => format!("Recorded by your {d}"),
+        None => "Recorded by a device of yours whose name is not known".to_owned(),
+    }
+}
+
+/// Step 6, after asking a contact to put the person back in touch.
+pub fn asked_via(via: &str, who: &str) -> String {
+    format!("Asked {via} to put you back in touch with {who}.")
+}
+
+/// Wrong words at step 4.
+pub fn not_proved(at: [usize; 2]) -> String {
+    format!(
+        "Those are not words {} and {}. Look again at what you wrote down.",
+        at[0] + 1,
+        at[1] + 1
+    )
+}
+
+/// Pairing this device again where it has not heard it was removed: only
+/// after a recovery, or a removal, of it.
+pub const PAIR_AGAIN_SAYS: &str = "Only if this device was removed from your devices, as a \
+     recovery by your guardians removes every old one: it starts again with new keys, keeps \
+     what it holds, and shows a code to type on a device of yours that still is one. Until \
+     then it is no device of yours.";
+
+/// Step 3, while the guardians' delay runs.
+pub const WAIT_SAYS: &str = "Enough of your guardians agreed. They wait the time they set before \
+     confirming, so that you can object if this is not you. Nothing needs doing: you can close \
+     this window and come back.";
+
+/// Each step's own words, beneath its title.
+pub fn says(n: u8, sheet: bool) -> &'static str {
+    match (n, sheet) {
+        (5, false) => {
+            "Your recovery kept none of your old devices, always-on ones included, since \
+             nobody could tell which of them someone else might hold. Each one you still have \
+             comes back by pairing, as a new device does, and keeps what it holds. Leave off \
+             any you no longer have."
+        }
+        (5, true) => {
+            "Your other devices are still yours. Remove any that was lost or stolen; what it \
+             wrote that your other devices had not seen waits for your review."
+        }
+        (6, _) => {
+            "Your contacts' devices don't know this one yet. Send each an invitation, by \
+             whatever way you share, or ask someone already back in touch to put you back in \
+             touch. Refuse anyone you don't know: a device of yours may have been in someone \
+             else's hands."
+        }
+        _ => {
+            "Each conversation and group your lost devices wrote in. Until you review it, what \
+             they wrote is shown marked as not confirmed."
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn guardians_way() -> Seen {
+        Seen {
+            identity: true,
+            pair_again: vec![Remembered {
+                key: "0102030405060708".into(),
+                name: Some("laptop".into()),
+            }],
+            reviews: 2,
+            unreached: vec![Unreached {
+                id: [9; 8],
+                name: "Dee".into(),
+                added_by: Some("laptop".into()),
+            }],
+            reached: vec![([2; 8], "Bo".into())],
+            ..Seen::default()
+        }
+    }
+
+    #[test]
+    fn steps_one_to_three_follow_recover() {
+        let none = Notes::default();
+        let mut s = Seen::default();
+        assert_eq!(step(&s, None, &none), Step::None, "first setup");
+        s.under_way = true;
+        assert_eq!(step(&s, None, &none), Step::Ask);
+        s.known = true;
+        assert_eq!(
+            step(&s, None, &none),
+            Step::Read,
+            "a guardian's invitation named whom"
+        );
+        s.guardians = 2;
+        s.threshold = 2;
+        s.endorsed = 1;
+        assert_eq!(step(&s, None, &none), Step::Read);
+        s.endorsed = 2;
+        assert_eq!(step(&s, None, &none), Step::Wait { in_effect: false });
+        s.in_effect = true;
+        assert_eq!(step(&s, None, &none), Step::Wait { in_effect: true });
+        assert_eq!(step(&s, None, &none).number(), Some(3));
+    }
+
+    #[test]
+    fn step_four_holds_until_the_words_are_proved() {
+        let none = Notes::default();
+        let mut s = guardians_way();
+        assert_eq!(step(&s, Some("abandon ability"), &none), Step::Words);
+        assert_eq!(step(&s, Some("  "), &none).number(), Some(5));
+        // a finish cut short: `recover` gives them once more
+        s.words = Some("abandon ability".into());
+        assert_eq!(step(&s, None, &none), Step::Words);
+        let words: Vec<String> = (0..24).map(|i| format!("w{i}")).collect();
+        let at = proof_at(&words);
+        assert_ne!(at[0], at[1]);
+        assert!(at.iter().all(|i| *i < 24));
+        assert_eq!(proof_at(&words), at, "the same words, the same two asked");
+        let right = [words[at[0]].to_uppercase(), format!(" {} ", words[at[1]])];
+        assert!(proved(&words, at, [&right[0], &right[1]]));
+        assert!(!proved(&words, at, [&right[0], "nope"]));
+        assert_eq!(
+            not_proved([2, 9]),
+            "Those are not words 3 and 10. Look again at what you wrote down."
+        );
+    }
+
+    #[test]
+    fn steps_five_to_seven_say_what_is_left_and_end_when_each_is_done_or_set_aside() {
+        let mut notes = Notes::default();
+        let mut s = guardians_way();
+        let Step::After(a) = step(&s, None, &notes) else {
+            panic!()
+        };
+        assert_eq!(
+            (a.shown, a.pair, a.reach, a.review),
+            (5, Left::Some(1), Left::Some(1), Left::Some(2))
+        );
+        assert_eq!(
+            away_line(&a),
+            "Getting back: Pair your devices again (1 device left), Reach your people (1 person \
+             left), Review your spaces (2 spaces left)."
+        );
+        // The step looked at last is the one landed on.
+        notes.at = Some(6);
+        assert_eq!(step(&s, None, &notes).number(), Some(6));
+        // The laptop paired again: the service names its old key no more,
+        // and the window knows it by the name it noted.
+        notes
+            .names
+            .insert("0102030405060708".into(), "laptop".into());
+        s.pair_again[0].name = None;
+        s.devices.push(Remembered {
+            key: "aaaaaaaaaaaaaaaa".into(),
+            name: Some("laptop".into()),
+        });
+        let Step::After(a) = step(&s, None, &notes) else {
+            panic!()
+        };
+        assert_eq!(a.pair, Left::Done);
+        assert_eq!(to_pair(&s, &notes)[0].1, Pairing::Back);
+        // Dee reached; the reviews set aside.
+        s.unreached.clear();
+        notes.aside.push(7);
+        assert_eq!(
+            step(&s, None, &notes),
+            Step::None,
+            "every step done or set aside"
+        );
+        notes.aside.clear();
+        let Step::After(a) = step(&s, None, &notes) else {
+            panic!()
+        };
+        assert_eq!(a.shown, 6, "where the person was, though done");
+        notes.over = true;
+        assert_eq!(step(&s, None, &notes), Step::None, "once over, never again");
+    }
+
+    #[test]
+    fn a_device_no_longer_had_is_left_off() {
+        let mut notes = Notes::default();
+        let s = guardians_way();
+        notes.settled.push("0102030405060708".into());
+        let Step::After(a) = step(&s, None, &notes) else {
+            panic!()
+        };
+        assert_eq!(a.pair, Left::Done);
+        assert_eq!(
+            pairing_words(Pairing::Settled, false),
+            "Left off: you no longer have it."
+        );
+        assert_eq!(device_name(&s.pair_again[0], &notes), "laptop");
+    }
+
+    #[test]
+    fn the_sheet_skips_one_to_four_and_lists_the_devices_still_listed() {
+        let notes = Notes {
+            sheet: true,
+            ..Notes::default()
+        };
+        let mut s = Seen {
+            identity: true,
+            devices: vec![Remembered {
+                key: "0909090909090909".into(),
+                name: Some("phone".into()),
+            }],
+            ..Seen::default()
+        };
+        let Step::After(a) = step(&s, None, &notes) else {
+            panic!()
+        };
+        assert_eq!(
+            (a.pair, a.reach, a.review),
+            (Left::Some(1), Left::Done, Left::Done)
+        );
+        // Before the account arrives, step 5 waits for it.
+        let none_yet = Seen {
+            devices: Vec::new(),
+            ..s.clone()
+        };
+        let Step::After(a) = step(&none_yet, None, &notes) else {
+            panic!()
+        };
+        assert_eq!(a.pair, Left::Some(0));
+        assert_eq!(left_words(5, a.pair), "Arriving");
+        // The phone removed as lost: gone from the list, and its work
+        // waits for review; the always-on device, still had.
+        s.devices = vec![Remembered {
+            key: "0a0a0a0a0a0a0a0a".into(),
+            name: Some("nuc".into()),
+        }];
+        s.reviews = 1;
+        let notes = Notes {
+            settled: vec!["0a0a0a0a0a0a0a0a".into()],
+            ..notes
+        };
+        assert_eq!(to_pair(&s, &notes)[0].1, Pairing::Settled);
+        assert_eq!(step(&s, None, &notes).number(), Some(7));
+        assert_eq!(
+            step(&Seen::default(), None, &notes),
+            Step::None,
+            "no device yet"
+        );
+    }
+
+    #[test]
+    fn a_contact_to_reach_says_which_device_recorded_them() {
+        let s = guardians_way();
+        assert_eq!(recorded_by(&s.unreached[0]), "Recorded by your laptop");
+        let u = Unreached {
+            added_by: None,
+            ..s.unreached[0].clone()
+        };
+        assert_eq!(
+            recorded_by(&u),
+            "Recorded by a device of yours whose name is not known"
+        );
+        assert_eq!(
+            asked_via("Bo", "Dee"),
+            "Asked Bo to put you back in touch with Dee."
+        );
+        assert_eq!(left_words(6, Left::Some(2)), "2 people left");
+        assert_eq!(title(6), "Reach your people");
+        assert_eq!(step_of(6), "Step 6 of 7");
+    }
+
+    #[test]
+    fn the_notes_are_read_as_written() {
+        let mut all = BTreeMap::new();
+        all.insert(
+            "0a0b".to_owned(),
+            Notes {
+                aside: vec![6],
+                at: Some(7),
+                ..Notes::default()
+            },
+        );
+        assert_eq!(read_notes(&write_notes(&all)), all);
+        assert!(read_notes("not json").is_empty());
+    }
+}

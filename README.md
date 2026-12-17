@@ -344,20 +344,47 @@ the program may do there and on which device, with Revoke
 (`approval-revoke`); one made before approvals were for one space covers
 nothing now and is listed apart, as such.
 
-On a new device, "I lost my devices, and my guardians can help" takes a
-guardian's invitation, or, for a guardian who is there, makes one at once
-("A guardian is here with me"): their window, taking it up under Add
-someone, asks whom it is for, of those they guard (`accept`, `for`). Then it
-shows the five words to read out and how far it
-has come, as `recover` says: guardians in touch, asked, agreed, confirmed,
-in effect, and the account given back. Another guardian's invitation can be
-added, or, for one who is there, an invitation made on this device
-(`recover-invite`). Once it is in effect, it asks when the devices were
-lost (`lost_at`), where the recovery removes any (`lost_devices`), and
-finishes; with
-no account given back yet, it asks plainly before going on without it. The
-new 24 words come next, then "Pair your other devices again", with the
-devices the account remembers.
+Recovery is one guided sequence, step by step (clients.md), drawn from
+`recover`, `status` and `contacts` (`src/steps.rs`): each page says which of
+the seven steps it is, and the window lands on the step the service says
+the recovery has got to, closed and opened again or not. On a new device,
+"I lost my devices" offers "My guardians can help" and "I have my recovery
+sheet".
+
+1. **Ask your guardians.** A guardian's invitation, or, for a guardian who
+   is there, one made at once ("A guardian is here with me"): their
+   window, taking it up under Add someone, asks whom it is for, of those
+   they guard (`accept`, `for`).
+2. **Read the words to each guardian.** The five words, and how far it has
+   come, as `recover` says: guardians in touch, asked, agreed, confirmed, in
+   effect, the account given back. Another guardian's invitation can be
+   added, or one made here (`recover-invite`). Nothing is asked of when the
+   devices were lost (D212).
+3. **Wait**, once enough agreed: nothing needs doing. In effect, Finish
+   (`recover-finish`); with no account given back yet, it asks plainly
+   before going on without it.
+4. **Write down your new words.** The 24 words, then two of them asked
+   back; right, the service is told (`recover-words-written`, D199) and
+   forgets them. Until then a start asks `recover-finish` for them again.
+5. **Pair your devices again.** The devices the account remembers
+   (`pair_again`), each back once one of the person's devices has its
+   name, or left off ("I no longer have it"); a code typed here pairs one.
+   A removed device's own window offers "Pair it again" (`pair-again`,
+   D268), and then shows its code.
+6. **Reach your people.** Every contact not reached yet (`unreached`), with
+   the device that recorded them (`added_by`), and beside each Invite…,
+   Ask someone… (a contact already reached, `group-connect` `via`), and
+   Refuse.
+7. **Review your spaces.** How many wait, and the review (piece 3's).
+
+Steps 5 to 7 are tabs, each with what is left, Set this aside, and "Go to
+your conversations", after which a line at the foot leads back. The
+sequence ends once each is done or set aside. The sheet's way
+(`restore-from-host`, the key read as the sheet writes it) skips 1 to 4,
+and step 5 there lists the person's other devices, still theirs, with I
+still have it and Remove…. What the service does not hold, the steps set
+aside, the devices left off and the names `pair_again` gave, the window
+notes in `recovery.json` in its config folder.
 
 Back in, a line above the page lists the group changes the person's old
 devices confirmed before they were lost (`recover`, `kept_changes`, D84),
@@ -649,12 +676,17 @@ clients.md's step 7, and what comes with removing a lost device:
     scripts/host_card.py   # the offer as a card in the conversation, between the messages
                            # around it: Accept, Decline, More info, a notification; her
                            # second device sees it accepted; ended, offered again, declined
-    scripts/recovering.py  # a whole recovery from the welcome page through two guardians who
-                           # are strangers, with no host: an invitation for the one there, who
-                           # says whom it is for; Finish, asking nothing of when the devices
-                           # were lost (D212); new words, devices to pair again; no group
-                           # change kept from before the loss, and no list of them shown;
-                           # Bo's window says the device he met Ana through was removed (D199)
+    scripts/recovering.py  # a whole recovery, step by step, from the welcome page through two
+                           # guardians who are strangers, with no host: an invitation for the
+                           # one there, who says whom it is for; Finish, asking nothing of when
+                           # the devices were lost (D212); the new words proved; her laptop,
+                           # started again, pairs again (D268); Dee reached by an invitation,
+                           # Eve refused, Bo asked to put her back in touch with Fay; the
+                           # review; closed and opened again at steps 2, 4 and 6, the same
+                           # step; Bo's window says the device he met Ana through was removed
+    scripts/restoring.py   # back with the recovery sheet: the words, and the always-on device's
+                           # address and key typed as copied; on at step 5, the nuc still had,
+                           # the lost laptop removed with her words; the review; then done
     scripts/review.py      # a lost phone removed from Your devices; the count, whom she guards,
                            # the change that fell, the phone's messages marked for Bo; Review
                            # your spaces: Not me from here, Keep the rest, Keep all, to none

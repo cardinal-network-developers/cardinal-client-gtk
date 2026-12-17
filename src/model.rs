@@ -740,23 +740,17 @@ pub struct AlwaysOn {
 const SHEET_LETTERS: &[u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz";
 const SHEET_CHECK: usize = 3;
 
-/// An always-on device's key as this window noted it, as the service gives
-/// it: in hex. A service before keys were bytes gave it as a recovery sheet
-/// writes it, and this window noted that; such a note is read into hex, so
-/// that a device already asked about is not asked about again. Anything
-/// else is kept as it is, and is no device's.
-pub fn seen_key(noted: &str) -> String {
-    let noted = noted.trim();
+/// A key as a recovery sheet writes it, however it was typed: its 32
+/// bytes, where its check holds (the service's `host::read_sheet_key`).
+pub fn read_sheet_key(typed: &str) -> Option<[u8; 32]> {
     let (mut acc, mut bits, mut bytes) = (0u32, 0, Vec::new());
-    for c in noted.chars().filter(|c| *c != '-') {
+    for c in typed.chars().filter(|c| !matches!(c, '-' | ' ')) {
         let c = match c.to_ascii_lowercase() {
             'o' => '0',
             'i' | 'l' => '1',
             c => c,
         };
-        let Some(v) = SHEET_LETTERS.iter().position(|a| *a as char == c) else {
-            return noted.to_owned();
-        };
+        let v = SHEET_LETTERS.iter().position(|a| *a as char == c)?;
         acc = (acc << 5) | v as u32;
         bits += 5;
         if bits >= 8 {
@@ -766,12 +760,22 @@ pub fn seen_key(noted: &str) -> String {
         }
     }
     if bytes.len() != 32 + SHEET_CHECK {
-        return noted.to_owned();
+        return None;
     }
     let (key, check) = bytes.split_at(32);
-    match blake3::hash(key).as_bytes()[..SHEET_CHECK] == *check {
-        true => hex::encode(key),
-        false => noted.to_owned(),
+    (blake3::hash(key).as_bytes()[..SHEET_CHECK] == *check).then(|| key.try_into().ok())?
+}
+
+/// An always-on device's key as this window noted it, as the service gives
+/// it: in hex. A service before keys were bytes gave it as a recovery sheet
+/// writes it, and this window noted that; such a note is read into hex, so
+/// that a device already asked about is not asked about again. Anything
+/// else is kept as it is, and is no device's.
+pub fn seen_key(noted: &str) -> String {
+    let noted = noted.trim();
+    match read_sheet_key(noted) {
+        Some(key) => hex::encode(key),
+        None => noted.to_owned(),
     }
 }
 
@@ -7764,6 +7768,13 @@ mod tests {
         let mut wrong = sheet_written(&key);
         wrong.replace_range(0..1, if wrong.starts_with('a') { "b" } else { "a" });
         assert_eq!(seen_key(&wrong), wrong);
+        // As the person types it off their sheet, for a restore: spaced,
+        // in capitals, an O for a 0.
+        let typed = sheet_written(&key).replace('-', " ").to_uppercase();
+        assert_eq!(read_sheet_key(&typed), Some(key));
+        assert_eq!(read_sheet_key(&typed.replace('0', "O")), Some(key));
+        assert_eq!(read_sheet_key(&wrong), None);
+        assert_eq!(read_sheet_key("5a5a"), None);
         assert_eq!(
             new_always_on(Some(&[wrong]), std::slice::from_ref(&attic)),
             [attic]

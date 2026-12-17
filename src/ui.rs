@@ -26,6 +26,9 @@ use crate::service::{self, News};
 use crate::thumbs;
 use crate::times;
 
+#[path = "ui_steps.rs"]
+mod steps_ui;
+
 /// How long a note stays up.
 const NOTE_FOR: u64 = 7;
 /// How many pixels each square of a QR code takes on screen.
@@ -638,8 +641,15 @@ struct Setup {
     code: gtk::Label,
     joining: gtk::Label,
     /// Lost every device: guardians help the person back, starting from a
-    /// guardian's recovery invitation.
+    /// guardian's recovery invitation, or the recovery sheet does.
     lost: gtk::Button,
+    /// Which of the seven steps a page is (clients.md, "Recovery, step by
+    /// step"): step 1's, and steps 2 and 3's, which share a page.
+    recover_step: gtk::Label,
+    reading_step: gtk::Label,
+    reading_title: gtk::Label,
+    /// Step 3: the guardians' delay runs, and nothing needs doing.
+    wait_says: gtk::Label,
     recover_invitation: gtk::Entry,
     recover_start: gtk::Button,
     /// A guardian beside the person: an invitation made here, before any
@@ -663,15 +673,13 @@ struct Setup {
     invite_here: gtk::Button,
     new_words: gtk::Grid,
     recovered: gtk::Button,
-    /// The devices the account remembers, to pair again.
-    pair_list: gtk::Box,
-    paired: gtk::Button,
+    /// The rest of the steps: the sheet's way, step 4's proof, steps 5 to
+    /// 7, and a removed device's offer to pair again.
+    more: steps_ui::Pages,
     /// Sets the service said the guardians gave back, as last asked.
     held: RefCell<u64>,
-    /// A finish is under way, or the service is being asked how far the
-    /// recovery has come.
+    /// A finish is under way.
     busy: Cell<bool>,
-    asking: Cell<bool>,
 }
 
 struct Ui {
@@ -734,6 +742,9 @@ struct Ui {
     not_saved: gtk::Label,
     /// How many spaces wait for the person's review, until none (D243).
     review: gtk::Button,
+    /// After a recovery, while steps 5 to 7 are left and the person went to
+    /// their conversations: what is left, leading back to them.
+    getting_back: gtk::Button,
     stack: gtk::Stack,
     away: gtk::Label,
     /// The page it is on, whose title says whether a service answers.
@@ -3732,14 +3743,16 @@ fn build_setup() -> (gtk::ScrolledWindow, Setup) {
     start.append(&begin);
     let add_device = gtk::Button::with_label("I already use Cardinal on another device");
     start.append(&add_device);
-    let lost = gtk::Button::with_label("I lost my devices, and my guardians can help");
+    let lost = gtk::Button::with_label("I lost my devices");
     lost.add_css_class("flat");
     start.append(&lost);
     steps.add_named(&start, Some("start"));
 
     // Lost every device and the words: guardians give the person back.
     let asking = column(10);
-    asking.append(&label("Back with your guardians' help", &["title-2"]));
+    let recover_step = steps_ui::step_mark();
+    asking.append(&recover_step);
+    asking.append(&label(crate::steps::title(1), &["title-2"]));
     let how = label(
         "Ask one of your guardians for a recovery invitation. They make it in \
          Cardinal, under People you guard, and send it to you or show it to you. \
@@ -3771,7 +3784,14 @@ fn build_setup() -> (gtk::ScrolledWindow, Setup) {
     steps.add_named(&asking, Some("recover"));
 
     let reading = column(10);
-    reading.append(&label("Read these words to each guardian", &["title-2"]));
+    let reading_step = steps_ui::step_mark();
+    reading.append(&reading_step);
+    let reading_title = label(crate::steps::title(2), &["title-2"]);
+    reading.append(&reading_title);
+    let wait_says = label(crate::steps::WAIT_SAYS, &[]);
+    wait_says.set_max_width_chars(WORDS_WIDE);
+    wait_says.set_visible(false);
+    reading.append(&wait_says);
     let read_how = label(
         "Out loud, face to face or by voice, so they know it is you. Each of them types \
          these five words before agreeing, and again before confirming, after the wait \
@@ -3823,13 +3843,12 @@ fn build_setup() -> (gtk::ScrolledWindow, Setup) {
     steps.add_named(&reading, Some("reading"));
 
     let back = column(14);
+    back.append(&label(&crate::steps::step_of(4), &["dim-label", "caption"]));
+    back.append(&label(crate::steps::title(4), &["title-2"]));
     back.append(&label(
-        "You are back. Write down your new words",
-        &["title-2"],
-    ));
-    back.append(&label(
-        "Your old 24 words no longer work. These are the only way back in if you \
-         lose all your devices again. They will not be shown again.",
+        "A recovery keeps no old key, so your old 24 words no longer work. These are the \
+         only way back in if you lose all your devices again. Write them down: two of them \
+         are asked next, and nothing goes on until they are right.",
         &[],
     ));
     let new_words = gtk::Grid::new();
@@ -3841,25 +3860,7 @@ fn build_setup() -> (gtk::ScrolledWindow, Setup) {
     recovered.add_css_class("suggested-action");
     back.append(&recovered);
     steps.add_named(&back, Some("recovered"));
-
-    let again = column(14);
-    again.append(&label("Pair your other devices again", &["title-2"]));
-    let again_how = label(
-        "The recovery kept none of your old devices, always-on ones included, since \
-         nobody could tell which of them someone else might hold. Pair each one you \
-         still have again, as a new device, from Your devices. Forget any that was lost.",
-        &[],
-    );
-    again_how.set_wrap(true);
-    again_how.set_max_width_chars(WORDS_WIDE);
-    again.append(&again_how);
-    let pair_list = column(6);
-    pair_list.set_margin_start(8);
-    again.append(&pair_list);
-    let paired = gtk::Button::with_label("Done");
-    paired.add_css_class("suggested-action");
-    again.append(&paired);
-    steps.add_named(&again, Some("pair-again"));
+    let more = steps_ui::build(&steps);
 
     let words_page = column(14);
     words_page.append(&label("Write these 24 words down", &["title-2"]));
@@ -3954,6 +3955,10 @@ fn build_setup() -> (gtk::ScrolledWindow, Setup) {
         code,
         joining,
         lost,
+        recover_step,
+        reading_step,
+        reading_title,
+        wait_says,
         recover_invitation,
         recover_start,
         here_first,
@@ -3969,11 +3974,9 @@ fn build_setup() -> (gtk::ScrolledWindow, Setup) {
         invite_here,
         new_words,
         recovered,
-        pair_list,
-        paired,
+        more,
         held: RefCell::new(0),
         busy: Cell::new(false),
-        asking: Cell::new(false),
     };
     (s, setup)
 }
@@ -4171,6 +4174,12 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
         l.add_css_class("warning");
     }
     foot.append(&review);
+    let getting_back = gtk::Button::with_label("");
+    getting_back.add_css_class("flat");
+    margins(&getting_back, 0, 12);
+    getting_back.set_margin_bottom(8);
+    getting_back.set_visible(false);
+    foot.append(&getting_back);
 
     // New chat: Invite someone · Use an invitation · New group.
     let new_menu = gio::Menu::new();
@@ -4417,6 +4426,7 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
         sync,
         not_saved,
         review,
+        getting_back,
         stack,
         away,
         away_page,
@@ -5890,28 +5900,14 @@ async fn load(ui: &Rc<Ui>) {
     };
     // The start of the person's identity, as the window keys what is theirs.
     let me = status.identity.map(|i| hex(&i));
-    // Back with guardians' help, the person is shown their new words before
-    // anything else, though the device is theirs again already.
-    // A finish makes the device theirs before it answers, so the page with
-    // the five words stays too.
-    let on_new_words = ui.whole.visible_child_name().as_deref() == Some("setup")
-        && matches!(
-            ui.setup.steps.visible_child_name().as_deref(),
-            Some("reading" | "recovered" | "pair-again")
-        );
-    if on_new_words {
+    // A recovery lands on the step it has got to, as the service says,
+    // before anything else, though the device may be the person's already
+    // (clients.md, "Recovery, step by step").
+    if steps_ui::land(ui, &status).await {
         return;
     }
     if status.identity.is_none() {
         ui.whole.set_visible_child_name("setup");
-        // A recovery under way on this device goes on where it was.
-        if ui.setup.steps.visible_child_name().as_deref() == Some("start") {
-            let now = service::asked(iface::RecoverArgs::new()).await.ok();
-            let still = ui.setup.steps.visible_child_name().as_deref() == Some("start");
-            if still && now.is_some_and(|r| r.under_way || r.finished == Some(true)) {
-                ui.setup.lost.emit_clicked();
-            }
-        }
         return;
     }
     ui.sync
@@ -13510,8 +13506,8 @@ fn draw_shown(ui: &Rc<Ui>, col: &gtk::Box, items: &[model::Shown]) {
                                 &format!("For {n}'s new device"),
                                 &format!(
                                     "Send {n} this invitation, or show it to them. On their new \
-                                     device they choose “I lost my devices, and my guardians can \
-                                     help” and paste it. Their device then shows five words, which \
+                                     device they choose “I lost my devices”, then “My guardians \
+                                     can help”, and paste it. Their device then shows five words, which \
                                      they read to you themselves before you agree."
                                 ),
                                 &v.code,
@@ -14074,33 +14070,6 @@ fn draw_progress(ui: &Rc<Ui>, v: &iface::RecoverReply) {
     *s.held.borrow_mut() = shown.held;
 }
 
-/// The new words, then the devices to pair again.
-fn show_new_words(ui: &Rc<Ui>, v: &model::NewWords) {
-    let s = &ui.setup;
-    let grid = &s.new_words;
-    while let Some(c) = grid.first_child() {
-        grid.remove(&c);
-    }
-    for (i, w) in v.words.iter().enumerate() {
-        let cell = label(&format!("{}. {w}", i + 1), &["mono"]);
-        grid.attach(&cell, (i / 8) as i32, (i % 8) as i32, 1, 1);
-    }
-    clear(&s.pair_list);
-    for (name, key) in &v.pair {
-        let line = row(12);
-        line.append(&gtk::Image::from_icon_name("computer-symbolic"));
-        let named = label(name, &["heading"]);
-        named.set_hexpand(true);
-        line.append(&named);
-        line.append(&label(key, &["mono", "dim-label", "small"]));
-        s.pair_list.append(&line);
-    }
-    for said in &v.set_aside {
-        s.pair_list.append(&label(said, &["dim-label", "small"]));
-    }
-    s.steps.set_visible_child_name("recovered");
-}
-
 /// Finishes a recovery in effect: this device becomes the person's.
 fn finish_recovery(ui: &Rc<Ui>, without_account: bool) {
     let s = &ui.setup;
@@ -14117,7 +14086,9 @@ fn finish_recovery(ui: &Rc<Ui>, without_account: bool) {
         match done {
             Ok(v) => {
                 s.finish_said.set_text("");
-                show_new_words(&u, &model::finished(&v));
+                // Step 4: the words, until proved.
+                steps_ui::finished(&u, &model::finished(&v).words);
+                refresh(&u);
             }
             Err(e) => s.finish_said.set_text(&e),
         }
@@ -14187,10 +14158,7 @@ fn invite_guardian_here(ui: &Rc<Ui>, first: bool) {
                 if first {
                     u.setup.recover_said.set_text("");
                     u.setup.finish_said.set_text("");
-                    if let Ok(now) = service::asked(iface::RecoverArgs::new()).await {
-                        draw_progress(&u, &now);
-                    }
-                    u.setup.steps.set_visible_child_name("reading");
+                    refresh(&u);
                 }
                 show_invitation(
                     &u,
@@ -14215,26 +14183,8 @@ fn invite_guardian_here(ui: &Rc<Ui>, first: bool) {
 fn connect_recovering(ui: &Rc<Ui>) {
     let s = &ui.setup;
     let u = ui.clone();
-    s.lost.connect_clicked(move |_| {
-        u.setup.recover_said.set_text("");
-        u.setup.steps.set_visible_child_name("recover");
-        // One already under way on this device goes on from where it was.
-        let u = u.clone();
-        glib::spawn_future_local(async move {
-            let Ok(now) = service::asked(iface::RecoverArgs::new()).await else {
-                return;
-            };
-            if now.finished == Some(true) {
-                show_new_words(&u, &model::recovered(&now));
-            } else if now.under_way {
-                draw_progress(&u, &now);
-                u.setup.steps.set_visible_child_name("reading");
-            }
-        });
-    });
-    let u = ui.clone();
     s.recover_back.connect_clicked(move |_| {
-        u.setup.steps.set_visible_child_name("start");
+        u.setup.steps.set_visible_child_name("lost");
     });
     let u = ui.clone();
     let start = move || {
@@ -14253,10 +14203,7 @@ fn connect_recovering(ui: &Rc<Ui>) {
                     s.recover_said.set_text("");
                     s.fingerprint.set_text(&v.fingerprint);
                     s.finish_said.set_text("");
-                    s.steps.set_visible_child_name("reading");
-                    if let Ok(now) = service::asked(iface::RecoverArgs::new()).await {
-                        draw_progress(&u, &now);
-                    }
+                    refresh(&u);
                 }
                 Err(e) => u.setup.recover_said.set_text(&e),
             }
@@ -14300,42 +14247,20 @@ fn connect_recovering(ui: &Rc<Ui>) {
             finish_recovery(&u, false);
         }
     });
-    let u = ui.clone();
-    s.recovered.connect_clicked(move |_| {
-        if u.setup.pair_list.first_child().is_some() {
-            u.setup.steps.set_visible_child_name("pair-again");
-        } else {
-            u.setup.steps.set_visible_child_name("start");
-            refresh(&u);
-        }
-    });
-    let u = ui.clone();
-    s.paired.connect_clicked(move |_| {
-        u.setup.steps.set_visible_child_name("start");
-        refresh(&u);
-    });
-    // While the words are on show, how far the recovery has come is asked
-    // again and again; never while it is finishing.
+    // While steps 1 to 3, or 5 to 7, are on show, how far the recovery has
+    // come is asked again and again (each look asks `recover`, and
+    // `contacts`, whose `unreached` no event tells of); never while it is
+    // finishing.
     let u = ui.clone();
     glib::timeout_add_local(std::time::Duration::from_millis(1500), move || {
         let s = &u.setup;
         let on = u.whole.visible_child_name().as_deref() == Some("setup")
-            && s.steps.visible_child_name().as_deref() == Some("reading");
-        if on && !s.busy.get() && !s.asking.get() {
-            s.asking.set(true);
-            let u = u.clone();
-            glib::spawn_future_local(async move {
-                let now = service::asked(iface::RecoverArgs::new()).await;
-                u.setup.asking.set(false);
-                let still = u.setup.steps.visible_child_name().as_deref() == Some("reading");
-                if let (Ok(now), true, false) = (now, still, u.setup.busy.get()) {
-                    if now.finished == Some(true) {
-                        show_new_words(&u, &model::recovered(&now));
-                    } else if now.under_way {
-                        draw_progress(&u, &now);
-                    }
-                }
-            });
+            && matches!(
+                s.steps.visible_child_name().as_deref(),
+                Some("recover" | "reading" | "after")
+            );
+        if on && !s.busy.get() {
+            refresh(&u);
         }
         glib::ControlFlow::Continue
     });
@@ -14384,6 +14309,16 @@ fn draw_devices(ui: &Rc<Ui>, status: &iface::StatusReply) {
         let (u, key) = (ui.clone(), d.key.clone());
         rename.connect_clicked(move |_| rename_device(&u, &key, &name));
         inner.append(&rename);
+        // This device, removed by a recovery it has not heard of, pairs
+        // again on the person's word (D268).
+        if d.this {
+            let again = gtk::Button::with_label(steps_ui::PAIR_AGAIN);
+            again.add_css_class("flat");
+            again.set_valign(gtk::Align::Center);
+            let u = ui.clone();
+            again.connect_clicked(move |_| steps_ui::ask_pair_again(&u));
+            inner.append(&again);
+        }
         // Another of the person's devices can be removed from here.
         if !d.this {
             let remove = gtk::Button::with_label(model::REMOVE_DEVICE);
@@ -15110,6 +15045,32 @@ pub(crate) fn recover_start(code: Option<&str>) -> iface::RecoverStartArgs {
     iface::RecoverStartArgs {
         code: code.map(str::to_owned),
         identity: None,
+    }
+}
+
+/// Restoring from the recovery sheet (`hosts.md#restore`): the words, and
+/// the address and key of the host it names, the key as its 32 bytes.
+pub(crate) fn restore_from_host(
+    words: &str,
+    at: &str,
+    key: &[u8; 32],
+) -> iface::RestoreFromHostArgs {
+    iface::RestoreFromHostArgs {
+        words: Some(words.to_owned()),
+        at: Some(at.to_owned()),
+        key: Some(iface::Bytes::copy_from_slice(key)),
+    }
+}
+
+/// Asking a contact already reached to put the person back in touch with
+/// another, after a recovery (`group-connect` `via`, D244, D256): both by
+/// id; a note where the person wrote one.
+pub(crate) fn reconnect_via(via: &[u8; 8], who: &[u8; 8], note: &str) -> iface::GroupConnectArgs {
+    iface::GroupConnectArgs {
+        via: Some(records::id(via)),
+        who: Some(records::id(who)),
+        note: (!note.is_empty()).then(|| note.to_owned()),
+        ..iface::GroupConnectArgs::new()
     }
 }
 
@@ -16163,6 +16124,7 @@ fn connect(ui: &Rc<Ui>) {
     let u = ui.clone();
     ui.setup.begin.connect_clicked(move |_| begin_setup(&u));
     connect_recovering(ui);
+    steps_ui::connect(ui);
     let u = ui.clone();
     ui.setup.written.connect_clicked(move |_| {
         // Off the screen before they are asked for.

@@ -715,6 +715,29 @@ fn guardian_and_recovery_requests_say_what_they_said_by_name() {
         }
         same(old, ui::recover_finish(without));
     }
+    // The words written down (D199); a removed device pairs again (D268).
+    same(
+        named!({"cmd": "recover-words-written"}),
+        iface::RecoverWordsWrittenArgs::new(),
+    );
+    same(named!({"cmd": "pair-again"}), iface::PairAgainArgs::new());
+    // The sheet's way: the key as its bytes.
+    let key = [0x5a; 32];
+    same(
+        named!({"cmd": "restore-from-host", "words": "w", "at": "192.168.1.20:7171",
+                "key": api::id(&hex::encode(key))}),
+        ui::restore_from_host("w", "192.168.1.20:7171", &key),
+    );
+    // Back in touch through a contact already reached, both by id (D244).
+    for note in ["", "it's me, new phone"] {
+        let mut old = named!({"cmd": "group-connect"});
+        old["who"] = api::id(Q);
+        if !note.is_empty() {
+            old["note"] = named!(note);
+        }
+        old["via"] = api::id(P);
+        same(old, ui::reconnect_via(&p(), &q(), note));
+    }
     // A kept change, by the group it moved to; those shown, seen.
     same(named!({"cmd": "recover-undo", "to": api::id(&g())}), ui::recover_undo(&gb()));
     let other = [7u8; 32];
