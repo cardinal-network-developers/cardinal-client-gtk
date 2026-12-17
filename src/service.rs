@@ -1739,7 +1739,12 @@ impl Watching {
         self.again();
     }
 
+    /// What is said of the network: nothing to a service this window has
+    /// not read as its own (`hello`), which is asked nothing more.
     fn metered(&self) -> Option<bool> {
+        if !READ.load(Ordering::SeqCst) {
+            return None;
+        }
         match self.metered.load(Ordering::SeqCst) {
             1 => Some(false),
             2 => Some(true),
@@ -1752,6 +1757,21 @@ impl Watching {
         let held = self.stream.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(s) = held.as_ref() {
             let _ = s.shutdown(std::net::Shutdown::Both);
+        }
+    }
+}
+
+/// Whether the service answered `hello` as one this window reads; and the
+/// watch, to say the network again once that changes.
+static READ: AtomicBool = AtomicBool::new(false);
+static WATCHERS: OnceLock<Watching> = OnceLock::new();
+
+/// The service answered `hello` as one this window reads, or not: only
+/// then is anything said to it past `hello` and `watch`.
+pub fn readable(yes: bool) {
+    if READ.swap(yes, Ordering::SeqCst) != yes {
+        if let Some(w) = WATCHERS.get() {
+            w.again();
         }
     }
 }
@@ -1819,6 +1839,7 @@ pub fn listen(shown: bool) -> (async_channel::Receiver<News>, Watching) {
     let watching = Watching::default();
     watching.shown.store(shown, Ordering::SeqCst);
     let (tx, rx) = async_channel::unbounded();
+    let _ = WATCHERS.set(watching.clone());
     let w = watching.clone();
     std::thread::spawn(move || watch_at(&socket(), &w, &tx));
     (rx, watching)

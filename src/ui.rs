@@ -5993,14 +5993,23 @@ async fn load(ui: &Rc<Ui>) {
     let fits = service::fits(api_said);
     // A service of the 2 line's interface, but before the line's first
     // version: what it says cannot be read, so nothing is asked of it.
-    if let Some(h) = hello.as_ref().ok().filter(|h| fits && !service::new_enough(&h.version)) {
+    if let Some(h) = hello
+        .as_ref()
+        .ok()
+        .filter(|h| fits && !service::new_enough(&h.version))
+    {
         let [a, b, c] = service::FIRST;
-        eprintln!("cardinal2-gtk: the service is {}, before {a}.{b}.{c}", h.version);
+        eprintln!(
+            "cardinal2-gtk: the service is {}, before {a}.{b}.{c}",
+            h.version
+        );
         ui.away.set_text(service::NOT_READ);
         ui.away_page.set_title(ANOTHER_VERSION);
         ui.whole.set_visible_child_name("away");
+        service::readable(false);
         return;
     }
+    service::readable(fits);
     if !fits {
         // A service that answers `hello` with another interface, or does
         // not answer it at all, is not the same as nothing being there.
