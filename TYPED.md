@@ -45,8 +45,8 @@ purpose (below).
 - **Refusals.** The service's refusal is the crate's `Failed`, said in the
   window's words by `service::refusal`: its `why`, or, where it is empty,
   "the service refused <request> (<status>)", as the window always said
-  it; a request the service does not know is "older than this window" as
-  before. A reply that is not what the request answers (`Unreadable`), an
+  it; a request the service does not know is said as one it doesn't know
+  (`service::UNKNOWN_HERE`, D132). A reply that is not what the request answers (`Unreadable`), an
   error reply among them whose fields are not of their types, is said as
   what could not be read, never as the service's refusal nor as no service.
 - **Reading.** The reply is its own type, read straight from its bytes
@@ -87,14 +87,17 @@ purpose (below).
 - **Lists after `watch`.** Nothing is kept between refreshes but what was
   kept before: each `Changed` asks again and redraws from the new replies,
   so a list is just the reply's `Vec`, or the window's type made from it.
-- **The oldest service.** The records hold every field a service of
-  `cardinal_interface::MIN_SERVICE` (0.1.27) always sends to be always
-  sent, so an older service's replies cannot be read. `hello`'s `version`
-  is read as the crate reads it (`service::new_enough`); to an older one,
-  or one whose version cannot be read, the window says only
-  `service::UPDATE_THE_SERVICE` ("… Update the service …") and asks it
-  nothing more. One whose `api` the window does not speak is "a different
-  version", as before.
+- **Which services (the 2 line).** The window speaks to the 2 line alone:
+  `hello`'s `api` 5 (`service::fits`), and a `version` of 0.2.0 or later
+  (`service::new_enough`: read strictly as the crate reads a version, then
+  held to the line's first, `service::FIRST`; the crate's own
+  `MIN_SERVICE` is still 0.1.27). To any other, or one whose version
+  cannot be read, the window says only `service::NOT_READ` ("Cardinal's
+  service on this computer speaks something this window doesn't.") and
+  asks it nothing more, never telling the person to update (D132); a
+  request the service does not know is `service::UNKNOWN_HERE`. The 1
+  line's interfaces 2 to 4 are no longer gated: what they lacked is
+  always offered.
 
 ## Proving nothing changed, for each request converted
 
@@ -118,15 +121,24 @@ purpose (below).
    and, in `states-groups-*`, every change the window makes to a group and
    to a contact, as it asks it, in `states-messages-*` to a message, with
    two introductions waiting and declined, and in `states-files-*` to the
-   Cardinal folder: `CAPTURE_ONLY` takes just the steps named).
+   Cardinal folder: `CAPTURE_ONLY` takes just the steps named). Those are
+   the 1 line's (2026-11-26 and 2026-12-04), kept: they still read both
+   ways. The 2 line's are `*.bin`, captured again, and
+   `states-2026-12-16.txt`, every step of `capture_states.py` against
+   `cardinal2` (node 984613c, 0.2.0); `the_rest_reads_the_same` holds that
+   the window speaks to every `hello` of the 2 line captured and to none of
+   the 1 line's.
    A request whose reply the window reads nothing of but that it was done
    is read both ways by `refused_the_same`. The window's own types whose
    ids are bytes now are read the old way through `same_reading::ids`
    (hex into bytes, strictly), in tests only.
    `every_optional_field_read_typed_is_seen_present` fails while an
    optional field of what is read typed, or of a record in it, is in no
-   captured reply; `NEVER_SENT` names the few no service sends there, and
-   each is held to be absent everywhere.
+   captured reply; `NEVER_SENT` names the few no service sends there,
+   `NOT_CAPTURED` those no capture brings about, and `KNOWN_UNREAD` the 2
+   line's that no capture brings about and the window does not show yet,
+   each with the piece of the port that will; each is held to be absent
+   everywhere.
 3. `service::tests`: the typed pager, against services of the tests' own
    on a real socket, asks and joins as the way by name did (pages, back
    from the newest, past an item too large, every item too large), and
@@ -237,7 +249,8 @@ before it: app-questions (`spaces`), app-answer (`space`), approvals
 `what_the_simplified_interface_says_reads_the_same`; the captures are
 `tests/replies/states-simplified-2026-12-04.txt`
 (`CAPTURE_ONLY=simplified scripts/capture_states.py`, with the calendar
-beside `CARDINAL_BIN` and v0.1.29 as `CARDINAL_OLD_BIN`), from node
+beside `CARDINAL_BIN`, as the 1 line named it, and v0.1.29 as
+`CARDINAL_OLD_BIN`), from node
 `simplify` 0d54260 (0.1.30): what is no longer used (`public`, an approval's
 `family`, the policy's fields) no longer sent, and the programs' questions
 saying "this device" and "a calendar".

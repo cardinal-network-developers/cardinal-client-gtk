@@ -1,4 +1,15 @@
-# Cardinal for the Linux desktop
+# Cardinal for the Linux desktop (the 2 line)
+
+This is the window of the 2 line: it speaks to `cardinal2` (the post-quantum
+line, from 0.2.0, interface 5) and to nothing else, and is installed beside
+the 0.1.x window without either touching the other. Its program is
+`cardinal2-gtk`, its application id `network.cardinal.Client2` (its desktop
+entry, named "Cardinal 2", and its autostart file are named by it), and its
+own files are under `cardinal2-gtk` in the user's config, data and cache
+directories. The 0.1.x window is `cardinal-gtk`, `network.cardinal.Client`
+and `cardinal-gtk`, on the client's `main` branch. What the 2 line adds that
+the window does not show yet is listed in
+`night-builds/2026-12-16.1/survey-gtk.md` (pieces 2 to 8).
 
 A window on the Cardinal service, in GTK 4 and libadwaita. It speaks the service's
 local interface (`apps.md#the-local-interface` in the specification): one
@@ -20,7 +31,7 @@ time back from the newest, and a hundred more each time the person scrolls
 to the top. An item too large for a message on its own (error 4, which says
 which) is left out, and the rest is shown; how many were left out is said
 in the window's log.
-`cardinal api-trace --listen PATH`, with the window's `CARDINAL_SOCKET` at
+`cardinal2 api-trace --listen PATH`, with the window's `CARDINAL2_SOCKET` at
 `PATH`, shows what the two say, by those names.
 
 It uses libadwaita 1.5 (as in Ubuntu 24.04), GNOME's own widgets: plain GTK 4
@@ -29,18 +40,21 @@ pane on a narrow window, boxed lists, dialogs and toasts that people know.
 
     cargo run
 
-The service must be running, and must be 0.1.27 or newer, the oldest whose
-replies the typed records read: to an older one the window says only to
-update the service, and asks it nothing more. When
-nothing answers, the window asks the `cardinal` command what data is there
-(`cardinal store`, which writes the one record `cardinald --store` does),
+The service must be running, of the 2 line: `hello` says interface 5, and a
+version of 0.2.0 or later. To any other the window says only "Cardinal's
+service on this computer speaks something this window doesn't.", and asks
+it nothing more; it never tells the person to update (D132). It looks for
+the service where `cardinal2` puts it: `CARDINAL2_SOCKET`, else
+`$XDG_RUNTIME_DIR/cardinal2.sock`, else `~/.local/share/cardinal2/control.sock`.
+When nothing answers, the window asks the `cardinal2` command what data is there
+(`cardinal2 store`, which writes the one record `cardinald2 --store` does),
 and says so where this
 version cannot read what another version wrote: a socket says nothing of why
 nothing listens on it. It also asks `cardinal status`, which says at once
 whether a service holds the data and has not answered yet (it is starting),
 or why the data cannot be locked. It asks only when the program would speak of the same
-Cardinal as the window: with both `CARDINAL_SOCKET` and `CARDINAL_HOME` set,
-or neither. `CARDINAL_BIN` names the `cardinal` command, for a test.
+Cardinal as the window: with both `CARDINAL2_SOCKET` and `CARDINAL2_HOME` set,
+or neither. `CARDINAL2_BIN` names the `cardinal2` command, for a test.
 
 The "+" beside a message offers Take a photo, Photo or video, and File.
 Take a photo uses this computer's camera through GStreamer, which every
@@ -50,7 +64,7 @@ sends what is taken as a JPEG. It is offered only where a camera is found.
 GStreamer, and poppler-glib, which draws the first page of a PDF small in
 Files, are loaded when first wanted rather than linked, so the window runs
 without them and offers less. Small pictures are made off the window's
-thread and kept under `cardinal-gtk/thumbs` in the user's cache directory.
+thread and kept under `cardinal2-gtk/thumbs` in the user's cache directory.
 
 A conversation with someone and the folder shared with them are one space,
 so each leads to the other: Shared files in the conversation's header, and
@@ -59,11 +73,14 @@ with as the service lists it; Open conversation in the folder goes back. A
 call stepped aside for this stays in a bar above the page, with Back to
 call. A group's files are not in the one folder yet, so a group has neither.
 
-The service says nothing when an always-on device is new, and shares it by
-itself only with groups where everyone else is the person's contact (D75). So the window notes the always-on devices it has seen,
-under `cardinal-gtk` in the user's data directory, and asks once about one
-that is new which groups to share it with. Opened for the first time, it
-notes what is there and asks about none of it. A group it already names itself in comes ticked; unticked, Share stops it there.
+The service says nothing when an always-on device is new, and names it
+unasked only in a relationship, never in a group, even one where everyone
+else is the person's contact (D166, which replaced D75). So the window notes
+the always-on devices it has seen, under `cardinal2-gtk` in the user's data
+directory, and asks once about one that is new which groups to share it
+with. Opened for the first time, it notes what is there and asks about none
+of it. A group the person already shares it with comes ticked; unticked,
+Share stops it there.
 
 ## The window's shape
 
@@ -85,7 +102,7 @@ system's default output, which GNOME's own sound menu chooses. The words are tho
 `ui-review/design-language.md`, in `src/glossary.rs`, whose test fails on
 the words never shown on everyday screens (hosts, envelopes, routers, …).
 The conversation's text size (Ctrl+plus, minus and 0, Ctrl with the wheel,
-or Preferences) is this device's, kept under `cardinal-gtk` in the data
+or Preferences) is this device's, kept under `cardinal2-gtk` in the data
 directory; Ctrl+? lists the shortcuts.
 
 ## Networks and settings
@@ -178,7 +195,7 @@ of the host's devices gives a mailbox, the card says it passes messages on
 instead. An offer new here is told of as a message is. The service lists
 only what stands, with no time and nothing of how one ended, so the window
 keeps the cards it has seen, when it first saw each (a time the service
-gives, `Hosting::at`, from 0.1.24, takes its place), under `cardinal-gtk` in the
+gives, `Hosting::at`, from 0.1.24, takes its place), under `cardinal2-gtk` in the
 user's data directory: another
 device of the person shows the same state, from the
 relationship space, placed at the time it first saw it.
@@ -209,9 +226,9 @@ line that says only that it moved on (not to its owner). That it has
 ended here, with the service's reason (`ended`), when the person was taken
 out, and is then kept to read, with no field to write in and no call; a
 group that moved on to something this version cannot check (D112) says
-the service's sentence, "Update to follow Garden club", that what was
-written stays to read until then, and "Update Cardinal to follow it" in
-the list, not "Ended"; what this device wrote that what took the group's
+the service's sentence, "This app can't follow Garden club: it uses a
+format this app doesn't read" (D132), that what was written stays to read,
+and "This app can't follow it" in the list, not "Ended"; what this device wrote that what took the group's
 place did not carry (`held_back`, D106): "2 things you wrote were not
 carried into Garden club", with Send again (`group-post-again`), nothing
 being sent again on its own; what was not carried and the person's role
@@ -281,19 +298,20 @@ another way. A service without `recovered_delay` is shown in its own words
 A device, the person's own or a contact's, that speaks a Cardinal this one
 cannot read is said plainly, in the service's sentence, as a warning: under
 its name on Your devices (`unreadable` `says`), and under a contact's name
-(`unreadable`): "alpha speaks a Cardinal this one (0.1.19) cannot read: it
-runs another release. Update the older of the two to sync." It clears by
-itself once they sync. A contact whose identity moved to something this
-version cannot check is said so too, in the service's words: "Update to
-check Ben's identity" (D112). One of the person's devices seen running a
-release that cannot sync with this one (`old_software`, D113) says, under
-its name on Your devices, "Runs an older version, which cannot sync with
-this one: update it."
+(`unreadable`). It clears by itself once they sync. A contact whose
+identity moved to something this version cannot check is said so too, in
+the service's words: "This app can't check Ben's identity: it uses a format
+this app doesn't read" (D112, D132). One of the person's devices seen
+running software that cannot sync with this one (`old_software`, D113)
+says, under its name on Your devices, "Speaks something this app doesn't,
+so the two sync nothing."; a 2 line service never meets that software
+(D194), so it is not said there. Nothing the window says tells the person
+to update (D132).
 
-## Invitations and programs (interface 4)
+## Invitations and programs (from interface 4)
 
-A service of `api` 4 (the simplified specification, D102 to D113) is
-offered more. Invite someone asks, optionally, who it is for: the name
+What the simplified specification brought (D102 to D113, interface 4 on
+the 1 line) is always offered. Invite someone asks, optionally, who it is for: the name
 goes with the invitation as `meant_for`, is never sent, and is what the
 person's service calls whoever uses it; the window then says "Your
 invitation for Bob is ready." When it is used by someone who calls
@@ -356,7 +374,7 @@ Quit, in the menu at the end of the title bar or Ctrl+Q, ends it (the
 service goes on either way). Started again, from the desktop or the
 command line, the program already running shows its window. Open at login,
 in the same menu and off until chosen, writes
-`~/.config/autostart/network.cardinal.Client.desktop`, which starts it with
+`~/.config/autostart/network.cardinal.Client2.desktop`, which starts it with
 `--background`: watching, with no window. The desktop names an
 application's notifications only by a desktop entry of its id, so where
 there is none the program writes one to `~/.local/share/applications`,
@@ -364,8 +382,8 @@ pointing at itself.
 
 Share from Files, in the same menu and off until chosen, puts a script in
 `~/.local/share/nautilus/scripts`, so that Files offers "Share with
-Cardinal…" under Scripts in its right-click menu. It hands the chosen files
-to the window (`cardinal-gtk -- FILE…`), which asks who to share them with:
+Cardinal 2…" under Scripts in its right-click menu. It hands the chosen files
+to the window (`cardinal2-gtk -- FILE…`), which asks who to share them with:
 with a message they are sent in it, which also puts them in the folder
 shared with that person; without one, files from elsewhere are copied into
 that folder and files already in the Cardinal folder shared from there, and
@@ -381,7 +399,7 @@ and Open. It goes when the conversation has nothing unread, whichever of
 the person's devices read it. Nothing is told of the person's own
 messages, of the conversation open in the window while the window is in
 front, or of a message told of before: those told of are kept in
-`cardinal-gtk/notices.json` in the user's config directory, so a restart
+`cardinal2-gtk/notices.json` in the user's config directory, so a restart
 tells nothing again. Started for the first time, and after setup, it notes
 what is there and tells of none of it, nor of anything written before then
 that comes in later. A call ringing is an urgent notification, "Sam is
@@ -425,8 +443,8 @@ above it. The row, and the names on faces, are light words on a dark
 backdrop, readable over a black, a white or a busy picture in either
 theme; Leave call keeps its red.
 
-A call with more than two people is a call in a group (D92 to D94),
-offered only where the service says `api` 3. New group call (in New
+A call with more than two people is a call in a group (D92 to D94).
+New group call (in New
 chat) picks two or more contacts and calls the group made for a call
 that holds just them and the person, or makes one, named by the names
 they suggest for themselves, the person's first, never by what the
@@ -480,7 +498,8 @@ every group's members show Owner, Admin or Reader, with Make admin.
     scripts/share_from_files.py  # Files' right-click Share with Cardinal…, with and without a message
     scripts/groups.py      # a group made, joined and talked in, an introduction, and what a
                            # group is told of an always-on device: asked first, kept, stopped,
-                           # a new one offered to the groups, and asked about on refusing someone
+                           # a new one offered to the groups, named in none of them unasked
+                           # (D166), and asked about on refusing someone
     scripts/succession.py  # the owner takes someone out by clicks: the others follow and keep
                            # talking, the one taken out sees it ended; a role lowered the same way;
                            # the owner's second device asks for her OK, which keeps the move
@@ -492,9 +511,11 @@ every group's members show Owner, Admin or Reader, with Make admin.
     scripts/said.py        # a stand-in service: changes that could not be saved, and a yes
                            # that waits for the always-on device; someone nearby, with an
                            # always-on device named to them; settings with read markers off;
-                           # and of interface 4: Update to follow, Update to check, a device
-                           # on older software, a space to pick, Programs with an old
-                           # approval; screenshots, and what watch tells said
+                           # and of what interface 4 brought: a group this app can't follow,
+                           # an identity it can't check, a device on other software, a space
+                           # to pick, Programs with an old approval; screenshots, and what
+                           # watch tells said; a service of interface 4, and one of 5 before
+                           # 0.2.0, said to speak something this window doesn't
     scripts/settings.py    # "Is this your network?" answered No and Yes; Settings from the
                            # menu: the network marked and unmarked, routers off and on for all
                            # devices and this one, read markers off (not seen as read) and on;
@@ -507,13 +528,13 @@ every group's members show Owner, Admin or Reader, with Make admin.
                            # said; reached again both ways, nothing made; the calendar asks
                            # to start one (Allow), to share it (Ben ticked, see and change)
                            # and to see one of two (picked, the other not approved), and
-                           # is told no; Programs by space, Revoke; with CARDINAL_OLD_BIN
-                           # from after D113 (v0.1.30 on) a device of the person's on it that
-                           # goes on syncing with an updated one, nothing said of it; with
-                           # software from before D113 (CARDINAL_PRE_D113_BIN, v0.1.29, or
-                           # CARDINAL_OLD_BIN if that old) a device of the person's on it,
-                           # told to update, and one on it that pairs with an updated one,
-                           # told to update from the pairing on and after the service restarts
+                           # is told no; Programs by space, Revoke; the cross-version checks:
+                           # with CARDINAL_OLD_BIN, an earlier 2 line release, a device of the
+                           # person's on it that goes on syncing, nothing said of it; with
+                           # software from before D113 (CARDINAL_PRE_D113_BIN) a device on it,
+                           # said not to sync, from a pairing on and after a restart. The 2
+                           # line has no earlier release yet and never meets 1 line software
+                           # (D194): without them each says CROSS-VERSION SKIPPED
     scripts/names.py       # set up with a person's name, the device named after the machine;
                            # your name changed in Preferences' Profile; a contact's name cleared
                            # to theirs; a picture from the conversation, and one from Files,
@@ -535,7 +556,7 @@ every group's members show Owner, Admin or Reader, with Make admin.
     scripts/guarding.py    # a guardian's invitation read from its QR code; a recovery lost and
                            # started over: It is not me, Never, the warning, wrong words refused,
                            # agree and confirm after the wait; no account given back
-                           # (CARDINAL_TEST_GIVE_NO_ACCOUNT), so Finish asks first
+                           # (CARDINAL2_TEST_GIVE_NO_ACCOUNT), so Finish asks first
     scripts/hosting.py     # Daniel hosts Grandma: her Host Daniel… greyed with why_not, his
                            # offer with the device picker and a quota, the sees sentence in
                            # her window and Accept, his Hosting list in Settings, a new quota;
@@ -545,7 +566,8 @@ every group's members show Owner, Admin or Reader, with Make admin.
                            # second device sees it accepted; ended, offered again, declined
     scripts/recovering.py  # a whole recovery from the welcome page through two guardians who
                            # are strangers, with no host: an invitation for the one there, who
-                           # says whom it is for; new words, devices to pair again; no group
+                           # says whom it is for; Finish, asking nothing of when the devices
+                           # were lost (D212); new words, devices to pair again; no group
                            # change kept from before the loss, and no list of them shown
 
 The scripts run their own daemons in a temporary directory and never touch a
@@ -559,12 +581,14 @@ stand-in that notes what would play). `notify.py` owns
 `org.freedesktop.Notifications` on that bus with a stand-in server that
 shows nothing, notes each notification, and clicks an action with the
 `ActionInvoked` signal; it needs python3-gi for `/usr/bin/python3`. A window
-on a test service (`CARDINAL_SOCKET`) is one of many unless
-`CARDINAL_UI_UNIQUE` is set, as `notify.py` sets it to start it twice. `CARDINAL_BIN` picks the daemon binary, and
+on a test service (`CARDINAL2_SOCKET`) is one of many unless
+`CARDINAL_UI_UNIQUE` is set, as `notify.py` sets it to start it twice. `CARDINAL2_BIN` picks the daemon binary (`cardinal2`), and
 `CARDINAL_TMP` where the temporary directory is made (`/tmp` if not given; it
 must be short, since a socket's path is). A test service sees no router
-unless `CARDINAL_TEST_ROUTER_MAC` names one, and asks one only on loopback
-(`CARDINAL_TEST_GATEWAY`), so no real router is ever asked. The ones that click need xdotool,
+unless `CARDINAL2_TEST_ROUTER_MAC` names one, and asks one only on loopback
+(`CARDINAL2_TEST_GATEWAY`), so no real router is ever asked. `DRIVE_PORTS`
+(such as `24000-25499`) keeps the services' ports in a block, each one free
+for TCP and UDP; without it any free port is taken. The ones that click need xdotool,
 unpacked under `../.tools/root`, and Xvfb. `refused.py` reads the window's
 words from the selection, which needs python3-gi with GTK 4.
 `drive.py` reads the QR code off the screen as a camera would, with
