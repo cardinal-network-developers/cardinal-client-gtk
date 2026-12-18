@@ -11,8 +11,9 @@ after says it again, with Delete its messages, which deletes them there. Then sh
 Bo, from the menu beside him, to take Barn on: About the group says he
 hasn't yet, with Withdraw, which takes the ask back; asked again, Bo's
 window shows the ask in spaces.md's words, with Take it on, and his yes
-hands Barn to him: Ana stays, as an admin, and Cy is offered it, handed
-on. Judged by what the services hold, and by what the windows show. Same
+hands Barn to him. Ana, the old owner, is offered it as everyone is
+(D311): her window says "You handed Barn to Bo." with Stay in it, which
+makes her an admin of it; and Cy is offered it, handed on. Judged by what the services hold, and by what the windows show. Same
 isolation as scene.py.
 
     scripts/handing.py [shots-directory]
@@ -179,14 +180,21 @@ def main():
         check("his yes hands Barn on to him",
               until_true(lambda: (barn(bo) or {}).get("group") not in (None, fresh)
                          and barn(bo).get("role") == "owner", 90))
-        check("Ana's device follows, Ana an admin",
+        # The old owner is offered it as everyone is (D311): her window says
+        # so in the service's words, with Stay in it, which joins it.
+        check("Ana is offered it too, in the service's words, with Stay in it",
+              until_true(lambda: "You handed Barn to Bo." in lines(a) and found(a, "Stay in it"), 90)
+              or print("  ", lines(a)))
+        a.shot("handing-6-ana-offered.png")
+        tap(a, "Stay in it")
+        check("Stay in it: Ana's device follows, Ana an admin",
               until_true(lambda: (barn(ana) or {}).get("group") == barn(bo)["group"]
                          and barn(ana).get("role") == "admin", 90))
         check("and Cy is offered it, handed on",
               until_true(lambda: any(o.get("handed_on") and o.get("was") == fresh
                                      for o in cy.ask({"cmd": "groups"})["offers"]), 90))
         time.sleep(1)
-        b.shot("handing-6-bo-owns.png")
+        b.shot("handing-7-bo-owns.png")
         check("neither window stopped", a.client.poll() is None and b.client.poll() is None)
     except SystemExit as stopped:
         check(f"stopped: {stopped.code}", False)

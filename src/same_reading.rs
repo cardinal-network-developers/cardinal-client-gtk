@@ -2415,12 +2415,14 @@ fn groups_hosts_and_adding_are_said_from_what_services_send() {
             } else {
                 format!("“{}”", q.name)
             };
-            assert_eq!(
-                lines[1],
-                format!("That is your contact {named}."),
-                "{}",
-                c.at
-            );
+            // One the person does not know is said so: they cannot
+            // introduce them (a full capture has one, Dee asking for Cy).
+            let second = if q.contact {
+                format!("That is your contact {named}.")
+            } else {
+                format!("That is {named}, who is not your contact, so you cannot introduce them.")
+            };
+            assert_eq!(lines[1], second, "{}", c.at);
             match &q.group {
                 Some(g) => {
                     assert!(
@@ -2472,8 +2474,9 @@ fn groups_hosts_and_adding_are_said_from_what_services_send() {
         .collect();
     // Node a715ea0 (D278): Orchard, shared as it was made, is shared
     // still once left and rejoined; Shed, which was not, is not. (Node
-    // d81014b said neither was.)
-    assert_eq!(rejoined.len(), 2, "{rejoined:?}");
+    // d81014b said neither was.) Each capture of that step has the two.
+    let distinct: std::collections::BTreeSet<&String> = rejoined.iter().collect();
+    assert_eq!(distinct.len(), 2, "{rejoined:?}");
     assert!(
         rejoined.contains(
             &"You are back in Orchard. Your always-on device is still shared with Orchard."
@@ -2548,8 +2551,16 @@ fn names_are_said_with_whose_each_is_from_what_services_send() {
                 assert_eq!(n.lead, model::Named::own(p), "{}", c.at);
                 seen[1] += 1;
             }
+            // Someone else leads with the name they give themselves where
+            // the service gives it (D283), the group's name for them
+            // beneath; with none, the group's name leads.
             if !m.contact && !m.you && m.shown.is_some() {
-                assert_eq!(n.lead.whose, model::Whose::Others(r.name.clone()), "{}", c.at);
+                let group = model::Whose::Others(r.name.clone());
+                if m.suggested.as_deref().is_some_and(|t| !t.trim().is_empty()) {
+                    assert_eq!(n.lead.whose, model::Whose::Theirs, "{}", c.at);
+                } else {
+                    assert_eq!(n.lead.whose, group, "{}", c.at);
+                }
                 seen[2] += 1;
             }
             if m.same_name.is_some() {

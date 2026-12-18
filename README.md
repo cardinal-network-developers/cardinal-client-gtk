@@ -700,7 +700,8 @@ clients.md's step 7, and what comes with removing a lost device:
                            # behind); the phone removed, what the fresh start carried of it
                            # said before and after and deleted; Bo told it was a fresh
                            # start; Bo asked to take Barn on, Withdraw, asked again, and
-                           # his Take it on hands it to him (D293-D295, D305)
+                           # his Take it on hands it to him (D293-D295, D305); Ana, the old
+                           # owner, offered it as everyone is, stays in it as an admin (D311)
     scripts/refused.py     # data another version wrote, or that cannot be read: said in words,
                            # and nothing changed; a service still starting, and data that
                            # cannot be locked
