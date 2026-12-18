@@ -241,6 +241,23 @@ in place of the field, that they can read the group and not write in it.
 Members taken out are listed beneath the others, apart from those who
 left.
 
+**Handing a group on, and starting it fresh** (D293-D295, D298). To its
+owner, the menu beside each member still in it has Hand the group on…,
+which asks first ("Bo is asked whether to take Barn on. If they say yes,
+they own it and look after it, and you stay in it as an admin. Everyone in
+Barn can see that you asked.") and sends `group-hand-on` with `ask`; About
+the group then says "Bo hasn't taken it on yet." with Withdraw
+(`asked_take_on`, `asked_take_on_ids`; `ask` false), and the menu says
+Withdraw the ask. The member asked sees a card above the chats in
+spaces.md's words, "Ana wants to hand Barn to you. You would look after
+it. Take it on?", with Take it on and No thanks (`take_on`,
+`group-take-on`); the others are offered the group handed on, as before.
+About the group offers its owner Start fresh…, which says that what was
+deleted is left behind before it sends `group-start-fresh`. Whom this
+person added just as the group moved on, whom it no longer holds, is said
+beneath the members, with Add *name* again, asked with the note on every
+add (`not_added`, `not_added_ids`).
+
 ## Leaving a group, and coming back
 
 Leave group… asks the service first what leaving would leave behind
@@ -283,6 +300,11 @@ D283). The page and the choosing dialog say who was asked and who accepted
 with the 24 words; a later change asks none, and waits for the guardians in
 office to confirm it: each change under way is shown as the service lists
 it (`changes`), with "It is not me". So is a recovery of the person's.
+One their guardians endorsed (`recoveries`' `pending`, D292, D298) is
+shown on every device of theirs, above the chats, until it is in effect:
+"A recovery of you is under way. If this isn't you, object.", who asked
+and how far it got, and Object (`guardians-object`), and once they have,
+that the guardians wait twice as long.
 
 For the people they guard, a guardian gives a recovery invitation, as text
 and a QR code (`guarding-invite`). A recovery of someone shows the five
@@ -613,7 +635,12 @@ clients.md's step 7, and what comes with removing a lost device:
 - **Removing a device:** Remove… beside each other device on Your devices,
   as lost or stolen or no longer used; where the service needs the
   recovery words (error 5) it asks for them; what the removed device added
-  that stays is shown (`keys_added`, `members_added`).
+  that stays is shown (`keys_added`, `members_added`), and what of its
+  work a successor carried, which stays there, "What Phone wrote in Barn
+  before the group moved on stays there: 1 message.", with Delete its
+  messages (`carried`, `delete-message`, D295).
+- **The way to the conversation:** a relationship's space leads to the
+  contact the service names (`who`, D300), never by name alone.
 - **Whom you guard:** after a lost device's removal, on the removing device
   only, the service's words, first under People you guard and as a card
   above the chats until OK (`lost_held_words`, D247, D259).
@@ -655,6 +682,10 @@ clients.md's step 7, and what comes with removing a lost device:
     scripts/succession.py  # the owner takes someone out by clicks: the others follow and keep
                            # talking, the one taken out sees it ended; a role lowered the same way;
                            # the owner's second device asks for her OK, which keeps the move
+    scripts/handing.py     # Barn started fresh from About the group (deleted things left
+                           # behind); the phone removed, what the fresh start carried of it
+                           # said and deleted; Bo asked to take Barn on, Withdraw, asked
+                           # again, and his Take it on hands it to him (D293-D295)
     scripts/refused.py     # data another version wrote, or that cannot be read: said in words,
                            # and nothing changed; a service still starting, and data that
                            # cannot be locked

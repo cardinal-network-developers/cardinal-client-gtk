@@ -273,6 +273,13 @@ def main():
         n.shot("review-5c-marked-there.png")
         until(lambda: waiting_shown(n), "the count is shown", 20)
         # Clicked where it is: at the foot, where tap() would scroll first.
+        # With no window manager, once the review's own window has been and
+        # gone, X's keyboard focus is left off this window, and each click
+        # here is followed by focus leaving and coming back; a press that
+        # comes in the middle of that never reaches GTK, which sees only
+        # its release (traced 2026-12-17, gtk2-10: no press on any window,
+        # an unpaired release on the count). So the first click may not be
+        # taken, and the count is clicked again: Xvfb's, not the window's.
         count = next(p for p in json.loads(n.places.read_text())
                      if p["words"] == waiting_shown(n) and not p.get("label"))
         print("  the count at", count, flush=True)

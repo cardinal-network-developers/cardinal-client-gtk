@@ -123,7 +123,12 @@ given, two of CARDINAL_OLD_BIN (a release the later ones cannot read; the
   Den, with Lea and Mo, who each write there (`author`); Lea asks to
   meet Mo, Kai's yes is the request's own, and it says she introduced
   them, then that Mo said no (`introduced`, `refused`); Lea's calendar
-  shares a space with Kai, who says no to it (`app-decline`).
+  shares a space with Kai, who says no to it (`app-decline`);
+- a group handed on and started fresh (D293-D295): Ola's phone writes in
+  Barn, which she starts fresh (`group-start-fresh`), then removes the
+  phone (`carried`); she asks Pip to take Barn on, withdraws it, asks Sam,
+  who says no, and Pip again, who takes it on (`group-hand-on`,
+  `group-take-on`, `take_on`, `asked_take_on`).
 
 After each step every request the window makes that only reads is asked
 of each, as it is and with pages small enough to need `next` (`limit`);
@@ -1677,6 +1682,70 @@ def main():
             kept.ask(kai, {"cmd": "app-offers"})
             kept.look(kai)
         step("a request answered and refused, a space declined", answered_and_declined)
+
+        def handed_on_and_fresh():
+            # Ola, on a laptop and a phone, makes Barn with Pip, Rio and Sam;
+            # her phone writes there, and a message of hers is deleted. She
+            # starts Barn fresh (`group-start-fresh`, D294), then removes the
+            # phone: what of it the fresh start carried (`carried`, D295).
+            # She asks Pip to take Barn on, withdraws it, asks Sam, who says
+            # no, and asks Pip again, who takes it on (`group-hand-on`,
+            # `group-take-on`, `take_on`, `asked_take_on`, D293, D298).
+            ola, pip, rio, sam = (fresh(root, n) for n in ("Ola", "Pip", "Rio", "Sam"))
+            phone = person(root, "OlaPhone")
+            people.extend([ola, pip, rio, sam, phone])
+            copies.pair(ola, phone)
+            until(lambda: phone.ask({"cmd": "status"}).get("mounted"), "Ola's phone joins", 60)
+            for p in (pip, rio, sam):
+                meet(kept, ola, p)
+            barn = kept.ask(ola, {"cmd": "group-create", "name": "Barn",
+                                  "people": [ident(ola, p) for p in (pip, rio, sam)]})["group"]
+            for p in (pip, rio, sam):
+                until(lambda: any(o["group"] == barn for o in p.ask({"cmd": "groups"})["offers"]),
+                      f"{p.name} is offered Barn", 40)
+                kept.ask(p, {"cmd": "group-join", "group": bytes.fromhex(barn)})
+            texts = lambda p, g: [m["text"] for m in p.ask({"cmd": "messages", "group": bytes.fromhex(g)})["messages"]]  # noqa: E731
+            until(lambda: phone.ask({"cmd": "say", "group": bytes.fromhex(barn), "text": "from the phone"}).get("ok"),
+                  "the phone writes in Barn", 60)
+            kept.ask(ola, {"cmd": "say", "group": bytes.fromhex(barn), "text": "a slip"})
+            until(lambda: "from the phone" in texts(ola, barn), "the laptop has what the phone wrote", 60)
+            slip = next(m["id"] for m in ola.ask({"cmd": "messages", "group": bytes.fromhex(barn)})["messages"]
+                        if m["text"] == "a slip")
+            kept.ask(ola, {"cmd": "delete-message", "group": bytes.fromhex(barn), "id": bytes.fromhex(slip)})
+            fresh_barn = kept.ask(ola, {"cmd": "group-start-fresh", "group": bytes.fromhex(barn)})["group"]
+            kept.ask(pip, {"cmd": "group-start-fresh", "group": bytes.fromhex(barn)})
+            for p in (pip, rio, sam):
+                until(lambda: any(g["group"] == fresh_barn for g in p.ask({"cmd": "groups"})["groups"]),
+                      f"{p.name} follows the fresh start", 90)
+            kept.look(ola)
+            phone.stop()
+            key = next(d["key"] for d in ola.ask({"cmd": "status"})["devices"] if not d.get("this"))
+            kept.ask(ola, {"cmd": "remove-device", "who": bytes.fromhex(key), "lost": False})
+            g = bytes.fromhex(fresh_barn)
+            pat_id, sam_id = ident(ola, pip), ident(ola, sam)
+            kept.ask(ola, {"cmd": "group-hand-on", "group": g, "who": pat_id, "ask": True})
+            kept.ask(rio, {"cmd": "group-hand-on", "group": g, "who": pat_id, "ask": True})
+            asked = lambda p: next((x.get("take_on") for x in p.ask({"cmd": "groups"})["groups"]  # noqa: E731
+                                    if x["group"] == fresh_barn), None)
+            until(lambda: asked(pip), "Pip is asked to take Barn on", 60)
+            for p in (ola, pip, rio):
+                kept.look(p)
+            kept.ask(ola, {"cmd": "group-hand-on", "group": g, "who": pat_id, "ask": False})
+            until(lambda: not asked(pip), "the ask is withdrawn", 60)
+            kept.ask(pip, {"cmd": "group-take-on", "group": g, "yes": True})
+            kept.ask(ola, {"cmd": "group-hand-on", "group": g, "who": sam_id, "ask": True})
+            until(lambda: asked(sam), "Sam is asked", 60)
+            kept.ask(sam, {"cmd": "group-take-on", "group": g, "yes": False})
+            kept.look(sam)
+            kept.look(ola)
+            kept.ask(ola, {"cmd": "group-hand-on", "group": g, "who": pat_id, "ask": True})
+            until(lambda: asked(pip), "Pip is asked again", 60)
+            kept.ask(pip, {"cmd": "group-take-on", "group": g, "yes": True})
+            handed = lambda: any(o.get("was") == fresh_barn for o in rio.ask({"cmd": "groups"})["offers"])  # noqa: E731
+            until(handed, "Barn is handed on to Pip", 120)
+            for p in (ola, pip, rio, sam):
+                kept.look(p)
+        step("a group handed on and started fresh", handed_on_and_fresh)
     finally:
         for p in people:
             p.stop()

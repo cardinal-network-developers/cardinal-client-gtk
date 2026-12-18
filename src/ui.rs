@@ -469,6 +469,12 @@ struct Chat {
     /// people who ask, unasked (D167). Shown only where the service says.
     introduce_unasked: adw::SwitchRow,
     leave: gtk::Button,
+    /// Beneath the members: whom the owner asked to take the group on,
+    /// with Withdraw (D293), and whom this person added that a move left
+    /// out, with Add again (D295).
+    handing: gtk::Box,
+    /// To the owner: Start fresh… (D294).
+    start_fresh: gtk::Button,
     /// How the two met.
     met: gtk::Label,
     introduce: adw::ActionRow,
@@ -2442,6 +2448,8 @@ fn build_chat() -> (adw::OverlaySplitView, Chat) {
     group.append(&label("In this group", &["heading"]));
     let members = column(6);
     group.append(&members);
+    let handing = column(6);
+    group.append(&handing);
     let add_people = gtk::Button::with_label("Add people");
     group.append(&add_people);
     let keep = gtk::Button::with_label(model::KEEP_GROUP);
@@ -2469,6 +2477,11 @@ fn build_chat() -> (adw::OverlaySplitView, Chat) {
     let (group_suite_row, group_move_suite) = new_suite_row();
     group.append(&boxed(&group_suite_row));
     group.append(&group_move_suite);
+    let start_fresh = gtk::Button::with_label(model::START_FRESH);
+    start_fresh.add_css_class("flat");
+    start_fresh.set_halign(gtk::Align::Start);
+    start_fresh.set_visible(false);
+    group.append(&start_fresh);
     // Last, in red text; the fill is the confirmation's own (§3, §7).
     let leave = gtk::Button::with_label("Leave group…");
     leave.add_css_class("flat");
@@ -2615,6 +2628,8 @@ fn build_chat() -> (adw::OverlaySplitView, Chat) {
         sharing,
         introduce_unasked,
         leave,
+        handing,
+        start_fresh,
         met,
         introduce,
         pinned: Cell::new(true),
@@ -6139,7 +6154,13 @@ async fn load(ui: &Rc<Ui>) {
             .as_ref()
             .map_or_else(Vec::new, |r| r.iter().map(Into::into).collect());
         look_locked_out(ui).await;
-        draw_waiting(ui, &list, offers, intros);
+        // A recovery of this person's under way, on every device of theirs
+        // (D292); a service that answers nothing of guardians shows none.
+        let alerts = service::asked(iface::GuardiansArgs::new())
+            .await
+            .map(|g| model::recovery_alerts(&g))
+            .unwrap_or_default();
+        draw_waiting(ui, &list, offers, intros, alerts);
         draw_app_questions(ui, &list, questions);
         draw_requests(ui, &requests);
         draw_app_offers(ui, &app_offers, &what);
@@ -8678,6 +8699,9 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
     chat.video_call
         .set_visible(c.open() && video_known() && on_chat);
     chat.leave.set_visible(c.open());
+    chat.start_fresh
+        .set_visible(c.is_group() && c.open() && c.role.as_deref() == Some("owner"));
+    draw_handing(ui, c);
     let about_what = if c.is_group() {
         "Group details"
     } else {
@@ -10200,6 +10224,7 @@ fn draw_waiting(
     groups: &[Conversation],
     offers: Vec<model::Offer>,
     intros: Vec<iface::Introduction>,
+    alerts: Vec<model::RecoveryAlert>,
 ) {
     clear(&ui.waiting);
     // The first answer is the one suggested. Long answers go one to a line.
@@ -10246,6 +10271,36 @@ fn draw_waiting(
         let each = answers.into_iter().map(|(w, req)| (w, vec![req], None));
         ask_all(says, each.collect());
     };
+    // A recovery of this person's that their guardians endorsed, on every
+    // device of theirs, until it is in effect or something else of the
+    // same policy is (D292, D298): first of all, with Object until they
+    // have.
+    for a in &alerts {
+        let card = column(6);
+        card.add_css_class("card");
+        margins(&card, 8, 10);
+        for (i, line) in a.lines.iter().enumerate() {
+            let l = label(line, &[if i == 0 { "warning" } else { "dim-label" }]);
+            l.set_selectable(true);
+            card.append(&l);
+        }
+        if let Some(print) = &a.object {
+            let b = gtk::Button::with_label(model::OBJECT);
+            b.add_css_class("destructive-action");
+            b.set_halign(gtk::Align::Start);
+            let (u, req) = (ui.clone(), guardians_object(print));
+            b.connect_clicked(move |b| {
+                b.set_sensitive(false);
+                let (u, req) = (u.clone(), req.clone());
+                glib::spawn_future_local(async move {
+                    Answer::Object(req).send(&u).await;
+                    refresh(&u);
+                });
+            });
+            card.append(&b);
+        }
+        ui.waiting.append(&card);
+    }
     // What a window MUST tell comes first: what `status` says while it is
     // so, and what `watch` told, until OK.
     let standing = ui.state.borrow().trust_lines.clone();
@@ -10377,6 +10432,21 @@ fn draw_waiting(
             ask_one(&says, vec![(o.yes(), join(None)), no]);
         }
     }
+    // The owner of a group asks this person to take it on (D293), shown
+    // what it means; No thanks is kept on their devices, untold.
+    for g in groups.iter().filter(|g| g.open()) {
+        let (Some(owner), Some(group)) = (g.take_on.as_deref(), g.group) else {
+            continue;
+        };
+        let answer = |yes| Answer::TakeOn(take_on(&group, yes), g.name.clone());
+        ask_one(
+            &[model::take_on_says(owner, &g.name)],
+            vec![
+                (model::TAKE_IT_ON, answer(true)),
+                ("No thanks", answer(false)),
+            ],
+        );
+    }
     // Someone added who can see the address: the person is told, and
     // nothing waits for them. Either answer is their having been told.
     for g in groups.iter().filter(|g| !g.reach.added.is_empty()) {
@@ -10477,6 +10547,11 @@ enum Answer {
     Refresh(iface::RefreshArgs, String),
     /// The person has seen that someone they refused was added.
     RefusedSeen(iface::GroupRefusedSeenArgs),
+    /// The member's answer to the owner's ask to take a group on (D293),
+    /// with the group's name for what is said after.
+    TakeOn(iface::GroupTakeOnArgs, String),
+    /// A recovery of this person's under way is not them (D292).
+    Object(iface::GuardiansObjectArgs),
 }
 
 impl Answer {
@@ -10526,6 +10601,17 @@ impl Answer {
                 Err(e) => Err(e),
             },
             Answer::RefusedSeen(args) => service::asked(args).await.map(|_| (None, None, None)),
+            Answer::TakeOn(args, name) => {
+                let yes = args.yes == Some(true);
+                service::asked(args).await.map(|_| {
+                    say(ui, &model::took_on_line(&name, yes), None);
+                    (None, None, None)
+                })
+            }
+            Answer::Object(args) => service::asked(args).await.map(|_| {
+                say(ui, model::OBJECTED_SAID, None);
+                (None, None, None)
+            }),
         };
         match done {
             Ok((waiting, named, Some(g))) => say_if_waiting(ui, waiting, named, &g),
@@ -11008,7 +11094,7 @@ fn draw_members(ui: &Rc<Ui>, c: &Conversation, members: &[iface::Member]) {
     // anything else leaves the lines, and a menu open on one, as they are.
     // The service may list the same people in another order. The group's
     // name is in what its menus say, so it is part of it.
-    let whose = format!("{}\n{}", c.id, c.name);
+    let whose = format!("{}\n{}\n{:?}", c.id, c.name, c.asked_take_on_ids);
     let now = (whose, c.open(), mine.to_owned(), members.to_vec());
     let same = ui
         .chat
@@ -11116,8 +11202,10 @@ fn draw_members(ui: &Rc<Ui>, c: &Conversation, members: &[iface::Member]) {
             }
         }
         let out = model::may_take_out(mine, &m.role, m.you);
-        if out || admin || !roles.is_empty() {
-            line.append(&member_menu(ui, c, &group, m, out, admin, roles));
+        // To the owner: ask them to take it on, or take the ask back (D293).
+        let hand = model::may_hand_on(mine, m).then(|| model::was_asked_take_on(c, &m.id));
+        if out || admin || !roles.is_empty() || hand.is_some() {
+            line.append(&member_menu(ui, c, &group, m, (out, admin, hand), roles));
         }
         list.append(&line);
     }
@@ -11137,8 +11225,7 @@ fn member_menu(
     c: &Conversation,
     group: &[u8; 32],
     m: &iface::Member,
-    out: bool,
-    admin: bool,
+    (out, admin, hand): (bool, bool, Option<bool>),
     roles: Vec<&'static str>,
 ) -> gtk::MenuButton {
     let menu = gtk::MenuButton::new();
@@ -11170,6 +11257,32 @@ fn member_menu(
             change_role(&u, &g, &name, (&who, &id), &role, &roles);
         });
         items.append(&b);
+    }
+    match hand {
+        Some(false) => {
+            let b = menu_item(model::HAND_ON, "go-next-symbolic");
+            let (u, p, g, name, who) = (ui.clone(), pop.clone(), *group, name.clone(), who.clone());
+            b.connect_clicked(move |_| {
+                p.popdown();
+                ask_hand_on(&u, &g, &name, (&who, &id));
+            });
+            items.append(&b);
+        }
+        Some(true) => {
+            let b = menu_item(model::WITHDRAW_ASK, "edit-undo-symbolic");
+            let (u, p, req, done) = (
+                ui.clone(),
+                pop.clone(),
+                hand_on(group, &id, false),
+                model::hand_on_asked_line(&who, &name, false),
+            );
+            b.connect_clicked(move |_| {
+                p.popdown();
+                send_change(&u, req.clone(), done.clone());
+            });
+            items.append(&b);
+        }
+        None => {}
     }
     if out {
         let b = menu_item("Take out of the group…", "list-remove-symbolic");
@@ -11760,6 +11873,121 @@ fn introduce_unasked(ui: &Rc<Ui>, on: bool) {
 /// others with nobody to look after the group chooses someone, and where
 /// this person's devices have been passing messages between two members
 /// who name no host there, that is said, with "may".
+/// Beneath a group's members: to its owner, each member asked to take it
+/// on who has not, with Withdraw (D293); to whoever added them, those a
+/// move left out, with Add again (D295). Drawn again only where it
+/// changed, so that a refresh leaves a button being pressed as it is.
+fn draw_handing(ui: &Rc<Ui>, c: &Conversation) {
+    let list = &ui.chat.handing;
+    let Some(group) = c.group.filter(|_| c.open()) else {
+        clear(list);
+        list.set_widget_name("");
+        return;
+    };
+    let asked = if c.role.as_deref() == Some("owner") {
+        model::asked_take_on(c)
+    } else {
+        Vec::new()
+    };
+    let left_out = model::not_added(c);
+    let key = format!("{}|{asked:?}|{left_out:?}", c.id);
+    if list.widget_name() == key {
+        return;
+    }
+    list.set_widget_name(&key);
+    clear(list);
+    for (name, id) in asked {
+        let line = row(8);
+        let l = label(&model::asked_take_on_line(&name), &["dim-label"]);
+        l.set_hexpand(true);
+        line.append(&l);
+        let b = gtk::Button::with_label(model::WITHDRAW);
+        b.add_css_class("flat");
+        b.set_valign(gtk::Align::Center);
+        b.update_property(&[Property::Label(&format!("{}: {name}", model::WITHDRAW))]);
+        let (u, req, done) = (
+            ui.clone(),
+            hand_on(&group, &id, false),
+            model::hand_on_asked_line(&name, &c.name, false),
+        );
+        b.connect_clicked(move |_| send_change(&u, req.clone(), done.clone()));
+        line.append(&b);
+        list.append(&line);
+    }
+    let names: Vec<String> = left_out.iter().map(|(n, _)| n.clone()).collect();
+    if let Some(says) = model::not_added_line(&names, &c.name) {
+        list.append(&label(&says, &["dim-label", "small"]));
+        for (name, id) in left_out {
+            let b = gtk::Button::with_label(&model::add_again(&name));
+            b.add_css_class("flat");
+            b.set_halign(gtk::Align::Start);
+            let (u, req, gname) = (ui.clone(), add_to_group(&group, &[id]), c.name.clone());
+            b.connect_clicked(move |_| {
+                // The note on every add (D254), as any adding says it.
+                let note = model::history_note(std::slice::from_ref(&name), &gname, false);
+                let (u2, req) = (u.clone(), req.clone());
+                let done = format!("Added {name} to {gname}.");
+                asking(
+                    &u,
+                    &model::add_again(&name),
+                    &note,
+                    None,
+                    "Add",
+                    false,
+                    move || send_change(&u2, req.clone(), done.clone()),
+                );
+            });
+            list.append(&b);
+        }
+    }
+}
+
+/// Asks the owner before starting a group fresh (D294), saying that what
+/// was deleted is left behind, and sends it.
+fn ask_start_fresh(ui: &Rc<Ui>) {
+    let Some(c) = who(ui).and_then(|id| person(ui, &id)) else {
+        return;
+    };
+    let Some(group) = c.group else { return };
+    let u = ui.clone();
+    let name = c.name.clone();
+    asking(
+        ui,
+        &model::start_fresh_title(&c.name),
+        &model::start_fresh_says(&c.name),
+        None,
+        model::START_FRESH_ANSWER,
+        false,
+        move || {
+            let (u, name) = (u.clone(), name.clone());
+            glib::spawn_future_local(async move {
+                match service::asked(start_fresh(&group)).await {
+                    Ok(_) => say(&u, &model::started_fresh_line(&name), None),
+                    Err(e) => say(&u, &e, None),
+                }
+                refresh(&u);
+            });
+        },
+    );
+}
+
+/// Asks the owner before asking a member to take the group on (D293),
+/// saying what it means and that the group sees it, and sends it.
+fn ask_hand_on(ui: &Rc<Ui>, group: &[u8; 32], name: &str, (who, id): (&str, &[u8; 8])) {
+    let req = hand_on(group, id, true);
+    let done = model::hand_on_asked_line(who, name, true);
+    let u = ui.clone();
+    asking(
+        ui,
+        &model::hand_on_title(who, name),
+        &model::hand_on_says(who, name),
+        None,
+        model::HAND_ON_ASK,
+        false,
+        move || send_change(&u, req.clone(), done.clone()),
+    );
+}
+
 fn ask_leave_group(ui: &Rc<Ui>) {
     let Some(id) = who(ui) else { return };
     ask_leave(ui, id, true);
@@ -15065,7 +15293,33 @@ fn send_removal(ui: &Rc<Ui>, key: &str, lost: bool, words: Option<String>) {
                 if lines.len() > 1 {
                     let d = adw::AlertDialog::new(Some(&format!("Removed {}", r.name)), None);
                     d.set_body(&lines.join("\n\n"));
+                    // What a successor carried of its messages, offered for
+                    // deletion there (D295); the rest stays.
+                    let carried = carried_deletions(r.carried.as_deref().unwrap_or_default());
+                    if !carried.is_empty() {
+                        d.add_response("delete", model::DELETE_CARRIED);
+                        d.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
+                        let w = u.clone();
+                        d.connect_response(Some("delete"), move |_, _| {
+                            let (w, carried) = (w.clone(), carried.clone());
+                            glib::spawn_future_local(async move {
+                                let mut done = 0;
+                                for req in carried {
+                                    match service::asked(req).await {
+                                        Ok(_) => done += 1,
+                                        Err(e) => say(&w, &e, None),
+                                    }
+                                }
+                                if done > 0 {
+                                    say(&w, &model::carried_deleted_line(done), None);
+                                }
+                                refresh(&w);
+                            });
+                        });
+                    }
                     d.add_response("ok", "OK");
+                    d.set_default_response(Some("ok"));
+                    d.set_close_response("ok");
                     d.present(Some(&u.window));
                 } else {
                     say(&u, &lines[0], None);
@@ -15078,6 +15332,19 @@ fn send_removal(ui: &Rc<Ui>, key: &str, lost: bool, words: Option<String>) {
         }
         refresh(&u);
     });
+}
+
+/// Each message a successor carried of a removed device's, deleted in that
+/// group (`delete-message`).
+pub(crate) fn carried_deletions(carried: &[iface::CarriedWork]) -> Vec<iface::DeleteMessageArgs> {
+    carried
+        .iter()
+        .flat_map(|w| {
+            w.messages
+                .iter()
+                .map(|m| delete_message((None, Some(records::id(&w.group))), m))
+        })
+        .collect()
 }
 
 /// The service says only the recovery words can remove it: they are asked
@@ -15661,6 +15928,31 @@ pub(crate) fn react_to(
         id: Some(records::id(id)),
         text: Some(text.to_owned()),
         group,
+    }
+}
+
+/// The owner asks a member to take a group on, or takes the ask back
+/// (`ask` false, D293, D298).
+pub(crate) fn hand_on(group: &[u8; 32], who: &[u8; 8], ask: bool) -> iface::GroupHandOnArgs {
+    iface::GroupHandOnArgs {
+        group: Some(records::id(group)),
+        who: Some(records::id(who)),
+        ask: Some(ask),
+    }
+}
+
+/// The member's answer to being asked to take a group on (D293).
+pub(crate) fn take_on(group: &[u8; 32], yes: bool) -> iface::GroupTakeOnArgs {
+    iface::GroupTakeOnArgs {
+        group: Some(records::id(group)),
+        yes: Some(yes),
+    }
+}
+
+/// The owner starts a group fresh (D294).
+pub(crate) fn start_fresh(group: &[u8; 32]) -> iface::GroupStartFreshArgs {
+    iface::GroupStartFreshArgs {
+        group: Some(records::id(group)),
     }
 }
 
@@ -17075,6 +17367,9 @@ fn connect(ui: &Rc<Ui>) {
     });
     let u = ui.clone();
     chat.leave.connect_clicked(move |_| ask_leave_group(&u));
+    let u = ui.clone();
+    chat.start_fresh
+        .connect_clicked(move |_| ask_start_fresh(&u));
     let u = ui.clone();
     chat.introduce.connect_activated(move |_| introduce(&u));
     let u = ui.clone();

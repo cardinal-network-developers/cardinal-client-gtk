@@ -7,7 +7,9 @@ Bo's window shows the first, warns of the second, and Bo says never to
 confirm the first. Then he agrees to the second: the service's warning, "I
 understand", and the five words the new device shows; words that are not
 the ones shown are refused, in the service's words. Cy agrees through the
-service; after the wait Bo confirms in the window, Cy through the service,
+service. Ana's own window then says, above her chats, that a recovery of
+her is under way, with Object (D292), which she presses: the alert stays,
+saying so. After the (doubled) wait Bo confirms in the window, Cy through the service,
 and the recovery is in effect. Bo and Cy give back no account (the
 service's CARDINAL2_TEST_GIVE_NO_ACCOUNT), so the new device's window, opened
 then, asks before going on without it. No camera, no microphone; same isolation as
@@ -32,12 +34,15 @@ from scene import Person, until
 import call
 from call import Screen, check
 import drive
-from guardians import (Probe, finish, found, guarded, meet, name_guardians, people, probe, tap,
-                       to_bottom, until_true, window, words_of)
+from guardians import (Probe, finish, found, guarded, lines, meet, name_guardians, people, probe,
+                       tap, to_bottom, until_true, window, words_of)
 
 OUT = Path(out_arg or scene.HERE / "shots")
 call.OUT = OUT
 AGREE = "Agree to Ana's recovery"
+# D292: what each of the person's devices shows above the chats.
+ALERT = "A recovery of you is under way. If this isn't you, object."
+OBJECTED = "You said it is not you, so your guardians wait twice as long."
 CONFIRM = "Confirm Ana's recovery"
 
 
@@ -98,6 +103,8 @@ def main():
         mine = lambda: ana.ask({"cmd": "guardians"})["recoveries"]
         until(lambda: {r["fingerprint"] for r in mine()} >= {fp1, fp2}, "Ana's device sees both", 60)
         until(lambda: len(found(a, "It is not me")) == 2, "her window warns of both", 15)
+        check("no alert above her chats while no guardian has agreed (D292)",
+              not found(a, ALERT, label=True) and not found(a, "Object"))
         a.shot("guarding-2-ana-warned.png")
         at = [r["fingerprint"] for r in mine() if not r["in_effect"]].index(fp1)
         tap(a, "It is not me", nth=at)
@@ -152,6 +159,24 @@ def main():
         r = cy.ask({"cmd": "guarding-endorse", "who": "Ana", "fingerprint": fp2, "understood": True})
         check("Cy agrees through the service", r.get("ok") is not False)
         until(lambda: shown(bo, ana).get("pending"), "Bo sees enough of them agreed", 60)
+        # Ana's own device is told, above her chats, with Object, until the
+        # recovery is in effect (D292, D298); her Object doubles the wait.
+        a = window(":95", ana, root, "")
+        screens.append(a)
+        check("Ana's window says a recovery of her is under way, above her chats, with Object",
+              until_true(lambda: found(a, ALERT, label=True) and found(a, "Object"), 60))
+        check("her service says it is pending",
+              any(r["fingerprint"] == fp2 and r.get("pending") for r in mine()))
+        a.shot("guarding-8a-ana-alerted.png")
+        tap(a, "Object")
+        check("Object objects to it",
+              until_true(lambda: next(r for r in mine() if r["fingerprint"] == fp2)["objected"], 20))
+        check("and the alert stays, saying so, without Object",
+              until_true(lambda: OBJECTED in lines(a) and found(a, ALERT, label=True)
+                         and not found(a, "Object"), 20))
+        a.shot("guarding-8b-ana-objected.png")
+        a.close()
+        screens.remove(a)
         to_bottom(b)
         b.shot("guarding-9-bo-waits.png")
         tap(b, "Confirm…")

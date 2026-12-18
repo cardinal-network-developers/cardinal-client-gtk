@@ -3239,12 +3239,6 @@ const NOT_CAPTURED: &[(&str, &str)] = &[
          successors are all checked",
     ),
     ("file.carried", "as message.carried"),
-    (
-        "offer.handed_on",
-        "a group handed on to another owner, which no request does (`make_handed` is the \
-         service's own, in its tests), or moved by an owner known to be frozen",
-    ),
-    ("offer.was", "as offer.handed_on"),
     // After a loss (piece 3, gtk2-3): shown, in states the capture of a
     // lost device's removal does not bring about.
     (
@@ -3280,6 +3274,13 @@ const NOT_CAPTURED: &[(&str, &str)] = &[
         "a change to a group made by a device of the person's since removed as lost, which fell \
          with its removal: the capture's lost phone changes no group",
     ),
+    // Node eea0225 (D295): shown, in a state no capture brings about.
+    (
+        "group.not_added",
+        "an addition made after the cut of a succession by someone who had not yet seen it: \
+         the captures' successions are each seen before anyone adds again",
+    ),
+    ("group.not_added_ids", "as group.not_added"),
     // Names (piece 5, gtk2-5): shown, and captured
     // (`states-names-2026-12-17.txt`) but for this.
     (
@@ -3700,4 +3701,141 @@ fn this_rounds_fields_are_said_from_what_services_send() {
     assert!(steps
         .iter()
         .any(|s| !s.no_longer_had.is_empty() && !s.still_had.is_empty()));
+}
+
+/// This round's fields from what real services sent
+/// (`states-eea0225-2026-12-17.txt`): any recovery of the person's that
+/// their guardians endorsed, shown on their own device with Object (D292);
+/// a group's owner asking a member to take it on, as each of the two sees
+/// it (D293); what a fresh start carried of a removed device's, said with
+/// the removal and offered for deletion (D295); and the review naming the
+/// contact whose conversation it leads to (D300).
+#[test]
+fn handing_on_alerts_and_carried_work_are_said_from_what_services_send() {
+    let ok = |c: &Captured| {
+        Record::decode(&c.reply)
+            .unwrap()
+            .get(0)
+            .and_then(Wire::as_uint)
+            == Some(iface::status::OK)
+    };
+    let mut alerts = 0;
+    for c in captured("guardians").filter(|c| ok(c)) {
+        let r = iface::typed::read_reply::<iface::GuardiansArgs>(&c.reply)
+            .unwrap()
+            .unwrap();
+        let shown = model::recovery_alerts(&r);
+        let pending = r
+            .recoveries
+            .iter()
+            .filter(|x| x.pending == Some(true) && !x.in_effect)
+            .count();
+        assert_eq!(shown.len(), pending, "{}", c.at);
+        for a in &shown {
+            assert_eq!(a.lines[0], model::RECOVERY_ALERT, "{}", c.at);
+        }
+        alerts += shown.len();
+    }
+    // No capture asks the person's own device while a recovery of them is
+    // pending (the capture's are of devices already lost, or not yet
+    // endorsed by enough); scripts/guarding.py shows it.
+    println!("recoveries pending, shown: {alerts}");
+    let (mut asked, mut asking) = (0, 0);
+    for c in captured("groups").filter(|c| ok(c)) {
+        let r = iface::typed::read_reply::<iface::GroupsArgs>(&c.reply)
+            .unwrap()
+            .unwrap();
+        for g in &r.groups {
+            let conv = Conversation::from(g);
+            if let Some(owner) = &g.take_on {
+                assert!(
+                    model::take_on_says(owner, &g.name).starts_with(&format!("{owner} wants")),
+                    "{}",
+                    c.at
+                );
+                asked += 1;
+            }
+            let pairs = model::asked_take_on(&conv);
+            assert_eq!(
+                pairs.len(),
+                g.asked_take_on.as_ref().map_or(0, Vec::len),
+                "{}",
+                c.at
+            );
+            assert_eq!(
+                g.asked_take_on.as_ref().map(Vec::len),
+                g.asked_take_on_ids.as_ref().map(Vec::len),
+                "{}",
+                c.at
+            );
+            for (_, id) in &pairs {
+                assert!(model::was_asked_take_on(&conv, id));
+            }
+            asking += pairs.len();
+        }
+    }
+    assert!(asked > 0 && asking > 0, "{asked} {asking}");
+    let mut carried = 0;
+    for c in captured("remove-device").filter(|c| ok(c)) {
+        let r = iface::typed::read_reply::<iface::RemoveDeviceArgs>(&c.reply)
+            .unwrap()
+            .unwrap();
+        let work = r.carried.clone().unwrap_or_default();
+        let lines = model::carried_lines(&r.name, &work);
+        assert!(
+            lines
+                .iter()
+                .all(|l| model::removed_lines(&r, false).contains(l)),
+            "{}",
+            c.at
+        );
+        let messages: usize = work.iter().map(|w| w.messages.len()).sum();
+        assert_eq!(
+            crate::ui::carried_deletions(&work).len(),
+            messages,
+            "{}",
+            c.at
+        );
+        carried += messages;
+    }
+    assert!(carried > 0);
+    // Each contact a review names is one `contacts` lists, by the same
+    // start of their identity, and the review leads to them.
+    let known: BTreeSet<[u8; 8]> = captured("contacts")
+        .filter(|c| ok(c))
+        .flat_map(|c| {
+            iface::typed::read_reply::<iface::ContactsArgs>(&c.reply)
+                .unwrap()
+                .unwrap()
+                .contacts
+        })
+        .map(|x| x.identity)
+        .collect();
+    let mut led = 0;
+    for c in captured("review").filter(|c| ok(c)) {
+        let r = iface::typed::read_reply::<iface::ReviewArgs>(&c.reply)
+            .unwrap()
+            .unwrap();
+        for s in &r.spaces {
+            let Some(who) = s.who else {
+                continue;
+            };
+            assert!(!s.group, "{}", c.at);
+            assert!(known.contains(&who), "{}", c.at);
+            let conv = Conversation {
+                id: crate::records::ChatId::Person(who).key(),
+                chat: crate::records::ChatId::Person(who),
+                name: "someone else's name".into(),
+                ..Conversation::default()
+            };
+            assert_eq!(
+                model::review_chat(s, &Default::default(), std::slice::from_ref(&conv)),
+                Some(conv.id.clone()),
+                "{}",
+                c.at
+            );
+            led += 1;
+        }
+    }
+    assert!(led > 0);
 }

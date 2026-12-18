@@ -188,6 +188,19 @@ pub struct Conversation {
     /// The suite a move would go to, where the service says one is
     /// possible (`move_to`, D290): of a group, only for its owner.
     pub move_to: Option<u64>,
+    /// For a group: its owner asks this person to take it on, by the
+    /// owner's name, until they answer (D293, `take_on`).
+    pub take_on: Option<String>,
+    /// For a group this person owns: whom they asked to take it on who
+    /// has not, by name, and by id beside (D293).
+    pub asked_take_on: Vec<String>,
+    #[cfg_attr(test, serde(deserialize_with = "crate::same_reading::ids::list"))]
+    pub asked_take_on_ids: Vec<[u8; 8]>,
+    /// For a group that moved on: whom this person added after the cut,
+    /// whom it does not hold, by name, and by id beside (D295).
+    pub not_added: Vec<String>,
+    #[cfg_attr(test, serde(deserialize_with = "crate::same_reading::ids::list"))]
+    pub not_added_ids: Vec<[u8; 8]>,
 }
 
 /// A call that ended on this device, as the service says it (*call
@@ -1913,10 +1926,11 @@ pub fn awaits_review(m: &Message) -> bool {
 pub const REVIEW_SEE_ALL: &str = "See them in the conversation";
 
 /// The conversation a space of the review is, by the window's key: a
-/// group's by its id; a person's by a message awaiting review the window
-/// has seen in it (`seen`, a message's id to its conversation's key), or
-/// else by its name, where one conversation with a person has it. None
-/// where the window cannot tell.
+/// group's by its id; a person's by `who`, the start of the contact's
+/// identity (D300); for a service that does not say it, by a message
+/// awaiting review the window has seen in it (`seen`, a message's id to
+/// its conversation's key), or else by its name, where one conversation
+/// with a person has it. None where the window cannot tell.
 pub fn review_chat(
     r: &iface::Review,
     seen: &std::collections::HashMap<[u8; 16], String>,
@@ -1924,6 +1938,10 @@ pub fn review_chat(
 ) -> Option<String> {
     if r.group {
         let key = ChatId::Group(r.space).key();
+        return conversations.iter().any(|c| c.id == key).then_some(key);
+    }
+    if let Some(who) = r.who {
+        let key = ChatId::Person(who).key();
         return conversations.iter().any(|c| c.id == key).then_some(key);
     }
     if let Some(key) = r.latest.iter().find_map(|m| seen.get(&m.id)) {
@@ -2075,8 +2093,9 @@ pub fn remove_words_says(why: &str) -> String {
 }
 
 /// What removing a device says, from `remove-device`'s reply: what it
-/// added that stays, which software MUST show (`identity.md`), and what
-/// became of what it wrote.
+/// added that stays, which software MUST show (`identity.md`), what
+/// became of what it wrote, and what of it a successor carried, which
+/// stays there unless the person deletes it (D295).
 pub fn removed_lines(r: &iface::RemoveDeviceReply, lost: bool) -> Vec<String> {
     let name = &r.name;
     let mut out = vec![if lost {
@@ -2100,6 +2119,10 @@ pub fn removed_lines(r: &iface::RemoveDeviceReply, lost: bool) -> Vec<String> {
             m.name
         ));
     }
+    out.extend(carried_lines(
+        name,
+        r.carried.as_deref().unwrap_or_default(),
+    ));
     out
 }
 
@@ -2569,6 +2592,220 @@ pub const TAKE_OUT: &str = "Take out";
 /// Said once they are out.
 pub fn taken_out_line(who: &str, group: &str) -> String {
     format!("{who} is out of {group}. It carries on without them.")
+}
+
+/// Whether the owner may ask a member to take the group on (D293): only
+/// its owner, of someone else still in it whom this device does not know
+/// to be frozen.
+pub fn may_hand_on(mine: &str, m: &iface::Member) -> bool {
+    mine == "owner" && !m.you && m.role != "owner" && still_in(m) && m.frozen != Some(true)
+}
+
+/// Beside a member, to the owner: ask them to take the group on.
+pub const HAND_ON: &str = "Hand the group on…";
+/// Beside a member asked already: take the ask back.
+pub const WITHDRAW_ASK: &str = "Withdraw the ask";
+
+/// Above asking someone to take a group on.
+pub fn hand_on_title(who: &str, group: &str) -> String {
+    format!("Hand {group} on to {who}?")
+}
+
+/// What asking someone to take a group on does, said before it is asked
+/// (D293, D298: the group sees the ask).
+pub fn hand_on_says(who: &str, group: &str) -> String {
+    format!(
+        "{who} is asked whether to take {group} on. If they say yes, they own it and look \
+         after it, and you stay in it as an admin. Everyone in {group} can see that you asked."
+    )
+}
+
+/// The answer that asks.
+pub const HAND_ON_ASK: &str = "Ask";
+
+/// Said once the ask is sent, or taken back.
+pub fn hand_on_asked_line(who: &str, group: &str, ask: bool) -> String {
+    if ask {
+        format!("Asked {who} to take {group} on.")
+    } else {
+        format!("You no longer ask {who} to take {group} on.")
+    }
+}
+
+/// To the owner, of each member asked who has not taken it on (D293).
+pub fn asked_take_on_line(who: &str) -> String {
+    format!("{who} hasn't taken it on yet.")
+}
+
+/// Beside that line.
+pub const WITHDRAW: &str = "Withdraw";
+
+/// To the member asked: what taking it on means (spaces.md, Handed on).
+pub fn take_on_says(owner: &str, group: &str) -> String {
+    format!("{owner} wants to hand {group} to you. You would look after it. Take it on?")
+}
+
+/// The member's yes.
+pub const TAKE_IT_ON: &str = "Take it on";
+
+/// Said once the member answered.
+pub fn took_on_line(group: &str, yes: bool) -> String {
+    if yes {
+        format!("You are taking {group} on. Everyone in it is asked to stay in it with you.")
+    } else {
+        format!("You said no to taking {group} on.")
+    }
+}
+
+/// The members of a group this person owns whom they asked to take it on,
+/// by name and id, in the order the service gives them.
+pub fn asked_take_on(c: &Conversation) -> Vec<(String, [u8; 8])> {
+    c.asked_take_on
+        .iter()
+        .cloned()
+        .zip(c.asked_take_on_ids.iter().copied())
+        .collect()
+}
+
+/// Whether `id` was asked to take the group on and has not answered yes.
+pub fn was_asked_take_on(c: &Conversation, id: &[u8; 8]) -> bool {
+    c.asked_take_on_ids.contains(id)
+}
+
+/// To the owner, in About the group: start it fresh (D294).
+pub const START_FRESH: &str = "Start fresh…";
+
+/// Above starting a group fresh.
+pub fn start_fresh_title(group: &str) -> String {
+    format!("Start {group} fresh?")
+}
+
+/// What a fresh start does, said before it is done (D294): deleted things
+/// are left behind.
+pub fn start_fresh_says(group: &str) -> String {
+    format!(
+        "Everyone in {group} goes on in a fresh start of it, with the same roles and what is \
+         there now. Messages and files that were deleted are left behind, and can't be brought \
+         back there. Whoever you add afterwards sees only what is there from then on."
+    )
+}
+
+/// The answer that starts it fresh.
+pub const START_FRESH_ANSWER: &str = "Start fresh";
+
+/// Said once it is done.
+pub fn started_fresh_line(group: &str) -> String {
+    format!("Started {group} fresh. What was deleted was left behind.")
+}
+
+/// To whoever added them, of a group that moved on: whom they added after
+/// the cut, whom the group now does not hold (D295), to add again or not.
+pub fn not_added_line(names: &[String], group: &str) -> Option<String> {
+    (!names.is_empty()).then(|| {
+        format!(
+            "You added {} to {group} just as it moved on, so they aren't in it now. Add them \
+             again, or leave them out.",
+            and_list(names)
+        )
+    })
+}
+
+/// Beside one of them.
+pub fn add_again(name: &str) -> String {
+    format!("Add {name} again")
+}
+
+/// Whom a group does not hold that this person added, by name and id.
+pub fn not_added(c: &Conversation) -> Vec<(String, [u8; 8])> {
+    c.not_added
+        .iter()
+        .cloned()
+        .zip(c.not_added_ids.iter().copied())
+        .collect()
+}
+
+/// What a removed device wrote that a successor carried, which stays
+/// valid there (D295, `spaces.md#work-a-successor-already-carried`), one
+/// line for each group, said where the removal is: `device` is its name.
+pub fn carried_lines(device: &str, carried: &[iface::CarriedWork]) -> Vec<String> {
+    carried
+        .iter()
+        .filter(|w| !w.messages.is_empty() || w.other > 0)
+        .map(|w| {
+            let mut what = Vec::new();
+            match w.messages.len() {
+                0 => {}
+                1 => what.push("1 message".to_owned()),
+                n => what.push(format!("{n} messages")),
+            }
+            match w.other {
+                0 => {}
+                1 => what.push("1 other thing".to_owned()),
+                n => what.push(format!("{n} other things")),
+            }
+            format!(
+                "What {device} wrote in {} before the group moved on stays there: {}.",
+                w.name,
+                and_list(&what)
+            )
+        })
+        .collect()
+}
+
+/// Under those lines, where any message can be deleted.
+pub const DELETE_CARRIED: &str = "Delete its messages";
+
+/// Said once they are deleted.
+pub fn carried_deleted_line(n: usize) -> String {
+    match n {
+        1 => "Deleted 1 message.".to_owned(),
+        n => format!("Deleted {n} messages."),
+    }
+}
+
+/// A recovery of this person's that their guardians endorsed and that is
+/// not in effect (`pending`, D292, D298): what every device of theirs
+/// shows, above the chats, until it is in effect or something else of the
+/// same policy is, and the fingerprint to object with, none once objected.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RecoveryAlert {
+    pub lines: Vec<String>,
+    pub object: Option<String>,
+}
+
+/// The alert's first line, identity.md's words.
+pub const RECOVERY_ALERT: &str = "A recovery of you is under way. If this isn't you, object.";
+
+/// The answer: `guardians-object`.
+pub const OBJECT: &str = "Object";
+
+/// Said once the objection is sent.
+pub const OBJECTED_SAID: &str = "Your guardians now wait twice as long. Tell them it is not you.";
+
+/// Each recovery of this person's under way that the guardians endorsed,
+/// from `guardians`.
+pub fn recovery_alerts(m: &iface::GuardiansReply) -> Vec<RecoveryAlert> {
+    m.recoveries
+        .iter()
+        .filter(|r| r.pending == Some(true) && !r.in_effect)
+        .map(|r| {
+            let mut lines = vec![
+                RECOVERY_ALERT.to_owned(),
+                format!(
+                    "Someone asked your guardians to recover who you are, on a new device that \
+                     shows “{}”: {} of them agreed, {} confirmed.",
+                    r.fingerprint, r.endorsed, r.confirmed
+                ),
+            ];
+            if r.objected {
+                lines.push(OBJECTED.to_owned());
+            }
+            RecoveryAlert {
+                lines,
+                object: (!r.objected).then(|| r.fingerprint.clone()),
+            }
+        })
+        .collect()
 }
 
 /// Above changing someone's role in a group.
@@ -9733,6 +9970,7 @@ mod tests {
                 review_message(2, "not mine", true),
             ],
             held: true,
+            who: None,
         };
         let shown = review_shown(&bo, false, &now);
         assert_eq!(shown.name, "Bo");
@@ -9762,6 +10000,7 @@ mod tests {
             group: false,
             latest: vec![review_message(3, "Changed something", true)],
             held: true,
+            who: None,
         };
         let j = review_shown(&journal, false, &now);
         assert!(j.latest.is_empty() && j.held);
@@ -9895,6 +10134,7 @@ mod tests {
                 name: "Garden club".into(),
                 space: [1; 32],
             }]),
+            carried: None,
         };
         let lines = removed_lines(&r, true);
         assert!(
@@ -10812,5 +11052,193 @@ mod tests {
         assert_eq!(usage_kind(&u(""), Some("files")), Some("files"));
         assert_eq!(usage_kind(&u(""), None), None);
         assert!(STARTS_AT_BOOT_WHY.contains("secrets"));
+    }
+
+    /// D292, D298: a recovery of this person's that their guardians
+    /// endorsed and that is not in effect is shown, in identity.md's words,
+    /// with Object until they have; one not yet endorsed by enough, or in
+    /// effect, is not (the guardians page says those).
+    #[test]
+    fn a_recovery_under_way_is_shown_with_object_until_in_effect() {
+        let r = |pending: Option<bool>, in_effect: bool, objected: bool| iface::RecoveryShown {
+            pending,
+            ..iface::new!(iface::RecoveryShown {
+                confirmed: 1,
+                endorsed: 2,
+                fingerprint: "oak river".into(),
+                in_effect: in_effect,
+                objected: objected
+            })
+        };
+        let of = |rs: Vec<iface::RecoveryShown>| {
+            recovery_alerts(&iface::GuardiansReply {
+                recoveries: rs,
+                ..no_guardians()
+            })
+        };
+        let a = of(vec![r(Some(true), false, false)]);
+        assert_eq!(a.len(), 1);
+        assert_eq!(
+            a[0].lines[0],
+            "A recovery of you is under way. If this isn't you, object."
+        );
+        assert_eq!(
+            a[0].lines[1],
+            "Someone asked your guardians to recover who you are, on a new device that shows \
+             “oak river”: 2 of them agreed, 1 confirmed."
+        );
+        assert_eq!(a[0].object.as_deref(), Some("oak river"));
+        assert_eq!(OBJECT, "Object");
+        // Objected: still shown, without Object.
+        let a = of(vec![r(Some(true), false, true)]);
+        assert_eq!(a[0].object, None);
+        assert_eq!(a[0].lines.last().map(String::as_str), Some(OBJECTED));
+        // Not endorsed by enough, in effect, or a service that does not say.
+        assert!(of(vec![r(None, false, false)]).is_empty());
+        assert!(of(vec![r(Some(false), false, false)]).is_empty());
+        assert!(of(vec![r(Some(true), true, false)]).is_empty());
+        assert!(of(Vec::new()).is_empty());
+    }
+
+    /// D293, D298: the owner asks a member, any but themselves, the owner,
+    /// one gone or frozen, and takes the ask back; the member is shown
+    /// spaces.md's words; the owner sees whom they asked, by id.
+    #[test]
+    fn a_group_is_handed_on_to_a_member_who_agrees() {
+        let bo = member(2, "Bo", "admin");
+        let cy = member(3, "Cy", "reader");
+        assert!(may_hand_on("owner", &bo) && may_hand_on("owner", &cy));
+        assert!(!may_hand_on("admin", &cy), "only the owner");
+        assert!(!may_hand_on("owner", &me()), "not themselves");
+        assert!(!may_hand_on("owner", &member(4, "Al", "owner")));
+        let left = iface::Member {
+            left: true,
+            ..bo.clone()
+        };
+        assert!(!may_hand_on("owner", &left));
+        let frozen = iface::Member {
+            frozen: Some(true),
+            ..bo.clone()
+        };
+        assert!(!may_hand_on("owner", &frozen));
+        assert_eq!(
+            hand_on_title("Bo", "Garden club"),
+            "Hand Garden club on to Bo?"
+        );
+        assert!(hand_on_says("Bo", "Garden club").contains("Everyone in Garden club can see"));
+        assert_eq!(
+            hand_on_asked_line("Bo", "Garden club", true),
+            "Asked Bo to take Garden club on."
+        );
+        assert_eq!(
+            take_on_says("Ana", "Garden club"),
+            "Ana wants to hand Garden club to you. You would look after it. Take it on?"
+        );
+        assert_eq!(asked_take_on_line("Ben"), "Ben hasn't taken it on yet.");
+        let g = Conversation::from(&iface::Group {
+            role: Some("owner".into()),
+            asked_take_on: Some(vec!["Bo".into()]),
+            asked_take_on_ids: Some(vec![[2; 8]]),
+            take_on: Some("Ana".into()),
+            ..group_record("Garden club")
+        });
+        assert_eq!(asked_take_on(&g), vec![("Bo".to_owned(), [2; 8])]);
+        assert!(was_asked_take_on(&g, &[2; 8]) && !was_asked_take_on(&g, &[3; 8]));
+        assert_eq!(g.take_on.as_deref(), Some("Ana"));
+    }
+
+    /// D294, D295: a fresh start says deleted things are left behind;
+    /// whom a move left out is offered again by id; what a successor
+    /// carried of a removed device's is said with the removal, its
+    /// messages offered for deletion.
+    #[test]
+    fn a_fresh_start_and_what_a_move_left_or_carried_are_said() {
+        assert_eq!(start_fresh_title("Garden club"), "Start Garden club fresh?");
+        let says = start_fresh_says("Garden club");
+        assert!(says.contains("deleted are left behind") && says.contains("same roles"));
+        assert_eq!(not_added_line(&[], "Garden club"), None);
+        assert_eq!(
+            not_added_line(&["Dee".into()], "Garden club").as_deref(),
+            Some(
+                "You added Dee to Garden club just as it moved on, so they aren't in it now. \
+                 Add them again, or leave them out."
+            )
+        );
+        let g = Conversation::from(&iface::Group {
+            not_added: Some(vec!["Dee".into(), "Eve".into()]),
+            not_added_ids: Some(vec![[4; 8], [5; 8]]),
+            ..group_record("Garden club")
+        });
+        assert_eq!(
+            not_added(&g),
+            vec![("Dee".to_owned(), [4; 8]), ("Eve".to_owned(), [5; 8])]
+        );
+        assert_eq!(add_again("Dee"), "Add Dee again");
+        let work = |messages: usize, other: u64| iface::CarriedWork {
+            group: [7; 32],
+            name: "Garden club".into(),
+            messages: vec![[1; 16]; messages],
+            other,
+        };
+        assert_eq!(
+            carried_lines("phone", &[work(2, 1), work(0, 0), work(1, 0)]),
+            vec![
+                "What phone wrote in Garden club before the group moved on stays there: 2 \
+                 messages and 1 other thing."
+                    .to_owned(),
+                "What phone wrote in Garden club before the group moved on stays there: 1 message."
+                    .to_owned(),
+            ]
+        );
+        let r = iface::RemoveDeviceReply {
+            dropped: 0,
+            name: "phone".into(),
+            keys_added: None,
+            members_added: None,
+            carried: Some(vec![work(0, 3)]),
+        };
+        let lines = removed_lines(&r, true);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(
+            lines[1],
+            "What phone wrote in Garden club before the group moved on stays there: 3 other things."
+        );
+        assert_eq!(carried_deleted_line(2), "Deleted 2 messages.");
+    }
+
+    /// D300: the review leads to the conversation with the contact it
+    /// names by `who`, whatever their name or what was seen.
+    #[test]
+    fn the_review_leads_to_the_contact_it_names() {
+        let bo = Conversation {
+            name: "Bo".into(),
+            id: ChatId::Person([2; 8]).key(),
+            chat: ChatId::Person([2; 8]),
+            ..Conversation::default()
+        };
+        let other_bo = Conversation {
+            id: ChatId::Person([3; 8]).key(),
+            chat: ChatId::Person([3; 8]),
+            ..bo.clone()
+        };
+        let all = vec![bo.clone(), other_bo.clone()];
+        let r = iface::Review {
+            who: Some([3; 8]),
+            ..iface::new!(iface::Review {
+                space: [5; 32],
+                name: "Bo".into(),
+                group: false,
+                latest: vec![review_message(1, "mine", true)],
+                held: true
+            })
+        };
+        let seen = std::collections::HashMap::new();
+        assert_eq!(review_chat(&r, &seen, &all), Some(other_bo.id.clone()));
+        // A contact no longer listed: none, rather than a namesake.
+        let gone = iface::Review {
+            who: Some([9; 8]),
+            ..r
+        };
+        assert_eq!(review_chat(&gone, &seen, &all), None);
     }
 }

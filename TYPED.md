@@ -78,7 +78,7 @@ purpose (below).
   `model::still_in`, `model::taken_out`, `model::reach_words`. A person
   is named by id wherever the window has one, since any name may be
   another's too (D141): `group-create`, `group-add`, `group-role`,
-  `group-remove`, `group-connect`, `introduce`, `accept`'s `for`,
+  `group-remove`, `group-connect`, `group-hand-on` (D293), `introduce`, `accept`'s `for`,
   `guardians-ask`, `guardians-set` and every `guarding-*` (piece 5;
   `guarding-accept` by `guarding`'s `asked_ids` since node 1c40cff, D283).
   A request to introduce is answered by its own id (`introduction-accept`,

@@ -318,6 +318,11 @@ impl From<&iface::Group> for Conversation {
             carried_by: g.carried_by.clone(),
             suite: g.suite,
             move_to: g.move_to,
+            take_on: g.take_on.clone(),
+            asked_take_on: g.asked_take_on.clone().unwrap_or_default(),
+            asked_take_on_ids: g.asked_take_on_ids.clone().unwrap_or_default(),
+            not_added: g.not_added.clone().unwrap_or_default(),
+            not_added_ids: g.not_added_ids.clone().unwrap_or_default(),
             ..Conversation::default()
         }
     }

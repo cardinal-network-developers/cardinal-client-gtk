@@ -905,3 +905,38 @@ fn this_rounds_requests_are_the_same_both_ways() {
         );
     }
 }
+
+/// D293-D295: handing a group on, asked and taken back, and the member's
+/// answer; starting it fresh; and what a successor carried of a removed
+/// device's, deleted there.
+#[test]
+fn handing_on_starting_fresh_and_carried_work_are_the_same_both_ways() {
+    for ask in [true, false] {
+        same(
+            named!({"cmd": "group-hand-on", "group": api::id(&g()), "who": api::id(P), "ask": ask}),
+            ui::hand_on(&gb(), &p(), ask),
+        );
+    }
+    for yes in [true, false] {
+        same(
+            named!({"cmd": "group-take-on", "group": api::id(&g()), "yes": yes}),
+            ui::take_on(&gb(), yes),
+        );
+    }
+    same(
+        named!({"cmd": "group-start-fresh", "group": api::id(&g())}),
+        ui::start_fresh(&gb()),
+    );
+    let carried = iface::CarriedWork {
+        group: gb(),
+        name: "Garden club".into(),
+        messages: vec![m()],
+        other: 2,
+    };
+    let deletions = ui::carried_deletions(&[carried]);
+    assert_eq!(deletions.len(), 1);
+    same(
+        named!({"cmd": "delete-message", "id": api::id(M), "group": api::id(&g())}),
+        deletions[0].clone(),
+    );
+}
