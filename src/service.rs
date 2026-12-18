@@ -1240,6 +1240,32 @@ mod tests {
         assert!(e.why.contains("error.why should be text"), "{}", e.why);
         asked(s, served);
     }
+
+    /// The service's own sentences, shown as it says them: a pairing code
+    /// from Cardinal 0.1 typed here (D313), and a key from the recovery
+    /// sheet with a slip in it, which the service checks (D312). The
+    /// window neither checks the key itself nor says either in its words.
+    #[test]
+    fn the_services_sentences_of_0_1_and_of_a_slip_are_shown_as_said() {
+        const FROM_0_1: &str = "That is from Cardinal 0.1. Both devices need Cardinal Contact.";
+        let (s, served) = scripted(
+            "from-0-1",
+            vec![cardinal_interface::error_reply(1, FROM_0_1)],
+        );
+        let e = whole_on(&s, &crate::ui::pair_type("4-amber-harbor-quiet", false)).unwrap_err();
+        assert_eq!((e.status, e.why.as_str()), (1, FROM_0_1));
+        assert_eq!(asked(s, served), [r#"{0: 16, 1: "4-amber-harbor-quiet"}"#]);
+        const SLIP: &str =
+            "that key has a slip in it. Check it against your recovery sheet; nothing was changed.";
+        let (s, served) = scripted("slip", vec![cardinal_interface::error_reply(1, SLIP)]);
+        let typed = "AB12 CD34 EF56";
+        let e = whole_on(&s, &crate::ui::restore_from_host("w", "x:1", typed)).unwrap_err();
+        assert_eq!((e.status, e.why.as_str()), (1, SLIP));
+        assert_eq!(
+            asked(s, served),
+            [r#"{0: 172, 1: "w", 2: "x:1", 3: "AB12 CD34 EF56"}"#]
+        );
+    }
 }
 
 /// The window's old way of reading a conversation back from the newest,

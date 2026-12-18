@@ -7,7 +7,8 @@ to it, is her always-on device, which her recovery sheet names (`cardinal2
 recovery sheet`: its address and its key as the sheet writes it). The laptop
 is lost. A new device's window, from its welcome page ("I lost my devices",
 "I have my recovery sheet"), takes the 24 words and the nuc's address and
-key, typed as a person copies them off the sheet (spaced, in capitals), and
+key, typed as a person copies them off the sheet (spaced, in capitals; first
+with a slip, which the service refuses in its own words, D312), and
 restores (`restore-from-host`): the device is Ana's, and the window goes on
 at step 5, where her other devices are still hers: the nuc, which she still
 has, which her account then holds and the nuc reads back (`recover-steps`,
@@ -39,6 +40,8 @@ from guardians import finish, found, lines, meet, tap, tap_open, until_true, win
 OUT = Path(out_arg or scene.HERE / "shots")
 call.OUT = OUT
 REVIEW = "Review your spaces"
+# What the service says of a key typed with a slip (`host::KEY_SLIP`, D312).
+SLIP = "that key has a slip in it. Check it against your recovery sheet; nothing was changed."
 
 
 def step_shown(screen, n):
@@ -97,6 +100,19 @@ def main():
         tap(n, "192.168.1.20:7171")
         n.xdo("type", "--delay", "2", at)
         tap(n, "Its key, as the sheet writes it")
+        # First with a slip, one letter miscopied: the key goes as typed,
+        # the service reads it and refuses it (D312), and the window shows
+        # the service's own sentence. Nothing is changed.
+        slipped = ("b" if key[0] != "b" else "c") + key[1:]
+        n.xdo("type", "--delay", "2", slipped.replace("-", " ").upper())
+        tap(n, "Restore")
+        check("a key with a slip is refused in the service's words, and nothing is changed",
+              until_true(lambda: any(SLIP in l for l in lines(n)), 30)
+              and not new.ask({"cmd": "status"}).get("identity")
+              or print("  ", lines(n)))
+        n.shot("restoring-1-slip.png")
+        tap(n, "Its key, as the sheet writes it")
+        n.xdo("key", "ctrl+a")
         # as a person copies it: spaced, in capitals
         n.xdo("type", "--delay", "2", key.replace("-", " ").upper())
         n.shot("restoring-1-sheet.png")

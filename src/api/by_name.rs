@@ -961,15 +961,17 @@ mod tests {
     }
 
     /// A field whose type had to change keeps its number, no longer used,
-    /// and its name names the new one: a host's key is bytes, in 4.
+    /// and its name names the one in use: a host's key in a restore is the
+    /// sheet's text, in 3, and 4 (its bytes) is no longer used (D312); a
+    /// host's key in the sheet is bytes, in 4.
     #[test]
     fn a_name_given_again_names_the_field_in_use() {
         let key = "5b".repeat(32);
         let req = named!({"cmd": "restore-from-host", "words": "w", "at": "x:1",
-                          "key": Value::Hex(key.clone())});
+                          "key": "AB12-CD34"});
         let r = Record::decode(&encode_request(&req).unwrap().1).unwrap();
-        assert_eq!(r.get(4), Some(&Wire::Bytes(vec![0x5b; 32])));
-        assert_eq!(r.get(3), None, "the text key is no longer used");
+        assert_eq!(r.get(3), Some(&Wire::Text("AB12-CD34".into())));
+        assert_eq!(r.get(4), None, "the key in bytes is no longer used");
         let host = Record::new()
             .with(2, "old sheet text")
             .with(3, "Attic")

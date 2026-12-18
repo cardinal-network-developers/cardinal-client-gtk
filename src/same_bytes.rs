@@ -724,13 +724,20 @@ fn guardian_and_recovery_requests_say_what_they_said_by_name() {
         iface::RecoverWordsWrittenArgs::new(),
     );
     same(named!({"cmd": "pair-again"}), iface::PairAgainArgs::new());
-    // The sheet's way: the key as its bytes.
-    let key = [0x5a; 32];
+    // The sheet's way: the key as the person typed it, as text in 3, for
+    // the service to read and check (D312); nothing in 4.
+    let key = "AB12 CD34-ef56";
     same(
         named!({"cmd": "restore-from-host", "words": "w", "at": "192.168.1.20:7171",
-                "key": api::id(&hex::encode(key))}),
-        ui::restore_from_host("w", "192.168.1.20:7171", &key),
+                "key": key}),
+        ui::restore_from_host("w", "192.168.1.20:7171", key),
     );
+    let sent = cardinal_encoding::Record::decode(
+        &ui::restore_from_host("w", "x:1", key).encode().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(sent.get(3).and_then(|k| k.as_text()), Some(key));
+    assert_eq!(sent.get(4), None, "the key in bytes is no longer used");
     // Back in touch through a contact already reached, both by id (D244).
     for note in ["", "it's me, new phone"] {
         let mut old = named!({"cmd": "group-connect"});

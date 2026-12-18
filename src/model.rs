@@ -786,7 +786,9 @@ const SHEET_CHECK: usize = 3;
 
 /// A key as a recovery sheet writes it, however it was typed: its 32
 /// bytes, where its check holds (the service's `host::read_sheet_key`).
-pub fn read_sheet_key(typed: &str) -> Option<[u8; 32]> {
+/// Only for notes this window wrote before keys were bytes ([`seen_key`]):
+/// a restore sends the key as typed, and the service checks it (D312).
+fn read_sheet_key(typed: &str) -> Option<[u8; 32]> {
     let (mut acc, mut bits, mut bytes) = (0u32, 0, Vec::new());
     for c in typed.chars().filter(|c| !matches!(c, '-' | ' ')) {
         let c = match c.to_ascii_lowercase() {
@@ -8522,8 +8524,7 @@ mod tests {
         let mut wrong = sheet_written(&key);
         wrong.replace_range(0..1, if wrong.starts_with('a') { "b" } else { "a" });
         assert_eq!(seen_key(&wrong), wrong);
-        // As the person types it off their sheet, for a restore: spaced,
-        // in capitals, an O for a 0.
+        // However it was noted: spaced, in capitals, an O for a 0.
         let typed = sheet_written(&key).replace('-', " ").to_uppercase();
         assert_eq!(read_sheet_key(&typed), Some(key));
         assert_eq!(read_sheet_key(&typed.replace('0', "O")), Some(key));

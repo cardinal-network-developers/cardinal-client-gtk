@@ -917,19 +917,17 @@ fn pair_typed(ui: &Rc<Ui>) {
     });
 }
 
-/// The sheet's way: the words, and the host's address and key.
+/// The sheet's way: the words, and the host's address and key. The key
+/// goes as it was typed: the service reads it and says where it has a slip
+/// (D312).
 fn restore_typed(ui: &Rc<Ui>) {
     let p = &ui.setup.more;
     let words = p.sheet_words.text().trim().to_owned();
     let at = p.sheet_at.text().trim().to_owned();
-    let Some(key) = model::read_sheet_key(&p.sheet_key.text()) else {
+    let key = p.sheet_key.text().trim().to_owned();
+    if words.split_whitespace().count() != 24 || at.is_empty() || key.is_empty() {
         p.sheet_said
-            .set_text("That key does not read as the sheet writes it: check each group of four.");
-        return;
-    };
-    if words.split_whitespace().count() != 24 || at.is_empty() {
-        p.sheet_said
-            .set_text("Type all 24 words, and the address, as the sheet has them.");
+            .set_text("Type all 24 words, the address and the key, as the sheet has them.");
         return;
     }
     p.sheet_said.set_text("Reaching your always-on device…");

@@ -15796,16 +15796,13 @@ pub(crate) fn recover_start(code: Option<&str>) -> iface::RecoverStartArgs {
 }
 
 /// Restoring from the recovery sheet (`hosts.md#restore`): the words, and
-/// the address and key of the host it names, the key as its 32 bytes.
-pub(crate) fn restore_from_host(
-    words: &str,
-    at: &str,
-    key: &[u8; 32],
-) -> iface::RestoreFromHostArgs {
+/// the address and key of the host it names, the key as the person typed
+/// it off the sheet, which the service reads and checks (D312).
+pub(crate) fn restore_from_host(words: &str, at: &str, key: &str) -> iface::RestoreFromHostArgs {
     iface::RestoreFromHostArgs {
         words: Some(words.to_owned()),
         at: Some(at.to_owned()),
-        key: Some(iface::Bytes::copy_from_slice(key)),
+        key: Some(key.to_owned()),
     }
 }
 

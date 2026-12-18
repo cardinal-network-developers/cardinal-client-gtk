@@ -428,7 +428,8 @@ sheet".
 Steps 5 to 7 are tabs, each with what is left, Set this aside, and "Go to
 your conversations", after which a line at the foot leads back. The
 sequence ends once each is done or set aside. The sheet's way
-(`restore-from-host`, the key read as the sheet writes it) skips 1 to 4,
+(`restore-from-host`, the key sent as typed; the service reads and checks
+it and says where it has a slip, D312) skips 1 to 4,
 and step 5 there lists the person's other devices, still theirs, with I
 still have it and Remove…. The steps set aside and the devices left off or
 still had the service holds in the person's account (`recover-steps`,
@@ -784,7 +785,8 @@ clients.md's step 7, and what comes with removing a lost device:
                            # review; closed and opened again at steps 2, 4 and 6, the same
                            # step; Bo's window says the device he met Ana through was removed
     scripts/restoring.py   # back with the recovery sheet: the words, and the always-on device's
-                           # address and key typed as copied; on at step 5, the nuc still had,
+                           # address and key typed as copied (first with a slip, refused in the
+                           # service's words); on at step 5, the nuc still had,
                            # the lost laptop removed with her words; the review; then done
     scripts/moving.py      # Details says Suite 1 and offers the move, asks first; Move moves
                            # Bo's conversation and Shore to suite 2, both services; the divider
