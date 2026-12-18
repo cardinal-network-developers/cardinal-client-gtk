@@ -253,10 +253,14 @@ spaces.md's words, "Ana wants to hand Barn to you. You would look after
 it. Take it on?", with Take it on and No thanks (`take_on`,
 `group-take-on`); the others are offered the group handed on, as before.
 About the group offers its owner Start fresh…, which says that what was
-deleted is left behind before it sends `group-start-fresh`. Whom this
-person added just as the group moved on, whom it no longer holds, is said
-beneath the members, with Add *name* again, asked with the note on every
-add (`not_added`, `not_added_ids`).
+deleted is left behind before it sends `group-start-fresh`; the members it
+moves are told so in the note of the move, "Ana started Barn fresh.
+Messages and files that were deleted were left behind, and can't be
+brought back here." (*group change* `fresh`, D305). Whom this person added
+just as the group moved on, whom it no longer holds, is said beneath the
+members, with Add *name* again, asked with the note on every add
+(`not_added`, `not_added_ids`), and OK, which puts the note aside on this
+device (`group-not-added-seen`, D305).
 
 ## Leaving a group, and coming back
 
@@ -304,7 +308,11 @@ One their guardians endorsed (`recoveries`' `pending`, D292, D298) is
 shown on every device of theirs, above the chats, until it is in effect:
 "A recovery of you is under way. If this isn't you, object.", who asked
 and how far it got, and Object (`guardians-object`), and once they have,
-that the guardians wait twice as long.
+that the guardians wait twice as long. So is a change of their guardians
+that another of their devices made (*guardian change* `device`, D305), on
+every device but that one: "Your phone asked to change your guardians. If
+this isn't you, object.", the change as the guardians page says it, and
+Object.
 
 For the people they guard, a guardian gives a recovery invitation, as text
 and a QR code (`guarding-invite`). A recovery of someone shows the five
@@ -635,10 +643,13 @@ clients.md's step 7, and what comes with removing a lost device:
 - **Removing a device:** Remove… beside each other device on Your devices,
   as lost or stolen or no longer used; where the service needs the
   recovery words (error 5) it asks for them; what the removed device added
-  that stays is shown (`keys_added`, `members_added`), and what of its
-  work a successor carried, which stays there, "What Phone wrote in Barn
-  before the group moved on stays there: 1 message.", with Delete its
-  messages (`carried`, `delete-message`, D295).
+  that stays (`keys_added`, `members_added`), and what of its work a
+  successor carried, which stays there, "What Phone wrote in Barn before
+  the group moved on stays there: 1 message.", are said in the dialog that
+  asks first, from the service's preview (`remove-device` `preview`, D305),
+  and again after, with Delete its messages (`carried`, `delete-message`,
+  D295). A preview refused as the removal would be is said instead; one
+  that needs the words first leaves the dialog without it.
 - **The way to the conversation:** a relationship's space leads to the
   contact the service names (`who`, D300), never by name alone.
 - **Whom you guard:** after a lost device's removal, on the removing device
@@ -684,8 +695,9 @@ clients.md's step 7, and what comes with removing a lost device:
                            # the owner's second device asks for her OK, which keeps the move
     scripts/handing.py     # Barn started fresh from About the group (deleted things left
                            # behind); the phone removed, what the fresh start carried of it
-                           # said and deleted; Bo asked to take Barn on, Withdraw, asked
-                           # again, and his Take it on hands it to him (D293-D295)
+                           # said before and after and deleted; Bo told it was a fresh
+                           # start; Bo asked to take Barn on, Withdraw, asked again, and
+                           # his Take it on hands it to him (D293-D295, D305)
     scripts/refused.py     # data another version wrote, or that cannot be read: said in words,
                            # and nothing changed; a service still starting, and data that
                            # cannot be locked
@@ -747,7 +759,8 @@ clients.md's step 7, and what comes with removing a lost device:
                            # one picked; a conversation and its shared folder, both ways,
                            # also from a call; and no Take a photo where no camera can be found
     scripts/guardians.py   # asking, accepting, choosing guardians with the words, and changing
-                           # them: the change waits, a guardian confirms it after the warning;
+                           # them: the change waits, her phone alerts her that her laptop asked,
+                           # with Object (D305), a guardian confirms it after the warning;
                            # the guardian left out is told he is no longer needed
     scripts/guarding.py    # a guardian's invitation read from its QR code; a recovery lost and
                            # started over: It is not me, Never, the warning, wrong words refused,

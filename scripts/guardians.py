@@ -7,8 +7,10 @@ service. Ana's first guardians, Bo and Cy, are named through the service
 with a 4 s wait, so that a change can be confirmed in the test. Ana then
 changes them in the window to Bo and Di, asking no words: the service says
 the change waits, and her page says so, from the service, also in a window
-opened again. Her page and the choosing dialog say whom she asked and who
-accepted; Bo's service says she named him in the change. Bo's window shows the change and its
+opened again. Her phone, which did not make the change, says above her
+chats that her laptop asked for it, with Object, which she presses there;
+the laptop's window, which made it, says nothing of it there (D305). Her
+page and the choosing dialog say whom she asked and who accepted; Bo's service says she named him in the change. Bo's window shows the change and its
 wait, and after it Confirm the change, with the service's warning and "I
 understand", which must be ticked first. Cy confirms through the service,
 and Ana's guardians are Bo and Di; Cy's service and window say Ana no
@@ -40,6 +42,9 @@ from call import Screen, check, results
 OUT = Path(out_arg or scene.HERE / "shots")
 call.OUT = OUT
 PROBE = os.environ.get("GUARD_PROBE")
+# D305: a change of guardians another of the person's devices made.
+CHANGE_ALERT = "Your laptop asked to change your guardians. If this isn't you, object."
+OBJECTED = "You said it is not you, so your guardians wait twice as long."
 
 
 class Probe(Exception):
@@ -221,6 +226,15 @@ def main():
     try:
         (ana, bo, cy, di), said = people(root, "Ana", "Bo", "Cy", "Di")
         everyone = [ana, bo, cy, di]
+        # Ana's phone, an admin device (only an admin may object), beside
+        # her laptop, the device the windows are on.
+        from copies import pair  # copies imports this module
+        phone = Person(root, "Phone")
+        everyone.append(phone)
+        pair(ana, phone, admin=True)
+        until(lambda: phone.ask({"cmd": "status"}).get("mounted"), "the phone mounts", 60)
+        this = next(d["key"] for d in ana.ask({"cmd": "status"})["devices"] if d.get("this"))
+        ana.ask({"cmd": "device-rename", "device": bytes.fromhex(this), "name": "laptop"})
         for g in (bo, cy, di):
             meet(ana, g)
         a = window(":91", ana, root, "recovery")
@@ -314,6 +328,31 @@ def main():
         a.shot("guardians-8-ana-change-waits.png")
         check("her guardians are still Bo and Cy meanwhile",
               sorted(ana.ask({"cmd": "guardians"})["names"]) == sorted([name_for(ana, bo), name_for(ana, cy)]))
+
+        # D305: her phone is told which device of hers asked, and says so
+        # above her chats, with Object; the laptop, which asked, does not.
+        check("her phone's service says her laptop asked for the change",
+              until_true(lambda: [c.get("device") for c in phone.ask({"cmd": "guardians"})["changes"]]
+                         == ["laptop"], 60))
+        check("and her laptop's does not name itself",
+              [c.get("device") for c in ana.ask({"cmd": "guardians"})["changes"]] == [None])
+        p = window(":94", phone, root, "")
+        screens.append(p)
+        check("her phone's window says so above her chats, with Object",
+              until_true(lambda: found(p, CHANGE_ALERT, label=True) and found(p, "Object"), 60))
+        check("her laptop's window, which made the change, does not, beside her chats",
+              any(name_for(ana, bo) in x for x in lines(a)) and not found(a, CHANGE_ALERT, label=True)
+              and not found(a, "Object"))
+        p.shot("guardians-8b-phone-alerted.png")
+        tap(p, "Object")
+        check("Object, on the phone, objects to the change",
+              until_true(lambda: ana.ask({"cmd": "guardians"})["changes"][0]["objected"], 30))
+        check("and the alert stays, saying so, without Object",
+              until_true(lambda: OBJECTED in lines(p) and found(p, CHANGE_ALERT, label=True)
+                         and not found(p, "Object"), 30))
+        p.shot("guardians-8c-phone-objected.png")
+        p.close()
+        screens.remove(p)
 
         # Bo's window shows the change and its wait, then lets him confirm.
         tap(b, "Confirm the change…")

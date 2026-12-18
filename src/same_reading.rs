@@ -1411,6 +1411,9 @@ pub use old::FileEntry as OldFileEntry;
 pub struct Captured {
     pub at: String,
     pub request: String,
+    /// The request's message, where it was kept (not of the first
+    /// piece's files).
+    pub message: Vec<u8>,
     pub reply: Vec<u8>,
 }
 
@@ -1445,7 +1448,7 @@ pub fn all_captured() -> &'static [Captured] {
             for f in *files {
                 let at = dir.join(format!("{f}.bin"));
                 let reply = std::fs::read(&at).unwrap_or_else(|e| panic!("{}: {e}", at.display()));
-                all.push(Captured { at: format!("{f}.bin"), request: (*request).into(), reply });
+                all.push(Captured { at: format!("{f}.bin"), request: (*request).into(), message: Vec::new(), reply });
             }
         }
         let mut texts: Vec<_> = std::fs::read_dir(&dir)
@@ -1458,13 +1461,14 @@ pub fn all_captured() -> &'static [Captured] {
             let name = t.file_name().unwrap().to_string_lossy().into_owned();
             for (i, line) in std::fs::read_to_string(&t).unwrap().lines().enumerate() {
                 let mut parts = line.split('\t');
-                let (Some(request), Some(_), Some(reply), None) =
+                let (Some(request), Some(message), Some(reply), None) =
                     (parts.next(), parts.next(), parts.next(), parts.next())
                 else {
                     panic!("{name}:{}: not a request, its message and the reply", i + 1);
                 };
                 let reply = hex::decode(reply).unwrap_or_else(|e| panic!("{name}:{}: {e}", i + 1));
-                all.push(Captured { at: format!("{name}:{}", i + 1), request: request.into(), reply });
+                let message = hex::decode(message).unwrap_or_else(|e| panic!("{name}:{}: {e}", i + 1));
+                all.push(Captured { at: format!("{name}:{}", i + 1), request: request.into(), message, reply });
             }
         }
         all
@@ -3135,7 +3139,7 @@ const READ_TYPED: &[&str] = &[
     "app-offers", "app-join",
     "review", "review-keep", "remove-device", "names",
     "contact-move", "group-move", "starts-at-boot", "journal-replace",
-    "recover-steps", "app-decline",
+    "recover-steps", "app-decline", "group-not-added-seen",
 ];
 
 /// Optional fields no real service sends in what [`READ_TYPED`] asks, with
@@ -3724,17 +3728,18 @@ fn handing_on_alerts_and_carried_work_are_said_from_what_services_send() {
         let r = iface::typed::read_reply::<iface::GuardiansArgs>(&c.reply)
             .unwrap()
             .unwrap();
-        let shown = model::recovery_alerts(&r);
+        let shown = model::recovery_alerts(&r, 0, true);
         let pending = r
             .recoveries
             .iter()
             .filter(|x| x.pending == Some(true) && !x.in_effect)
             .count();
-        assert_eq!(shown.len(), pending, "{}", c.at);
-        for a in &shown {
+        // The changes another device of the person's made follow (D305).
+        assert!(shown.len() >= pending, "{}", c.at);
+        for a in &shown[..pending] {
             assert_eq!(a.lines[0], model::RECOVERY_ALERT, "{}", c.at);
         }
-        alerts += shown.len();
+        alerts += pending;
     }
     // No capture asks the person's own device while a recovery of them is
     // pending (the capture's are of devices already lost, or not yet
@@ -3838,4 +3843,104 @@ fn handing_on_alerts_and_carried_work_are_said_from_what_services_send() {
         }
     }
     assert!(led > 0);
+}
+
+/// D305 from what real services sent (`states-523e540-2026-12-18.txt`): a
+/// change of guardians another device of the person's made is alerted,
+/// with Object, where the service names that device, and on the device
+/// that made it is not; a move that was a fresh start is said as one; a
+/// removal's preview is said in the dialog that asks first, with what a
+/// successor carried, and a preview of this device is refused; the
+/// not-added note is put aside.
+#[test]
+fn a_changes_device_a_fresh_start_and_a_removal_previewed_are_said_from_what_services_send() {
+    let ok = |c: &Captured| {
+        Record::decode(&c.reply)
+            .unwrap()
+            .get(0)
+            .and_then(Wire::as_uint)
+            == Some(iface::status::OK)
+    };
+    let (mut named, mut unnamed) = (0, 0);
+    for c in captured("guardians").filter(|c| ok(c)) {
+        let r = iface::typed::read_reply::<iface::GuardiansArgs>(&c.reply)
+            .unwrap()
+            .unwrap();
+        let alerts = model::recovery_alerts(&r, 0, true);
+        let pending = r
+            .recoveries
+            .iter()
+            .filter(|x| x.pending == Some(true) && !x.in_effect)
+            .count();
+        let from_others: Vec<&iface::GuardianChange> =
+            r.changes.iter().filter(|x| x.device.is_some()).collect();
+        assert_eq!(alerts.len(), pending + from_others.len(), "{}", c.at);
+        for (a, x) in alerts[pending..].iter().zip(&from_others) {
+            assert_eq!(
+                a.lines[0],
+                model::change_alert(x.device.as_deref().unwrap()),
+                "{}",
+                c.at
+            );
+            assert_eq!(a.object.is_some(), !x.objected, "{}", c.at);
+        }
+        named += from_others.len();
+        unnamed += r.changes.len() - from_others.len();
+    }
+    assert!(named > 0 && unnamed > 0, "{named} {unnamed}");
+    let mut fresh = 0;
+    for c in captured("groups").filter(|c| ok(c)) {
+        let r = iface::typed::read_reply::<iface::GroupsArgs>(&c.reply)
+            .unwrap()
+            .unwrap();
+        for g in &r.groups {
+            let conv = Conversation::from(g);
+            let Some(m) = g.moved.as_ref().filter(|m| m.fresh == Some(true)) else {
+                continue;
+            };
+            let by = m.by.clone().unwrap_or_default();
+            if conv.confirm_move() {
+                continue;
+            }
+            assert_eq!(
+                conv.moved_line(),
+                Some(format!(
+                    "{} started {} fresh. {}",
+                    if by.is_empty() { "Its owner" } else { &by },
+                    g.name,
+                    model::FRESH_LEFT
+                )),
+                "{}",
+                c.at
+            );
+            fresh += 1;
+        }
+    }
+    assert!(fresh > 0);
+    let preview = |c: &Captured| {
+        Record::decode(&c.message)
+            .ok()
+            .and_then(|m| m.get(4).and_then(Wire::as_bool))
+            == Some(true)
+    };
+    let (mut shown, mut refused) = (0, 0);
+    for c in captured("remove-device").filter(|c| preview(c)) {
+        match iface::typed::read_reply::<iface::RemoveDeviceArgs>(&c.reply).unwrap() {
+            Ok(r) => {
+                assert_eq!(r.dropped, 0, "{}", c.at);
+                let body = model::remove_device_body(&r.name, Some(&r));
+                let work = r.carried.clone().unwrap_or_default();
+                for line in model::carried_lines(&r.name, &work) {
+                    assert!(body.contains(&line), "{}", c.at);
+                }
+                shown += work.len();
+            }
+            Err(f) => {
+                assert_eq!(f.status, iface::status::FAILED, "{}", c.at);
+                refused += 1;
+            }
+        }
+    }
+    assert!(shown > 0 && refused > 0, "{shown} {refused}");
+    assert!(captured("group-not-added-seen").any(ok));
 }

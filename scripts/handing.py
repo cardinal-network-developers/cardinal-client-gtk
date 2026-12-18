@@ -3,9 +3,11 @@
 Ana owns Barn, with Bo and Cy; her phone writes there, and a message of
 hers is deleted. In About the group she starts Barn fresh, after a dialog
 that says deleted things are left behind: everyone follows, with what was
-there and without what was deleted. She removes her phone from Your
-devices as no longer used: the dialog says what of it the fresh start
-carried, with Delete its messages, which deletes them there. Then she asks
+there and without what was deleted, and Bo's window says it was a fresh
+start that left deleted things behind (D305). She removes her phone from
+Your devices as no longer used: the dialog that asks first says what of
+it the fresh start carried (the service's preview, D305), and the one
+after says it again, with Delete its messages, which deletes them there. Then she asks
 Bo, from the menu beside him, to take Barn on: About the group says he
 hasn't yet, with Withdraw, which takes the ask back; asked again, Bo's
 window shows the ask in spaces.md's words, with Take it on, and his yes
@@ -38,6 +40,9 @@ FRESH_SAYS = ("Everyone in Barn goes on in a fresh start of it, with the same ro
 CARRIED = "What Phone wrote in Barn before the group moved on stays there: 1 message."
 ASKED = "Bo hasn't taken it on yet."
 TAKE_ON = "Ana wants to hand Barn to you. You would look after it. Take it on?"
+# D305: the note of a move that was a fresh start, to those it moved.
+FRESH_NOTE = ("Ana started Barn fresh. Messages and files that were deleted were left behind, and "
+              "can't be brought back here.")
 
 
 def barn(p):
@@ -103,6 +108,15 @@ def main():
               until_true(lambda: all((barn(p) or {}).get("group") == fresh for p in (bo, cy)), 60))
         check("with what was there, and without what was deleted",
               until_true(lambda: "from the phone" in texts(bo, fresh) and "a slip" not in texts(bo, fresh), 30))
+        check("Bo's service says the move was a fresh start",
+              until_true(lambda: ((barn(bo) or {}).get("moved") or {}).get("fresh") is True, 30))
+        b = window(":177", bo, root, "")
+        screens.append(b)
+        tap(b, "Barn")
+        check("Bo's window says it was a fresh start, which left deleted things behind",
+              until_true(lambda: FRESH_NOTE in lines(b), 30))
+        time.sleep(0.5)
+        b.shot("handing-1b-bo-fresh.png")
 
         # D295: the phone removed; what the fresh start carried of it is
         # said, and its messages deleted there on the person's word.
@@ -110,6 +124,12 @@ def main():
         everyone.remove(phone)
         tap(a, "Your devices")
         tap(a, "Remove…")
+        check("the dialog that asks first says what of it the fresh start carried",
+              until_true(lambda: any(CARRIED in x for x in lines(a)) and found(a, "I no longer use it"), 20))
+        check("before anything is removed",
+              any(d["name"] == "Phone" for d in ana.ask({"cmd": "status"})["devices"]))
+        time.sleep(0.5)
+        a.shot("handing-1c-remove-preview.png")
         tap(a, "I no longer use it")
         check("Your devices removes the phone",
               until_true(lambda: all(d["name"] != "Phone" for d in ana.ask({"cmd": "status"})["devices"]), 30))
@@ -152,8 +172,6 @@ def main():
         tap(a, "Hand the group on…")
         tap(a, "Ask", nth=-1)
         until(lambda: (barn(ana) or {}).get("asked_take_on"), "Bo is asked again", 30)
-        b = window(":177", bo, root, "")
-        screens.append(b)
         check("Bo's window asks him, in spaces.md's words, with Take it on",
               until_true(lambda: TAKE_ON in lines(b) and found(b, "Take it on"), 60))
         b.shot("handing-5-bo-asked.png")

@@ -168,6 +168,7 @@ impl From<&iface::GroupChange> for model::Change {
             roles: roles(&c.roles),
             device: c.device.clone(),
             lost: c.lost == Some(true),
+            fresh: c.fresh == Some(true),
         }
     }
 }
@@ -183,6 +184,7 @@ impl From<&iface::GroupChange> for model::Moved {
             device: c.device.clone(),
             group: c.group,
             to: c.to,
+            fresh: c.fresh == Some(true),
         }
     }
 }

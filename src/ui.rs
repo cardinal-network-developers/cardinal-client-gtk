@@ -6154,11 +6154,18 @@ async fn load(ui: &Rc<Ui>) {
             .as_ref()
             .map_or_else(Vec::new, |r| r.iter().map(Into::into).collect());
         look_locked_out(ui).await;
-        // A recovery of this person's under way, on every device of theirs
-        // (D292); a service that answers nothing of guardians shows none.
+        // A recovery of this person's under way, or a change of their
+        // guardians another device of theirs made, on every device of
+        // theirs (D292, D305); a service that answers nothing of guardians
+        // shows none. Only an admin device may object (identity.md).
+        let may_object = status
+            .devices
+            .iter()
+            .find(|d| d.this)
+            .is_none_or(|d| d.power != "device");
         let alerts = service::asked(iface::GuardiansArgs::new())
             .await
-            .map(|g| model::recovery_alerts(&g))
+            .map(|g| model::recovery_alerts(&g, glib::real_time() as u64 / 1000, may_object))
             .unwrap_or_default();
         draw_waiting(ui, &list, offers, intros, alerts);
         draw_app_questions(ui, &list, questions);
@@ -11916,7 +11923,27 @@ fn draw_handing(ui: &Rc<Ui>, c: &Conversation) {
     }
     let names: Vec<String> = left_out.iter().map(|(n, _)| n.clone()).collect();
     if let Some(says) = model::not_added_line(&names, &c.name) {
-        list.append(&label(&says, &["dim-label", "small"]));
+        // With OK, which puts the note aside on this device (D305).
+        let line = row(8);
+        let l = label(&says, &["dim-label", "small"]);
+        l.set_hexpand(true);
+        line.append(&l);
+        let ok = gtk::Button::with_label(model::NOT_ADDED_SEEN);
+        ok.add_css_class("flat");
+        ok.set_valign(gtk::Align::Center);
+        let (u, req) = (ui.clone(), not_added_seen(&group));
+        ok.connect_clicked(move |b| {
+            b.set_sensitive(false);
+            let (u, req) = (u.clone(), req.clone());
+            glib::spawn_future_local(async move {
+                if let Err(e) = service::asked(req).await {
+                    say(&u, &e, None);
+                }
+                refresh(&u);
+            });
+        });
+        line.append(&ok);
+        list.append(&line);
         for (name, id) in left_out {
             let b = gtk::Button::with_label(&model::add_again(&name));
             b.add_css_class("flat");
@@ -15253,12 +15280,31 @@ fn review_card(
 }
 
 /// Removes another of the person's devices, asked first: lost or stolen,
-/// or no longer used (`spaces.md#authors`), each said plainly.
+/// or no longer used (`spaces.md#authors`), each said plainly, with what
+/// the removal would leave, from the service's preview (D305). A preview
+/// refused as the removal would be is said instead; one the service cannot
+/// give (it needs the words first, or the service knows no preview) leaves
+/// the dialog as it was, and the removal says it after.
 fn remove_device(ui: &Rc<Ui>, key: &str, name: &str) {
-    let d = adw::AlertDialog::new(
-        Some(&model::remove_device_title(name)),
-        Some(&model::remove_device_says(name)),
-    );
+    let (u, key, name) = (ui.clone(), key.to_owned(), name.to_owned());
+    glib::spawn_future_local(async move {
+        let preview = match service::refused_typed(removal(&key, None, None, true)).await {
+            Ok(r) => Some(r),
+            Err(e) if e.status == iface::status::FAILED => return say(&u, &e.why, None),
+            Err(_) => None,
+        };
+        ask_remove_device(&u, &key, &name, preview.as_ref());
+    });
+}
+
+fn ask_remove_device(
+    ui: &Rc<Ui>,
+    key: &str,
+    name: &str,
+    preview: Option<&iface::RemoveDeviceReply>,
+) {
+    let d = adw::AlertDialog::new(Some(&model::remove_device_title(name)), None);
+    d.set_body(&model::remove_device_body(name, preview));
     d.add_response("cancel", "Cancel");
     d.add_response("retired", model::REMOVE_RETIRED);
     d.add_response("lost", model::REMOVE_LOST);
@@ -15280,11 +15326,7 @@ fn remove_device(ui: &Rc<Ui>, key: &str, name: &str) {
 /// `remove-device`, with the person's words where the service asked for
 /// them (error 5); what it says, which software MUST show, after.
 fn send_removal(ui: &Rc<Ui>, key: &str, lost: bool, words: Option<String>) {
-    let req = iface::RemoveDeviceArgs {
-        who: Some(records::held(key)),
-        lost: Some(lost),
-        words,
-    };
+    let req = removal(key, Some(lost), words, false);
     let (u, key) = (ui.clone(), key.to_owned());
     glib::spawn_future_local(async move {
         match service::refused_typed(req).await {
@@ -15946,6 +15988,31 @@ pub(crate) fn take_on(group: &[u8; 32], yes: bool) -> iface::GroupTakeOnArgs {
     iface::GroupTakeOnArgs {
         group: Some(records::id(group)),
         yes: Some(yes),
+    }
+}
+
+/// `remove-device` of the device `key`: lost or not, with the person's
+/// words where asked; or, as a `preview` (D305), what removing it would
+/// show, removing nothing.
+pub(crate) fn removal(
+    key: &str,
+    lost: Option<bool>,
+    words: Option<String>,
+    preview: bool,
+) -> iface::RemoveDeviceArgs {
+    iface::RemoveDeviceArgs {
+        who: Some(records::held(key)),
+        lost,
+        words,
+        preview: preview.then_some(true),
+    }
+}
+
+/// The person puts aside the note of whom a move left out of a group
+/// (D305), on this device.
+pub(crate) fn not_added_seen(group: &[u8; 32]) -> iface::GroupNotAddedSeenArgs {
+    iface::GroupNotAddedSeenArgs {
+        group: Some(records::id(group)),
     }
 }
 

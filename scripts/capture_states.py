@@ -48,8 +48,8 @@ given, two of CARDINAL_OLD_BIN (a release the later ones cannot read; the
   and Max; Ivy and Jo accept (and Nia, unasked), and he names them
   (without his words, error 5, with the wrong ones, and with Max, who has
   not accepted yet, first);
-  he changes them to Ivy and Max (who accept, Ivy again, first), says the
-  change is not him, and Ivy and
+  he changes them to Ivy and Max (who accept, Ivy again, first), which his
+  laptop is told his phone asked for (`device`), says the change is not him, and Ivy and
   Jo confirm it after the wait; his laptop takes Nia out of Hearth and his
   phone OKs it; a stranger starts a recovery of him with Ivy's
   invitation, his phone says it is not him and Ivy never confirms it
@@ -124,9 +124,11 @@ given, two of CARDINAL_OLD_BIN (a release the later ones cannot read; the
   meet Mo, Kai's yes is the request's own, and it says she introduced
   them, then that Mo said no (`introduced`, `refused`); Lea's calendar
   shares a space with Kai, who says no to it (`app-decline`);
-- a group handed on and started fresh (D293-D295): Ola's phone writes in
-  Barn, which she starts fresh (`group-start-fresh`), then removes the
-  phone (`carried`); she asks Pip to take Barn on, withdraws it, asks Sam,
+- a group handed on and started fresh (D293-D295, D305): Ola's phone
+  writes in Barn, which she starts fresh (`group-start-fresh`), and
+  everyone is told it was (`fresh`); she previews removing the phone, and
+  this device (refused), then removes it (`carried`), and puts aside the
+  note of whom the move left out (`group-not-added-seen`); she asks Pip to take Barn on, withdraws it, asks Sam,
   who says no, and Pip again, who takes it on (`group-hand-on`,
   `group-take-on`, `take_on`, `asked_take_on`).
 
@@ -844,7 +846,10 @@ def main():
                                         "threshold": 2, "delay": 4}).get("ok"), "Hal asks for the change")
             sees(lambda: hal.ask({"cmd": "guardians"})["changes"], "the change waits")
             sees(lambda: guarded(ivy)["changes"], "Ivy is shown the change")
-            for p in (hal, ivy, jo, mx):
+            # His laptop is told which of his devices asked (`device`, D305).
+            sees(lambda: any(c.get("device") for c in lap.ask({"cmd": "guardians"})["changes"]),
+                 "Hal's laptop is told his phone asked")
+            for p in (hal, lap, ivy, jo, mx):
                 kept.look(p)
             change = hal.ask({"cmd": "guardians"})["changes"][0]["fingerprint"]
             kept.ask(hal, {"cmd": "guardians-object", "fingerprint": change})
@@ -1717,10 +1722,18 @@ def main():
             for p in (pip, rio, sam):
                 until(lambda: any(g["group"] == fresh_barn for g in p.ask({"cmd": "groups"})["groups"]),
                       f"{p.name} follows the fresh start", 90)
-            kept.look(ola)
+            # Each told it was a fresh start (`fresh`, D305).
+            for p in (ola, pip, rio):
+                kept.look(p)
             phone.stop()
             key = next(d["key"] for d in ola.ask({"cmd": "status"})["devices"] if not d.get("this"))
+            # What removing it would leave, first (`preview`, D305).
+            kept.ask(ola, {"cmd": "remove-device", "who": bytes.fromhex(key), "preview": True})
+            this = next(d["key"] for d in ola.ask({"cmd": "status"})["devices"] if d.get("this"))
+            kept.ask(ola, {"cmd": "remove-device", "who": bytes.fromhex(this), "preview": True})
             kept.ask(ola, {"cmd": "remove-device", "who": bytes.fromhex(key), "lost": False})
+            # The note of whom a move left out, put aside with none (D305).
+            kept.ask(ola, {"cmd": "group-not-added-seen", "group": bytes.fromhex(fresh_barn)})
             g = bytes.fromhex(fresh_barn)
             pat_id, sam_id = ident(ola, pip), ident(ola, sam)
             kept.ask(ola, {"cmd": "group-hand-on", "group": g, "who": pat_id, "ask": True})

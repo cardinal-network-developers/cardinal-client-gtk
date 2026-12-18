@@ -67,8 +67,8 @@ def start(p):
     until(lambda: p.ask({"cmd": "status"}).get("ok") if p.sock.exists() else False, f"{p.name} starts", 30)
 
 
-def pair(a, b):
-    """B shows a code, and A types it."""
+def pair(a, b, admin=False):
+    """B shows a code, and A types it; with `admin`, B joins as an admin."""
     shower = subprocess.Popen([BIN, "pair"], env=b.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                               text=True)
     code = at = None
@@ -82,7 +82,7 @@ def pair(a, b):
         m = re.search(r"--at \S*:(\d+)", line)
         if m:
             at = f"127.0.0.1:{m.group(1)}"
-    a.cli("pair", code, "--at", at)
+    a.cli("pair", code, "--at", at, *(["--admin"] if admin else []))
     shower.wait(60)
 
 

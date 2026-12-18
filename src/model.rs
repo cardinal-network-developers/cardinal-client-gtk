@@ -227,6 +227,8 @@ pub struct Change {
     /// Of a change that did not stand: the device that made it was removed
     /// as lost or by a recovery, as the service says (D282).
     pub lost: bool,
+    /// It was a fresh start (D294, D305).
+    pub fresh: bool,
 }
 
 /// One member's role before and after.
@@ -255,6 +257,9 @@ pub struct Moved {
     /// In a move awaiting the person's OK: the group it moved to.
     #[cfg_attr(test, serde(deserialize_with = "crate::same_reading::ids::opt"))]
     pub to: Option<[u8; 32]>,
+    /// The move was a fresh start (D294, D305): what was deleted was left
+    /// behind.
+    pub fresh: bool,
 }
 
 /// "Bo", "Bo and Cy", "Bo, Cy and Dee".
@@ -2083,6 +2088,17 @@ pub fn remove_device_says(name: &str) -> String {
     )
 }
 
+/// What the dialog that asks first says: what removing it means, and,
+/// from a preview of the removal (`remove-device` `preview`, D305), what
+/// it added and what of its work a successor carried, which stay.
+pub fn remove_device_body(name: &str, preview: Option<&iface::RemoveDeviceReply>) -> String {
+    let mut said = vec![remove_device_says(name)];
+    if let Some(r) = preview {
+        said.extend(removal_shown(name, r));
+    }
+    said.join("\n\n")
+}
+
 /// The service says only the recovery words can (error 5): its words, and
 /// what to do.
 pub fn remove_words_says(why: &str) -> String {
@@ -2106,6 +2122,15 @@ pub fn removed_lines(r: &iface::RemoveDeviceReply, lost: bool) -> Vec<String> {
     } else {
         format!("Removed {name}. What it wrote that reached your other devices is kept.")
     }];
+    out.extend(removal_shown(name, r));
+    out
+}
+
+/// What a removal of the device `name` leaves, as `remove-device` says it,
+/// done or previewed: the devices and members it added, which stay, and
+/// what of its work a successor carried.
+fn removal_shown(name: &str, r: &iface::RemoveDeviceReply) -> Vec<String> {
+    let mut out = Vec::new();
     if let Some(keys) = r.keys_added.as_deref().filter(|k| !k.is_empty()) {
         out.push(format!(
             "{name} added {}, which stay your devices until you remove them too.",
@@ -2237,8 +2262,14 @@ impl Conversation {
             return Some(line);
         }
         if let Some(m) = &self.moved {
-            let did = changes(&m.taken_out, &m.roles, &self.name, false);
             let by = if m.by.is_empty() { "Its owner" } else { &m.by };
+            if m.fresh {
+                return Some(format!(
+                    "{by} started {}. {FRESH_LEFT}",
+                    fresh_name(&self.name)
+                ));
+            }
+            let did = changes(&m.taken_out, &m.roles, &self.name, false);
             let what = if did.is_empty() {
                 format!("{by} moved {} on.", self.name)
             } else if m.taken_out.is_empty() {
@@ -2399,7 +2430,12 @@ impl Conversation {
                 self.name
             ));
         }
-        let what = if did.is_empty() {
+        let what = if m.fresh && did.is_empty() {
+            format!(
+                "started {}, leaving behind what was deleted",
+                fresh_name(&self.name)
+            )
+        } else if did.is_empty() {
             format!("moved {} on", self.name)
         } else {
             and_list(&did)
@@ -2490,7 +2526,9 @@ fn fell_line(device: &str, c: &Change, group: &str) -> String {
             a_role(&r.to)
         ));
     }
-    if did.is_empty() {
+    if did.is_empty() && c.fresh {
+        did.push(format!("started {}", fresh_name(group)));
+    } else if did.is_empty() {
         did.push(format!("moved {group} on"));
     }
     format!("Your lost {device} {}. That was undone.", and_list(&did))
@@ -2693,6 +2731,15 @@ pub fn start_fresh_says(group: &str) -> String {
 /// The answer that starts it fresh.
 pub const START_FRESH_ANSWER: &str = "Start fresh";
 
+/// "Barn fresh": what a fresh start did to a group.
+fn fresh_name(group: &str) -> String {
+    format!("{group} fresh")
+}
+
+/// To the members a fresh start moved (D305), after who started it.
+pub const FRESH_LEFT: &str =
+    "Messages and files that were deleted were left behind, and can't be brought back here.";
+
 /// Said once it is done.
 pub fn started_fresh_line(group: &str) -> String {
     format!("Started {group} fresh. What was deleted was left behind.")
@@ -2709,6 +2756,9 @@ pub fn not_added_line(names: &[String], group: &str) -> Option<String> {
         )
     })
 }
+
+/// Beside the note: puts it aside (`group-not-added-seen`, D305).
+pub const NOT_ADDED_SEEN: &str = "OK";
 
 /// Beside one of them.
 pub fn add_again(name: &str) -> String {
@@ -2764,7 +2814,8 @@ pub fn carried_deleted_line(n: usize) -> String {
 }
 
 /// A recovery of this person's that their guardians endorsed and that is
-/// not in effect (`pending`, D292, D298): what every device of theirs
+/// not in effect (`pending`, D292, D298), or a change of their guardians
+/// another of their devices made (D305): what every device of theirs
 /// shows, above the chats, until it is in effect or something else of the
 /// same policy is, and the fingerprint to object with, none once objected.
 #[derive(Clone, Debug, PartialEq)]
@@ -2779,17 +2830,28 @@ pub const RECOVERY_ALERT: &str = "A recovery of you is under way. If this isn't 
 /// The answer: `guardians-object`.
 pub const OBJECT: &str = "Object";
 
+/// In place of Object on a device that is not an admin, which the service
+/// refuses ("only an admin device may object", identity.md).
+pub const OBJECT_ELSEWHERE: &str = "Only your admin devices can object. Object from one of them.";
+
 /// Said once the objection is sent.
 pub const OBJECTED_SAID: &str = "Your guardians now wait twice as long. Tell them it is not you.";
 
 /// Each recovery of this person's under way that the guardians endorsed,
-/// from `guardians`.
-pub fn recovery_alerts(m: &iface::GuardiansReply) -> Vec<RecoveryAlert> {
-    m.recoveries
+/// then each change of their guardians another device of theirs made, from
+/// `guardians`, as of `now` (ms, this computer's clock); with Object where
+/// this device `may_object` (an admin's).
+pub fn recovery_alerts(
+    m: &iface::GuardiansReply,
+    now: u64,
+    may_object: bool,
+) -> Vec<RecoveryAlert> {
+    let recoveries = m
+        .recoveries
         .iter()
         .filter(|r| r.pending == Some(true) && !r.in_effect)
         .map(|r| {
-            let mut lines = vec![
+            let lines = vec![
                 RECOVERY_ALERT.to_owned(),
                 format!(
                     "Someone asked your guardians to recover who you are, on a new device that \
@@ -2797,15 +2859,58 @@ pub fn recovery_alerts(m: &iface::GuardiansReply) -> Vec<RecoveryAlert> {
                     r.fingerprint, r.endorsed, r.confirmed
                 ),
             ];
-            if r.objected {
-                lines.push(OBJECTED.to_owned());
+            alert(lines, r.objected, &r.fingerprint, may_object)
+        });
+    // A change of their guardians that another of their devices made
+    // (`device`, D305), on every device but that one, in clients.md's words
+    // and the guardians page's own sentence, with Object until objected.
+    let changes = m
+        .changes
+        .iter()
+        .filter(|c| c.in_effect != Some(true))
+        .filter_map(|c| {
+            let device = c
+                .device
+                .as_deref()
+                .map(str::trim)
+                .filter(|d| !d.is_empty())?;
+            let mut lines = vec![change_alert(device)];
+            let shown = own_change(
+                c.names.as_deref().unwrap_or_default(),
+                c.threshold,
+                c.confirmed,
+                c.needed.unwrap_or(0),
+                c.waits_until_ms,
+                c.objected,
+                &c.fingerprint,
+                now,
+            );
+            if let Some(Shown::Line(line, _)) = shown.first() {
+                lines.push(line.clone());
             }
-            RecoveryAlert {
-                lines,
-                object: (!r.objected).then(|| r.fingerprint.clone()),
-            }
-        })
-        .collect()
+            Some(alert(lines, c.objected, &c.fingerprint, may_object))
+        });
+    recoveries.chain(changes).collect()
+}
+
+/// An alert's card: once objected, that it was, without Object; on a
+/// device that cannot object, where to object from.
+fn alert(mut lines: Vec<String>, objected: bool, print: &str, may_object: bool) -> RecoveryAlert {
+    if objected {
+        lines.push(OBJECTED.to_owned());
+    } else if !may_object {
+        lines.push(OBJECT_ELSEWHERE.to_owned());
+    }
+    RecoveryAlert {
+        lines,
+        object: (!objected && may_object).then(|| print.to_owned()),
+    }
+}
+
+/// The alert's first line for a change of guardians, clients.md's words:
+/// "Your phone asked to change your guardians. If this isn't you, object."
+pub fn change_alert(device: &str) -> String {
+    format!("Your {device} asked to change your guardians. If this isn't you, object.")
 }
 
 /// Above changing someone's role in a group.
@@ -11071,10 +11176,14 @@ mod tests {
             })
         };
         let of = |rs: Vec<iface::RecoveryShown>| {
-            recovery_alerts(&iface::GuardiansReply {
-                recoveries: rs,
-                ..no_guardians()
-            })
+            recovery_alerts(
+                &iface::GuardiansReply {
+                    recoveries: rs,
+                    ..no_guardians()
+                },
+                0,
+                true,
+            )
         };
         let a = of(vec![r(Some(true), false, false)]);
         assert_eq!(a.len(), 1);
@@ -11240,5 +11349,200 @@ mod tests {
             ..r
         };
         assert_eq!(review_chat(&gone, &seen, &all), None);
+    }
+
+    /// D305: the dialog that asks before removing a device says, from the
+    /// service's preview, what it added and what a successor carried of
+    /// it; with no preview (refused, or a service without one), only what
+    /// removing means.
+    #[test]
+    fn a_removal_says_what_stays_before_it_is_confirmed() {
+        let r = iface::RemoveDeviceReply {
+            dropped: 0,
+            name: "phone".into(),
+            keys_added: Some(vec!["tablet".into()]),
+            members_added: None,
+            carried: Some(vec![iface::CarriedWork {
+                group: [7; 32],
+                name: "Garden club".into(),
+                messages: vec![[1; 16]],
+                other: 0,
+            }]),
+        };
+        assert_eq!(
+            remove_device_body("phone", None),
+            remove_device_says("phone")
+        );
+        assert_eq!(
+            remove_device_body("phone", Some(&r)),
+            format!(
+                "{}\n\nphone added tablet, which stay your devices until you remove them too.\
+                 \n\nWhat phone wrote in Garden club before the group moved on stays there: 1 \
+                 message.",
+                remove_device_says("phone")
+            )
+        );
+        // A preview with nothing to show says only what removing means.
+        let quiet = iface::RemoveDeviceReply {
+            keys_added: None,
+            carried: None,
+            ..r
+        };
+        assert_eq!(
+            remove_device_body("phone", Some(&quiet)),
+            remove_device_says("phone")
+        );
+    }
+
+    /// D305: a move that was a fresh start says that what was deleted was
+    /// left behind: to the members it moved, to the person's own device
+    /// asked its OK, and of a lost device's that fell.
+    #[test]
+    fn a_fresh_start_says_what_was_deleted_was_left_behind() {
+        let fresh = Moved {
+            by: "Ana".into(),
+            fresh: true,
+            ..Moved::default()
+        };
+        let barn = Conversation {
+            name: "Barn".into(),
+            moved: Some(fresh.clone()),
+            ..Conversation::default()
+        };
+        assert_eq!(
+            barn.moved_line().as_deref(),
+            Some(
+                "Ana started Barn fresh. Messages and files that were deleted were left behind, \
+                 and can't be brought back here."
+            )
+        );
+        // Not a fresh start: as before.
+        let moved = Conversation {
+            moved: Some(Moved {
+                fresh: false,
+                ..fresh.clone()
+            }),
+            ..barn.clone()
+        };
+        assert_eq!(
+            moved.moved_line().as_deref(),
+            Some("Ana moved Barn on. It carries on here with what it had.")
+        );
+        // Made on another of the person's devices, to OK.
+        let mine = Moved {
+            device: Some("phone".into()),
+            group: Some([1; 32]),
+            to: Some([2; 32]),
+            ..fresh.clone()
+        };
+        let asked = Conversation {
+            moved: Some(mine.clone()),
+            to_confirm: vec![mine],
+            ..barn.clone()
+        };
+        assert_eq!(
+            asked.moved_line().as_deref(),
+            Some("Your phone started Barn fresh, leaving behind what was deleted. OK?")
+        );
+        // A lost device's fresh start that fell.
+        let fell = Conversation {
+            did_not_stand_changes: vec![Change {
+                device: Some("phone".into()),
+                lost: true,
+                fresh: true,
+                ..Change::default()
+            }],
+            ..barn.clone()
+        };
+        assert_eq!(
+            fell.did_not_stand_lines(&|_| false),
+            ["Your lost phone started Barn fresh. That was undone."]
+        );
+        // Read typed.
+        let typed = iface::GroupChange {
+            fresh: Some(true),
+            ..iface::new!(iface::GroupChange {
+                roles: Vec::new(),
+                taken_out: Vec::new()
+            })
+        };
+        assert!(Moved::from(&typed).fresh && Change::from(&typed).fresh);
+        assert!(
+            !Moved::from(&iface::GroupChange {
+                fresh: None,
+                ..typed
+            })
+            .fresh
+        );
+    }
+
+    /// D305: a change of the person's guardians that another of their
+    /// devices made is said above the chats, with Object, until objected;
+    /// one this device made, or a service that does not say, is not.
+    #[test]
+    fn a_change_of_guardians_from_another_device_is_alerted() {
+        let change = |device: Option<&str>, objected: bool| iface::GuardianChange {
+            device: device.map(Into::into),
+            names: Some(vec!["Ivy".into(), "Max".into()]),
+            needed: Some(2),
+            waits_until_ms: Some(10_000 + 3 * 86_400_000),
+            ..iface::new!(iface::GuardianChange {
+                confirm_delay: 0,
+                confirm_delay_text: String::new(),
+                confirmed: 0,
+                delay: 0,
+                delay_text: String::new(),
+                fingerprint: "elm stone".into(),
+                guardians: 2,
+                id: Default::default(),
+                objected: objected,
+                threshold: 2
+            })
+        };
+        let of = |cs: Vec<iface::GuardianChange>| {
+            recovery_alerts(
+                &iface::GuardiansReply {
+                    changes: cs,
+                    ..no_guardians()
+                },
+                10_000,
+                true,
+            )
+        };
+        let a = of(vec![change(Some("phone"), false)]);
+        assert_eq!(a.len(), 1);
+        assert_eq!(
+            a[0].lines[0],
+            "Your phone asked to change your guardians. If this isn't you, object."
+        );
+        assert_eq!(
+            a[0].lines[1],
+            "A change of your guardians to Ivy and Max, any 2 of them, waits for your guardians: \
+             0 of the 2 needed confirmed. They can confirm it in about 3 days. Until then your \
+             guardians stay as they are."
+        );
+        assert_eq!(a[0].object.as_deref(), Some("elm stone"));
+        // Objected: still shown, without Object.
+        let a = of(vec![change(Some("phone"), true)]);
+        assert_eq!(a[0].object, None);
+        assert_eq!(a[0].lines.last().map(String::as_str), Some(OBJECTED));
+        // On a device that is not an admin, which cannot object: said, and
+        // where to object from, without Object; a recovery the same.
+        let not_admin = recovery_alerts(
+            &iface::GuardiansReply {
+                changes: vec![change(Some("phone"), false)],
+                ..no_guardians()
+            },
+            10_000,
+            false,
+        );
+        assert_eq!(not_admin[0].object, None);
+        assert_eq!(
+            not_admin[0].lines.last().map(String::as_str),
+            Some(OBJECT_ELSEWHERE)
+        );
+        // Made on this device, or not said: the guardians page shows it.
+        assert!(of(vec![change(None, false)]).is_empty());
+        assert!(of(vec![change(Some(" "), false)]).is_empty());
     }
 }

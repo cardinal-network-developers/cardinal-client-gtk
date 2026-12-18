@@ -940,3 +940,21 @@ fn handing_on_starting_fresh_and_carried_work_are_the_same_both_ways() {
         deletions[0].clone(),
     );
 }
+
+/// D305: a removal's preview, and the not-added note put aside.
+#[test]
+fn a_removal_previewed_and_the_not_added_note_put_aside_are_the_same_both_ways() {
+    let key = "0123456789abcdef";
+    same(
+        named!({"cmd": "remove-device", "who": api::id(key), "preview": true}),
+        ui::removal(key, None, None, true),
+    );
+    same(
+        named!({"cmd": "remove-device", "who": api::id(key), "lost": false}),
+        ui::removal(key, Some(false), None, false),
+    );
+    same(
+        named!({"cmd": "group-not-added-seen", "group": api::id(&g())}),
+        ui::not_added_seen(&gb()),
+    );
+}
