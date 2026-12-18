@@ -277,6 +277,10 @@ def main():
                      if p["words"] == waiting_shown(n) and not p.get("label"))
         print("  the count at", count, flush=True)
         n.tap((int(count["x"]), int(count["y"])))
+        if not until_true(lambda: found(n, "Close", REVIEW), 5):
+            n.shot("review-5d-count-not-taken.png")
+            print("  the count's first click was not taken; again", flush=True)
+            n.tap((int(count["x"]), int(count["y"])))
         check("back in the review, Bo's says one more is marked in the conversation",
               until_true(lambda: "1 more marked Not me from here in the conversation." in lines(n, REVIEW), 20))
         check("and the keep button says Keep the rest",
