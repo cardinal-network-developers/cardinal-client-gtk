@@ -739,7 +739,9 @@ clients.md's step 7, and what comes with removing a lost device:
                            # with CARDINAL_OLD_BIN, an earlier 2 line release, a device of the
                            # person's on it that goes on syncing, nothing said of it; with
                            # software from before D113 (CARDINAL_PRE_D113_BIN) a device on it,
-                           # said not to sync, from a pairing on and after a restart. The 2
+                           # said not to sync, from a pairing on and after a restart; with
+                           # Cardinal 0.1 (CARDINAL_0_1_BIN, 0.1.31 or earlier) a code it shows,
+                           # typed in Your devices, told in the service's words (D313). The 2
                            # line has no earlier release yet and never meets 1 line software
                            # (D194): without them each says CROSS-VERSION SKIPPED
     scripts/names.py       # set up with a person's name, the device named after the machine;

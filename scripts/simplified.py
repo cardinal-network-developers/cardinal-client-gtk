@@ -24,6 +24,11 @@ by what the services hold, with screenshots to read:
   it (D113): Your devices says so of the phone; and Pat's laptop, on this
   software, adding a phone on it, which Your devices says so of from the
   pairing on, and still after the laptop's service restarts.
+- with Cardinal 0.1 (CARDINAL_0_1_BIN, 0.1.31 or earlier): Rex's laptop
+  types, in Your devices, the code a device on 0.1 shows, found on the
+  local network (loopback here), and the window says the service's own
+  sentence, "That is from Cardinal 0.1. Both devices need Cardinal
+  Contact." (D313), as it says it; nobody is added.
   These are the cross-version checks. The 2 line has no earlier release
   yet, and a 2 line service never meets 1 line software (D194), so
   without them each says CROSS-VERSION SKIPPED, which a release run
@@ -77,6 +82,13 @@ if OLD_VERSION and OLD_VERSION < FIRST:
 PRE_D113_BIN = os.environ.get("CARDINAL_PRE_D113_BIN")
 if PRE_D113_BIN and version(PRE_D113_BIN) >= D113:
     raise SystemExit(f"CARDINAL_PRE_D113_BIN is {version(PRE_D113_BIN)}, not from before D113")
+# Cardinal 0.1, the line before the fresh start: what the service says of a
+# pairing code it shows, typed here (D313, the node's
+# `pair::BEFORE_FRESH_START`), which the window shows as it is.
+V0_1_BIN = os.environ.get("CARDINAL_0_1_BIN")
+if V0_1_BIN and version(V0_1_BIN) >= (0, 2, 0):
+    raise SystemExit(f"CARDINAL_0_1_BIN is {version(V0_1_BIN)}, not of Cardinal 0.1")
+FROM_0_1 = "That is from Cardinal 0.1. Both devices need Cardinal Contact."
 # What Your devices says of a device on software from before D113.
 OLD_SOFTWARE = "Speaks something this app doesn't, so the two sync nothing."
 
@@ -538,16 +550,75 @@ def release_before(root):
     return phone, laptop
 
 
-def restart(p):
-    """`p`'s service stopped and started again, on CARDINAL2_BIN."""
+def restart(p, discovery=False):
+    """`p`'s service stopped and started again, on CARDINAL2_BIN; with
+    `discovery`, looking on the local network (loopback, as scene.py's
+    CARDINAL2_TEST_MDNS_INTERFACE says)."""
     p.stop()
     p.sock.unlink(missing_ok=True)
     p.bin = scene.BIN
     p.proc = subprocess.Popen(
-        [scene.BIN, "daemon", "--no-discovery", "--listen", f"127.0.0.1:{p.port}",
-         "--mount", str(p.mount)],
+        [scene.BIN, "daemon", *([] if discovery else ["--no-discovery"]),
+         "--listen", f"127.0.0.1:{p.port}", "--mount", str(p.mount)],
         env=p.env, stdout=open(p.home / "log-again", "wb"), stderr=subprocess.STDOUT)
     until(lambda: answers(p, {"cmd": "status"}).get("mounted"), f"{p.name} starts again", 60)
+
+
+def shown_by_0_1(root):
+    """A device on Cardinal 0.1 (CARDINAL_0_1_BIN), set up nowhere, showing
+    a code to pair, said on the local network (loopback); in a home of its
+    own, every one of 0.1's settings named, so that it never runs on this
+    computer's own service. Its service and its `pair`, and the code."""
+    home = root / "Zed"
+    (home / "files").mkdir(parents=True)
+    env = {**os.environ, "HOME": str(home), "CARDINAL_HOME": str(home / "data"),
+           "CARDINAL_SOCKET": str(home / "s"), "CARDINAL_TEST_MDNS_INTERFACE": "127.0.0.1",
+           "CARDINAL_TEST_ROUTER_MAC": "none", "CARDINAL_TEST_GATEWAY": "127.0.0.1:9",
+           "ALL_PROXY": "http://127.0.0.1:9"}
+    service = subprocess.Popen(
+        [V0_1_BIN, "daemon", "--listen", f"127.0.0.1:{scene.free_port()}", "--mount", str(home / "files")],
+        env=env, stdout=open(home / "log", "wb"), stderr=subprocess.STDOUT)
+    until((home / "s").exists, "the 0.1 device starts")
+    shower = subprocess.Popen([V0_1_BIN, "pair"], env=env, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True)
+    code = None
+    while code is None:
+        line = shower.stdout.readline()
+        if not line:
+            raise SystemExit("0.1's pair ended early")
+        m = re.fullmatch(r"cardinal pair (\S+)", line.strip())
+        code = m and m.group(1)
+    return [service, shower], code
+
+
+def from_0_1(root):
+    """Rex's laptop types the code a device on Cardinal 0.1 shows: the
+    window says the service's sentence as it is (D313)."""
+    rex = fresh(root, "Rex")
+    restart(rex, discovery=True)
+    procs, code = shown_by_0_1(root)
+    client = None
+    try:
+        client = window(root, rex.sock, root / "said-rex")
+        tap("Your devices")
+        tap("4-amber-harbor-quiet")
+        type_text(code)
+        tap("Add")
+        check("a code from Cardinal 0.1, typed in Your devices, is told in the service's words",
+              guardians.until_true(lambda: FROM_0_1 in lines(), 60) or print("  ", lines()))
+        shot("simplified-13-from-0-1.png")
+        check("and nobody is added",
+              len(answers(rex, {"cmd": "devices"}).get("devices") or []) == 1)
+        check("the window stays up", client.poll() is None)
+    finally:
+        stop(client)
+        for p in procs:
+            p.terminate()
+            try:
+                p.wait(10)
+            except subprocess.TimeoutExpired:
+                p.kill()
+    return rex
 
 
 def older_pairs(root):
@@ -656,6 +727,13 @@ def main():
                   guardians.until_true(lambda: sentence in lines(), 30))
             time.sleep(0.8)
             shot("simplified-12-older-device-after-restart.png")
+            stop(client)
+            client = None
+
+        if not V0_1_BIN:
+            cross_skipped("Cardinal 0.1: a code it shows, typed here (D313; CARDINAL_0_1_BIN)")
+        else:
+            people.append(from_0_1(root))
         check("the window stays up", client is None or client.poll() is None)
     finally:
         stop(client)
