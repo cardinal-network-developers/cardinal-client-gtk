@@ -719,14 +719,14 @@ pub mod old {
     pub fn not_saved_line(status: &Value) -> Option<String> {
         let all = status["not_saved"].as_u64().unwrap_or(0);
         let undone = status["not_saved_undone"].as_u64().unwrap_or(0).min(all);
+        let folder = model::folder_name(status["mounted"].as_str());
         let kept = match all - undone {
             0 => None,
-            1 => Some(
-                "1 change in your Cardinal folder could not be saved. It is still on this device."
-                    .to_owned(),
-            ),
+            1 => Some(format!(
+                "1 change in your {folder} folder could not be saved. It is still on this device."
+            )),
             n => Some(format!(
-                "{n} changes in your Cardinal folder could not be saved. They are still on this \
+                "{n} changes in your {folder} folder could not be saved. They are still on this \
                  device."
             )),
         };
@@ -1976,7 +1976,8 @@ fn files_show_the_same() {
             group: place.group,
             who: place.who,
         };
-        assert_eq!(by_old.heading(path), place.heading(path), "{}", c.at);
+        let folder = model::FOLDER;
+        assert_eq!(by_old.heading(path, folder), place.heading(path, folder), "{}", c.at);
     });
 }
 
@@ -1994,7 +1995,8 @@ fn status_shows_the_same() {
         assert_eq!(v["identity"].is_null(), st.identity.is_none(), "{at}");
         let sync = model::sync_line(st.progress.files_pending, st.pending_changes);
         assert_eq!(old::sync_line(v), sync, "{at}");
-        let not_saved = model::not_saved_line(st.not_saved, st.not_saved_undone);
+        let folder = model::folder_name(st.mounted.as_deref());
+        let not_saved = model::not_saved_line(st.not_saved, st.not_saved_undone, &folder);
         assert_eq!(old::not_saved_line(v), not_saved, "{at}");
         assert_eq!(old::copies_line(v), model::copies_line(st.copies.as_ref()), "{at}");
         assert_eq!(old::holder_lines(v), model::holder_lines(st.copies.as_ref()), "{at}");

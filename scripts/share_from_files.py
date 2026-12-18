@@ -110,7 +110,7 @@ def main():
         client = subprocess.Popen([CLIENT], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         time.sleep(2.5)
 
-        script = data / "nautilus" / "scripts" / "Share with Cardinal 2…"
+        script = data / "nautilus" / "scripts" / "Share with Cardinal Contact…"
         set_item(True)
         until(script.exists, "the item in Files' menu", 10)
         check("Share from Files puts an item in Files' Scripts menu", os.access(script, os.X_OK))

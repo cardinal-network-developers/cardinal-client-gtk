@@ -51,9 +51,9 @@ const WATCH: usize = RATE as usize;
 
 /// What the call page says when this computer's sound goes wrong.
 pub const NO_MICROPHONE: &str =
-    "Cardinal cannot use this computer's microphone, so they cannot hear you.";
+    "Cardinal Contact cannot use this computer's microphone, so they cannot hear you.";
 pub const NO_SPEAKERS: &str =
-    "Cardinal cannot use this computer's speakers, so you cannot hear them.";
+    "Cardinal Contact cannot use this computer's speakers, so you cannot hear them.";
 pub const QUIET_MICROPHONE: &str =
     "No sound is coming from your microphone. Check that it is on and not muted.";
 

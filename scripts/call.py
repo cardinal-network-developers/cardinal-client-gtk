@@ -118,7 +118,7 @@ class Screen:
 
     def resize(self, w, h):
         """The window to `w` by `h`, as a person dragging its corner would."""
-        self.xdo("search", "--name", "^Cardinal$", "windowsize", "%@", w, h)
+        self.xdo("search", "--name", "^Cardinal Contact$", "windowsize", "%@", w, h)
         time.sleep(0.5)
 
     def click(self, at):

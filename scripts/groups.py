@@ -54,7 +54,7 @@ from scene import CLIENT, Person, until
 OUT = Path(out_arg or scene.HERE / "shots")
 PROBE = os.environ.get("GROUPS_PROBE")
 # Clicked by their words (scripts/words.py).
-def tap(words, window="Cardinal", nth=0):
+def tap(words, window="Cardinal Contact", nth=0):
     guardians.tap(drive.W, words, window, nth=nth)
 
 
@@ -62,10 +62,10 @@ def tap_text(words):
     """Clicks the line that shows `words`: a tick's own words."""
     end = time.time() + 20
     while time.time() < end:
-        hits = guardians.found(drive.W, words, "Cardinal", label=True)
+        hits = guardians.found(drive.W, words, "Cardinal Contact", label=True)
         if hits:
             time.sleep(0.5)
-            again = guardians.found(drive.W, words, "Cardinal", label=True)
+            again = guardians.found(drive.W, words, "Cardinal Contact", label=True)
             if again and (again[0]["x"], again[0]["y"]) == (hits[0]["x"], hits[0]["y"]):
                 click((int(hits[0]["x"]), int(hits[0]["y"])))
                 return
@@ -128,14 +128,14 @@ def always_on(ana, bo, root, people):
     # only in a relationship (D166): though everyone else in Family is her
     # contact, it is not shown there until she says, and Family comes
     # unticked, as the service says it is not shared.
-    until(lambda: guardians.found(drive.W, model_share, "Cardinal"), "the new device is offered to her groups", 30)
+    until(lambda: guardians.found(drive.W, model_share, "Cardinal Contact"), "the new device is offered to her groups", 30)
     time.sleep(2.5)
     check("a new always-on device names itself in no group, though everyone else is a contact (D166)",
           reach(ana, "Family")["shared"] is False)
     shot(OUT / "groups-6b-new-device.png")
     if PROBE == "device":
         raise SystemExit(0)
-    check("the question lists Family to tick", guardians.found(drive.W, "Family", "Cardinal"))
+    check("the question lists Family to tick", guardians.found(drive.W, "Family", "Cardinal Contact"))
     tap("Family")
     time.sleep(0.5)
     tap(model_share)
@@ -297,7 +297,7 @@ def refused_added(ana, bo, dee):
     check("Dee adds Bo, whom she refused: the service says so, counted (D179)",
           guardians.until_true(lambda: book().get("refused") == 1 and book().get("refused_added"), 60))
     told = "1 person you refused is in Book club."
-    lines = lambda: guardians.lines(drive.W, "Cardinal")
+    lines = lambda: guardians.lines(drive.W, "Cardinal Contact")
     check("her window says so above the chats, naming nobody",
           guardians.until_true(lambda: told in lines(), 20))
     time.sleep(0.5)
@@ -314,11 +314,11 @@ def tap_dialog(words):
     window, not the chat of the same name in the list beside it."""
     end = time.time() + 20
     while time.time() < end:
-        hits = guardians.found(drive.W, words, "Cardinal")
+        hits = guardians.found(drive.W, words, "Cardinal Contact")
         if hits:
             p = max(hits, key=lambda h: h["x"])
             time.sleep(0.5)
-            again = [h for h in guardians.found(drive.W, words, "Cardinal") if h["x"] == p["x"]]
+            again = [h for h in guardians.found(drive.W, words, "Cardinal Contact") if h["x"] == p["x"]]
             if again and again[0]["y"] == p["y"]:
                 click((int(p["x"]), int(p["y"])))
                 return
@@ -333,7 +333,7 @@ def member(p, group, name):
 
 def owner_leaves(ana, kids, claude, window):
     """D89, the Test Group story, in Ana's window and then Kids's."""
-    lines = lambda: guardians.lines(drive.W, "Cardinal")
+    lines = lambda: guardians.lines(drive.W, "Cardinal Contact")
     g = ana.ask({"cmd": "group-create", "name": "Test Group", "people": ["Kids", "Claude"]})["group"]
     for p in (kids, claude):
         until(lambda: any(o["name"] == "Test Group" for o in p.ask({"cmd": "groups"})["offers"]),
@@ -363,8 +363,8 @@ def owner_leaves(ana, kids, claude, window):
     check("and is told, with may, whom her devices have been passing messages between",
           guardians.until_true(lambda: warning in lines() or flipped in lines(), 5))
     check("Leave anyway is greyed until someone is ticked",
-          guardians.found(drive.W, "Leave anyway", "Cardinal", sensitive=False)
-          and not guardians.found(drive.W, "Leave anyway", "Cardinal"))
+          guardians.found(drive.W, "Leave anyway", "Cardinal Contact", sensitive=False)
+          and not guardians.found(drive.W, "Leave anyway", "Cardinal Contact"))
     shot(OUT / "groups-17-who-looks-after.png")
     if PROBE == "leaving":
         raise SystemExit(0)
@@ -381,10 +381,10 @@ def owner_leaves(ana, kids, claude, window):
         guardians.until_true(lambda: "Who looks after Test Group?" in lines(), 10)
     else:
         check("Introduce them first is left out where the group does not introduce them",
-              not guardians.found(drive.W, "Introduce them first", "Cardinal"))
+              not guardians.found(drive.W, "Introduce them first", "Cardinal Contact"))
     tap_dialog("Kids")
     check("a tick un-greys Leave anyway",
-          guardians.until_true(lambda: guardians.found(drive.W, "Leave anyway", "Cardinal"), 5))
+          guardians.until_true(lambda: guardians.found(drive.W, "Leave anyway", "Cardinal Contact"), 5))
     tap("Leave anyway")
     until(lambda: member(kids, g, "Ana").get("left") is True, "kids sees that ana left", 30)
     until(lambda: member(kids, g, "You").get("role") == "admin", "kids looks after it", 30)
@@ -393,7 +393,7 @@ def owner_leaves(ana, kids, claude, window):
     shot(OUT / "groups-18-left.png")
     check("Groups you left lists Test Group, with Rejoin",
           guardians.until_true(lambda: "Groups you left" in lines()
-                               and guardians.found(drive.W, "Rejoin", "Cardinal"), 15))
+                               and guardians.found(drive.W, "Rejoin", "Cardinal Contact"), 15))
 
     # In Kids's window: nothing connects him with Claude now, and it says so.
     until(lambda: member(kids, g, "Claude").get("reach") == "none", "kids has no way to claude", 30)
@@ -467,7 +467,7 @@ def main():
             client = subprocess.Popen([CLIENT], env={**env, "CARDINAL2_SOCKET": str(p.sock)},
                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             time.sleep(2)
-            win = xdo("search", "--name", "^Cardinal$").split()
+            win = xdo("search", "--name", "^Cardinal Contact$").split()
             if win:
                 xdo("windowfocus", win[0])
 
@@ -483,7 +483,7 @@ def main():
         until(lambda: last() == "and this", "bo writes to ana", 20)
         time.sleep(1.5)
         tap("Bo")
-        lines = lambda: guardians.lines(drive.W, "Cardinal")
+        lines = lambda: guardians.lines(drive.W, "Cardinal Contact")
         check("the conversation with Bo shows his messages",
               guardians.until_true(lambda: "only between us" in lines(), 10))
 

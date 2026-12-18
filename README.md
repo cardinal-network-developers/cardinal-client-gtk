@@ -1,10 +1,11 @@
-# Cardinal for the Linux desktop (the 2 line)
+# Cardinal Contact for the Linux desktop (the 2 line)
 
-This is the window of the 2 line: it speaks to `cardinal2` (the post-quantum
+Cardinal Contact is the name a person sees: the window's title, About, the
+welcome, notifications and the desktop entry. This is the window of the 2 line: it speaks to `cardinal2` (the post-quantum
 line, from 0.2.0, interface 5) and to nothing else, and is installed beside
 the 0.1.x window without either touching the other. Its program is
 `cardinal2-gtk`, its application id `network.cardinal.Client2` (its desktop
-entry, named "Cardinal 2", and its autostart file are named by it), and its
+entry, named "Cardinal Contact", and its autostart file are named by it), and its
 own files are under `cardinal2-gtk` in the user's config, data and cache
 directories. The 0.1.x window is `cardinal-gtk`, `network.cardinal.Client`
 and `cardinal-gtk`, on the client's `main` branch. What the 2 line adds that
@@ -460,7 +461,8 @@ pointing at itself.
 
 Share from Files, in the same menu and off until chosen, puts a script in
 `~/.local/share/nautilus/scripts`, so that Files offers "Share with
-Cardinal 2…" under Scripts in its right-click menu. It hands the chosen files
+Cardinal Contact…" under Scripts (one put there as "Share with Cardinal 2…"
+is renamed when the window starts) in its right-click menu. It hands the chosen files
 to the window (`cardinal2-gtk -- FILE…`), which asks who to share them with:
 with a message they are sent in it, which also puts them in the folder
 shared with that person; without one, files from elsewhere are copied into

@@ -53,7 +53,7 @@ ASK_ROUTERS = "Ask routers on my networks"
 THIS_DEVICE = "This device asks too"
 READ_MARKERS = "Let others see when I've read their messages"
 BLUETOOTH = "Bluetooth: find people nearby with no network"
-BLUETOOTH_CLOSED = "Also while Cardinal is closed"
+BLUETOOTH_CLOSED = "Also while Cardinal Contact is closed"
 CLOSE = (1092, 29)  # the header bar's close button: the window hides, and keeps running
 
 
@@ -65,7 +65,7 @@ def prefs(screen, tab):
     time.sleep(0.3)
     screen.xdo("key", "ctrl+comma")
     time.sleep(1.2)
-    tap(screen, tab, "Cardinal")
+    tap(screen, tab, "Cardinal Contact")
     time.sleep(0.8)
 
 
@@ -184,26 +184,26 @@ def bluetooth(a, ana):
         check("the page says why it cannot be used, in the service's words, while off", said == want)
         if said != want:
             print(f"  said: {said!r}\n  want: {want!r}")
-    tap(a, BLUETOOTH, "Cardinal")
+    tap(a, BLUETOOTH, "Cardinal Contact")
     until(lambda: bt()["mode"] == "open", "on while open", 10)
-    check("the first switch: on while Cardinal is open", bt()["mode"] == "open")
+    check("the first switch: on while Cardinal Contact is open", bt()["mode"] == "open")
     check("the window is shown, and says so on its watch", bt().get("windows", 0) >= 1)
     check("and nothing is on, with no radio to use", bt()["on"] is False)
     time.sleep(1)
     a.shot("settings-9-bluetooth-open.png")
-    tap(a, BLUETOOTH_CLOSED, "Cardinal")
+    tap(a, BLUETOOTH_CLOSED, "Cardinal Contact")
     until(lambda: bt()["mode"] == "always", "on while closed too", 10)
-    check("the second switch: also while Cardinal is closed", bt()["mode"] == "always")
+    check("the second switch: also while Cardinal Contact is closed", bt()["mode"] == "always")
     time.sleep(1)
     a.shot("settings-10-bluetooth-always.png")
     at = said_line(a, "Bluetooth can't")
     said = said_at(a, at) if at else ""
     if said is not None:
         check("still saying why it cannot be used", said == want)
-    tap(a, BLUETOOTH_CLOSED, "Cardinal")
+    tap(a, BLUETOOTH_CLOSED, "Cardinal Contact")
     until(lambda: bt()["mode"] == "open", "the second off", 10)
     check("the second off again: on while open", bt()["mode"] == "open")
-    tap(a, BLUETOOTH, "Cardinal")
+    tap(a, BLUETOOTH, "Cardinal Contact")
     until(lambda: bt()["mode"] == "off", "off", 10)
     check("the first off: Bluetooth off", bt()["mode"] == "off")
     # Closed (hidden), the window no longer watches as shown.
@@ -214,7 +214,7 @@ def bluetooth(a, ana):
     check("closed, the window no longer counts as open", bt().get("windows") == 0)
 
 
-TOO_OLD = ("This computer's Bluetooth is too old for Cardinal to find people nearby. "
+TOO_OLD = ("This computer's Bluetooth is too old for Cardinal Contact to find people nearby. "
            "Wi-Fi and the internet still work.")
 
 
@@ -252,7 +252,7 @@ def too_old(root):
             check("the page says the radio is too old, plainly", said == TOO_OLD)
             if said != TOO_OLD:
                 print(f"  said: {said!r}\n  want: {TOO_OLD!r}")
-        tap(d, BLUETOOTH, "Cardinal", sensitive=None)
+        tap(d, BLUETOOTH, "Cardinal Contact", sensitive=None)
         time.sleep(1.5)
         check("the switch stays off", bt().get("mode") == "off" and bt().get("on") is False)
         d.shot("settings-12-bluetooth-stays-off.png")
@@ -303,9 +303,9 @@ def storage(root):
               until_true(lambda: held()["history_bytes"] >= 600 << 10, 30))
         e = window(":89", eve, root, "settings")
         time.sleep(2)
-        tap(e, "Storage", "Cardinal")
+        tap(e, "Storage", "Cardinal Contact")
         time.sleep(0.8)
-        tap(e, "Technical details", "Cardinal")
+        tap(e, "Technical details", "Cardinal Contact")
         time.sleep(0.8)
         tap(e, "Empty now on this device")  # scrolled to: the section is last
         # the click above empties at once; the lines before it were drawn
@@ -350,18 +350,18 @@ def storage(root):
               and until_true(lambda: "Your journal started afresh. It keeps what it noted, in less room."
                              in lines(e), 10))
         e.shot("settings-15-journal-afresh.png")
-        tap(e, "General", "Cardinal")
+        tap(e, "General", "Cardinal Contact")
         time.sleep(0.8)
         check("General says whether this device starts before anyone signs in, off",
               until_true(lambda: "Starts before anyone signs in" in lines(e), 10)
               and eve.ask({"cmd": "starts-at-boot"})["on"] is False)
-        tap(e, "Starts before anyone signs in", "Cardinal")
+        tap(e, "Starts before anyone signs in", "Cardinal Contact")
         check("on, the service is told so",
               until_true(lambda: eve.ask({"cmd": "starts-at-boot"})["on"] is True, 15))
         # As the reply says it: here there is no keyring, so the files
         # were kept for that reason before, and still are (`why` missing).
         kept = eve.ask({"cmd": "starts-at-boot"})["secrets"]
-        files = "Cardinal keeps this device's secrets in files only your account can read"
+        files = "Cardinal Contact keeps this device's secrets in files only your account can read"
         files += (f": {kept['why_words']}." if kept.get("why_words")
                   else ", since it starts before anyone signs in." if kept.get("why") == "starts at boot"
                   else "")
@@ -369,7 +369,7 @@ def storage(root):
               until_true(lambda: any(x.startswith(files) for x in lines(e)), 15))
         print("  said of the secrets:", [x for x in lines(e) if "secrets" in x], kept, flush=True)
         e.shot("settings-16-starts-at-boot.png")
-        tap(e, "Starts before anyone signs in", "Cardinal")
+        tap(e, "Starts before anyone signs in", "Cardinal Contact")
         check("off again, so is the service",
               until_true(lambda: eve.ask({"cmd": "starts-at-boot"})["on"] is False, 15))
 
@@ -428,7 +428,7 @@ def main():
         seen.append(a)
         time.sleep(2)
         a.shot("settings-1-notice.png")
-        tap(a, NOTICE_NO, "Cardinal")
+        tap(a, NOTICE_NO, "Cardinal Contact")
         until(lambda: network(ana)["answered"], "the answer is kept", 10)
         n = network(ana)
         check("No from the notice is kept: not hers, and not asked again",
@@ -436,29 +436,29 @@ def main():
         time.sleep(1)
         a.shot("settings-2-said-no.png")
 
-        tap(a, "Menu", "Cardinal")
+        tap(a, "Menu", "Cardinal Contact")
         time.sleep(0.8)
         a.shot("settings-3-menu.png")
         prefs(a, "Network")
         a.shot("settings-4-page.png")
-        tap(a, MY_NETWORK, "Cardinal")
+        tap(a, MY_NETWORK, "Cardinal Contact")
         until(lambda: network(ana)["mine"] is True, "marked hers", 10)
         check("Preferences marks the network hers", True)
-        tap(a, MY_NETWORK, "Cardinal")
+        tap(a, MY_NETWORK, "Cardinal Contact")
         until(lambda: network(ana)["mine"] is False, "marked not hers", 10)
         check("and not hers again", network(ana)["answered"] is True)
 
-        tap(a, ASK_ROUTERS, "Cardinal")
+        tap(a, ASK_ROUTERS, "Cardinal Contact")
         until(lambda: router(ana)["everywhere"] is False, "routers off everywhere", 10)
         check("asking routers is turned off for all her devices", router(ana)["on"] is False)
-        tap(a, ASK_ROUTERS, "Cardinal")
+        tap(a, ASK_ROUTERS, "Cardinal Contact")
         until(lambda: router(ana)["everywhere"] is True, "routers on everywhere", 10)
         check("and on again", True)
-        tap(a, THIS_DEVICE, "Cardinal")
+        tap(a, THIS_DEVICE, "Cardinal Contact")
         until(lambda: router(ana)["this_device"] is False, "routers off here", 10)
         r = router(ana)
         check("this device alone stops asking", r["everywhere"] is True and r["on"] is False)
-        tap(a, THIS_DEVICE, "Cardinal")
+        tap(a, THIS_DEVICE, "Cardinal Contact")
         until(lambda: router(ana)["this_device"] is True, "routers on here", 10)
         check("and asks again", router(ana)["on"] is True)
 
@@ -468,7 +468,7 @@ def main():
         else:
             check("read markers are on unless turned off", markers["on"] is True)
             prefs(a, "General")
-            tap(a, READ_MARKERS, "Cardinal")
+            tap(a, READ_MARKERS, "Cardinal Contact")
             until(lambda: ana.ask({"cmd": "read-markers"})["on"] is False, "read markers off", 10)
             check("the switch turns read markers off", True)
             time.sleep(0.8)
@@ -478,20 +478,20 @@ def main():
                   "Ben's message arrives", 20)
             a.xdo("key", "Escape")
             time.sleep(0.6)
-            tap(a, "Ben", "Cardinal")
+            tap(a, "Ben", "Cardinal Contact")
             time.sleep(3)
             check("with them off, Ben does not see that Ana read it",
                   last_state(ben, "did you read this?") != "read")
             a.shot("settings-6-read-unseen.png")
             prefs(a, "General")
-            tap(a, READ_MARKERS, "Cardinal")
+            tap(a, READ_MARKERS, "Cardinal Contact")
             until(lambda: ana.ask({"cmd": "read-markers"})["on"] is True, "read markers on", 10)
             ben.cli("say", "Ana", "and this?")
             until(lambda: any(c["unread"] for c in ana.ask({"cmd": "conversations"})["conversations"]),
                   "the second arrives", 20)
             a.xdo("key", "Escape")
             time.sleep(0.6)
-            tap(a, "Ben", "Cardinal")
+            tap(a, "Ben", "Cardinal Contact")
             until(lambda: last_state(ben, "and this?") == "read", "Ben sees it read", 20)
             check("on again, Ben sees what she read", True)
         bluetooth(a, ana)
@@ -502,7 +502,7 @@ def main():
         screens = [c]
         seen.append(c)
         time.sleep(2)
-        tap(c, NOTICE_YES, "Cardinal")
+        tap(c, NOTICE_YES, "Cardinal Contact")
         until(lambda: network(cy)["answered"], "Cy's answer is kept", 10)
         check("Yes from the notice marks Cy's network his", network(cy)["mine"] is True)
         time.sleep(1)

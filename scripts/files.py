@@ -29,7 +29,7 @@ from scene import CLIENT, Person, until
 
 OUT = Path(out_arg or scene.HERE / "shots")
 # Clicked by words (scripts/words.py), through drive.tap.
-def tap(words, window="Cardinal", nth=0):
+def tap(words, window="Cardinal Contact", nth=0):
     guardians.tap(drive.W, words, window, nth=nth)
 
 
@@ -39,7 +39,7 @@ def place(words, label=True, where=lambda p: p["x"] > 330):
     end = time.time() + 20
     last = None
     while time.time() < end:
-        hits = [p for p in guardians.found(drive.W, words, "Cardinal", sensitive=None, label=label)
+        hits = [p for p in guardians.found(drive.W, words, "Cardinal Contact", sensitive=None, label=label)
                 if where(p)]
         if hits:
             at = (int(hits[0]["x"]), int(hits[0]["y"]))
@@ -135,7 +135,7 @@ def main():
         env.pop("WAYLAND_DISPLAY", None)
         client = subprocess.Popen([CLIENT], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         time.sleep(2)
-        win = xdo("search", "--name", "^Cardinal$").split()
+        win = xdo("search", "--name", "^Cardinal Contact$").split()
         if win:
             xdo("windowfocus", win[0])
 
@@ -186,7 +186,7 @@ def main():
             last = None
             for _ in range(20):
                 now = [(int(p["x"]), int(p["y"])) for p in
-                       guardians.found(drive.W, words, "Cardinal", sensitive=None, label=label)
+                       guardians.found(drive.W, words, "Cardinal Contact", sensitive=None, label=label)
                        if p["x"] > 330]
                 if now == last:
                     return now
@@ -198,13 +198,13 @@ def main():
         check(f"its search is on the title's line, between it and the menu ({titles} {search} {more})",
               titles and search and more and abs(search[0][1] - titles[0][1]) < 30
               and titles[0][0] < search[0][0] < more[0][0])
-        xdo("search", "--name", "^Cardinal$", "windowsize", 1500, 900)
+        xdo("search", "--name", "^Cardinal Contact$", "windowsize", 1500, 900)
         time.sleep(1.5)
         wide = shown("More", False)
         shot(OUT / "files-2b-wide.png")
         check(f"made larger, Files fills the window: its menu is at the right edge ({wide})",
               wide and wide[0][0] > 1500 - 80)
-        xdo("search", "--name", "^Cardinal$", "windowsize", 1120, 720)
+        xdo("search", "--name", "^Cardinal Contact$", "windowsize", 1120, 720)
         time.sleep(1.5)
         tap("Your devices")
         time.sleep(1)
@@ -365,7 +365,7 @@ def main():
         tap("Files")  # at the top, where New folder left it
         click(place("Groups"))
         said = lambda words: any(p["x"] > 330 for p in
-                                 guardians.found(drive.W, words, "Cardinal", sensitive=None, label=True))
+                                 guardians.found(drive.W, words, "Cardinal Contact", sensitive=None, label=True))
         until(lambda: said("A folder for each group you're in"), "the heading of Groups", 10)
         check("Groups says it holds a folder for each group", True)
         click(place("Family"))

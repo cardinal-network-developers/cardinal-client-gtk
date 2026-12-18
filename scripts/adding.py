@@ -63,11 +63,11 @@ def check(what, ok):
     print(("PASS  " if ok else "FAIL  ") + what, flush=True)
 
 
-def tap(words, window="Cardinal", nth=0):
+def tap(words, window="Cardinal Contact", nth=0):
     guardians.tap(drive.W, words, window, nth=nth)
 
 
-def tap_text(words, window="Cardinal"):
+def tap_text(words, window="Cardinal Contact"):
     """Clicks the line that shows `words`: a tick's own words."""
     end = time.time() + 20
     while time.time() < end:
@@ -205,7 +205,7 @@ def requests_wait(ana, bo, cy, dee):
     """Off, Introduce people who ask to meet leaves requests to Ana."""
     garden = bytes.fromhex(group(ana, "Garden")["group"])
     check("Details of a group she owns has Introduce people who ask to meet, on (D167)",
-          guardians.until_true(lambda: guardians.found(drive.W, UNASKED, "Cardinal"), 10)
+          guardians.until_true(lambda: guardians.found(drive.W, UNASKED, "Cardinal Contact"), 10)
           and group(ana, "Garden").get("introduce_unasked") is True)
     tap(UNASKED)
     check("off, her devices no longer introduce there unasked",
@@ -226,7 +226,7 @@ def requests_wait(ana, bo, cy, dee):
     check("the service says the request was introduced, and the card that it waits for Cy",
           guardians.until_true(lambda: any(r.get("introduced") for r in requests(ana)), 20)
           and shows("You asked Cy whether to meet Bo. This waits for their answer."))
-    check("and offers it no more", not guardians.found(drive.W, "Introduce them", "Cardinal"))
+    check("and offers it no more", not guardians.found(drive.W, "Introduce them", "Cardinal Contact"))
     i = cy.ask({"cmd": "introductions"})["introductions"][0]
     cy.ask({"cmd": "introduction-accept", "id": i["id"]})
     check("Cy says yes, and Bo and Cy are contacts",
@@ -248,7 +248,7 @@ def requests_wait(ana, bo, cy, dee):
     check("Bo says no: the service says the request was refused (D286)",
           guardians.until_true(lambda: any(r.get("refused") for r in requests(ana)), 60))
     check("and the card says Bo said no, offering Introduce them no more",
-          shows("Bo said no.") and not guardians.found(drive.W, "Introduce them", "Cardinal"))
+          shows("Bo said no.") and not guardians.found(drive.W, "Introduce them", "Cardinal Contact"))
     shot(OUT / "adding-5b-refused.png")
     tap("No thanks")
     check("No thanks declines it: the service lists it no longer",
@@ -272,7 +272,7 @@ def again(ana, bo, cy, window, root):
     line = "wants to reach you again. This is your contact “Bo”."
     check("Cy's window says Bo wants to reach him again, his contact “Bo” (D257)",
           guardians.until_true(lambda: any(l.startswith("Ana says") and l.endswith(line)
-                                           for l in lines("Cardinal")), 20))
+                                           for l in lines("Cardinal Contact")), 20))
     time.sleep(0.5)
     shot(OUT / "adding-7-reach-again.png")
     tap("Meet again")
@@ -306,7 +306,7 @@ def rejoin(ana, root):
     shot(OUT / "adding-7b-rejoined.png")
     tap("Change")
     check("Change opens Garden's Details, where the choice is",
-          guardians.until_true(lambda: guardians.found(drive.W, SHARE_HERE, "Cardinal", label=True), 15))
+          guardians.until_true(lambda: guardians.found(drive.W, SHARE_HERE, "Cardinal Contact", label=True), 15))
     shot(OUT / "adding-7c-change.png")
     tap("Details")
 
@@ -362,11 +362,11 @@ def programs(ana, bo, root):
     until(lambda: ana.ask({"cmd": "app-offers"})["offers"], "Ana is offered Picking days", 60)
     check("the offer waits above her chats",
           guardians.until_true(lambda: any(l.startswith("Bo shared Picking days with you")
-                                           for l in lines("Cardinal")), 20))
+                                           for l in lines("Cardinal Contact")), 20))
     check("asking about her always-on device (D166: asked in the window that accepts it, D280)",
           any(l.startswith("Sharing your always-on device helps the people in Picking days reach you")
-              for l in lines("Cardinal"))
-          and guardians.found(drive.W, "Join and share it", "Cardinal"))
+              for l in lines("Cardinal Contact"))
+          and guardians.found(drive.W, "Join and share it", "Cardinal Contact"))
     shot(OUT / "adding-9-app-offer.png")
     tap("Join and share it")
     check("Join and share it takes it up",
@@ -384,13 +384,13 @@ def programs(ana, bo, root):
     until(lambda: ana.ask({"cmd": "app-offers"})["offers"], "Ana is offered Mowing days", 60)
     check("Mowing days waits above her chats, with No thanks",
           guardians.until_true(lambda: any(l.startswith("Bo shared Mowing days with you")
-                                           for l in lines("Cardinal")), 20)
-          and guardians.found(drive.W, "No thanks", "Cardinal"))
+                                           for l in lines("Cardinal Contact")), 20)
+          and guardians.found(drive.W, "No thanks", "Cardinal Contact"))
     tap("No thanks")
     check("No thanks says no to it: the service lists it no longer (`app-decline`)",
           guardians.until_true(lambda: not ana.ask({"cmd": "app-offers"})["offers"], 30)
           and guardians.until_true(lambda: not any(l.startswith("Bo shared Mowing days")
-                                                   for l in lines("Cardinal")), 15))
+                                                   for l in lines("Cardinal Contact")), 15))
 
 
 def main():
@@ -432,12 +432,12 @@ def main():
                                                      "XDG_DATA_HOME": str(root / "data" / p.name)},
                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             time.sleep(2)
-            win = xdo("search", "--name", "^Cardinal$").split()
+            win = xdo("search", "--name", "^Cardinal Contact$").split()
             if win:
                 xdo("windowfocus", win[0])
 
         window(ana)
-        until(lambda: guardians.found(drive.W, "New chat", "Cardinal"), "the window is up", 20)
+        until(lambda: guardians.found(drive.W, "New chat", "Cardinal Contact"), "the window is up", 20)
         new_group(ana, at)
         join(bo, "Garden")
         join(cy, "Shed")

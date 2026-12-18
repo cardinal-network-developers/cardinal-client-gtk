@@ -117,7 +117,7 @@ def main():
         env.pop("WAYLAND_DISPLAY", None)
         client = subprocess.Popen([CLIENT], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         time.sleep(2)
-        win = xdo("search", "--name", "^Cardinal$").split()
+        win = xdo("search", "--name", "^Cardinal Contact$").split()
         if win:
             xdo("windowfocus", win[0])
         shot(OUT / "copies-1-alone.png")
@@ -126,8 +126,8 @@ def main():
         # service says it here, the disk not encrypted or not known to be.
         disk = (alpha.ask({"cmd": "status"}).get("secrets") or {}).get("disk")
         screen = Win(drive.DISPLAY, root / "places.json", xdo, OUT)
-        secrets = lambda: [x for x in guardians.lines(screen, "Cardinal")
-                           if x.startswith("Cardinal keeps this device's secrets in files")
+        secrets = lambda: [x for x in guardians.lines(screen, "Cardinal Contact")
+                           if x.startswith("Cardinal Contact keeps this device's secrets in files")
                            or x.startswith("This device's secrets are kept safe by")]
         check("This device says how its secrets are kept",
               guardians.until_true(lambda: len(secrets()) == 1, 20))

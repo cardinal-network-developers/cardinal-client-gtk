@@ -58,7 +58,7 @@ def on_screen(screen):
         listed = json.loads(screen.places.read_text())
     except (OSError, ValueError):
         return []
-    return [p for p in listed if p["window"] == "Cardinal"]
+    return [p for p in listed if p["window"] == "Cardinal Contact"]
 
 
 def shows(screen, start):
@@ -80,7 +80,7 @@ def tap_under(screen, line, words, secs=20):
     last = None
     while time.time() < end:
         ly = label_y(screen, line)
-        hits = [p for p in found(screen, words, "Cardinal")
+        hits = [p for p in found(screen, words, "Cardinal Contact")
                 if ly is not None and 0 < p["y"] - ly < 90]
         if hits:
             at = (int(hits[0]["x"]), int(hits[0]["y"]))
@@ -99,7 +99,7 @@ def tap_under(screen, line, words, secs=20):
 def under(screen, line, words):
     """What shows `words` just under the line `line`, sensitive or not."""
     ly = label_y(screen, line)
-    return [p for p in found(screen, words, "Cardinal", sensitive=None)
+    return [p for p in found(screen, words, "Cardinal Contact", sensitive=None)
             if ly is not None and 0 < p["y"] - ly < 90]
 
 
@@ -111,7 +111,7 @@ def close_more_info(screen, title):
     end = time.time() + 10
     while time.time() < end:
         ty = label_y(screen, title)
-        hits = sorted(found(screen, "Close", "Cardinal"), key=lambda p: abs(p["y"] - (ty or 0)))
+        hits = sorted(found(screen, "Close", "Cardinal Contact"), key=lambda p: abs(p["y"] - (ty or 0)))
         # The window's own Close is at the top; the dialog's beside its title.
         hits = [p for p in hits if ty is not None and abs(p["y"] - ty) < 30]
         if hits:
@@ -165,14 +165,14 @@ def main():
         before, after = "Mum, I can keep your mail for you.", "It is on the box in the hall."
         daniel.cli("say", her, before)
         check("Grandma's window shows his first message",
-              until_true(lambda: before in lines(g, "Cardinal"), 30))
+              until_true(lambda: before in lines(g, "Cardinal Contact"), 30))
         mark = server.mark()
         offered = daniel.ask({"cmd": "host-offer", "who": her})
         check("Daniel offers to host her, on his device with a mailbox",
               any("mailbox" in o["services"] for o in offered.get("on") or []))
         offer_line = f"{him} offers to keep your messages while you're offline."
         check("Grandma's window shows the offer as a card",
-              until_true(lambda: offer_line in lines(g, "Cardinal"), 30))
+              until_true(lambda: offer_line in lines(g, "Cardinal Contact"), 30))
         for b in ("Accept", "Decline", "More info"):
             check(f"with {b} on it", until_true(lambda: under(g, offer_line, b), 10))
         check("and a notification says so",
@@ -189,10 +189,10 @@ def main():
         check("with no Accept on his", not under(d, mine_line, "Accept"))
         check("Tablet shows the offer too, from her relationship space",
               until_true(lambda: f"{him_t} offers to keep your messages while you're offline."
-                         in lines(t, "Cardinal"), 60))
+                         in lines(t, "Cardinal Contact"), 60))
         time.sleep(1.5)
         daniel.cli("say", her, after)
-        check("his next message comes", until_true(lambda: after in lines(g, "Cardinal"), 30))
+        check("his next message comes", until_true(lambda: after in lines(g, "Cardinal Contact"), 30))
         time.sleep(1)
         yb, yc, ya = label_y(g, before), label_y(g, offer_line), label_y(g, after)
         check(f"the card is between the two messages, in time order ({yb} < {yc} < {ya})",
@@ -205,9 +205,9 @@ def main():
         # service's own under Technical details.
         tap_under(g, offer_line, "More info")
         title = f"Keeping messages with {him}"
-        opened = lambda: title in lines(g, "Cardinal")
+        opened = lambda: title in lines(g, "Cardinal Contact")
         check("More info opens the detail", until_true(opened, 10))
-        shown = lines(g, "Cardinal")
+        shown = lines(g, "Cardinal Contact")
         gives = f"Messages sent to you while your devices are off wait on {him}'s devices until you're back."
         check("it says what it gives, in a plain sentence", gives in shown)
         check("and names no device by its id",
@@ -217,11 +217,11 @@ def main():
         check("the service's words are folded away", sees not in shown)
         time.sleep(0.6)
         g.shot("card-4-grandma-more-info.png")
-        tap(g, "Technical details", "Cardinal")
+        tap(g, "Technical details", "Cardinal Contact")
         check("Technical details: what his devices see, in the service's words",
-              until_true(lambda: sees in lines(g, "Cardinal"), 10))
+              until_true(lambda: sees in lines(g, "Cardinal Contact"), 10))
         check("and the device serving her, with what it gives",
-              any(": reachable from outside; gives a mailbox" in l for l in lines(g, "Cardinal")))
+              any(": reachable from outside; gives a mailbox" in l for l in lines(g, "Cardinal Contact")))
         close_more_info(g, title)
         check("its header bar's Close closes it", until_true(lambda: not opened(), 10))
 
@@ -235,7 +235,7 @@ def main():
         check("with no Accept or Decline left",
               not under(g, kept, "Accept") and not under(g, kept, "Decline"))
         line = next(p["words"] for p in on_screen(g) if p["words"].startswith(kept))
-        tap(g, line, "Cardinal")
+        tap(g, line, "Cardinal Contact")
         check("the line opens More info", until_true(opened, 10))
         close_more_info(g, title)
         until_true(lambda: not opened(), 10)
@@ -268,9 +268,9 @@ def main():
         # Again, and she declines on the card.
         daniel.ask({"cmd": "host-offer", "who": her})
         check("a new offer is a card of its own",
-              until_true(lambda: offer_line in lines(g, "Cardinal") and under(g, offer_line, "Decline"), 30))
+              until_true(lambda: offer_line in lines(g, "Cardinal Contact") and under(g, offer_line, "Decline"), 30))
         check("only the newest card is live: one Accept",
-              len(found(g, "Accept", "Cardinal")) == 1)
+              len(found(g, "Accept", "Cardinal Contact")) == 1)
         g.shot("card-8b-grandma-offered-again.png")
         tap_under(g, offer_line, "Decline")
         check("Decline on the card ends the offer",
@@ -281,7 +281,7 @@ def main():
               until_true(lambda: shows(d, f"{her} declined · "), 30))
         check("the earlier card still says it ended",
               shows(g, f"{him} no longer keeps your messages · "))
-        check("and no card is live", not found(g, "Accept", "Cardinal"))
+        check("and no card is live", not found(g, "Accept", "Cardinal Contact"))
         # After the note at the bottom has gone.
         time.sleep(5)
         g.shot("card-9-grandma-declined.png")

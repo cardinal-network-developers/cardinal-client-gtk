@@ -3197,10 +3197,7 @@ fn build_files() -> (gtk::ScrolledWindow, Files) {
     let words = column(0);
     words.set_hexpand(true);
     let title = label("Files", &["title-2"]);
-    let note = label(
-        "Your Cardinal folder, the same on every device you own",
-        &["dim-label"],
-    );
+    let note = label(&model::folder_line(model::FOLDER), &["dim-label"]);
     words.append(&title);
     words.append(&note);
     head.append(&words);
@@ -3528,7 +3525,7 @@ fn build_settings(
     for (words, why, action) in [
         (
             "Open at login",
-            "Cardinal starts with no window, and tells of messages and calls.",
+            "Cardinal Contact starts with no window, and tells of messages and calls.",
             "app.autostart",
         ),
         (
@@ -3560,7 +3557,7 @@ fn build_settings(
     general.add(&on_computer);
     let about_group = adw::PreferencesGroup::new();
     let about_row = adw::ActionRow::builder()
-        .title("About Cardinal")
+        .title("About Cardinal Contact")
         .activatable(true)
         .action_name("app.about")
         .build();
@@ -3846,7 +3843,7 @@ fn build_setup() -> (gtk::ScrolledWindow, Setup) {
     steps.set_vhomogeneous(false);
 
     let start = column(14);
-    start.append(&label("Welcome to Cardinal", &["title-2"]));
+    start.append(&label("Welcome to Cardinal Contact", &["title-2"]));
     start.append(&label(
         "There is no account. Your name and your files stay on your own devices.",
         &["dim-label"],
@@ -3862,7 +3859,7 @@ fn build_setup() -> (gtk::ScrolledWindow, Setup) {
     let begin = gtk::Button::with_label("This is my first device");
     begin.add_css_class("suggested-action");
     start.append(&begin);
-    let add_device = gtk::Button::with_label("I already use Cardinal on another device");
+    let add_device = gtk::Button::with_label("I already use Cardinal Contact on another device");
     start.append(&add_device);
     let lost = gtk::Button::with_label("I lost my devices");
     lost.add_css_class("flat");
@@ -3876,7 +3873,7 @@ fn build_setup() -> (gtk::ScrolledWindow, Setup) {
     asking.append(&label(crate::steps::title(1), &["title-2"]));
     let how = label(
         "Ask one of your guardians for a recovery invitation. They make it in \
-         Cardinal, under People you guard, and send it to you or show it to you. \
+         Cardinal Contact, under People you guard, and send it to you or show it to you. \
          Paste or type it here.",
         &["dim-label"],
     );
@@ -3943,7 +3940,7 @@ fn build_setup() -> (gtk::ScrolledWindow, Setup) {
     reading.append(&label("Another guardian", &["heading"]));
     let another_how = label(
         "Paste another guardian's recovery invitation, or, if they are here with you, \
-         make one for them to take up in Cardinal.",
+         make one for them to take up in Cardinal Contact.",
         &["dim-label"],
     );
     another_how.set_wrap(true);
@@ -4341,7 +4338,7 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
     // Nothing chosen yet.
     let nobody = adw::StatusPage::builder()
         .icon_name("chat-message-new-symbolic")
-        .title("Cardinal")
+        .title(crate::NAME)
         .description("Pick a chat, or invite someone.")
         .build();
     // The service isn't running: what it says can be marked and copied, to
@@ -4385,7 +4382,7 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
 
     // The content's header bar: the conversation's face, name and
     // presence, or the page's title; Call, Video and Details in a chat.
-    let page_title = adw::WindowTitle::new("Cardinal", "");
+    let page_title = adw::WindowTitle::new(crate::NAME, "");
     let header_title = gtk::Stack::new();
     header_title.add_named(&page_title, Some("page"));
     header_title.add_named(&chat.head, Some("chat"));
@@ -4411,7 +4408,7 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
     content_view.add_top_bar(&kept_bar);
     content_view.set_content(Some(&stack));
     let content = adw::NavigationPage::builder()
-        .title("Cardinal")
+        .title(crate::NAME)
         .tag("content")
         .child(&content_view)
         .build();
@@ -4451,7 +4448,7 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
 
     let window = adw::ApplicationWindow::builder()
         .application(app)
-        .title("Cardinal")
+        .title(crate::NAME)
         .default_width(1120)
         .default_height(720)
         .width_request(360)
@@ -4692,7 +4689,7 @@ fn app_menu(app: &gtk::Application) -> gtk::MenuButton {
     menu.append_section(None, &first);
     let last = gio::Menu::new();
     last.append(Some("Keyboard shortcuts"), Some("app.shortcuts"));
-    last.append(Some("About Cardinal"), Some("app.about"));
+    last.append(Some("About Cardinal Contact"), Some("app.about"));
     last.append(Some("Quit"), Some("app.quit"));
     menu.append_section(None, &last);
     let button = gtk::MenuButton::new();
@@ -4847,7 +4844,7 @@ fn app_actions(ui: &Rc<Ui>) {
     let u = ui.clone();
     about_cardinal.connect_activate(move |_, _| {
         let d = adw::AboutDialog::builder()
-            .application_name("Cardinal")
+            .application_name(crate::NAME)
             .application_icon(crate::APP_ID)
             .version(env!("CARGO_PKG_VERSION"))
             .license_type(gtk::License::MitX11)
@@ -4872,6 +4869,7 @@ fn app_actions(ui: &Rc<Ui>) {
     app.add_action(&autostart);
 
     // Files' right-click menu, under Scripts, offers to share what is chosen.
+    let _ = notices::rename_files_item();
     let offered = notices::files_item_path().exists();
     let files_item = gio::SimpleAction::new_stateful("files-item", None, &offered.to_variant());
     let u = ui.clone();
@@ -5144,7 +5142,7 @@ fn head_for_page(ui: &Rc<Ui>) {
         "add" => "New chat".to_owned(),
         "settings" => "Preferences".to_owned(),
         "call" => "Call".to_owned(),
-        _ => "Cardinal".to_owned(),
+        _ => crate::NAME.to_owned(),
     };
     ui.header_title
         .set_visible_child_name(if chat { "chat" } else { "page" });
@@ -5435,11 +5433,11 @@ async fn gone(ui: &Rc<Ui>) {
 }
 
 /// The title of the page in place of everything where nothing answers.
-const AWAY: &str = "Cardinal isn't running";
+const AWAY: &str = "Cardinal Contact isn't running";
 /// And where one is there and says nothing.
-const SILENT: &str = "Cardinal isn't answering";
+const SILENT: &str = "Cardinal Contact isn't answering";
 /// And where a service answers that this window cannot speak with.
-const ANOTHER_VERSION: &str = "Cardinal speaks something else";
+const ANOTHER_VERSION: &str = "Cardinal Contact speaks something else";
 
 /// Where this window notes the always-on devices it has seen for one
 /// person's data, so that it asks about a new one once.
@@ -6035,7 +6033,7 @@ async fn load(ui: &Rc<Ui>) {
         ui.away.set_text(if running {
             service::NOT_READ
         } else {
-            "Cardinal is not running on this computer."
+            "Cardinal Contact is not running on this computer."
         });
         ui.whole.set_visible_child_name("away");
         return;
@@ -6057,7 +6055,11 @@ async fn load(ui: &Rc<Ui>) {
     }
     ui.sync
         .set_text(&model::sync_line(status.progress.files_pending, status.pending_changes));
-    let not_saved = model::not_saved_line(status.not_saved, status.not_saved_undone);
+    let not_saved = model::not_saved_line(
+        status.not_saved,
+        status.not_saved_undone,
+        &model::folder_name(status.mounted.as_deref()),
+    );
     ui.not_saved.set_text(not_saved.as_deref().unwrap_or(""));
     ui.not_saved.set_visible(not_saved.is_some());
     draw_trust(ui, &status);
@@ -12240,7 +12242,7 @@ async fn load_files(ui: &Rc<Ui>, status: &iface::StatusReply) {
         return;
     };
     let place = model::Place::from(&v.place);
-    let (title, note) = place.heading(&path);
+    let (title, note) = place.heading(&path, &model::folder_name(status.mounted.as_deref()));
     ui.files.title.set_text(&title);
     ui.files.note.set_text(&note);
     ui.files
@@ -14755,7 +14757,7 @@ fn invite_guardian_here(ui: &Rc<Ui>, first: bool) {
                     &u,
                     "For a guardian here",
                     "For a guardian here with you",
-                    "They take it up in Cardinal, under New chat, Use an invitation, or by scanning it, and \
+                    "They take it up in Cardinal Contact, under New chat, Use an invitation, or by scanning it, and \
                      choose whom it is for. Only someone who guards you can use it; anyone \
                      else's device tells them so, and sends nothing back.",
                     &v.code,

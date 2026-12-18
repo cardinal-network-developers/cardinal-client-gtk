@@ -40,11 +40,11 @@ results = []
 W = None
 
 
-def tap(words, window="Cardinal", nth=0, secs=20):
+def tap(words, window="Cardinal Contact", nth=0, secs=20):
     guardians.tap(W, words, window, nth=nth, secs=secs)
 
 
-def place(words, label=True, window="Cardinal", where=None, secs=20):
+def place(words, label=True, window="Cardinal Contact", where=None, secs=20):
     """Where `words` show, once two reports agree: a line by default."""
     end = time.time() + secs
     last = None
@@ -371,7 +371,7 @@ def main():
         for n, text in enumerate(("first notes\n", "second notes\n")):
             notes.write_text(text)
             bo.ask({"cmd": "say", "who": "Ana", "text": f"notes {n}", "attach": [str(notes)]})
-        tiles = lambda: guardians.found(W, "notes.txt", "Cardinal", sensitive=None, label=True)
+        tiles = lambda: guardians.found(W, "notes.txt", "Cardinal Contact", sensitive=None, label=True)
         until(lambda: len(tiles()) == 2, "both notes shown", 15)
         time.sleep(1)
         got = []
@@ -394,7 +394,7 @@ def main():
         time.sleep(1.5)
         shot("polish-gtk-12-plus.png")
         check("with a camera, the + offers Take a photo",
-              guardians.until_true(lambda: guardians.found(W, "Take a photo", "Cardinal"), 5))
+              guardians.until_true(lambda: guardians.found(W, "Take a photo", "Cardinal Contact"), 5))
         tap("Take a photo")
         time.sleep(3)
         shot("polish-gtk-13-camera.png")
@@ -453,7 +453,7 @@ def main():
         # The folder, in the call: its line says so. Until then the places
         # reported are the call's page, and a click on list.txt where the
         # folder was before the call went to nothing.
-        until(lambda: any(l.startswith("On a call with Bo") for l in guardians.lines(W, "Cardinal")),
+        until(lambda: any(l.startswith("On a call with Bo") for l in guardians.lines(W, "Cardinal Contact")),
               "the folder shown in the call", 20)
         time.sleep(0.5)
         shot("polish-gtk-18-shared-from-call.png")
@@ -501,8 +501,8 @@ def main():
         time.sleep(2.5)
         shot("polish-gtk-15-no-camera.png")
         check("where no camera is found, Take a photo is not offered",
-              guardians.found(W, "Photo or video", "Cardinal")
-              and not guardians.found(W, "Take a photo", "Cardinal"))
+              guardians.found(W, "Photo or video", "Cardinal Contact")
+              and not guardians.found(W, "Take a photo", "Cardinal Contact"))
     finally:
         stop(client)
         if xvfb:

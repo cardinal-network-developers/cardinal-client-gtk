@@ -53,7 +53,7 @@ guardians.OUT = OUT
 def close_list(screen):
     """Closes the list of who is in the call, as Escape does."""
     for _ in range(3):
-        if not found(screen, "On the call", "Cardinal", sensitive=None, label=True):
+        if not found(screen, "On the call", "Cardinal Contact", sensitive=None, label=True):
             return
         screen.xdo("key", "Escape")
         time.sleep(0.8)
@@ -94,10 +94,10 @@ def main():
         says = ("A group call with Bo and Cy is started, and this call ends. Everyone, Bo included, "
                 "is rung and joins by answering.")
         check("one sheet says what happens before anything is done",
-              until_true(lambda: says in lines(a, "Cardinal"), 10)
+              until_true(lambda: says in lines(a, "Cardinal Contact"), 10)
               and the_call(ana).get("state") == "live" and the_call(ana).get("group") is None)
         keep_shot(a, "call-groups-add-people.png")
-        tap(a, "Start group call", "Cardinal")
+        tap(a, "Start group call", "Cardinal Contact")
         made = lambda: [g for g in call_groups.groups(ana)["groups"] if g.get("for_call")]
         until(made, "a group made for the call", 20)
         gid = made()[0]["group"]
@@ -122,17 +122,17 @@ def main():
         # is in the group over the call, with Add people in it.
         check("a group call has one button to its people, Who is in it, and no Add people beside it",
               until_true(lambda: "who_is_in_it" in a.buttons() and "add_people" not in a.buttons(), 10)
-              and found(a, "Who is in it", "Cardinal"))
+              and found(a, "Who is in it", "Cardinal Contact"))
         check("nothing of the group's people is laid out under the call",
-              not found(a, "On the call", "Cardinal", sensitive=None, label=True)
-              and not found(a, "Add people", "Cardinal", sensitive=None))
+              not found(a, "On the call", "Cardinal Contact", sensitive=None, label=True)
+              and not found(a, "Add people", "Cardinal Contact", sensitive=None))
         a.press("who_is_in_it")
         check("it opens who is in the group: Bo and Cy, each on the call, and Add people for Ana",
-              until_true(lambda: lines(a, "Cardinal").count("On the call") == 2
-                         and found(a, "Add people", "Cardinal"), 10))
+              until_true(lambda: lines(a, "Cardinal Contact").count("On the call") == 2
+                         and found(a, "Add people", "Cardinal Contact"), 10))
         keep_shot(a, "call-groups-who-is-in-it.png")
         # Add Dee during the group call, from there.
-        tap(a, "Add people", "Cardinal")
+        tap(a, "Add people", "Cardinal Contact")
         time.sleep(0.8)
         title = f"Add people to {shown_as(ana, gid)}"
         tap_last(a, "Dee", title)
@@ -140,9 +140,9 @@ def main():
         time.sleep(0.8)
         check("adding says that whoever is added sees the group's whole history (D241, D254)",
               until_true(lambda: any(l.startswith("Dee will see") and "whole history" in l
-                                     for l in lines(a, "Cardinal")), 10))
+                                     for l in lines(a, "Cardinal Contact")), 10))
         a.shot("call-add-dee-sheet.png")
-        tap(a, "Add and ring", "Cardinal")
+        tap(a, "Add and ring", "Cardinal Contact")
         until(lambda: offer(dee, gid) is not None, "dee is offered the group", 30)
         until(lambda: the_call(dee).get("state") == "ringing", "dee is rung", 40)
         rd = the_call(dee)
@@ -160,9 +160,9 @@ def main():
         until(lambda: not the_call(cy), "cy left the call", 15)
         a.press("who_is_in_it")
         check("Ring is beside Cy once she is off the call",
-              until_true(lambda: found(a, "Ring Cy", "Cardinal"), 30))
+              until_true(lambda: found(a, "Ring Cy", "Cardinal Contact"), 30))
         a.shot("call-add-ring.png")
-        tap(a, "Ring Cy", "Cardinal")
+        tap(a, "Ring Cy", "Cardinal Contact")
         until(lambda: the_call(cy).get("state") == "ringing", "cy is rung again", 30)
         check("Ring rings her into the call under way",
               the_call(cy).get("id") == call_id and the_call(cy).get("group") == gid)
@@ -187,13 +187,13 @@ def main():
               and "add_people" not in a.buttons())
         a.press("who_is_in_it")
         check("its list opens over the picture, and nothing is stacked below it",
-              until_true(lambda: found(a, "Ring Cy", "Cardinal")
+              until_true(lambda: found(a, "Ring Cy", "Cardinal Contact")
                          and (drawn(a.report).get("controls") or {}).get("people_open") is True, 30)
               and drawn(a.report)["controls"].get("stacked") is False
               and drawn(a.report)["controls"].get("compact") is True)
         time.sleep(1)
         keep_shot(a, "call-groups-who-is-in-it-video.png")
-        tap(a, "Ring Cy", "Cardinal")
+        tap(a, "Ring Cy", "Cardinal Contact")
         until(lambda: the_call(cy).get("state") == "ringing", "cy is rung over video", 30)
         check("Ring, while video is on, rings her into the call under way",
               the_call(cy).get("id") == call_id and the_call(cy).get("group") == gid)
@@ -207,10 +207,10 @@ def main():
         screens.append(b)
         b.press("who_is_in_it", 30)
         check("Bo's list marks Ana as the owner",
-              until_true(lambda: "Ana · Owner" in lines(b, "Cardinal"), 15))
+              until_true(lambda: "Ana · Owner" in lines(b, "Cardinal Contact"), 15))
         check("Bo, who is no admin, cannot click Add people, and is told who can",
-              until_true(lambda: found(b, "Add people", "Cardinal", sensitive=False)
-                         and "Only Ana can add people." in lines(b, "Cardinal"), 20))
+              until_true(lambda: found(b, "Add people", "Cardinal Contact", sensitive=False)
+                         and "Only Ana can add people." in lines(b, "Cardinal Contact"), 20))
         b.shot("call-add-not-admin.png")
         for s in screens:
             check(f"the window on {s.display} did not fail", s.client.poll() is None)

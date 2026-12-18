@@ -223,19 +223,19 @@ def opens_told(env, places):
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     w = Win(drive.DISPLAY, places, drive.xdo, OUT)
     try:
-        if not guardians.until_true(lambda: guardians.found(w, "New chat", "Cardinal"), 20):
+        if not guardians.until_true(lambda: guardians.found(w, "New chat", "Cardinal Contact"), 20):
             return False
-        nothing_open = not guardians.found(w, "Details", "Cardinal")
+        nothing_open = not guardians.found(w, "Details", "Cardinal Contact")
         meant = "You meant this for Ben. They call themselves Benny."
-        if not guardians.until_true(lambda: meant in guardians.lines(w, "Cardinal"), 10):
-            print("  no note of the new contact; the window said:", guardians.lines(w, "Cardinal"))
+        if not guardians.until_true(lambda: meant in guardians.lines(w, "Cardinal Contact"), 10):
+            print("  no note of the new contact; the window said:", guardians.lines(w, "Cardinal Contact"))
             return False
-        guardians.tap(w, "Open", "Cardinal", secs=5)
-        opened = guardians.until_true(lambda: guardians.found(w, "Details", "Cardinal"), 10)
+        guardians.tap(w, "Open", "Cardinal Contact", secs=5)
+        opened = guardians.until_true(lambda: guardians.found(w, "Details", "Cardinal Contact"), 10)
         time.sleep(0.5)
         shot(OUT / "said-4-opened-from-note.png")
         print(OUT / "said-4-opened-from-note.png")
-        shown = guardians.lines(w, "Cardinal")
+        shown = guardians.lines(w, "Cardinal Contact")
         ben = "Ben" in shown and "Not connected" in shown
         if not (nothing_open and opened and ben):
             print("  nothing open first:", nothing_open, "opened:", opened, "shows:", shown)
@@ -246,7 +246,7 @@ def opens_told(env, places):
 
 
 # What the window says, in place of everything, to a service it cannot read.
-NOT_READ = "Cardinal's service on this computer speaks something this window doesn't."
+NOT_READ = "Cardinal Contact's service on this computer speaks something this window doesn't."
 
 
 def told_not_read(root, env, hello, name):
@@ -320,7 +320,7 @@ def main():
             client = subprocess.Popen([CLIENT], env={**env, "CARDINAL_UI_OPEN": opening},
                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             time.sleep(3)
-            win = xdo("search", "--name", "^Cardinal$").split()
+            win = xdo("search", "--name", "^Cardinal Contact$").split()
             if win:
                 xdo("windowfocus", win[0])
             if opening == "about:Sam":

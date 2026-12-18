@@ -77,7 +77,7 @@ def main():
         notify.shot("clipboard-1-here.png")
 
         # Back: what the desk's clipboard holds goes to the laptop, from the desk.
-        win = notify.xdo("search", "--onlyvisible", "--name", "^Cardinal$").split()
+        win = notify.xdo("search", "--onlyvisible", "--name", "^Cardinal Contact$").split()
         if win:
             notify.xdo("windowfocus", win[0])
         notify.xdo("key", "ctrl+shift+c")

@@ -61,11 +61,11 @@ def shot(name):
     subprocess.run(["import", "-display", DISPLAY, "-window", "root", str(OUT / name)], timeout=20)
 
 
-def tap(words, window="Cardinal", nth=0):
+def tap(words, window="Cardinal Contact", nth=0):
     guardians.tap(W, words, window, nth=nth)
 
 
-def lines(window="Cardinal"):
+def lines(window="Cardinal Contact"):
     return guardians.lines(W, window)
 
 
@@ -76,7 +76,7 @@ def shows(text, secs=20):
 def at_y(words):
     """Where the line `words` is in the conversation: not the list of chats,
     whose preview may say the same."""
-    hits = [p for p in guardians.found(W, words, "Cardinal", sensitive=None, label=True)
+    hits = [p for p in guardians.found(W, words, "Cardinal Contact", sensitive=None, label=True)
             if p["x"] > 330]
     return hits[0]["y"] if hits else None
 
@@ -140,7 +140,7 @@ def main():
         client = subprocess.Popen([CLIENT], env=env, stdout=subprocess.DEVNULL,
                                   stderr=subprocess.PIPE, text=True)
         time.sleep(2)
-        win = xdo("search", "--name", "^Cardinal$").split()
+        win = xdo("search", "--name", "^Cardinal Contact$").split()
         if win:
             xdo("windowfocus", win[0])
 
@@ -148,7 +148,7 @@ def main():
         check("Details of Bo says Suite 1 (D206)", shows("Suite 1")
               and shows("Signed in a way that holds against today's computers."))
         check("and offers to move to a stronger suite, where the service says one goes (D290)",
-              guardians.until_true(lambda: guardians.found(W, MOVE, "Cardinal"), 10)
+              guardians.until_true(lambda: guardians.found(W, MOVE, "Cardinal Contact"), 10)
               and contact(ana, "Bo").get("move_to") == 2)
         shot("moving-1-details.png")
         tap(MOVE)
@@ -164,7 +164,7 @@ def main():
               guardians.until_true(lambda: contact(bo, "Ana").get("suite") == 2, 90))
         check("Details says Suite 2, and offers no move, as the service says none goes",
               shows("Suite 2", 30)
-              and guardians.until_true(lambda: not guardians.found(W, MOVE, "Cardinal"), 10)
+              and guardians.until_true(lambda: not guardians.found(W, MOVE, "Cardinal Contact"), 10)
               and contact(ana, "Bo").get("move_to") is None)
 
         # The parts: after the last message while the new one has none.
@@ -192,7 +192,7 @@ def main():
         time.sleep(0.8)
         check("Details of Shore, hers, says Suite 1 and offers the move, as the service says",
               shows("Suite 1") and guardians.until_true(
-                  lambda: guardians.found(W, MOVE, "Cardinal"), 10)
+                  lambda: guardians.found(W, MOVE, "Cardinal Contact"), 10)
               and group(ana, "Shore").get("move_to") == 2)
         shot("moving-5-group.png")
         tap(MOVE)
@@ -210,7 +210,7 @@ def main():
         time.sleep(0.8)
         check("Details of Dock, Bo's, says Suite 1", shows("Suite 1"))
         check("and offers her no move: the service says none for one not her own",
-              not guardians.until_true(lambda: guardians.found(W, MOVE, "Cardinal"), 3)
+              not guardians.until_true(lambda: guardians.found(W, MOVE, "Cardinal Contact"), 3)
               and group(ana, "Dock").get("move_to") is None)
         shot("moving-6-not-hers.png")
     except (TimeoutError, SystemExit) as e:

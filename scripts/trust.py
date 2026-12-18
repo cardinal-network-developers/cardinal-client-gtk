@@ -329,18 +329,18 @@ def main():
         client = subprocess.Popen([CLIENT], env=env, cwd=root, stdout=subprocess.DEVNULL,
                                   stderr=subprocess.PIPE, text=True)
         w = Win(drive.DISPLAY, places, xdo, OUT)
-        lines = lambda: guardians.lines(w, "Cardinal")
+        lines = lambda: guardians.lines(w, "Cardinal Contact")
         shows = lambda text, secs=15: guardians.until_true(lambda: text in lines(), secs)
         starts = lambda text, secs=15: guardians.until_true(
             lambda: any(x.startswith(text) for x in lines()), secs)
-        found = lambda words: guardians.found(w, words, "Cardinal")
+        found = lambda words: guardians.found(w, words, "Cardinal Contact")
         # Beneath the chats, one line holds what is so, a sentence a line.
         within = lambda text, secs=15: guardians.until_true(
             lambda: any(text in x.split("\n") for x in lines()), secs)
         if not guardians.until_true(lambda: found("New chat"), 30):
             check("the window opens on the stand-in", False)
             return 1
-        win = xdo("search", "--name", "^Cardinal$").split()
+        win = xdo("search", "--name", "^Cardinal Contact$").split()
         if win:
             xdo("windowfocus", win[0])
 
@@ -370,13 +370,13 @@ def main():
         shot(OUT / "trust-1-chats.png")
 
         # The answers, each asking what it should of the stand-in.
-        guardians.tap(w, "OK", "Cardinal")
+        guardians.tap(w, "OK", "Cardinal Contact")
         check("OK on it says it was seen (group-refused-seen, of Choir)",
               guardians.until_true(lambda: any(r.get("group") == CHOIR
                                                for r in standin.asked_for("group-refused-seen")), 10))
         check("and it is no longer told",
               guardians.until_true(lambda: "1 person you refused is in Choir." not in lines(), 10))
-        guardians.tap(w, "Let everyone in again", "Cardinal")
+        guardians.tap(w, "Let everyone in again", "Cardinal Contact")
         check("Let everyone in again, on the person's word, asks refresh of that space",
               guardians.until_true(lambda: any((r.get("space") or "").startswith(RECIPES[:16])
                                                for r in standin.asked_for("refresh")), 10))
@@ -384,50 +384,50 @@ def main():
             lambda: said.exists() and "Everyone in Recipes can read it again, but Eve."
             in said.read_text().splitlines(), 10))
         time.sleep(1)
-        guardians.tap(w, "Let everyone in again", "Cardinal", nth=1)
+        guardians.tap(w, "Let everyone in again", "Cardinal Contact", nth=1)
         check("and on a member's notice, of the space they cannot read",
               guardians.until_true(lambda: any(r.get("space") == CHOIR
                                                for r in standin.asked_for("refresh")), 10))
         check("nothing else asks refresh", len(standin.asked_for("refresh")) == 2)
-        guardians.tap(w, "Stay in it", "Cardinal")
+        guardians.tap(w, "Stay in it", "Cardinal Contact")
         check("Stay in it joins the group handed on",
               guardians.until_true(lambda: any(r.get("group") == BAND
                                                for r in standin.asked_for("group-join")), 10))
 
         # A conversation with someone frozen, and one met through a device
         # since removed.
-        guardians.tap(w, "Bo", "Cardinal")
+        guardians.tap(w, "Bo", "Cardinal Contact")
         check("a conversation with someone frozen says what the service says",
               shows(BO_SAID + "."))
-        guardians.tap(w, "Sam", "Cardinal")
+        guardians.tap(w, "Sam", "Cardinal Contact")
         check("one whose device met was removed says D199's sentence",
               shows("Sam's devices say the one you met was removed. Meet Sam again to talk."))
         time.sleep(0.5)
         shot(OUT / "trust-2-sam.png")
 
         # Choir, which this person owns: Eve can no longer be trusted.
-        guardians.tap(w, "Choir", "Cardinal")
+        guardians.tap(w, "Choir", "Cardinal Contact")
         check("a member who can no longer be trusted, in clients.md's words",
               shows("Eve can no longer be trusted. They added Fay."))
         check("people refused in it, still counted", shows("1 person you refused is in Choir."))
         time.sleep(0.5)
         shot(OUT / "trust-3-choir.png")
-        guardians.tap(w, "Take them out", "Cardinal")
+        guardians.tap(w, "Take them out", "Cardinal Contact")
         time.sleep(0.8)
         shot(OUT / "trust-4-take-them-out.png")
-        guardians.tap(w, "Take out", "Cardinal")
+        guardians.tap(w, "Take out", "Cardinal Contact")
         check("Take them out, to the owner, asks group-remove of Choir, by their id",
               guardians.until_true(lambda: any(r.get("group") == CHOIR and r.get("who") == EVE
                                                for r in standin.asked_for("group-remove")), 10))
-        guardians.tap(w, "Details", "Cardinal")
+        guardians.tap(w, "Details", "Cardinal Contact")
         check("beside their name in Details, the service's words", shows(EVE_SAID))
         time.sleep(0.5)
         shot(OUT / "trust-5-choir-details.png")
-        guardians.tap(w, "Details", "Cardinal")
+        guardians.tap(w, "Details", "Cardinal Contact")
 
         # Orchard: moved by an owner who can no longer be trusted, and what
         # it carried.
-        guardians.tap(w, "Orchard", "Cardinal")
+        guardians.tap(w, "Orchard", "Cardinal Contact")
         check("a frozen owner: nobody can take them out, any of them can start again",
               shows("Hal can no longer be trusted. Nobody can take them out. Any of you can start "
                     "again in a new group."))
@@ -443,9 +443,9 @@ def main():
         shot(OUT / "trust-6-orchard.png")
 
         # This device's secrets.
-        guardians.tap(w, "Your devices", "Cardinal")
+        guardians.tap(w, "Your devices", "Cardinal Contact")
         check("This device says its secrets are on a disk that is not encrypted (D147)",
-              shows("Cardinal keeps this device's secrets in files only your account can read: there "
+              shows("Cardinal Contact keeps this device's secrets in files only your account can read: there "
                     "is no Secret Service (desktop keyring) in this session. The disk they are on is "
                     "not encrypted: encrypting it protects them."))
         time.sleep(0.5)
@@ -462,7 +462,7 @@ def main():
               shows(MOVED_AT_ONCE))
         time.sleep(0.5)
         shot(OUT / "trust-8-told.png")
-        guardians.tap(w, "OK", "Cardinal")
+        guardians.tap(w, "OK", "Cardinal Contact")
         check("OK takes one away", guardians.until_true(lambda: REFUSED_TOLD + "." not in lines(), 10)
               and KEY_REFUSED in lines() and MOVED_AT_ONCE in lines())
         check("the window stays up", client.poll() is None)

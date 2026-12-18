@@ -94,7 +94,7 @@ def main():
         env.pop("WAYLAND_DISPLAY", None)
         client = subprocess.Popen([CLIENT], env=env, stdout=subprocess.DEVNULL, stderr=open(log, "w"))
         time.sleep(3)
-        win = xdo("search", "--name", "^Cardinal$").split()
+        win = xdo("search", "--name", "^Cardinal Contact$").split()
         if win:
             xdo("windowfocus", win[0])
         shot("writing-1-open.png")

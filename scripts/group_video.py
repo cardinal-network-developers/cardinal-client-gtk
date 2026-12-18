@@ -299,10 +299,10 @@ def main():
         until(lambda: (drawn(reports["Ana"]).get("controls") or {}).get("people_open"),
               "the list of who is in it opens", 10)
         time.sleep(0.8)
-        listed = guardians.lines(a, "Cardinal")
+        listed = guardians.lines(a, "Cardinal Contact")
         check(f"over video, the list says Bo and Cy are on the call, rings Dee, and has Add people ({listed})",
-              listed.count("On the call") == 2 and guardians.found(a, "Ring Dee", "Cardinal")
-              and guardians.found(a, "Add people", "Cardinal")
+              listed.count("On the call") == 2 and guardians.found(a, "Ring Dee", "Cardinal Contact")
+              and guardians.found(a, "Add people", "Cardinal Contact")
               and drawn(reports["Ana"])["controls"].get("stacked") is False)
         a.shot("gv-8b-who-is-in-it-ana.png", WIDE)
         a.xdo("key", "Escape")

@@ -62,7 +62,7 @@ def first_run(root, out, env):
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         time.sleep(2)
-        win = xdo("search", "--name", "^Cardinal$").split()
+        win = xdo("search", "--name", "^Cardinal Contact$").split()
         if win:
             xdo("windowfocus", win[0])
         shot(out / "first-run-1.png")
@@ -126,10 +126,10 @@ def joining(root, out, env, ana):
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         time.sleep(2)
-        win = xdo("search", "--name", "^Cardinal$").split()
+        win = xdo("search", "--name", "^Cardinal Contact$").split()
         if win:
             xdo("windowfocus", win[0])
-        tap("I already use Cardinal on another device")
+        tap("I already use Cardinal Contact on another device")
         time.sleep(0.8)
         tap("This device's name")
         key("ctrl+a")
@@ -232,7 +232,7 @@ def main():
         joining(root, out, env, ana)
         client = subprocess.Popen([CLIENT], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
         time.sleep(2)
-        win = xdo("search", "--name", "^Cardinal$").split()
+        win = xdo("search", "--name", "^Cardinal Contact$").split()
         check("the window opens", win)
         if win:
             xdo("windowfocus", win[0])
@@ -265,7 +265,7 @@ def main():
         shot(out / "drive-connection.png")
         check("Details › Connection says how they are reached",
               any(l.startswith("Connected") or l.startswith("Not connected")
-                  for l in guardians.lines(W, "Cardinal")))
+                  for l in guardians.lines(W, "Cardinal Contact")))
         tap("Through always-on devices only")
         until(lambda: contact(ana, "Ben").get("trusted") is False, "regard changes", 5)
         check("choosing always-on devices only is kept by the service", True)
@@ -355,7 +355,7 @@ def main():
         check("no network seen, nothing asked", ana.ask({"cmd": "network"})["ask"] is False)
         tap("Menu")
         check("the main menu offers Preferences",
-              guardians.until_true(lambda: guardians.found(W, "Preferences", "Cardinal"), 5))
+              guardians.until_true(lambda: guardians.found(W, "Preferences", "Cardinal Contact"), 5))
         key("Escape")
         key("ctrl+comma")
         time.sleep(1.2)

@@ -234,7 +234,7 @@ pub fn missed_call_line(name: &str) -> String {
 /// caller, and none is guessed: the group is said instead).
 pub fn ring_says(r: &Ring) -> (String, String) {
     match (r.group, &r.caller) {
-        (false, _) => (ringing_line(&r.name), "Cardinal call".to_owned()),
+        (false, _) => (ringing_line(&r.name), format!("{} call", crate::NAME)),
         (true, Some(caller)) => (
             ringing_line(caller),
             format!("{} · {}", crate::model::GROUP_CALL, r.name),
@@ -653,7 +653,7 @@ mod tests {
         assert_eq!(ring_says(&r), ("Walk".to_owned(), "Group call".to_owned()));
         assert_eq!(missed_ring_line(&r), "Missed group call in Walk");
         let (r, _) = ring("Ana", None, None);
-        assert_eq!(ring_says(&r), ("Ana is calling".to_owned(), "Cardinal call".to_owned()));
+        assert_eq!(ring_says(&r), ("Ana is calling".to_owned(), "Cardinal Contact call".to_owned()));
         assert_eq!(missed_ring_line(&r), "Missed call from Ana");
     }
 

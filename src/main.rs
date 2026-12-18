@@ -44,7 +44,7 @@ pub const APP_ID: &str = "network.cardinal.Client2";
 /// beside the 0.1.x window's `cardinal-gtk`.
 pub const DIR: &str = "cardinal2-gtk";
 /// What the desktop calls it, told apart from the 0.1.x window's "Cardinal".
-pub const NAME: &str = "Cardinal 2";
+pub const NAME: &str = "Cardinal Contact";
 
 fn main() -> glib::ExitCode {
     // Listing cameras starts libcamera, which says what it is and what it

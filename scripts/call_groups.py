@@ -135,7 +135,7 @@ def keep_shot(screen, name):
 
 def y_of(screen, words):
     """Where the list beside the conversation shows `words`, if it does."""
-    hits = [h for h in found(screen, words, "Cardinal", label=True) if h["x"] < 330]
+    hits = [h for h in found(screen, words, "Cardinal Contact", label=True) if h["x"] < 330]
     return hits[0]["y"] if hits else None
 
 
@@ -203,7 +203,7 @@ def main():
         until(lambda: the_call(cy).get("state") == "ringing", "cy is rung", 40)
         rc = the_call(cy)
         check("Cy is asked about her always-on device", (rc.get("reach") or {}).get("ask") is True)
-        said = lambda: lines(c, "Cardinal")
+        said = lambda: lines(c, "Cardinal Contact")
         want = ["Ana", "Group call with Bo", "Looked after by Ana", "Answering adds you to this group."]
         check("the ringing screen is headed by Ana, says it is a group call with Bo, who looks after "
               "it, and that answering adds her; nothing says twice who calls",
@@ -228,21 +228,21 @@ def main():
         check("and she is on the call", True)
         # Ana's window shows it by her own names for its people.
         check("Ana's window shows the group by her names for its people, not the name it has",
-              sorted(shown.split(", ")) == ["Bobby", "Cy"] and until_true(lambda: shown in lines(a, "Cardinal"), 10))
+              sorted(shown.split(", ")) == ["Bobby", "Cy"] and until_true(lambda: shown in lines(a, "Cardinal Contact"), 10))
         a.shot("call-groups-live.png")
         # One button to its people, Who is in it, and nothing of them laid
         # out under the call; it opens the list over the call.
         check("the group call has Who is in it, and no Add people beside it",
               until_true(lambda: "who_is_in_it" in a.buttons() and "add_people" not in a.buttons(), 10))
         check("no list of people is laid out under the call",
-              not found(a, "On the call", "Cardinal", sensitive=None, label=True))
+              not found(a, "On the call", "Cardinal Contact", sensitive=None, label=True))
         a.press("who_is_in_it")
         check("Who is in it opens the list: Bobby and Cy on the call, Add people for Ana, the owner",
-              until_true(lambda: lines(a, "Cardinal").count("On the call") == 2
-                         and found(a, "Add people", "Cardinal"), 10))
+              until_true(lambda: lines(a, "Cardinal Contact").count("On the call") == 2
+                         and found(a, "Add people", "Cardinal Contact"), 10))
         a.shot("call-groups-who-is-in-it.png")
         a.xdo("key", "Escape")
-        until(lambda: not found(a, "On the call", "Cardinal", sensitive=None, label=True),
+        until(lambda: not found(a, "On the call", "Cardinal Contact", sensitive=None, label=True),
               "the list closes", 10)
         time.sleep(2)
         for p in (bo, cy):
@@ -272,13 +272,13 @@ def main():
         time.sleep(2)
         # Listed under Calls, the most recent first; none among the chats.
         check("Calls lists the missed one with Join and No thanks",
-              until_true(lambda: "Missed group call from Dee" in lines(a, "Cardinal")
-                         and found(a, "Join", "Cardinal") and found(a, "No thanks", "Cardinal"), 15))
+              until_true(lambda: "Missed group call from Dee" in lines(a, "Cardinal Contact")
+                         and found(a, "Join", "Cardinal Contact") and found(a, "No thanks", "Cardinal Contact"), 15))
         at = [y_of(a, n) for n in ("Missed group call from Dee", shown, "No calls on this device")]
         check("most recent call first, none on this device last",
               None not in at and at[0] < at[1] < at[2])
         if None in at:
-            print("  at:", at, lines(a, "Cardinal"))
+            print("  at:", at, lines(a, "Cardinal Contact"))
         keep_shot(a, "call-groups-calls-list.png")
 
         # Declining the group while its call rings: the ringing stops, and
@@ -286,14 +286,14 @@ def main():
         dee.ask({"cmd": "call-start", "group": rung})
         until(lambda: the_call(ana).get("state") == "ringing", "dee rings ana again", 40)
         time.sleep(1.5)
-        tap(a, "No thanks", "Cardinal")
+        tap(a, "No thanks", "Cardinal Contact")
         until(lambda: offer(ana, rung) is None, "ana declines dee's group", 15)
         check("No thanks while its call rings declines the group",
               offer(ana, rung) is None)
         check("and the ringing stops, the ringing screen with it",
               until_true(lambda: not the_call(ana)
-                         and "Missed group call from Dee" not in lines(a, "Cardinal")
-                         and "Group call" not in lines(a, "Cardinal"), 15))
+                         and "Missed group call from Dee" not in lines(a, "Cardinal Contact")
+                         and "Group call" not in lines(a, "Cardinal Contact"), 15))
         dee.ask({"cmd": "call-end"})
         until(lambda: not the_call(ana), "dee's second call is over for ana", 70)
 
@@ -306,21 +306,21 @@ def main():
         tap(a, "Keep this group")
         time.sleep(0.8)
         check("Keep this group asks for a name, the one it was made with to start with",
-              until_true(lambda: found(a, "Name", "Cardinal"), 5))
-        tap(a, "Name", "Cardinal")
+              until_true(lambda: found(a, "Name", "Cardinal Contact"), 5))
+        tap(a, "Name", "Cardinal Contact")
         a.xdo("key", "ctrl+a")
         a.xdo("type", "--delay", "6", "Book club")
         time.sleep(0.3)
         check("and says that it cannot be undone",
-              any("cannot be undone" in l for l in lines(a, "Cardinal")))
-        tap(a, "Keep", "Cardinal")
+              any("cannot be undone" in l for l in lines(a, "Cardinal Contact")))
+        tap(a, "Keep", "Cardinal Contact")
         until(lambda: (group(ana, never) or {}).get("for_call") is False, "kept", 15)
         kept = group(ana, never)
         check("Keep this group makes it an ordinary group, with the name given",
               kept["for_call"] is False and kept["name"] == "Book club")
         check("and it is listed with the groups, not under Calls",
-              until_true(lambda: found(a, "Book club", "Cardinal")
-                         and "No calls on this device" not in lines(a, "Cardinal"), 10))
+              until_true(lambda: found(a, "Book club", "Cardinal Contact")
+                         and "No calls on this device" not in lines(a, "Cardinal Contact"), 10))
         tap(a, "Details")
         time.sleep(0.6)
 
@@ -330,21 +330,21 @@ def main():
         tap(a, "Details")
         time.sleep(1)
         check("each member's role is beside their name",
-              until_true(lambda: "You · Owner" in lines(a, "Cardinal"), 10))
+              until_true(lambda: "You · Owner" in lines(a, "Cardinal Contact"), 10))
         tap(a, "What to do about Cy")
         time.sleep(0.6)
         tap(a, "Make admin…")
         time.sleep(0.8)
         check("Make admin says what an admin can do, and that it is not taken back",
-              any(l.startswith(f"An admin can add people to {shown}") for l in lines(a, "Cardinal")))
-        tap(a, "Make admin", "Cardinal")
+              any(l.startswith(f"An admin can add people to {shown}") for l in lines(a, "Cardinal Contact")))
+        tap(a, "Make admin", "Cardinal Contact")
         until(lambda: roles(ana, gid).get("Cy") == "admin", "cy is an admin", 15)
         check("Make admin makes Cy an admin", True)
         until(lambda: roles(bo, gid).get("Cy") == "admin", "bo sees it", 30)
         check("and the others see it", True)
         # Ana gave Cy no name of hers: Cy leads by the name she gives
         # herself, in quotation marks (clients.md, "Names").
-        check("her role is shown beside her name", until_true(lambda: "“Cy” · Admin" in lines(a, "Cardinal"), 10))
+        check("her role is shown beside her name", until_true(lambda: "“Cy” · Admin" in lines(a, "Cardinal Contact"), 10))
         time.sleep(1)
         keep_shot(a, "call-groups-member-roles.png")
 
@@ -356,14 +356,14 @@ def main():
         tap(a, "Remove from calls…")
         time.sleep(1)
         check("Remove from calls asks first, as leaving does",
-              until_true(lambda: f"Leave {shown}?" in lines(a, "Cardinal"), 10))
+              until_true(lambda: f"Leave {shown}?" in lines(a, "Cardinal Contact"), 10))
         # Where Ana's devices have passed messages between the others, and
         # none of them named a host in the group (D166: Cy answered without
         # sharing hers), the dialog says so and leaves with Leave anyway.
-        until_true(lambda: found(a, "Leave anyway", "Cardinal") or found(a, "Leave group", "Cardinal"), 10)
-        leave = "Leave anyway" if found(a, "Leave anyway", "Cardinal") else "Leave group"
+        until_true(lambda: found(a, "Leave anyway", "Cardinal Contact") or found(a, "Leave group", "Cardinal Contact"), 10)
+        leave = "Leave anyway" if found(a, "Leave anyway", "Cardinal Contact") else "Leave group"
         print(f"   leaving with {leave}", flush=True)
-        tap(a, leave, "Cardinal")
+        tap(a, leave, "Cardinal Contact")
         until(lambda: group(ana, gid) is None, "ana left", 15)
         check("and leaves the group", group(ana, gid) is None)
         for s in screens:

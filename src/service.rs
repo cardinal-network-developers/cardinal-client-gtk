@@ -40,7 +40,7 @@ pub fn fits(api: Option<u64>) -> bool {
 /// read: one whose `hello` says an interface other than this window's, or
 /// a version before the line's first ([`new_enough`]). It says what it
 /// knows, and nothing of what to do (D132).
-pub const NOT_READ: &str = "Cardinal's service on this computer speaks something this window \
+pub const NOT_READ: &str = "Cardinal Contact's service on this computer speaks something this window \
      doesn't.";
 
 /// The first version of the 2 line: a service that says less is not of it.
@@ -71,7 +71,7 @@ pub fn new_enough(version: &str) -> bool {
 /// only the connection closing, or who asked leaving, ends it.
 pub const ANSWER_WITHIN: Duration = Duration::from_secs(30);
 /// What is said while a reply is later than that.
-pub const NO_ANSWER_YET: &str = "Cardinal has not answered yet. It may still be doing this.";
+pub const NO_ANSWER_YET: &str = "Cardinal Contact has not answered yet. It may still be doing this.";
 /// How often to look for a service that went away.
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
 
@@ -139,7 +139,7 @@ pub fn recv(s: &Socket) -> io::Result<Option<Vec<u8>>> {
 }
 
 /// What is said of a request the service does not know.
-pub const UNKNOWN_HERE: &str = "Cardinal's service on this computer doesn't know how to do \
+pub const UNKNOWN_HERE: &str = "Cardinal Contact's service on this computer doesn't know how to do \
      this: it speaks something this window doesn't.";
 
 /// How long the service's program may take to say what data is there.

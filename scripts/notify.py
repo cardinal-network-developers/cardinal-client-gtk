@@ -139,12 +139,12 @@ W = None
 
 
 def tap(words):
-    guardians.tap(W, words, "Cardinal")
+    guardians.tap(W, words, "Cardinal Contact")
 
 
 def shown():
     """Whether the window is on the screen."""
-    return bool(xdo("search", "--onlyvisible", "--name", "^Cardinal$"))
+    return bool(xdo("search", "--onlyvisible", "--name", "^Cardinal Contact$"))
 
 
 class Server:
@@ -346,8 +346,8 @@ def main():
         print("ring:", json.dumps(ring))
         check("a call rings as a notification: Sam is calling",
               ring["summary"] == "Sam is calling")
-        check("a ring offering video says nothing of video: 'Cardinal call'",
-              ring["body"] == "Cardinal call" and "video" not in ring["summary"])
+        check("a ring offering video says nothing of video: 'Cardinal Contact call'",
+              ring["body"] == "Cardinal Contact call" and "video" not in ring["summary"])
         check("urgent, with Answer and Decline", int(ring["hints"].get("urgency", 0)) == 2 and
               set(ring["actions"].values()) >= {"Answer", "Decline"})
         until(lambda: "phone-incoming-call" in sounds.read_text(), "the ring sound", 5)
@@ -397,7 +397,7 @@ def main():
         until(lambda: server.notes(mark), "the last notification", 10)
         again = start()
         until(shown, "shown to quit", 10)
-        xdo("windowfocus", xdo("search", "--onlyvisible", "--name", "^Cardinal$").split()[0])
+        xdo("windowfocus", xdo("search", "--onlyvisible", "--name", "^Cardinal Contact$").split()[0])
         xdo("key", "ctrl+q")
         check("Quit (Ctrl+Q) ends the program", client.wait(10) == 0)
         mark = server.mark()

@@ -682,7 +682,7 @@ pub fn joined_line(power: Option<&str>) -> Option<&'static str> {
 }
 
 /// What is said where the radio is too old (`too_old`).
-pub const BLUETOOTH_TOO_OLD: &str = "This computer's Bluetooth is too old for Cardinal to find \
+pub const BLUETOOTH_TOO_OLD: &str = "This computer's Bluetooth is too old for Cardinal Contact to find \
      people nearby. Wi-Fi and the internet still work.";
 
 impl Bluetooth {
@@ -748,10 +748,10 @@ fn sentence(s: &str) -> String {
 /// The words of the Bluetooth settings, as on the phone.
 pub const BLUETOOTH: &str = "Bluetooth: find people nearby with no network";
 pub const BLUETOOTH_WHY: &str = "Your own devices, and the people you trust, are found when they \
-     are in range, with no network at all. On while Cardinal is open.";
-pub const BLUETOOTH_CLOSED: &str = "Also while Cardinal is closed";
+     are in range, with no network at all. On while Cardinal Contact is open.";
+pub const BLUETOOTH_CLOSED: &str = "Also while Cardinal Contact is closed";
 pub const BLUETOOTH_CLOSED_WHY: &str = "Keeps looking with the window closed, and with no window \
-     at all, as long as the Cardinal service runs.";
+     at all, as long as the Cardinal Contact service runs.";
 pub const BLUETOOTH_ON: &str =
     "On now: your devices and the people you trust are found when they are in range.";
 
@@ -865,20 +865,38 @@ pub fn new_always_on(seen: Option<&[String]>, now: &[AlwaysOn]) -> Vec<AlwaysOn>
     new.cloned().collect()
 }
 
-/// What is said of changes in the folder that could not be saved, or
-/// nothing where every change was. Of them, deletions and choices between
-/// two versions are undone, not kept (`not_saved_undone`), and are said
-/// apart.
-pub fn not_saved_line(all: u64, undone: u64) -> Option<String> {
+/// The shared folder's name where the window names it ("your Cardinal Dev
+/// folder"): the folder's own, from where `status` says it is mounted, or,
+/// where it is not, the name the service gives it unless told otherwise.
+pub const FOLDER: &str = "Cardinal Dev";
+
+/// The name of the folder mounted at `mounted` ([`FOLDER`] where nothing
+/// is).
+pub fn folder_name(mounted: Option<&str>) -> String {
+    mounted
+        .and_then(|m| std::path::Path::new(m).file_name())
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| FOLDER.to_owned())
+}
+
+/// What is said under Files at the top of the folder named `folder`.
+pub fn folder_line(folder: &str) -> String {
+    format!("Your {folder} folder, the same on every device you own")
+}
+
+/// What is said of changes in the folder (named `folder`) that could not
+/// be saved, or nothing where every change was. Of them, deletions and
+/// choices between two versions are undone, not kept (`not_saved_undone`),
+/// and are said apart.
+pub fn not_saved_line(all: u64, undone: u64, folder: &str) -> Option<String> {
     let undone = undone.min(all);
     let kept = match all - undone {
         0 => None,
-        1 => Some(
-            "1 change in your Cardinal folder could not be saved. It is still on this device."
-                .to_owned(),
-        ),
+        1 => Some(format!(
+            "1 change in your {folder} folder could not be saved. It is still on this device."
+        )),
         n => Some(format!(
-            "{n} changes in your Cardinal folder could not be saved. They are still on this \
+            "{n} changes in your {folder} folder could not be saved. They are still on this \
              device."
         )),
     };
@@ -971,9 +989,9 @@ pub fn device_note(this: bool, power: &str) -> &'static str {
 
 /// What is said where no service answers and it is because one is
 /// starting.
-pub const STARTING: &str = "Starting Cardinal";
+pub const STARTING: &str = "Starting Cardinal Contact";
 /// And where none is running.
-pub const NOT_RUNNING: &str = "Cardinal is not running on this computer.\n\
+pub const NOT_RUNNING: &str = "Cardinal Contact is not running on this computer.\n\
     Start it, and this window will pick up by itself.";
 
 /// What to say where no service answers, from what the `cardinal2` command
@@ -2955,19 +2973,19 @@ pub fn taken_out_members_line(members: &[iface::Member]) -> Option<String> {
 }
 
 /// What is said of data an earlier version of Cardinal wrote.
-pub const OLD_DATA: &str = "Cardinal's data on this device was written by an earlier version, \
+pub const OLD_DATA: &str = "Cardinal Contact's data on this device was written by an earlier version, \
     and this version cannot read it. Nothing was changed. Keep using the earlier version, or \
     copy out the files you want with it and then start again here.";
 /// And of data a later version wrote.
-pub const LATER_DATA: &str = "Cardinal's data on this device was written by a later version, \
-    and this version cannot read it. Nothing was changed. Update Cardinal on this device to \
+pub const LATER_DATA: &str = "Cardinal Contact's data on this device was written by a later version, \
+    and this version cannot read it. Nothing was changed. Update Cardinal Contact on this device to \
     use it.";
 /// And where it cannot be told which.
-pub const OTHER_DATA: &str = "Cardinal's data on this device was written by another version, \
+pub const OTHER_DATA: &str = "Cardinal Contact's data on this device was written by another version, \
     and this version cannot read it. Nothing was changed.";
 
 /// And of data whose marker is there and cannot be read.
-pub const UNREADABLE_DATA: &str = "Cardinal cannot tell what its data on this device is, so it \
+pub const UNREADABLE_DATA: &str = "Cardinal Contact cannot tell what its data on this device is, so it \
     has not started. Nothing was changed.";
 
 /// What to say when the service will not start on the data it finds, from
@@ -4199,14 +4217,12 @@ impl Place {
         self.kind == "category"
     }
 
-    /// The page's title, and the line under it.
-    pub fn heading(&self, path: &str) -> (String, String) {
+    /// The page's title, and the line under it, in the folder named
+    /// `folder` ([`folder_name`]).
+    pub fn heading(&self, path: &str, folder: &str) -> (String, String) {
         let last = path.rsplit('/').next().filter(|l| !l.is_empty());
         match (self.kind.as_str(), last) {
-            (_, None) => (
-                "Files".to_owned(),
-                "Your Cardinal folder, the same on every device you own".to_owned(),
-            ),
+            (_, None) => ("Files".to_owned(), folder_line(folder)),
             ("category", Some(l)) if path == GROUPS => {
                 (l.to_owned(), "A folder for each group you're in".to_owned())
             }
@@ -4495,7 +4511,7 @@ pub const JOURNAL_AFRESH_DONE: &str =
 /// Whether this device starts before anyone signs in (`starts-at-boot`,
 /// D147): the switch, and why it matters to the secrets.
 pub const STARTS_AT_BOOT: &str = "Starts before anyone signs in";
-pub const STARTS_AT_BOOT_WHY: &str = "Turn this on where this computer starts Cardinal when it \
+pub const STARTS_AT_BOOT_WHY: &str = "Turn this on where this computer starts Cardinal Contact when it \
      starts, before anyone signs in. No keyring is open then, so this device's secrets are kept \
      in files only your account can read.";
 
@@ -6518,7 +6534,7 @@ pub fn secrets_line(s: Option<&iface::SecretsShown>) -> Option<(String, bool)> {
         _ => String::new(),
     };
     let first =
-        format!("Cardinal keeps this device's secrets in files only your account can read{why}.");
+        format!("Cardinal Contact keeps this device's secrets in files only your account can read{why}.");
     let (disk, warn) = match s.disk.as_deref() {
         Some("encrypted") => ("The disk they are on is encrypted.", false),
         Some("not encrypted") => (
@@ -7308,7 +7324,7 @@ mod tests {
         assert_eq!(
             secrets_line(Some(&s)),
             Some((
-                "Cardinal keeps this device's secrets in files only your account can read: there \
+                "Cardinal Contact keeps this device's secrets in files only your account can read: there \
                  is no Secret Service (desktop keyring) in this session. The disk they are on is \
                  not encrypted: encrypting it protects them."
                     .to_owned(),
@@ -7866,30 +7882,55 @@ mod tests {
         let ana_id = crate::records::test::id(0x01, 8);
         let groups = place("category", "Groups", None, None);
         assert_eq!(
-            groups.heading("Groups"),
+            groups.heading("Groups", FOLDER),
             ("Groups".into(), "A folder for each group you're in".into())
         );
         let people = place("category", "People", None, None);
         assert_eq!(
-            people.heading("People").1,
+            people.heading("People", FOLDER).1,
             "A folder for each person you know, shared with them"
         );
         let family = place("shared", "Family", None, Some([0xab; 32]));
         assert_eq!(
-            family.heading("Groups/Family"),
+            family.heading("Groups/Family", FOLDER),
             ("Family".into(), "Shared with everyone in Family".into())
         );
         assert_eq!(
-            family.heading("Groups/Family/Trip").1,
+            family.heading("Groups/Family/Trip", FOLDER).1,
             "Shared with everyone in Family"
         );
         assert_eq!(family.chat(), Some(format!("g:{ab}")));
         let ana = place("shared", "Ana", Some([0x01; 8]), None);
         assert_eq!(
-            ana.heading("People/Ana").1,
+            ana.heading("People/Ana", FOLDER).1,
             "Shared with Ana: you both see what is here"
         );
         assert_eq!(ana.chat(), Some(ana_id));
+    }
+
+    /// The window names the folder by its own name, from where the service
+    /// says it is mounted, and by the service's usual name where nothing
+    /// is.
+    #[test]
+    fn the_folder_is_named_by_its_own_name() {
+        assert_eq!(folder_name(Some("/home/a/Cardinal Dev")), "Cardinal Dev");
+        assert_eq!(folder_name(Some("/home/a/Stuff/")), "Stuff");
+        assert_eq!(folder_name(None), "Cardinal Dev");
+        assert_eq!(folder_name(Some("/")), "Cardinal Dev");
+        let top = Place::from(&iface::new!(iface::Place {
+            kind: "folder".into()
+        }));
+        assert_eq!(
+            top.heading("", "Stuff"),
+            (
+                "Files".into(),
+                "Your Stuff folder, the same on every device you own".into()
+            )
+        );
+        assert_eq!(
+            not_saved_line(1, 0, "Stuff").as_deref(),
+            Some("1 change in your Stuff folder could not be saved. It is still on this device.")
+        );
     }
 
     use super::*;
@@ -8523,7 +8564,7 @@ mod tests {
             waiting_line("Choir"),
             still_sees("Cy", &refused).unwrap(),
             new_device_question("nuc"),
-            not_saved_line(2, 0).unwrap(),
+            not_saved_line(2, 0, FOLDER).unwrap(),
         ];
         let buttons = [
             JOIN_SHARING,
@@ -8585,7 +8626,7 @@ mod tests {
         assert_eq!(
             refusal(&said("earlier")),
             Some(
-                "Cardinal's data on this device was written by an earlier version, and this \
+                "Cardinal Contact's data on this device was written by an earlier version, and this \
                  version cannot read it. Nothing was changed. Keep using the earlier version, \
                  or copy out the files you want with it and then start again here."
             )
@@ -8593,15 +8634,15 @@ mod tests {
         assert_eq!(
             refusal(&said("later")),
             Some(
-                "Cardinal's data on this device was written by a later version, and this \
-                 version cannot read it. Nothing was changed. Update Cardinal on this device \
+                "Cardinal Contact's data on this device was written by a later version, and this \
+                 version cannot read it. Nothing was changed. Update Cardinal Contact on this device \
                  to use it."
             )
         );
         assert_eq!(
             refusal(&said("another")),
             Some(
-                "Cardinal's data on this device was written by another version, and this \
+                "Cardinal Contact's data on this device was written by another version, and this \
                  version cannot read it. Nothing was changed."
             )
         );
@@ -8613,7 +8654,7 @@ mod tests {
         assert_eq!(
             refusal(&store_said("unreadable", None)),
             Some(
-                "Cardinal cannot tell what its data on this device is, so it has not started. \
+                "Cardinal Contact cannot tell what its data on this device is, so it has not started. \
                  Nothing was changed."
             )
         );
@@ -8654,7 +8695,7 @@ mod tests {
         let gone = "Error: the cardinal daemon is not running. Start it with `cardinal daemon`";
         assert_eq!(
             away_words(Some(current), Some(starting)),
-            "Starting Cardinal"
+            "Starting Cardinal Contact"
         );
         assert_eq!(away_words(Some(later), Some(starting)), LATER_DATA);
         assert!(away_words(Some(current), Some(cannot))
@@ -8834,18 +8875,18 @@ mod tests {
         assert_eq!(sync_line(0, true), "Saving your changes");
         assert_eq!(sync_line(3, true), "Fetching 3 files");
         assert_eq!(sync_line(1, false), "Fetching 1 file");
-        assert_eq!(not_saved_line(0, 0), None);
+        assert_eq!(not_saved_line(0, 0, FOLDER), None);
         // Deletions and choices between two versions are undone, and said apart.
         assert_eq!(
-            not_saved_line(3, 2).as_deref(),
+            not_saved_line(3, 2, FOLDER).as_deref(),
             Some(
-                "1 change in your Cardinal folder could not be saved. It is still on this device. \
+                "1 change in your Cardinal Dev folder could not be saved. It is still on this device. \
                  2 deletions or choices between two versions could not be saved, and are undone: \
                  those files are as they were."
             )
         );
         assert_eq!(
-            not_saved_line(1, 1).as_deref(),
+            not_saved_line(1, 1, FOLDER).as_deref(),
             Some(
                 "1 deletion or choice between two versions could not be saved, and is undone: \
                  that file is as it was."
@@ -8853,8 +8894,8 @@ mod tests {
         );
         // Nothing undone.
         assert_eq!(
-            not_saved_line(2, 0).as_deref(),
-            Some("2 changes in your Cardinal folder could not be saved. They are still on this device.")
+            not_saved_line(2, 0, FOLDER).as_deref(),
+            Some("2 changes in your Cardinal Dev folder could not be saved. They are still on this device.")
         );
         // What each device that does not count is doing.
         let holder = |name: &str, state: &'static str, counted: bool, missed: u64, reason: Option<&str>| {
@@ -8908,18 +8949,18 @@ mod tests {
                 assert!(!l.to_lowercase().contains(word), "{l}");
             }
         }
-        assert_eq!(not_saved_line(0, 3), None);
+        assert_eq!(not_saved_line(0, 3, FOLDER), None);
         assert_eq!(
-            not_saved_line(3, 0).as_deref(),
+            not_saved_line(3, 0, FOLDER).as_deref(),
             Some(
-                "3 changes in your Cardinal folder could not be saved. They are still on this \
+                "3 changes in your Cardinal Dev folder could not be saved. They are still on this \
                  device."
             )
         );
         assert_eq!(
-            not_saved_line(1, 0).as_deref(),
+            not_saved_line(1, 0, FOLDER).as_deref(),
             Some(
-                "1 change in your Cardinal folder could not be saved. It is still on this device."
+                "1 change in your Cardinal Dev folder could not be saved. It is still on this device."
             )
         );
     }

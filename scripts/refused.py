@@ -38,16 +38,16 @@ OUT = Path(out_arg or scene.HERE / "shots")
 # What the page says is found by its place (CARDINAL_UI_PLACES): the line
 # under the page's title.
 PLACES = None
-OLD_DATA = ("Cardinal's data on this device was written by an earlier version, and this version "
+OLD_DATA = ("Cardinal Contact's data on this device was written by an earlier version, and this version "
             "cannot read it. Nothing was changed. Keep using the earlier version, or copy out the "
             "files you want with it and then start again here.")
-LATER_DATA = ("Cardinal's data on this device was written by a later version, and this version "
-              "cannot read it. Nothing was changed. Update Cardinal on this device to use it.")
-OTHER_DATA = ("Cardinal's data on this device was written by another version, and this version "
+LATER_DATA = ("Cardinal Contact's data on this device was written by a later version, and this version "
+              "cannot read it. Nothing was changed. Update Cardinal Contact on this device to use it.")
+OTHER_DATA = ("Cardinal Contact's data on this device was written by another version, and this version "
               "cannot read it. Nothing was changed.")
-STARTING = "Starting Cardinal"
+STARTING = "Starting Cardinal Contact"
 CANNOT_LOCK = "Cardinal cannot lock its data directory"
-UNREADABLE_DATA = ("Cardinal cannot tell what its data on this device is, so it has not started. "
+UNREADABLE_DATA = ("Cardinal Contact cannot tell what its data on this device is, so it has not started. "
                    "Nothing was changed.")
 READ_SELECTION = """
 import gi
@@ -95,14 +95,14 @@ def answers(p):
 
 
 def said_at():
-    """Where the line under "Cardinal isn't running" is."""
+    """Where the line under "Cardinal Contact isn't running" is."""
     end = time.time() + 10
     while time.time() < end:
         try:
             listed = json.loads(PLACES.read_text())
         except (OSError, ValueError):
             listed = []
-        title = [p for p in listed if p["words"] == "Cardinal isn't running"]
+        title = [p for p in listed if p["words"] == "Cardinal Contact isn't running"]
         under = [p for p in listed if title and p.get("label") and p["y"] > title[0]["y"]]
         if under:
             return (int(under[0]["x"]), int(under[0]["y"]))
@@ -161,7 +161,7 @@ def main():
             window = subprocess.Popen([CLIENT], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                                       text=True)
             time.sleep(3)
-            win = xdo("search", "--name", "^Cardinal$").split()
+            win = xdo("search", "--name", "^Cardinal Contact$").split()
             check(f"the window opens on {whose} data", win and window.poll() is None)
             if win:
                 xdo("windowfocus", win[0])
@@ -192,7 +192,7 @@ def main():
             window = subprocess.Popen([CLIENT], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                                       text=True)
             time.sleep(3)
-            win = xdo("search", "--name", "^Cardinal$").split()
+            win = xdo("search", "--name", "^Cardinal Contact$").split()
             if win:
                 xdo("windowfocus", win[0])
             shot(OUT / picture)
@@ -218,7 +218,7 @@ def main():
         finally:
             os.chmod(ana.home, 0o755)
         # With nothing holding it, nothing is running.
-        closed(away_on("that nothing is running", "Cardinal is not running on this computer.",
+        closed(away_on("that nothing is running", "Cardinal Contact is not running on this computer.",
                        "away-not-running.png"))
 
         # A version yet to come, and a marker that says nothing it knows.

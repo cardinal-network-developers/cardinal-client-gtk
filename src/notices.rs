@@ -335,7 +335,7 @@ fn sound(event: &str, ring: bool) -> Option<Child> {
         }
     };
     let mut cmd = Command::new(program);
-    cmd.args(["-i", event, "-d", "Cardinal"]);
+    cmd.args(["-i", event, "-d", crate::NAME]);
     if ring {
         cmd.args(["-l", "40"]);
     }
@@ -454,14 +454,41 @@ pub fn set_autostart(app_id: &str, on: bool) -> std::io::Result<()> {
 }
 
 /// The name the item has in Files' right-click menu, under Scripts.
-pub const FILES_ITEM: &str = "Share with Cardinal 2…";
+pub const FILES_ITEM: &str = "Share with Cardinal Contact…";
+
+/// Its name before the app was named Cardinal Contact.
+const FILES_ITEM_BEFORE: &str = "Share with Cardinal 2…";
 
 /// Where Files (Nautilus) looks for what its Scripts menu offers.
+fn scripts_dir() -> PathBuf {
+    glib::user_data_dir().join("nautilus").join("scripts")
+}
+
+/// Where the item is.
 pub fn files_item_path() -> PathBuf {
-    glib::user_data_dir()
-        .join("nautilus")
-        .join("scripts")
-        .join(FILES_ITEM)
+    scripts_dir().join(FILES_ITEM)
+}
+
+/// An item this window put there under its earlier name takes the name it
+/// has now, so that the switch finds it and nothing is offered twice.
+pub fn rename_files_item() -> std::io::Result<()> {
+    rename_files_item_in(&scripts_dir())
+}
+
+fn rename_files_item_in(dir: &std::path::Path) -> std::io::Result<()> {
+    let before = dir.join(FILES_ITEM_BEFORE);
+    // Only one this window put there, which says so.
+    match std::fs::read_to_string(&before) {
+        Ok(s) if s.contains("(menu: Share from Files); taken away") => {
+            let now = dir.join(FILES_ITEM);
+            if now.exists() {
+                std::fs::remove_file(before)
+            } else {
+                std::fs::rename(before, now)
+            }
+        }
+        _ => Ok(()),
+    }
 }
 
 /// The script Files runs with the chosen files: this window, given them,
@@ -469,7 +496,7 @@ pub fn files_item_path() -> PathBuf {
 fn files_script(exe: &std::path::Path) -> String {
     let exe = exe.to_string_lossy().replace('\'', "'\\''");
     format!(
-        "#!/bin/sh\n# Put here by Cardinal's window (menu: Share from Files); taken away \
+        "#!/bin/sh\n# Put here by Cardinal Contact (menu: Share from Files); taken away \
          there too.\nexec '{exe}' -- \"$@\"\n"
     )
 }
@@ -530,9 +557,33 @@ mod tests {
             "{at:?}"
         );
         assert!(told_at().ends_with("cardinal2-gtk/notices.json"));
-        assert!(files_item_path().ends_with("nautilus/scripts/Share with Cardinal 2…"));
+        assert!(files_item_path().ends_with("nautilus/scripts/Share with Cardinal Contact…"));
         let e = desktop_entry(std::path::Path::new("/x"), false);
-        assert!(e.contains("\nName=Cardinal 2\n"), "{e}");
+        assert!(e.contains("\nName=Cardinal Contact\n"), "{e}");
+    }
+
+    #[test]
+    fn the_files_item_put_there_under_the_name_before_takes_its_name() {
+        let dir = std::env::temp_dir().join(format!("cardinal-gtk-scripts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (before, now) = (dir.join(FILES_ITEM_BEFORE), dir.join(FILES_ITEM));
+        let script = files_script(std::path::Path::new("/x"));
+        // One this window put there is carried over, as it was.
+        std::fs::write(&before, &script).unwrap();
+        rename_files_item_in(&dir).unwrap();
+        assert!(!before.exists());
+        assert_eq!(std::fs::read_to_string(&now).unwrap(), script);
+        // Where both are there, the one before is taken away.
+        std::fs::write(&before, files_script(std::path::Path::new("/y"))).unwrap();
+        rename_files_item_in(&dir).unwrap();
+        assert!(!before.exists());
+        assert_eq!(std::fs::read_to_string(&now).unwrap(), script);
+        // Another's, of the same name, is left alone.
+        std::fs::write(&before, "#!/bin/sh\nexit 0\n").unwrap();
+        rename_files_item_in(&dir).unwrap();
+        assert!(before.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -45,7 +45,7 @@ results = []
 W = None
 
 
-def tap(words, window="Cardinal", nth=0):
+def tap(words, window="Cardinal Contact", nth=0):
     guardians.tap(W, words, window, nth=nth)
 
 
@@ -54,7 +54,7 @@ def place(words, label=True, where=None):
     end = time.time() + 20
     last = None
     while time.time() < end:
-        hits = [p for p in guardians.found(W, words, "Cardinal", sensitive=None, label=label)
+        hits = [p for p in guardians.found(W, words, "Cardinal Contact", sensitive=None, label=label)
                 if where is None or where(p)]
         if hits:
             at = (int(hits[0]["x"]), int(hits[0]["y"]))
@@ -181,7 +181,7 @@ def main():
         time.sleep(1.2)
         shot("names-gtk-2-devices.png")
         key("ctrl+comma")
-        until(lambda: "Ana Lima" in guardians.lines(W, "Cardinal"), "Profile shows the person's name", 10)
+        until(lambda: "Ana Lima" in guardians.lines(W, "Cardinal Contact"), "Profile shows the person's name", 10)
         tap("Change")
         time.sleep(0.8)
         key("ctrl+a")
@@ -274,7 +274,7 @@ def main():
         check("and Bo is told nothing: his own record of Ana is as it was",
               {k: contact(bo).get(k) for k in ("name", "own", "suggested")}
               == {k: bo_saw.get(k) for k in ("name", "own", "suggested")})
-        shown = guardians.lines(W, "Cardinal")
+        shown = guardians.lines(W, "Cardinal Contact")
         check("the list leads with Robert, the name Bo gives himself beneath, in quotation marks",
               "Robert" in shown and "Calls themselves “Bo Builder”" in shown)
         check("and a contact carries the check mark (by a glyph, not a colour)", "✓" in shown)
@@ -290,13 +290,13 @@ def main():
         # The names sheet: each name with whose it is.
         tap("Names")
         time.sleep(1.5)
-        shown = guardians.lines(W, "Cardinal")
+        shown = guardians.lines(W, "Cardinal Contact")
         shot("names-gtk-11-names-sheet.png")
         check("the names sheet says Saved as, Introduce as and Calls themselves, each with its name",
               all(w in shown for w in ("Saved as", "Robert", "Introduce as", "Bob from the shop",
                                        "Calls themselves", "“Bo Builder”", "Your contact")))
         tap("Done")
-        guardians.until_true(lambda: "Saved as" not in guardians.lines(W, "Cardinal"), 10)
+        guardians.until_true(lambda: "Saved as" not in guardians.lines(W, "Cardinal Contact"), 10)
         time.sleep(0.5)
         # Cy calls himself Robert, which is what Ana calls Bo: taken up
         # with no name of hers, he is shown by his own, and both are warned
@@ -311,8 +311,8 @@ def main():
               took.get("own") is False and took.get("name") == "Robert" and bool(took.get("same_name")))
         until(lambda: any(c.get("not_contact") is None and c["name"] == "Robert" and not c["own"]
                           for c in ana.ask({"cmd": "contacts"})["contacts"]), "Ana lists Cy", 20)
-        until(lambda: "“Robert”" in guardians.lines(W, "Cardinal"), "the list shows Cy", 20)
-        shown = guardians.lines(W, "Cardinal")
+        until(lambda: "“Robert”" in guardians.lines(W, "Cardinal Contact"), "the list shows Cy", 20)
+        shown = guardians.lines(W, "Cardinal Contact")
         shot("names-gtk-12-same-name.png")
         check("the list leads with Cy's own name in quotation marks", "“Robert”" in shown)
         check("and says Same name as, beside both",
@@ -340,7 +340,7 @@ def main():
               "Ana has Bo's message", 40)
         tap("Porch")
         time.sleep(2.5)
-        shown = guardians.lines(W, "Cardinal")
+        shown = guardians.lines(W, "Cardinal Contact")
         shot("names-gtk-13-group-message.png")
         led = [w for w in shown if w.startswith("Bob from the shop")]
         check("in the group, Bo's message leads with Introduce as", bool(led))
@@ -352,7 +352,7 @@ def main():
         time.sleep(0.6)
         tap("People you have seen")
         time.sleep(1.5)
-        shown = guardians.lines(W, "Cardinal")
+        shown = guardians.lines(W, "Cardinal Contact")
         shot("names-gtk-14-people-seen.png")
         check("People you have seen lists Ana's contacts, each with the check mark",
               "Robert" in shown and "Rob" in shown and shown.count("✓") >= 2)
@@ -373,12 +373,12 @@ def main():
               and all(m.get("author") for m in ms))
         tap("Porch")
         time.sleep(2.5)
-        shown = guardians.lines(W, "Cardinal")
+        shown = guardians.lines(W, "Cardinal Contact")
         shot("names-gtk-13b-same-name-apart.png")
         check("and the window tells them apart: Bo's leads with Introduce as, Cy's with his own, quoted",
               guardians.until_true(lambda: any(w.startswith("Bob from the shop")
-                                               for w in guardians.lines(W, "Cardinal"))
-                                   and any(w.startswith("“Robert”") for w in guardians.lines(W, "Cardinal")), 15))
+                                               for w in guardians.lines(W, "Cardinal Contact"))
+                                   and any(w.startswith("“Robert”") for w in guardians.lines(W, "Cardinal Contact")), 15))
     finally:
         stop(client)
         if xvfb:

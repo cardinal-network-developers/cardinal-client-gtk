@@ -279,7 +279,7 @@ def main():
         w = Window(ana.sock, data)
         until(lambda: any(x[2] == "draw-people" for x in w.said), "the window shows the chats")
         w.settled()
-        found = xdo("search", "--name", "^Cardinal$").split()
+        found = xdo("search", "--name", "^Cardinal Contact$").split()
         if found:
             xdo("windowfocus", found[0])
         time.sleep(0.5)

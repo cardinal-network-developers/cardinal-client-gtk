@@ -110,7 +110,7 @@ def menu_of(p, group, name):
     raise SystemExit(f"{name} is not in it")
 
 
-def tap(words, window="Cardinal", nth=0):
+def tap(words, window="Cardinal Contact", nth=0):
     """Clicks by words (scripts/words.py)."""
     guardians.tap(drive.W, words, window, nth=nth)
 
@@ -119,7 +119,7 @@ def tap_text(words):
     """Clicks the line that shows `words`: a choice's own words."""
     end = time.time() + 20
     while time.time() < end:
-        hits = [p for p in guardians.found(drive.W, words, "Cardinal", label=True)]
+        hits = [p for p in guardians.found(drive.W, words, "Cardinal Contact", label=True)]
         if hits:
             click((int(hits[-1]["x"]), int(hits[-1]["y"])))
             return
@@ -154,9 +154,9 @@ class Window:
         env.pop("WAYLAND_DISPLAY", None)
         self.proc = subprocess.Popen([CLIENT], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         # Up once it says where its first things are, not after a guess.
-        until(lambda: guardians.found(drive.W, "New chat", "Cardinal") or self.proc.poll() is not None,
+        until(lambda: guardians.found(drive.W, "New chat", "Cardinal Contact") or self.proc.poll() is not None,
               f"{p.name}'s window draws", 30)
-        win = xdo("search", "--name", "^Cardinal$").split()
+        win = xdo("search", "--name", "^Cardinal Contact$").split()
         if win:
             xdo("windowfocus", win[0])
 
@@ -175,7 +175,7 @@ def tap_note():
     """OK beside the note of who moved the group, once the note is drawn:
     chosen before it is, the tap went to nothing, or to a button about to
     be drawn again."""
-    until(lambda: guardians.found(drive.W, NOTE_OK, "Cardinal"), "the note's OK is drawn", 20)
+    until(lambda: guardians.found(drive.W, NOTE_OK, "Cardinal Contact"), "the note's OK is drawn", 20)
     tap(NOTE_OK)
 
 
@@ -250,7 +250,7 @@ def held_back(root, ana, bo, cy, people, laptop):
         return window
     check("his window says so", guardians.until_true(
         lambda: "1 thing you wrote was not carried into Band. Send it again, and everyone in it "
-                "will see it." in guardians.lines(drive.W, "Cardinal"), 15))
+                "will see it." in guardians.lines(drive.W, "Cardinal Contact"), 15))
     tap("Send again")
     until(lambda: any(t == "written while away" for _, t in said(dee, now)), "dee has it", 30)
     check("Send again sends it, and Dee has it", band_of(cy).get("held_back") == 0)

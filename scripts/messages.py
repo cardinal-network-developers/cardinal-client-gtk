@@ -29,7 +29,7 @@ DISPLAY = scene.xdisplay(":94")
 W = None
 
 
-def tap(words, window="Cardinal", nth=0):
+def tap(words, window="Cardinal Contact", nth=0):
     guardians.tap(W, words, window, nth=nth)
 
 
@@ -39,7 +39,7 @@ def place(words, label=True):
     end = time.time() + 20
     last = None
     while time.time() < end:
-        hits = [p for p in guardians.found(W, words, "Cardinal", sensitive=None, label=label)
+        hits = [p for p in guardians.found(W, words, "Cardinal Contact", sensitive=None, label=label)
                 if p["x"] > 330]
         if hits:
             at = (int(hits[0]["x"]), int(hits[0]["y"]))
@@ -115,7 +115,7 @@ def main():
         client = subprocess.Popen([CLIENT], env=env, stdout=subprocess.DEVNULL,
                                   stderr=subprocess.PIPE, text=True)
         time.sleep(2)
-        win = xdo("search", "--name", "^Cardinal$").split()
+        win = xdo("search", "--name", "^Cardinal Contact$").split()
         if win:
             xdo("windowfocus", win[0])
         shot("messages-1.png")
@@ -125,22 +125,22 @@ def main():
         click(place("lunch?"))
         xdo("key", "shift+F10")
         check("Shift+F10 on a message opens its actions",
-              guardians.until_true(lambda: guardians.found(W, "Reply", "Cardinal"), 5))
+              guardians.until_true(lambda: guardians.found(W, "Reply", "Cardinal Contact"), 5))
         shot("messages-1b-keyboard-menu.png")
         xdo("key", "Escape")
-        guardians.until_true(lambda: not guardians.found(W, "Reply", "Cardinal"), 5)
+        guardians.until_true(lambda: not guardians.found(W, "Reply", "Cardinal Contact"), 5)
         click(place("lunch?"))
         xdo("key", "Menu")
         check("and so does the Menu key",
-              guardians.until_true(lambda: guardians.found(W, "Reply", "Cardinal"), 5))
+              guardians.until_true(lambda: guardians.found(W, "Reply", "Cardinal Contact"), 5))
         xdo("key", "Escape")
-        guardians.until_true(lambda: not guardians.found(W, "Reply", "Cardinal"), 5)
+        guardians.until_true(lambda: not guardians.found(W, "Reply", "Cardinal Contact"), 5)
 
         # The conversation's text size, from the keyboard, kept per device.
         kept = Path(root) / "data/cardinal2-gtk/text-size"
         xdo("key", "ctrl+plus")
         check("Ctrl+plus makes the conversation's text larger, and says so",
-              guardians.until_true(lambda: "Text size 115%" in guardians.lines(W, "Cardinal"), 5))
+              guardians.until_true(lambda: "Text size 115%" in guardians.lines(W, "Cardinal Contact"), 5))
         check("kept on this device", guardians.until_true(
             lambda: kept.exists() and kept.read_text().strip() == "115", 5))
         shot("messages-1c-text-115.png")
@@ -178,7 +178,7 @@ def main():
         click(place("yes, at noon"), 3)
         tap("Delete for everyone")
         check("Delete for everyone asks first", guardians.until_true(
-            lambda: "Delete for everyone?" in guardians.lines(W, "Cardinal"), 5) and len(said()) == 2)
+            lambda: "Delete for everyone?" in guardians.lines(W, "Cardinal Contact"), 5) and len(said()) == 2)
         shot("messages-5b-delete-asks.png")
         tap("Delete")
         until(lambda: len(said()) == 1, "the delete", 10)
@@ -207,7 +207,7 @@ def main():
         plans.write_bytes(bytes(range(256)) * 2000)
         for _ in range(3):
             tap("Add a photo or file")
-            if guardians.until_true(lambda: guardians.found(W, "File", "Cardinal"), 3):
+            if guardians.until_true(lambda: guardians.found(W, "File", "Cardinal Contact"), 3):
                 break
         tap("File")
         xdo("type", "--delay", "6", "the plans")

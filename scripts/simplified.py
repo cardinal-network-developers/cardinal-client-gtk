@@ -96,12 +96,12 @@ known = []
 W = None
 
 
-def tap(words, window="Cardinal", nth=0, secs=20):
+def tap(words, window="Cardinal Contact", nth=0, secs=20):
     guardians.tap(W, words, window, nth=nth, secs=secs)
 
 
 def lines():
-    return guardians.lines(W, "Cardinal")
+    return guardians.lines(W, "Cardinal Contact")
 
 
 def check(what, ok):
@@ -139,7 +139,7 @@ def window(root, sock, said):
     env.pop("WAYLAND_DISPLAY", None)
     p = subprocess.Popen([CLIENT], env=env, stdout=subprocess.DEVNULL,
                          stderr=open(root / "window.log", "ab"))
-    until(lambda: guardians.found(W, "New chat", "Cardinal") or p.poll() is not None,
+    until(lambda: guardians.found(W, "New chat", "Cardinal Contact") or p.poll() is not None,
           "the window opens", 30)
     return p
 
@@ -330,12 +330,12 @@ def kept_for_next(root, ana, thunder):
     check("the next window says what no window heard (watch's reached, kept)",
           guardians.until_true(lambda: "Reached Bob again." in said(log), 20))
     check("once", said(log).count("Reached Bob again.") == 1)
-    if guardians.until_true(lambda: guardians.found(W, "Open", "Cardinal"), 5):
-        print("  a conversation open before Open:", bool(guardians.found(W, "Details", "Cardinal")),
+    if guardians.until_true(lambda: guardians.found(W, "Open", "Cardinal Contact"), 5):
+        print("  a conversation open before Open:", bool(guardians.found(W, "Details", "Cardinal Contact")),
               flush=True)
         tap("Open", secs=5)
         check("and its Open opens the conversation with him",
-              guardians.until_true(lambda: guardians.found(W, "Details", "Cardinal"), 10)
+              guardians.until_true(lambda: guardians.found(W, "Details", "Cardinal Contact"), 10)
               and "Bob" in lines())
         time.sleep(0.5)
         shot("simplified-3b-kept-for-the-next-window.png")
@@ -384,9 +384,9 @@ def programs(root, ana, ben):
     q = questions(ana)[0]
     check("the program's share question is a share", q["asks"] == "share")
     check("Share waits for someone to be ticked",
-          guardians.until_true(lambda: guardians.found(W, "Share", "Cardinal", sensitive=False), 10))
+          guardians.until_true(lambda: guardians.found(W, "Share", "Cardinal Contact", sensitive=False), 10))
     check("what they may do is the program's to suggest: to see it",
-          guardians.until_true(lambda: guardians.found(W, "They can see it", "Cardinal"), 10))
+          guardians.until_true(lambda: guardians.found(W, "They can see it", "Cardinal Contact"), 10))
     tap("Ben")
     tap("They can see and change it")
     time.sleep(0.8)
@@ -403,7 +403,7 @@ def programs(root, ana, ben):
     check("the program asks to see one, of the spaces it lists (D105)",
           q["asks"] == "space" and sorted(listed) == ["Ben's shifts", "Choir dates"])
     check("Allow waits for one to be picked",
-          guardians.until_true(lambda: guardians.found(W, "Allow", "Cardinal", sensitive=False), 10))
+          guardians.until_true(lambda: guardians.found(W, "Allow", "Cardinal Contact", sensitive=False), 10))
     time.sleep(0.5)
     shot("simplified-6-which-one.png")
     tap("Choir dates")
@@ -590,7 +590,7 @@ def main():
         log = root / "said"
         client = window(root, ana.sock, log)
         check("the window speaks the service's interface (api 5)",
-              ana.ask({"cmd": "hello"})["api"] == 5 and guardians.found(W, "New chat", "Cardinal"))
+              ana.ask({"cmd": "hello"})["api"] == 5 and guardians.found(W, "New chat", "Cardinal Contact"))
 
         invitations(root, ana, thunder, log)
         programs(root, ana, ben)
