@@ -751,6 +751,11 @@ clients.md's step 7, and what comes with removing a lost device:
                            # typed in Your devices, told in the service's words (D313). The 2
                            # line has no earlier release yet and never meets 1 line software
                            # (D194): without them each says CROSS-VERSION SKIPPED
+    scripts/pairing.py     # pairing by address, two windows: the new device's addresses
+                           # under a closed Advanced, one to a line; Ana's service, not
+                           # looking on the local network, refuses the code with no address
+                           # and the window says so as said; typed again with the shown
+                           # address under Advanced, the device joins; shots closed and open
     scripts/names.py       # set up with a person's name, the device named after the machine;
                            # your name changed in Preferences' Profile; a contact's name cleared
                            # to theirs; a picture from the conversation, and one from Files,
