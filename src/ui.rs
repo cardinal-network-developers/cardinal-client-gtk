@@ -651,6 +651,8 @@ struct Setup {
     /// Adding this device to the person's others: what to call it.
     device: gtk::Entry,
     show_code: gtk::Button,
+    /// Back to the start from the device's name.
+    device_back: gtk::Button,
     words: gtk::Grid,
     written: gtk::Button,
     first_asks: gtk::Label,
@@ -663,6 +665,18 @@ struct Setup {
     /// This device's addresses, under Advanced (`pair-show`, `addrs`).
     addrs: gtk::Box,
     joining: gtk::Label,
+    /// Back to the start, the code on show stopped (`pair-stop`, D315);
+    /// where pairing failed, a new code beside it; and what the service
+    /// said where it would not stop.
+    pair_back: gtk::Button,
+    pair_new: gtk::Button,
+    pair_said: gtk::Label,
+    /// Each time a code is followed, a new number: a loop following one
+    /// whose number has gone ends. Whether one is followed now, and the
+    /// code the person left, which is not taken up again.
+    follow: Cell<u64>,
+    following: Cell<bool>,
+    left: RefCell<Option<String>>,
     /// Lost every device: guardians help the person back, starting from a
     /// guardian's recovery invitation, or the recovery sheet does.
     lost: gtk::Button,
@@ -4077,6 +4091,10 @@ fn build_setup() -> (gtk::ScrolledWindow, Setup) {
     let show_code = gtk::Button::with_label("Show the code");
     show_code.add_css_class("suggested-action");
     naming.append(&show_code);
+    let device_back = gtk::Button::with_label("Back");
+    device_back.add_css_class("flat");
+    device_back.set_halign(gtk::Align::Start);
+    naming.append(&device_back);
     steps.add_named(&naming, Some("device"));
 
     let pairing = column(14);
@@ -4092,6 +4110,21 @@ fn build_setup() -> (gtk::ScrolledWindow, Setup) {
     pairing.append(&joining);
     let (addrs_more, addrs) = pair_addrs_field();
     pairing.append(&addrs_more);
+    let pair_buttons = row(8);
+    let pair_back = gtk::Button::with_label("Back");
+    pair_back.add_css_class("flat");
+    pair_back.set_tooltip_text(Some("Stop showing this code"));
+    let pair_new = gtk::Button::with_label(model::SHOW_NEW_CODE);
+    pair_new.add_css_class("suggested-action");
+    pair_new.set_visible(false);
+    pair_buttons.append(&pair_back);
+    pair_buttons.append(&pair_new);
+    pairing.append(&pair_buttons);
+    let pair_said = label("", &["dim-label"]);
+    pair_said.set_wrap(true);
+    pair_said.set_max_width_chars(WORDS_WIDE);
+    pair_said.set_visible(false);
+    pairing.append(&pair_said);
     steps.add_named(&pairing, Some("pairing"));
 
     let s = gtk::ScrolledWindow::builder()
@@ -4112,6 +4145,7 @@ fn build_setup() -> (gtk::ScrolledWindow, Setup) {
         add_device,
         device,
         show_code,
+        device_back,
         words,
         written,
         first_asks,
@@ -4123,6 +4157,12 @@ fn build_setup() -> (gtk::ScrolledWindow, Setup) {
         code,
         addrs,
         joining,
+        pair_back,
+        pair_new,
+        pair_said,
+        follow: Cell::new(0),
+        following: Cell::new(false),
+        left: RefCell::new(None),
         lost,
         recover_step,
         reading_step,
@@ -6102,6 +6142,22 @@ async fn load(ui: &Rc<Ui>) {
     }
     if status.identity.is_none() {
         ui.whole.set_visible_child_name("setup");
+        // A code on show as the window opens again: shown and followed
+        // (D315), unless the window follows one already.
+        if !ui.setup.following.get() {
+            let left = ui.setup.left.borrow().clone();
+            if let Some((code, addrs)) =
+                model::pairing_on_show(status.pairing.as_ref(), left.as_deref())
+            {
+                // A new code asked for from here keeps the name it has.
+                if ui.setup.device.text().is_empty() {
+                    ui.setup.device.set_text(&status.name);
+                }
+                show_code_page(ui, &code, &addrs);
+                let u = ui.clone();
+                glib::spawn_future_local(async move { follow_pairing(&u).await });
+            }
+        }
         return;
     }
     ui.sync
@@ -16926,45 +16982,113 @@ fn name_this_device(ui: &Rc<Ui>) {
 fn join_devices(ui: &Rc<Ui>) {
     let device = ui.setup.device.text().trim().to_owned();
     let ui = ui.clone();
+    // Not taken up from `status` while it is asked for here.
+    ui.setup.following.set(true);
+    ui.setup.pair_new.set_sensitive(false);
     glib::spawn_future_local(async move {
         let shown = match service::asked(pair_show(&device)).await {
             Ok(v) => v,
             Err(e) => {
+                ui.setup.following.set(false);
+                ui.setup.pair_new.set_sensitive(true);
                 say(&ui, &e, None);
                 return;
             }
         };
-        ui.setup.code.set_text(&shown.code);
-        show_pair_addrs(&ui.setup.addrs, &shown.addrs);
-        ui.setup.steps.set_visible_child_name("pairing");
-        loop {
-            glib::timeout_future_seconds(1).await;
-            let Ok(v) = service::asked(iface::PairStatusArgs::new()).await else {
-                return;
-            };
-            match &*v.state {
-                "joining" => {
-                    let line = model::joining_line(v.admin.as_deref(), v.power.as_deref());
-                    ui.setup.joining.set_text(&line);
-                }
-                "joined" => {
-                    // Said again past the page, which goes: joining may be
-                    // over before it was asked.
-                    if let Some(line) = model::joined_line(v.power.as_deref()) {
-                        say(&ui, line, None);
-                    }
-                    refresh(&ui);
-                    return;
-                }
-                "failed" => {
-                    ui.setup
-                        .joining
-                        .set_text(v.error.as_deref().unwrap_or("That did not work."));
-                    return;
-                }
-                _ => {}
-            }
+        show_code_page(&ui, &shown.code, &shown.addrs);
+        follow_pairing(&ui).await;
+    });
+}
+
+/// The page with a code on show: the code, its addresses, nothing yet
+/// said of it.
+fn show_code_page(ui: &Rc<Ui>, code: &str, addrs: &[String]) {
+    let s = &ui.setup;
+    s.code.set_text(code);
+    show_pair_addrs(&s.addrs, addrs);
+    s.joining.set_text("");
+    s.pair_said.set_text("");
+    s.pair_said.set_visible(false);
+    s.pair_new.set_visible(false);
+    s.pair_new.set_sensitive(true);
+    s.pair_back.set_sensitive(true);
+    s.left.replace(None);
+    ui.whole.set_visible_child_name("setup");
+    s.steps.set_visible_child_name("pairing");
+}
+
+/// Follows the code on show until this device joins, the pairing fails,
+/// or the person leaves the page (or another code is followed).
+async fn follow_pairing(ui: &Rc<Ui>) {
+    let s = &ui.setup;
+    let me = s.follow.get() + 1;
+    s.follow.set(me);
+    s.following.set(true);
+    let mine = || s.follow.get() == me;
+    loop {
+        glib::timeout_future_seconds(1).await;
+        if !mine() {
+            return;
         }
+        let Ok(v) = service::asked(iface::PairStatusArgs::new()).await else {
+            break;
+        };
+        if !mine() {
+            return;
+        }
+        match &*v.state {
+            "joining" => {
+                let line = model::joining_line(v.admin.as_deref(), v.power.as_deref());
+                s.joining.set_text(&line);
+            }
+            "joined" => {
+                s.following.set(false);
+                // Said again past the page, which goes: joining may be
+                // over before it was asked.
+                if let Some(line) = model::joined_line(v.power.as_deref()) {
+                    say(ui, line, None);
+                }
+                refresh(ui);
+                return;
+            }
+            "failed" => {
+                s.joining
+                    .set_text(&model::pair_failed_line(v.error.as_deref()));
+                s.pair_new.set_visible(true);
+                break;
+            }
+            _ => {}
+        }
+    }
+    if mine() {
+        s.following.set(false);
+    }
+}
+
+/// Back from the code on show: the service stops it (`pair-stop`, D315)
+/// and the start is shown; a service that does not know `pair-stop` is
+/// left all the same. Once the device is being added it is refused, said,
+/// and the page stays.
+fn leave_pairing(ui: &Rc<Ui>) {
+    let ui = ui.clone();
+    ui.setup.pair_back.set_sensitive(false);
+    glib::spawn_future_local(async move {
+        let r = service::refused_typed(iface::PairStopArgs::new()).await;
+        let s = &ui.setup;
+        s.pair_back.set_sensitive(true);
+        let refused = r.as_ref().err().map(|e| (e.status, e.why.as_str()));
+        if let Some(why) = model::pair_stop_stays(refused) {
+            s.pair_said.set_text(&why);
+            s.pair_said.set_visible(true);
+            return;
+        }
+        s.follow.set(s.follow.get() + 1);
+        s.following.set(false);
+        s.left.replace(Some(s.code.text().to_string()));
+        s.joining.set_text("");
+        s.pair_said.set_visible(false);
+        s.pair_new.set_visible(false);
+        s.steps.set_visible_child_name("start");
     });
 }
 
@@ -17021,6 +17145,16 @@ fn connect(ui: &Rc<Ui>) {
         .connect_clicked(move |_| join_devices(&u));
     let u = ui.clone();
     ui.setup.device.connect_activate(move |_| join_devices(&u));
+    let u = ui.clone();
+    ui.setup
+        .device_back
+        .connect_clicked(move |_| u.setup.steps.set_visible_child_name("start"));
+    let u = ui.clone();
+    ui.setup
+        .pair_back
+        .connect_clicked(move |_| leave_pairing(&u));
+    let u = ui.clone();
+    ui.setup.pair_new.connect_clicked(move |_| join_devices(&u));
 
     let u = ui.clone();
     ui.people.connect_row_activated(move |_, r| {

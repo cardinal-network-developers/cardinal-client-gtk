@@ -297,8 +297,15 @@ sides have a closed "Advanced": where the code is shown, this device's
 addresses (`pair-show` `addrs`), one to a line to copy, or that there are
 none; where a code is typed (Your devices, and step 5's pair again), the
 other device's address as `IP:PORT` (`pair-type` `at`), sent only when
-typed. A refusal is shown as the service says it. It
-also says how many devices hold the person's files: a device that has not
+typed. A refusal is shown as the service says it. The page with the code,
+and the step that names the device before it, each have Back to the
+start; leaving the code asks the service to stop it (`pair-stop`, D315),
+and where the device is already being added the service's refusal is
+said and the page stays (a service without `pair-stop` is left all the
+same). A pairing that failed is said, with "Show a new code" beside Back.
+A window opened while a code is on show shows that code and its
+addresses (`status` `pairing`) and follows it. Your devices also
+says how many devices hold the person's files: a device that has not
 answered lately is not heard from and not counted until it answers
 (`unconfirmed`), and never said to be lost for being silent.
 
@@ -756,6 +763,11 @@ clients.md's step 7, and what comes with removing a lost device:
                            # looking on the local network, refuses the code with no address
                            # and the window says so as said; typed again with the shown
                            # address under Advanced, the device joins; shots closed and open
+    scripts/pair_stop.py   # a way out of pairing (D315): Back from naming the device; Back
+                           # from the code stops it (pair-stop: idle, the old code typed at
+                           # its address finds nothing); the window opened again shows the
+                           # code on show and its addresses, follows it to a failure (typed
+                           # wrong too often) and offers "Show a new code", which pairs
     scripts/names.py       # set up with a person's name, the device named after the machine;
                            # your name changed in Preferences' Profile; a contact's name cleared
                            # to theirs; a picture from the conversation, and one from Files,

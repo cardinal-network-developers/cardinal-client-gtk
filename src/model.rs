@@ -681,6 +681,47 @@ pub fn pair_addrs_lines(addrs: &[String]) -> Vec<String> {
     lines
 }
 
+/// Beside the way back where a pairing failed: a new code (`pair-show`).
+pub const SHOW_NEW_CODE: &str = "Show a new code";
+
+/// What leaving the page with a code on show comes to, from `pair-stop`'s
+/// answer (D315): nothing, and the page goes; or, where the service
+/// refused (the device is being added), its words as a sentence, and the
+/// page stays. A service that does not know `pair-stop` is left all the
+/// same: its code ends by itself.
+pub fn pair_stop_stays(refused: Option<(u64, &str)>) -> Option<String> {
+    match refused {
+        None => None,
+        Some((status, _)) if status == crate::api::UNKNOWN_REQUEST => None,
+        Some((_, why)) => Some(sentence(why.trim())),
+    }
+}
+
+/// Where a pairing failed (`pair-status`, `error`): the service's words as
+/// a sentence.
+pub fn pair_failed_line(error: Option<&str>) -> String {
+    match error.map(str::trim).filter(|e| !e.is_empty()) {
+        Some(e) => sentence(e),
+        None => "That did not work.".to_owned(),
+    }
+}
+
+/// A code on show as the window opens (`status`'s `pairing`, D315): its
+/// code and addresses, for the window to show and follow; nothing where
+/// none is on show, or it is the code the person left (a service that
+/// does not know `pair-stop` shows it until it ends by itself).
+pub fn pairing_on_show(
+    p: Option<&iface::Pairing>,
+    left: Option<&str>,
+) -> Option<(String, Vec<String>)> {
+    let p = p.filter(|p| matches!(&*p.state, "showing" | "joining"))?;
+    let code = p.code.as_deref().map(str::trim).filter(|c| !c.is_empty())?;
+    if left == Some(code) {
+        return None;
+    }
+    Some((code.to_owned(), p.addrs.clone().unwrap_or_default()))
+}
+
 /// What the new device says while it waits to join: whose device it waits
 /// for, and the power it will join at, as that device chose it
 /// (`pair-status`, `power`), before anything is signed.
@@ -9931,6 +9972,77 @@ mod tests {
             pair_addrs_lines(&[" ".to_owned()]),
             ["This device has no address to give."]
         );
+    }
+
+    /// Leaving the page with a code on show (D315): the page goes where
+    /// the code was stopped or the service does not know `pair-stop`;
+    /// where the device is being added, the service's refusal is said as a
+    /// sentence and the page stays.
+    #[test]
+    fn leaving_a_code_goes_back_unless_the_device_is_being_added() {
+        assert_eq!(pair_stop_stays(None), None);
+        assert_eq!(
+            pair_stop_stays(Some((
+                api::UNKNOWN_REQUEST,
+                "this service has no request 19"
+            ))),
+            None
+        );
+        let joining = "this device is being added to your devices by \"Ana's phone\"; it can no \
+             longer be stopped here";
+        assert_eq!(
+            pair_stop_stays(Some((iface::status::FAILED, joining))).as_deref(),
+            Some(
+                "This device is being added to your devices by \"Ana's phone\"; it can no longer \
+                 be stopped here."
+            )
+        );
+        assert_eq!(
+            pair_failed_line(Some(
+                "the code was typed wrong too often; run `cardinal2 pair` again"
+            )),
+            "The code was typed wrong too often; run `cardinal2 pair` again."
+        );
+        assert_eq!(pair_failed_line(Some(" ")), "That did not work.");
+        assert_eq!(pair_failed_line(None), "That did not work.");
+    }
+
+    /// Opened again while a code is on show (`status`'s `pairing`, D315):
+    /// that code and its addresses, unless it is the one the person left.
+    #[test]
+    fn a_window_opened_again_takes_up_the_code_on_show() {
+        let mut p = iface::Pairing {
+            admin: None,
+            code: Some("4-amber-harbor-quiet".to_owned()),
+            error: None,
+            state: "showing".into(),
+            power: None,
+            addrs: Some(vec!["127.0.0.1:41234".to_owned()]),
+        };
+        let shown = Some((
+            "4-amber-harbor-quiet".to_owned(),
+            vec!["127.0.0.1:41234".to_owned()],
+        ));
+        assert_eq!(pairing_on_show(Some(&p), None), shown);
+        assert_eq!(pairing_on_show(Some(&p), Some("7-other-code-here")), shown);
+        assert_eq!(
+            pairing_on_show(Some(&p), Some("4-amber-harbor-quiet")),
+            None
+        );
+        p.state = "joining".into();
+        assert_eq!(pairing_on_show(Some(&p), None), shown);
+        p.state = "failed".into();
+        assert_eq!(pairing_on_show(Some(&p), None), None);
+        // A service before D315 gives no addresses: none are shown.
+        p.state = "showing".into();
+        p.addrs = None;
+        assert_eq!(
+            pairing_on_show(Some(&p), None),
+            Some(("4-amber-harbor-quiet".to_owned(), vec![]))
+        );
+        p.code = None;
+        assert_eq!(pairing_on_show(Some(&p), None), None);
+        assert_eq!(pairing_on_show(None, None), None);
     }
 
     #[test]

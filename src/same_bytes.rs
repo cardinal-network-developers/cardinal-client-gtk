@@ -724,6 +724,8 @@ fn guardian_and_recovery_requests_say_what_they_said_by_name() {
         iface::RecoverWordsWrittenArgs::new(),
     );
     same(named!({"cmd": "pair-again"}), iface::PairAgainArgs::new());
+    // The page with a code on show left (D315).
+    same(named!({"cmd": "pair-stop"}), iface::PairStopArgs::new());
     // The sheet's way: the key as the person typed it, as text in 3, for
     // the service to read and check (D312); nothing in 4.
     let key = "AB12 CD34-ef56";

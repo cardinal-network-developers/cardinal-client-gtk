@@ -1271,11 +1271,46 @@ mod tests {
     /// Advanced: the address goes in field 2 (`at`) as typed. Without one,
     /// where the service does not look on the local network, its refusal,
     /// which names the command line, is shown as said.
+    /// Leaving the page with a code on show asks `pair-stop`, request 19 with
+    /// nothing in it (D315): stopped, or a service that does not know it,
+    /// the page goes; refused while the device is being added, the
+    /// refusal is said and the page stays.
+    #[test]
+    fn leaving_a_code_asks_pair_stop_and_a_service_without_it_is_left_all_the_same() {
+        let stop = cardinal_interface::PairStopArgs::new();
+        let leaves = |r: Result<_, api::Refused>| {
+            crate::model::pair_stop_stays(r.err().as_ref().map(|e| (e.status, e.why.as_str())))
+        };
+        let done = Record::new().with(0, 0u64);
+        let (s, served) = scripted("stopped", vec![done.encode()]);
+        assert_eq!(leaves(whole_on(&s, &stop)), None);
+        assert_eq!(asked(s, served), ["{0: 19}"]);
+        let unknown = Record::new()
+            .with(0, 3u64)
+            .with(1, "no such request")
+            .encode();
+        let (s, served) = scripted("unknown", vec![unknown]);
+        assert_eq!(leaves(whole_on(&s, &stop)), None);
+        assert_eq!(asked(s, served), ["{0: 19}"]);
+        const JOINING: &str =
+            "this device is being added to your devices by \"Ana's phone\"; it can no longer be \
+             stopped here";
+        let (s, served) = scripted("joining", vec![cardinal_interface::error_reply(1, JOINING)]);
+        assert_eq!(
+            leaves(whole_on(&s, &stop)).as_deref(),
+            Some(
+                "This device is being added to your devices by \"Ana's phone\"; it can no longer \
+                 be stopped here."
+            )
+        );
+        assert_eq!(asked(s, served), ["{0: 19}"]);
+    }
+
     #[test]
     fn a_code_typed_with_an_address_sends_it_and_the_refusal_without_is_said() {
-        const NOT_LOOKING: &str = "this device does not look for others on the local network. \
-             Give the new device's address: `cardinal2 pair <code> --at <address shown on the new \
-             device>`";
+        // The node's words since 6bb0e37.
+        const NOT_LOOKING: &str = "this device does not look for others on the local network: \
+             give it the address shown with the code on the other device";
         let (s, served) = scripted(
             "no-at",
             vec![cardinal_interface::error_reply(1, NOT_LOOKING)],

@@ -3250,6 +3250,12 @@ const NOT_CAPTURED: &[(&str, &str)] = &[
     ("pairing.admin", "the device joining, as the other shows it while they pair; too quick to catch"),
     ("pairing.error", "a pairing that failed part of the way"),
     ("pairing.power", "as pairing.admin"),
+    (
+        "pairing.addrs",
+        "where a code on show listens (D315), which the captures, made against node dcbe2bf, \
+         predate; read by model::pairing_on_show and driven by scripts/pair_stop.py",
+    ),
+    ("pair-status reply.addrs", "as pairing.addrs"),
     ("progress.last_error", "a fetch that failed"),
     ("redial.sparing", "a device that does not help (on battery or metered), sparing its redials"),
     ("router.external", "a router that maps a port; the captures' router is on loopback, where none answers"),
