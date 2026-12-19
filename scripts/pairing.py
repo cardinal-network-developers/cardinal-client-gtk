@@ -166,8 +166,10 @@ def main():
         direct = ana.ask({"cmd": "pair-type", "code": code})
         why = direct.get("error") or ""
         print(f"  the service's refusal: {why!r}", flush=True)
-        check("the service refuses a code with no address, naming the command line",
-              direct.get("ok") is False and "--at" in why)
+        # In the node's words since 6bb0e37: no command named.
+        check("the service refuses a code with no address, saying where the address is shown",
+              direct.get("ok") is False and "address shown with the code" in why
+              and "cardinal2 pair" not in why)
         check("and the window says it as said",
               guardians.until_true(lambda: why in lines(A), 20) or print("  ", lines(A)))
         time.sleep(0.4)

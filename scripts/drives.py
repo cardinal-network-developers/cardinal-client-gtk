@@ -58,6 +58,7 @@ PARTS = [
     ("names", ("basics", "contacts"), 240, ()),
     ("simplified", ("contacts", "apps", "settings"), 400, ()),
     ("pairing", ("basics", "reach"), 240, ()),
+    ("pair_stop", ("basics",), 240, ()),
     ("notify", ("basics",), 240, ("gi",)),
     ("clipboard", ("basics",), 180, ()),
     ("refused", ("basics",), 240, ("gi",)),
