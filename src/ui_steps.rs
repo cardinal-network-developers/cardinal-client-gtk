@@ -43,6 +43,9 @@ pub(super) struct Pages {
     pair_line: gtk::Box,
     code: gtk::Entry,
     pair: gtk::Button,
+    /// The device's address, under Advanced (`pair-type`, `at`).
+    pair_more: gtk::Expander,
+    at: gtk::Entry,
     after_said: gtk::Label,
     list: gtk::Box,
     aside: gtk::Button,
@@ -265,6 +268,8 @@ pub(super) fn build(steps_: &gtk::Stack) -> Pages {
     pair_line.append(&code);
     pair_line.append(&pair);
     after.append(&pair_line);
+    let (pair_more, at) = pair_at_field();
+    after.append(&pair_more);
     let after_said = label("", &["dim-label"]);
     wide(&after_said);
     after.append(&after_said);
@@ -323,6 +328,8 @@ pub(super) fn build(steps_: &gtk::Stack) -> Pages {
         pair_line,
         code,
         pair,
+        pair_more,
+        at,
         after_said,
         list,
         aside,
@@ -605,6 +612,7 @@ fn draw_after(ui: &Rc<Ui>, a: &After, seen: &Seen, notes: &Notes) {
     p.after_title.set_text(steps::title(n));
     p.after_says.set_text(steps::says(n, notes.sheet));
     p.pair_line.set_visible(n == 5 && !notes.sheet);
+    p.pair_more.set_visible(n == 5 && !notes.sheet);
     if n != 5 {
         p.after_said.set_text("");
     }
@@ -898,16 +906,18 @@ fn pair_typed(ui: &Rc<Ui>) {
     if code.is_empty() {
         return;
     }
+    let at = p.at.text().to_string();
     p.after_said.set_text("Pairing…");
     p.pair.set_sensitive(false);
     let u = ui.clone();
     glib::spawn_future_local(async move {
-        let done = service::asked(pair_type(&code, false)).await;
+        let done = service::asked(pair_type(&code, &at, false)).await;
         let p = &u.setup.more;
         p.pair.set_sensitive(true);
         match done {
             Ok(v) => {
                 p.code.set_text("");
+                p.at.set_text("");
                 p.after_said
                     .set_text(&format!("{} is paired again.", v.name));
                 refresh(&u);
@@ -1076,6 +1086,8 @@ pub(super) fn connect(ui: &Rc<Ui>) {
     p.pair.connect_clicked(move |_| pair_typed(&u));
     let u = ui.clone();
     p.code.connect_activate(move |_| pair_typed(&u));
+    let u = ui.clone();
+    p.at.connect_activate(move |_| pair_typed(&u));
     let u = ui.clone();
     p.aside.connect_clicked(move |_| {
         // The step on show: set aside, or taken up again, as it stands.

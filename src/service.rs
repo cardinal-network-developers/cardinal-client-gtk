@@ -1252,7 +1252,7 @@ mod tests {
             "from-0-1",
             vec![cardinal_interface::error_reply(1, FROM_0_1)],
         );
-        let e = whole_on(&s, &crate::ui::pair_type("4-amber-harbor-quiet", false)).unwrap_err();
+        let e = whole_on(&s, &crate::ui::pair_type("4-amber-harbor-quiet", "", false)).unwrap_err();
         assert_eq!((e.status, e.why.as_str()), (1, FROM_0_1));
         assert_eq!(asked(s, served), [r#"{0: 16, 1: "4-amber-harbor-quiet"}"#]);
         const SLIP: &str =
@@ -1264,6 +1264,32 @@ mod tests {
         assert_eq!(
             asked(s, served),
             [r#"{0: 172, 1: "w", 2: "x:1", 3: "AB12 CD34 EF56"}"#]
+        );
+    }
+
+    /// A pairing code typed with the other device's address, from under
+    /// Advanced: the address goes in field 2 (`at`) as typed. Without one,
+    /// where the service does not look on the local network, its refusal,
+    /// which names the command line, is shown as said.
+    #[test]
+    fn a_code_typed_with_an_address_sends_it_and_the_refusal_without_is_said() {
+        const NOT_LOOKING: &str = "this device does not look for others on the local network. \
+             Give the new device's address: `cardinal2 pair <code> --at <address shown on the new \
+             device>`";
+        let (s, served) = scripted(
+            "no-at",
+            vec![cardinal_interface::error_reply(1, NOT_LOOKING)],
+        );
+        let e = whole_on(&s, &crate::ui::pair_type("4-amber-harbor-quiet", "", false)).unwrap_err();
+        assert_eq!((e.status, e.why.as_str()), (1, NOT_LOOKING));
+        assert_eq!(asked(s, served), [r#"{0: 16, 1: "4-amber-harbor-quiet"}"#]);
+        let added = Record::new().with(0, 0u64).with(2, "Ana's phone");
+        let (s, served) = scripted("at", vec![added.encode()]);
+        let typed = crate::ui::pair_type("4-amber-harbor-quiet", "10.8.0.2:41234 ", true);
+        assert_eq!(whole_on(&s, &typed).unwrap().name, "Ana's phone");
+        assert_eq!(
+            asked(s, served),
+            [r#"{0: 16, 1: "4-amber-harbor-quiet", 2: "10.8.0.2:41234", 3: 1}"#]
         );
     }
 }

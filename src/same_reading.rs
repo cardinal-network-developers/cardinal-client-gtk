@@ -2961,6 +2961,22 @@ fn settings_and_hosting_read_the_same() {
     assert!(needs_for > 0);
     both_ways::<iface::PairShowArgs>(|c, v, r| {
         assert_eq!(v["code"].as_str().unwrap_or_default(), r.code, "{}", c.at);
+        // What is said under Advanced, of the addresses given.
+        let old: Vec<String> = v["addrs"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str())
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert_eq!(
+            model::pair_addrs_lines(&old),
+            model::pair_addrs_lines(&r.addrs),
+            "{}",
+            c.at
+        );
     });
     both_ways::<iface::PairStatusArgs>(|c, v, r| {
         let old = match v["state"].as_str() {

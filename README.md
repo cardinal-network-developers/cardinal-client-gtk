@@ -291,7 +291,13 @@ with Change, which opens the group's Details.
 Your devices adds a device by the code it shows; the person typing it
 chooses there whether it joins as an admin ("It can manage your other
 devices", `pair-type` `admin`). The new device, waiting, says the power it
-will join at (`pair-status` `power`), and says it again once joined. It
+will join at (`pair-status` `power`), and says it again once joined.
+Where one device cannot find the other (another network, a VPN), both
+sides have a closed "Advanced": where the code is shown, this device's
+addresses (`pair-show` `addrs`), one to a line to copy, or that there are
+none; where a code is typed (Your devices, and step 5's pair again), the
+other device's address as `IP:PORT` (`pair-type` `at`), sent only when
+typed. A refusal is shown as the service says it. It
 also says how many devices hold the person's files: a device that has not
 answered lately is not heard from and not counted until it answers
 (`unconfirmed`), and never said to be lost for being silent.

@@ -838,8 +838,28 @@ fn settings_hosting_and_pairing_say_what_they_said_by_name() {
             named!({"cmd": "accept", "code": code, "for": api::id(&hex::encode(whole))}),
             ui::accept(code, Some(&whole)),
         );
-        same(named!({"cmd": "pair-type", "code": code}), ui::pair_type(code, false));
-        same(named!({"cmd": "pair-type", "code": code, "admin": true}), ui::pair_type(code, true));
+        same(
+            named!({"cmd": "pair-type", "code": code}),
+            ui::pair_type(code, "", false),
+        );
+        same(
+            named!({"cmd": "pair-type", "code": code, "admin": true}),
+            ui::pair_type(code, "", true),
+        );
+        // The other device's address, typed under Advanced: sent in `at`,
+        // as typed less the spaces around it; only spaces, none is sent.
+        same(
+            named!({"cmd": "pair-type", "code": code}),
+            ui::pair_type(code, "  ", false),
+        );
+        same(
+            named!({"cmd": "pair-type", "code": code, "at": "10.8.0.2:41234"}),
+            ui::pair_type(code, " 10.8.0.2:41234 ", false),
+        );
+        same(
+            named!({"cmd": "pair-type", "code": code, "at": "[fd00::7]:41234", "admin": true}),
+            ui::pair_type(code, "[fd00::7]:41234", true),
+        );
     }
     same(named!({"cmd": "pair-show"}), ui::pair_show(""));
     same(named!({"cmd": "pair-show", "device": "Ana's laptop"}), ui::pair_show("Ana's laptop"));

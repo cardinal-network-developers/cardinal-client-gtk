@@ -549,6 +549,8 @@ struct Devices {
     /// The power the device added joins at, chosen here, on the side that
     /// types the code: ticked, it can manage the person's other devices.
     add_admin: gtk::CheckButton,
+    /// The new device's address, under Advanced (`pair-type`, `at`).
+    add_at: gtk::Entry,
     said: gtk::Label,
     /// Who this person's guardians are, and what to do about them: ask
     /// someone, choose them, or change them.
@@ -658,6 +660,8 @@ struct Setup {
     finish: gtk::Button,
     said: gtk::Label,
     code: gtk::Label,
+    /// This device's addresses, under Advanced (`pair-show`, `addrs`).
+    addrs: gtk::Box,
     joining: gtk::Label,
     /// Lost every device: guardians help the person back, starting from a
     /// guardian's recovery invitation, or the recovery sheet does.
@@ -807,6 +811,47 @@ fn column(spacing: i32) -> gtk::Box {
 
 fn row(spacing: i32) -> gtk::Box {
     gtk::Box::new(gtk::Orientation::Horizontal, spacing)
+}
+
+/// Where a pairing code is typed: the other device's address, under a
+/// closed "Advanced", for when this device cannot find it.
+fn pair_at_field() -> (gtk::Expander, gtk::Entry) {
+    let inner = column(6);
+    inner.append(&label(model::PAIR_AT_SAYS, &["dim-label"]));
+    let at = gtk::Entry::new();
+    at.set_placeholder_text(Some(model::PAIR_AT_PLACEHOLDER));
+    at.update_property(&[Property::Label("The other device's address")]);
+    inner.append(&at);
+    let more = gtk::Expander::new(Some("Advanced"));
+    more.set_child(Some(&inner));
+    (more, at)
+}
+
+/// Where a pairing code is shown: this device's addresses, under a closed
+/// "Advanced", each on a line of its own to copy. Filled by
+/// [`show_pair_addrs`].
+fn pair_addrs_field() -> (gtk::Expander, gtk::Box) {
+    let lines = column(4);
+    let more = gtk::Expander::new(Some("Advanced"));
+    more.set_child(Some(&lines));
+    (more, lines)
+}
+
+fn show_pair_addrs(lines: &gtk::Box, addrs: &[String]) {
+    while let Some(c) = lines.first_child() {
+        lines.remove(&c);
+    }
+    let said = model::pair_addrs_lines(addrs);
+    let given = said.len() > 1;
+    for (i, line) in said.iter().enumerate() {
+        if given && i > 0 {
+            let l = label(line, &["mono"]);
+            l.set_selectable(true);
+            lines.append(&l);
+        } else {
+            lines.append(&label(line, &["dim-label"]));
+        }
+    }
 }
 
 fn margins(w: &impl IsA<gtk::Widget>, top: i32, side: i32) {
@@ -3373,6 +3418,8 @@ fn build_devices() -> (
     adding.append(&line);
     let add_admin = gtk::CheckButton::with_label(model::ADD_AS_ADMIN);
     adding.append(&add_admin);
+    let (more, add_at) = pair_at_field();
+    adding.append(&more);
     let said = label("", &["dim-label"]);
     adding.append(&said);
     inner.append(&adding);
@@ -3429,6 +3476,7 @@ fn build_devices() -> (
             code,
             add,
             add_admin,
+            add_at,
             said,
             guardians,
             ask_guardians,
@@ -4042,6 +4090,8 @@ fn build_setup() -> (gtk::ScrolledWindow, Setup) {
     pairing.append(&code);
     let joining = label("", &["dim-label"]);
     pairing.append(&joining);
+    let (addrs_more, addrs) = pair_addrs_field();
+    pairing.append(&addrs_more);
     steps.add_named(&pairing, Some("pairing"));
 
     let s = gtk::ScrolledWindow::builder()
@@ -4071,6 +4121,7 @@ fn build_setup() -> (gtk::ScrolledWindow, Setup) {
         finish,
         said,
         code,
+        addrs,
         joining,
         lost,
         recover_step,
@@ -15667,10 +15718,14 @@ pub(crate) fn pair_show(device: &str) -> iface::PairShowArgs {
     }
 }
 
-/// The code another device shows, typed here; as an admin, if ticked.
-pub(crate) fn pair_type(code: &str, admin: bool) -> iface::PairTypeArgs {
+/// The code another device shows, typed here; as an admin, if ticked; at
+/// the address typed under Advanced, if one is, and else none, so that the
+/// service looks for it.
+pub(crate) fn pair_type(code: &str, at: &str, admin: bool) -> iface::PairTypeArgs {
+    let at = at.trim();
     iface::PairTypeArgs {
         code: Some(code.to_owned()),
+        at: (!at.is_empty()).then(|| at.to_owned()),
         admin: admin.then_some(true),
         ..iface::PairTypeArgs::new()
     }
@@ -16880,6 +16935,7 @@ fn join_devices(ui: &Rc<Ui>) {
             }
         };
         ui.setup.code.set_text(&shown.code);
+        show_pair_addrs(&ui.setup.addrs, &shown.addrs);
         ui.setup.steps.set_visible_child_name("pairing");
         loop {
             glib::timeout_future_seconds(1).await;
@@ -16919,11 +16975,13 @@ fn add_device(ui: &Rc<Ui>) {
     }
     ui.devices.said.set_text("Adding");
     let admin = ui.devices.add_admin.is_active();
+    let at = ui.devices.add_at.text().to_string();
     let ui = ui.clone();
     glib::spawn_future_local(async move {
-        match service::asked(pair_type(&code, admin)).await {
+        match service::asked(pair_type(&code, &at, admin)).await {
             Ok(v) => {
                 ui.devices.code.set_text("");
+                ui.devices.add_at.set_text("");
                 ui.devices.add_admin.set_active(false);
                 let name = &v.name;
                 ui.devices.said.set_text(&format!("{name} is added."));
@@ -17712,6 +17770,8 @@ fn connect(ui: &Rc<Ui>) {
     ui.devices.add.connect_clicked(move |_| add_device(&u));
     let u = ui.clone();
     ui.devices.code.connect_activate(move |_| add_device(&u));
+    let u = ui.clone();
+    ui.devices.add_at.connect_activate(move |_| add_device(&u));
 
     let u = ui.clone();
     ui.add.make.connect_clicked(move |_| make_invitation(&u));

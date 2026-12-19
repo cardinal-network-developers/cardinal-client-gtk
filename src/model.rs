@@ -653,6 +653,34 @@ pub struct Bluetooth {
 /// joins at (`pair-type`, `admin`).
 pub const ADD_AS_ADMIN: &str = "It can manage your other devices";
 
+/// Where a pairing code is typed, under "Advanced": the other device's
+/// address, for when this one cannot find it (`pair-type`, `at`). Left
+/// empty, none is sent.
+pub const PAIR_AT_SAYS: &str =
+    "If this device cannot find the other one, type an address the other one shows under Advanced.";
+
+/// The field's placeholder: an address and a port, as `pair-show` gives them.
+pub const PAIR_AT_PLACEHOLDER: &str = "IP:PORT";
+
+/// Where a pairing code is shown, under "Advanced": what is said of this
+/// device's addresses (`pair-show`, `addrs`), then each on its own line.
+/// None given, it is said there are none.
+pub fn pair_addrs_lines(addrs: &[String]) -> Vec<String> {
+    let addrs: Vec<String> = addrs
+        .iter()
+        .map(|a| a.trim().to_owned())
+        .filter(|a| !a.is_empty())
+        .collect();
+    if addrs.is_empty() {
+        return vec!["This device has no address to give.".to_owned()];
+    }
+    let mut lines = vec![
+        "If your other device cannot find this one, give it one of these addresses.".to_owned(),
+    ];
+    lines.extend(addrs);
+    lines
+}
+
 /// What the new device says while it waits to join: whose device it waits
 /// for, and the power it will join at, as that device chose it
 /// (`pair-status`, `power`), before anything is signed.
@@ -9877,6 +9905,32 @@ mod tests {
         assert_eq!(joining_line(Some("laptop"), None), "Waiting for laptop");
         assert!(joined_line(Some("admin")).unwrap().contains("as an admin"));
         assert_eq!(joined_line(None), None);
+    }
+
+    /// Under Advanced where a code is shown: one line saying what the
+    /// addresses are for, then each on its own line; none, said so.
+    #[test]
+    fn the_device_showing_a_code_says_its_addresses_one_to_a_line() {
+        let given = [
+            "192.168.1.20:41234".to_owned(),
+            "[fd00::7]:41234".to_owned(),
+        ];
+        assert_eq!(
+            pair_addrs_lines(&given),
+            [
+                "If your other device cannot find this one, give it one of these addresses.",
+                "192.168.1.20:41234",
+                "[fd00::7]:41234",
+            ]
+        );
+        assert_eq!(
+            pair_addrs_lines(&[]),
+            ["This device has no address to give."]
+        );
+        assert_eq!(
+            pair_addrs_lines(&[" ".to_owned()]),
+            ["This device has no address to give."]
+        );
     }
 
     #[test]
