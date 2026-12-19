@@ -661,8 +661,12 @@ struct Setup {
     second: gtk::Entry,
     finish: gtk::Button,
     said: gtk::Label,
+    /// What to do with the code, and the code: hidden, with its
+    /// addresses, once its pairing failed.
+    pair_how: gtk::Label,
     code: gtk::Label,
     /// This device's addresses, under Advanced (`pair-show`, `addrs`).
+    addrs_more: gtk::Expander,
     addrs: gtk::Box,
     joining: gtk::Label,
     /// Back to the start, the code on show stopped (`pair-stop`, D315);
@@ -4099,10 +4103,11 @@ fn build_setup() -> (gtk::ScrolledWindow, Setup) {
 
     let pairing = column(14);
     pairing.append(&label("Add this device", &["title-2"]));
-    pairing.append(&label(
+    let pair_how = label(
         "On a device you already use, go to Your devices and type this code.",
         &[],
-    ));
+    );
+    pairing.append(&pair_how);
     let code = label("", &["title-3", "mono"]);
     code.set_selectable(true);
     pairing.append(&code);
@@ -4154,7 +4159,9 @@ fn build_setup() -> (gtk::ScrolledWindow, Setup) {
         second,
         finish,
         said,
+        pair_how,
         code,
+        addrs_more,
         addrs,
         joining,
         pair_back,
@@ -17006,6 +17013,7 @@ fn show_code_page(ui: &Rc<Ui>, code: &str, addrs: &[String]) {
     let s = &ui.setup;
     s.code.set_text(code);
     show_pair_addrs(&s.addrs, addrs);
+    code_shown(s, true);
     s.joining.set_text("");
     s.pair_said.set_text("");
     s.pair_said.set_visible(false);
@@ -17015,6 +17023,14 @@ fn show_code_page(ui: &Rc<Ui>, code: &str, addrs: &[String]) {
     s.left.replace(None);
     ui.whole.set_visible_child_name("setup");
     s.steps.set_visible_child_name("pairing");
+}
+
+/// The code, what to do with it and its addresses, shown; or hidden, once
+/// its pairing failed and it can no longer be typed.
+fn code_shown(s: &Setup, on: bool) {
+    s.pair_how.set_visible(on);
+    s.code.set_visible(on);
+    s.addrs_more.set_visible(on);
 }
 
 /// Follows the code on show until this device joins, the pairing fails,
@@ -17054,6 +17070,7 @@ async fn follow_pairing(ui: &Rc<Ui>) {
             "failed" => {
                 s.joining
                     .set_text(&model::pair_failed_line(v.error.as_deref()));
+                code_shown(s, false);
                 s.pair_new.set_visible(true);
                 break;
             }

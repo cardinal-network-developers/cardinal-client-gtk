@@ -302,7 +302,8 @@ and the step that names the device before it, each have Back to the
 start; leaving the code asks the service to stop it (`pair-stop`, D315),
 and where the device is already being added the service's refusal is
 said and the page stays (a service without `pair-stop` is left all the
-same). A pairing that failed is said, with "Show a new code" beside Back.
+same). A pairing that failed is said, its code and addresses no longer
+shown, with "Show a new code" beside Back.
 A window opened while a code is on show shows that code and its
 addresses (`status` `pairing`) and follows it. Your devices also
 says how many devices hold the person's files: a device that has not
