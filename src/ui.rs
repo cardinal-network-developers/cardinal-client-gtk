@@ -4802,12 +4802,12 @@ fn copy_here(ui: &Rc<Ui>) {
 }
 
 /// The menu at the end of the title bar: Open at login, Share from Files,
-/// Copy to your devices, and Quit.
+/// Send clipboard to your devices, and Quit.
 fn app_menu(app: &gtk::Application) -> gtk::MenuButton {
     let menu = gio::Menu::new();
     let first = gio::Menu::new();
     first.append(Some("Preferences"), Some("app.settings"));
-    first.append(Some("Copy to your devices"), Some("app.clip-copy"));
+    first.append(Some("Send clipboard to your devices"), Some("app.clip-copy"));
     first.append(Some(model::PEOPLE_SEEN), Some("app.people-seen"));
     menu.append_section(None, &first);
     let last = gio::Menu::new();
@@ -5360,7 +5360,7 @@ fn show_shortcuts(ui: &Rc<Ui>) {
         "General",
         &[
             ("<Control>comma", "Preferences"),
-            ("<Control><Shift>c", "Copy to your devices"),
+            ("<Control><Shift>c", "Send clipboard to your devices"),
             ("<Control>question", "Keyboard shortcuts"),
             ("<Control>q", "Quit"),
         ],

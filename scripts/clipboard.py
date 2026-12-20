@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The clipboard shared by a person's devices, in the window: a copy made on
 the person's laptop is told of on the desk, Copy here on the notification
-puts it on the desk's clipboard, and Copy to your devices (Ctrl+Shift+C)
+puts it on the desk's clipboard, and Send clipboard to your devices (Ctrl+Shift+C)
 sends the desk's clipboard back. The last proves the first: what the laptop
 then has came from the desk's clipboard. Same isolation as notify.py, whose
 stand-in notification server this uses.
@@ -83,7 +83,7 @@ def main():
         notify.xdo("key", "ctrl+shift+c")
         until(lambda: laptop.ask({"cmd": "clip"}).get("here") is False, "the laptop has the desk's", 15)
         back = laptop.ask({"cmd": "clip"})
-        check("Copy here put it on this computer's clipboard, and Copy to your devices sent it back",
+        check("Copy here put it on this computer's clipboard, and Send clipboard to your devices sent it back",
               back["text"] == "the result: 42\nand a second line")
         time.sleep(1)
         check("one's own copy is not told of", len(copied()) == 1)
