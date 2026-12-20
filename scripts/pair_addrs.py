@@ -13,9 +13,9 @@ window at a time on a display of their own:
   address: Advanced says the other device can still find it by itself, and
   no address is listed. Back leaves it. Made a first device, Away invites
   someone: the service refuses, in words that name no command, and the
-  window says them as said. With the address typed under Advanced, where
-  the window says what an empty field does, the invitation is made, and Bo
-  connects with it.
+  window says them on the page, whole, as a sentence, and opens Advanced.
+  With the address typed there, where the window says what an empty field
+  does, the invitation is made, and Bo connects with it.
 
 What was done is judged by the services, never by what the windows show.
 """
@@ -76,6 +76,14 @@ def show_code(root, N, p, name):
     check(f"{name}'s window shows its code",
           guardians.until_true(lambda: st["code"] in lines(N), 10) or print("  ", lines(N)))
     return w, st
+
+
+def invite(N):
+    """Invite someone, as its shortcut does it (New chat's menu, Ctrl+N):
+    the page, its button focused, pressed."""
+    key(N, "ctrl+n")
+    time.sleep(0.5)
+    key(N, "space")
 
 
 def main():
@@ -143,23 +151,23 @@ def main():
               "naming no command",
               direct.get("ok") is False and "no local network or VPN" in why
               and "cardinal2" not in why and "--" not in why)
-        guardians.tap(N, "New chat", TITLE)
-        guardians.tap(N, "Invite someone", TITLE)
-        said = root / "said-away"
-        check("the window says the refusal as said",
-              guardians.until_true(lambda: said.exists() and why in said.read_text(), 10)
-              or print("  ", said.exists() and said.read_text()))
+        invite(N)
+        whole = why[:1].upper() + why[1:]
+        check("the window says the refusal on the page, whole, as a sentence",
+              guardians.until_true(lambda: whole in lines(N), 10) or print("  ", lines(N)))
         check("and nothing is made", not away.ask({"cmd": "invitations"}).get("invitations"))
         time.sleep(0.4)
         N.shot("gtk2-17-invite-refused.png")
-        guardians.tap(N, "Advanced", TITLE)
+        check("and opens Advanced, where the address it asks for is typed",
+              guardians.until_true(lambda: AT_EMPTY in lines(N), 10) or print("  ", lines(N)))
         check("Advanced says what an empty address does, by D316's rule",
               guardians.until_true(lambda: AT_EMPTY in lines(N), 10) or print("  ", lines(N)))
         guardians.tap(N, "203.0.113.9:7171", TITLE)
         type_text(N, f"127.0.0.1:{away.port}")
-        guardians.tap(N, "Invite someone", TITLE)
+        invite(N)
         until(lambda: away.ask({"cmd": "invitations"}).get("invitations"), "an invitation made", 15)
-        check("with the address typed, the invitation is made", True)
+        check("with the address typed, the invitation is made, and the refusal is gone",
+              guardians.until_true(lambda: whole not in lines(N), 10))
         guardians.tap(N, "Show code", TITLE)
         code = None
         if guardians.until_true(lambda: any(line.startswith("cardinal:") for line in lines(N)), 10):

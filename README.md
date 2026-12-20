@@ -368,7 +368,8 @@ What the simplified specification brought (D102 to D113, interface 4 on
 the 1 line) is always offered. Under Advanced, an invitation's address
 may be typed (`invite` `address`); left empty, the always-on device is
 named, else this device at its local network's or VPN's address, and on
-neither the service refuses, in words the window shows as said (D316).
+neither the service refuses (D316). A refusal is said on the page, whole,
+as a sentence, and opens Advanced where no address was typed.
 Invite someone asks, optionally, who it is for: the name
 goes with the invitation as `meant_for`, is never sent, and is what the
 person's service calls whoever uses it; the window then says "Your
@@ -778,8 +779,9 @@ clients.md's step 7, and what comes with removing a lost device:
     scripts/pair_addrs.py  # the addresses a device offers (D316), services on 0.0.0.0 told
                            # their interfaces: a local network's then a VPN's shown under
                            # Advanced, never loopback or a carrier's; none, said found
-                           # without one; an invitation refused for no address, said as
-                           # said, then made with the address typed, and used; three shots
+                           # without one; an invitation refused for no address, said on
+                           # the page whole, Advanced opened, then made with the address
+                           # typed, and used; three shots
     scripts/names.py       # set up with a person's name, the device named after the machine;
                            # your name changed in Preferences' Profile; a contact's name cleared
                            # to theirs; a picture from the conversation, and one from Files,

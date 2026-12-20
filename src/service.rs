@@ -1386,6 +1386,7 @@ mod tests {
         let e = whole_on(&s, &crate::ui::invite_for(false, "", "Bo")).unwrap_err();
         assert_eq!((e.status, e.why.as_str()), (1, NONE_TO_OFFER));
         assert!(!e.why.contains("cardinal2") && !e.why.contains("--"));
+        assert!(crate::model::invite_refused(&e.why, "").1);
         assert_eq!(asked(s, served), [r#"{0: 42, 3: 0, 5: "Bo"}"#]);
         let made = Record::new().with(0, 0u64).with(2, "cardinal:abc");
         let (s, served) = scripted("typed", vec![made.encode()]);

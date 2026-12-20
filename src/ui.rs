@@ -628,6 +628,10 @@ struct Add {
     ready: gtk::Label,
     hosts_only: gtk::CheckButton,
     address: gtk::Entry,
+    /// "Advanced", which holds the address.
+    advanced: gtk::Expander,
+    /// Why no invitation was made, on the page, in full.
+    refused: gtk::Label,
     make: gtk::Button,
     made: gtk::Box,
     code: gtk::Label,
@@ -3828,6 +3832,9 @@ fn build_add() -> (gtk::ScrolledWindow, Add) {
     let more = gtk::Expander::new(Some("Advanced"));
     more.set_child(Some(&advanced));
     invite.append(&more);
+    let refused = label("", &["warning"]);
+    refused.set_visible(false);
+    invite.append(&refused);
     // The invitation is ready: Copy, or a QR code, with the raw code
     // itself behind Show code (design language §10, the same in all three).
     let made = column(8);
@@ -3883,6 +3890,8 @@ fn build_add() -> (gtk::ScrolledWindow, Add) {
             ready,
             hosts_only,
             address,
+            advanced: more,
+            refused,
             make,
             made,
             code,
@@ -16731,6 +16740,7 @@ fn make_invitation(ui: &Rc<Ui>) {
     let meant_for = ui.add.meant_for.text().trim().to_owned();
     let req = invite_for(hosts_only, &address, &meant_for);
     let ui = ui.clone();
+    ui.add.refused.set_visible(false);
     glib::spawn_future_local(async move {
         match service::asked(req).await {
             Ok(v) => {
@@ -16746,7 +16756,18 @@ fn make_invitation(ui: &Rc<Ui>) {
                 draw_qr(&ui.add.qr, &code);
                 ui.state.borrow_mut().invitation = Some(code);
             }
-            Err(e) => say(&ui, &e, None),
+            Err(e) => {
+                // On the page, whole: a passing note cuts a refusal that
+                // says what to do (D316's names three ways), and one of
+                // them, an address, is typed under Advanced.
+                let (line, open) = model::invite_refused(&e, &address);
+                log_said(&line);
+                ui.add.refused.set_text(&line);
+                ui.add.refused.set_visible(true);
+                if open {
+                    ui.add.advanced.set_expanded(true);
+                }
+            }
         }
     });
 }

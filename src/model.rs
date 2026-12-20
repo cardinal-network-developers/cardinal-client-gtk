@@ -659,6 +659,18 @@ pub const ADD_AS_ADMIN: &str = "It can manage your other devices";
 pub const PAIR_AT_SAYS: &str =
     "If this device cannot find the other one, type an address the other one shows under Advanced.";
 
+/// Where an invitation was refused: the service's words as a sentence,
+/// shown on the page in full; and whether to open "Advanced", where an
+/// address may be typed: where none was typed, since the refusal may be
+/// that this device has none to give (D316).
+pub fn invite_refused(why: &str, address: &str) -> (String, bool) {
+    let line = match why.trim() {
+        "" => "No invitation was made.".to_owned(),
+        w => sentence(w),
+    };
+    (line, address.trim().is_empty())
+}
+
 /// The field's placeholder: an address and a port, as `pair-show` gives them.
 pub const PAIR_AT_PLACEHOLDER: &str = "IP:PORT";
 
@@ -9980,8 +9992,31 @@ mod tests {
             ]
         );
         assert_eq!(pair_addrs_lines(&[]), [PAIR_NO_ADDRS]);
+        assert!(!PAIR_NO_ADDRS.contains("cardinal2") && !PAIR_NO_ADDRS.contains("--"));
         assert_eq!(pair_addrs_lines(&[" ".to_owned()]), [PAIR_NO_ADDRS]);
         assert!(PAIR_NO_ADDRS.contains("local network") && PAIR_NO_ADDRS.contains("Bluetooth"));
+    }
+
+    /// An invitation refused is said on the page in full, as a sentence;
+    /// "Advanced" is opened where no address was typed, since the refusal
+    /// may be that this device has none to give (D316), and left as it is
+    /// where one was.
+    #[test]
+    fn an_invitation_refused_is_said_whole_and_opens_where_the_address_goes() {
+        const NONE_TO_OFFER: &str = "this device is on no local network or VPN another device \
+             can reach it on, and without a host an invitation is only for someone on the same \
+             local network or VPN as the device it names. Invite from a device that is on one, \
+             make one of your devices a host, or give the address this device is reached at.";
+        let (line, open) = invite_refused(NONE_TO_OFFER, " ");
+        assert!(line.starts_with("This device is on no local network or VPN"));
+        assert!(line.ends_with("give the address this device is reached at."));
+        assert_eq!(line.len(), NONE_TO_OFFER.len());
+        assert!(open);
+        let (line, open) = invite_refused("203.0.113.9 is not an address", "203.0.113.9");
+        assert_eq!(line, "203.0.113.9 is not an address.");
+        assert!(!open);
+        assert_eq!(invite_refused(" ", "").0, "No invitation was made.");
+        assert!(INVITE_AT_EMPTY.contains("VPN") && !INVITE_AT_EMPTY.contains("this network"));
     }
 
     /// Leaving the page with a code on show (D315): the page goes where
