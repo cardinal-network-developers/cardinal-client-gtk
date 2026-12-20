@@ -10220,11 +10220,10 @@ mod tests {
                  be stopped here."
             )
         );
+        // The node's words since 5b64bbb: no command named.
         assert_eq!(
-            pair_failed_line(Some(
-                "the code was typed wrong too often; run `cardinal2 pair` again"
-            )),
-            "The code was typed wrong too often; run `cardinal2 pair` again."
+            pair_failed_line(Some("the code was typed wrong too often: show a new code")),
+            "The code was typed wrong too often: show a new code."
         );
         assert_eq!(pair_failed_line(Some(" ")), "That did not work.");
         assert_eq!(pair_failed_line(None), "That did not work.");
