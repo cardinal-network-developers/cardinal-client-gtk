@@ -174,6 +174,13 @@ def main():
               GIVE not in lines(N)
               and not any(line[:1].isdigit() and ":" in line for line in lines(N)) or print("  ", lines(N)))
         check("and the code is still shown", st["code"] in lines(N))
+        # Where each is shown, by its middle: the three lines of words
+        # end above Back (they ran into it while the page was measured at
+        # their own unbounded width).
+        said_at = [p["y"] for p in guardians.found(N, NO_ADDRS, TITLE, label=True)]
+        back_at = [p["y"] for p in guardians.found(N, "Back", TITLE)]
+        check("and Back is below those words, not over them",
+              said_at and back_at and back_at[0] - said_at[0] >= 40 or print("  ", said_at, back_at))
         time.sleep(0.4)
         N.shot("gtk2-17-none.png")
         guardians.tap(N, "Back", TITLE)

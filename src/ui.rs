@@ -882,7 +882,12 @@ fn show_pair_addrs(lines: &gtk::Box, addrs: &[String]) {
             l.set_selectable(true);
             lines.append(&l);
         } else {
-            lines.append(&label(line, &["dim-label"]));
+            // Bounded, as the recovery pages' words are: the page is
+            // measured at the words' own width, and a line that wraps
+            // more where the page is narrower ran into Back below it.
+            let l = label(line, &["dim-label"]);
+            l.set_max_width_chars(WORDS_WIDE);
+            lines.append(&l);
         }
     }
 }
@@ -4137,6 +4142,7 @@ fn build_setup() -> (gtk::ScrolledWindow, Setup) {
     code.set_selectable(true);
     pairing.append(&code);
     let joining = label("", &["dim-label"]);
+    joining.set_max_width_chars(WORDS_WIDE);
     pairing.append(&joining);
     let (addrs_more, addrs) = pair_addrs_field();
     pairing.append(&addrs_more);
