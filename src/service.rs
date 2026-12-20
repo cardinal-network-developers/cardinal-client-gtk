@@ -40,7 +40,8 @@ pub fn fits(api: Option<u64>) -> bool {
 /// read: one whose `hello` says an interface other than this window's, or
 /// a version before the line's first ([`new_enough`]). It says what it
 /// knows, and nothing of what to do (D132).
-pub const NOT_READ: &str = "Cardinal Contact's service on this computer speaks something this window \
+pub const NOT_READ: &str =
+    "Cardinal Contact's service on this computer speaks something this window \
      doesn't.";
 
 /// The first version of the 2 line: a service that says less is not of it.
@@ -71,7 +72,8 @@ pub fn new_enough(version: &str) -> bool {
 /// only the connection closing, or who asked leaving, ends it.
 pub const ANSWER_WITHIN: Duration = Duration::from_secs(30);
 /// What is said while a reply is later than that.
-pub const NO_ANSWER_YET: &str = "Cardinal Contact has not answered yet. It may still be doing this.";
+pub const NO_ANSWER_YET: &str =
+    "Cardinal Contact has not answered yet. It may still be doing this.";
 /// How often to look for a service that went away.
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
 
@@ -139,7 +141,8 @@ pub fn recv(s: &Socket) -> io::Result<Option<Vec<u8>>> {
 }
 
 /// What is said of a request the service does not know.
-pub const UNKNOWN_HERE: &str = "Cardinal Contact's service on this computer doesn't know how to do \
+pub const UNKNOWN_HERE: &str =
+    "Cardinal Contact's service on this computer doesn't know how to do \
      this: it speaks something this window doesn't.";
 
 /// How long the service's program may take to say what data is there.
@@ -400,7 +403,10 @@ mod tests {
             .output()
             .unwrap();
         let said = String::from_utf8_lossy(&out.stdout);
-        assert!(said.contains("AT /run/user/1000/cardinal2.sock\n"), "{said}");
+        assert!(
+            said.contains("AT /run/user/1000/cardinal2.sock\n"),
+            "{said}"
+        );
     }
 
     /// For the test above, in its own process.
@@ -468,8 +474,15 @@ mod tests {
         assert_eq!(rx.recv_blocking().unwrap(), News::Changed);
         // Hidden, what an invitation did is not told: it waits for the
         // window to be shown.
-        send(&first, &Record::new().with(0, 2u64).with(1, [5u8; 8]).with(2, "Cy").encode())
-            .unwrap();
+        send(
+            &first,
+            &Record::new()
+                .with(0, 2u64)
+                .with(1, [5u8; 8])
+                .with(2, "Cy")
+                .encode(),
+        )
+        .unwrap();
         send(&first, &Record::new().with(0, 1u64).with(1, 2u64).encode()).unwrap();
         assert_eq!(rx.recv_blocking().unwrap(), News::Changed);
         w.set_shown(true);
@@ -481,10 +494,24 @@ mod tests {
         // know says nothing. Each names the contact by the start of their
         // identity, the 8 bytes `contacts` gives; the whole of it is not
         // theirs to read.
-        send(&shown, &Record::new().with(0, 2u64).with(1, [6u8; 32]).with(2, "Ana").encode())
-            .unwrap();
-        send(&shown, &Record::new().with(0, 2u64).with(1, [7u8; 8]).with(2, "Ana").encode())
-            .unwrap();
+        send(
+            &shown,
+            &Record::new()
+                .with(0, 2u64)
+                .with(1, [6u8; 32])
+                .with(2, "Ana")
+                .encode(),
+        )
+        .unwrap();
+        send(
+            &shown,
+            &Record::new()
+                .with(0, 2u64)
+                .with(1, [7u8; 8])
+                .with(2, "Ana")
+                .encode(),
+        )
+        .unwrap();
         assert_eq!(
             rx.recv_blocking().unwrap(),
             News::Reached {
@@ -784,7 +811,10 @@ mod tests {
     /// and, once that is dropped, what was asked of it, as the text
     /// rendering shows a record, and "more" for a request asked after the
     /// last reply.
-    fn scripted(name: &str, replies: Vec<Vec<u8>>) -> (Socket, std::thread::JoinHandle<Vec<String>>) {
+    fn scripted(
+        name: &str,
+        replies: Vec<Vec<u8>>,
+    ) -> (Socket, std::thread::JoinHandle<Vec<String>>) {
         let (path, listener) = listening(name);
         let s = connect(&path).unwrap();
         s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
@@ -849,12 +879,17 @@ mod tests {
     }
 
     fn file(name: &str) -> iface::File {
-        new!(iface::File { folder: false, name: name.into() })
+        new!(iface::File {
+            folder: false,
+            name: name.into()
+        })
     }
 
     /// A page of a folder.
     fn files(names: &[&str], next: Option<u64>) -> Vec<u8> {
-        let place = new!(iface::Place { kind: "mine".into() });
+        let place = new!(iface::Place {
+            kind: "mine".into()
+        });
         let reply = iface::FilesReply {
             next,
             ..new!(iface::FilesReply {
@@ -893,11 +928,18 @@ mod tests {
 
     /// Error 4: the item at `at` (with its id) too large for a message.
     fn too_large(at: u64, id: Option<[u8; 16]>) -> Vec<u8> {
-        iface::typed::too_large_message("that item is too large to send", at, id.as_ref().map(|i| &i[..]))
+        iface::typed::too_large_message(
+            "that item is too large to send",
+            at,
+            id.as_ref().map(|i| &i[..]),
+        )
     }
 
     fn folder(path: &str) -> iface::FilesArgs {
-        iface::FilesArgs { path: Some(path.into()), ..iface::FilesArgs::new() }
+        iface::FilesArgs {
+            path: Some(path.into()),
+            ..iface::FilesArgs::new()
+        }
     }
 
     fn texts(m: &iface::MessagesReply) -> Vec<String> {
@@ -946,8 +988,12 @@ mod tests {
         let (s, served) = scripted("back-old", script());
         let req = named!({"cmd": "messages", "who": api::id(&hex::encode(who))});
         let (old, old_more) = back_from_newest(&s, &req, 2, &|m| m.len() >= 3).unwrap();
-        let old_texts: Vec<&str> =
-            old["messages"].as_array().unwrap().iter().filter_map(|m| m["text"].as_str()).collect();
+        let old_texts: Vec<&str> = old["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|m| m["text"].as_str())
+            .collect();
         let by_name = asked(s, served);
         let (s, served) = scripted("back-typed", script());
         let args = MessagesArgs {
@@ -964,7 +1010,10 @@ mod tests {
             typed,
             [
                 "{0: 34, 1: h'abababababababab', 4: 2}".to_owned(),
-                format!("{{0: 34, 1: h'abababababababab', 3: h'{}', 4: 2}}", "05".repeat(16)),
+                format!(
+                    "{{0: 34, 1: h'abababababababab', 3: h'{}', 4: 2}}",
+                    "05".repeat(16)
+                ),
             ]
         );
         assert_eq!(typed, by_name);
@@ -975,11 +1024,21 @@ mod tests {
     /// or before its id.
     #[test]
     fn typed_pages_go_past_an_item_too_large_as_by_name() {
-        let script = || vec![files(&["a", "b"], Some(2)), too_large(2, None), files(&["d"], None)];
+        let script = || {
+            vec![
+                files(&["a", "b"], Some(2)),
+                too_large(2, None),
+                files(&["d"], None),
+            ]
+        };
         let (s, served) = scripted("large-old", script());
         let old = pages(&s, &named!({"cmd": "files", "path": "Trip"})).unwrap();
-        let old_names: Vec<&str> =
-            old["files"].as_array().unwrap().iter().filter_map(|f| f["name"].as_str()).collect();
+        let old_names: Vec<&str> = old["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|f| f["name"].as_str())
+            .collect();
         let by_name = asked(s, served);
         let (s, served) = scripted("large-typed", script());
         let new = whole_on(&s, &folder("Trip")).unwrap();
@@ -987,7 +1046,14 @@ mod tests {
         assert_eq!(names, ["a", "b", "d"]);
         assert_eq!(names, old_names);
         let typed = asked(s, served);
-        assert_eq!(typed, ["{0: 120, 1: \"Trip\"}", "{0: 120, 1: \"Trip\", 2: 2}", "{0: 120, 1: \"Trip\", 2: 3}"]);
+        assert_eq!(
+            typed,
+            [
+                "{0: 120, 1: \"Trip\"}",
+                "{0: 120, 1: \"Trip\", 2: 2}",
+                "{0: 120, 1: \"Trip\", 2: 3}"
+            ]
+        );
         assert_eq!(typed, by_name);
 
         // Back from the newest: before the one too large.
@@ -1011,7 +1077,10 @@ mod tests {
             typed,
             [
                 "{0: 34, 1: h'abababababababab', 4: 20}".to_owned(),
-                format!("{{0: 34, 1: h'abababababababab', 3: h'{}', 4: 20}}", "09".repeat(16)),
+                format!(
+                    "{{0: 34, 1: h'abababababababab', 3: h'{}', 4: 20}}",
+                    "09".repeat(16)
+                ),
             ]
         );
         assert_eq!(typed, by_name);
@@ -1022,7 +1091,14 @@ mod tests {
     /// last, as the crate answers it (and as the way by name did).
     #[test]
     fn every_item_too_large_is_an_empty_answer() {
-        let script = || vec![too_large(0, None), too_large(1, None), too_large(2, None), files(&[], None)];
+        let script = || {
+            vec![
+                too_large(0, None),
+                too_large(1, None),
+                too_large(2, None),
+                files(&[], None),
+            ]
+        };
         let (s, served) = scripted("all-large-old", script());
         let old = pages(&s, &named!({"cmd": "files", "path": "Trip"})).unwrap();
         assert_eq!(old["files"].as_array().map(Vec::len), Some(0));
@@ -1041,7 +1117,10 @@ mod tests {
     /// the answer is what came before it.
     #[test]
     fn a_page_that_adds_nothing_ends_the_asking() {
-        let script = vec![conversations(&["Sam 0"], Some(1)), conversations(&[], Some(2))];
+        let script = vec![
+            conversations(&["Sam 0"], Some(1)),
+            conversations(&[], Some(2)),
+        ];
         let (s, served) = scripted("nothing-added", script);
         let new = whole_on(&s, &iface::ConversationsArgs::new()).unwrap();
         let names: Vec<&str> = new.conversations.iter().map(|c| c.name.as_str()).collect();
@@ -1050,7 +1129,10 @@ mod tests {
         // Back from the newest, the same.
         let script = vec![messages(&[5, 6], Some(5)), messages(&[], Some(4))];
         let (s, served) = scripted("nothing-older", script);
-        let args = MessagesArgs { who: Some(cardinal_interface::typed::Reference::Id(vec![0xab; 8])), ..MessagesArgs::new() };
+        let args = MessagesArgs {
+            who: Some(cardinal_interface::typed::Reference::Id(vec![0xab; 8])),
+            ..MessagesArgs::new()
+        };
         let (new, _) = back_from_newest_on(&s, &args, 2, &|_| false).unwrap();
         assert_eq!(texts(&new), ["m5", "m6"]);
         assert_eq!(asked(s, served).len(), 2);
@@ -1069,7 +1151,10 @@ mod tests {
         assert_eq!(asked(s, served).len(), 2);
         let script = vec![messages(&[5, 6], Some(5)), too_large(4, Some([5; 16]))];
         let (s, served) = scripted("behind-back", script);
-        let args = MessagesArgs { who: Some(cardinal_interface::typed::Reference::Id(vec![0xab; 8])), ..MessagesArgs::new() };
+        let args = MessagesArgs {
+            who: Some(cardinal_interface::typed::Reference::Id(vec![0xab; 8])),
+            ..MessagesArgs::new()
+        };
         let e = back_from_newest_on(&s, &args, 2, &|_| false).unwrap_err();
         assert_eq!(e.status, api::TOO_LARGE);
         assert_eq!(asked(s, served).len(), 2);
@@ -1081,12 +1166,23 @@ mod tests {
     /// request the service does not know among them.
     #[test]
     fn a_whole_reply_is_asked_and_read_as_the_pages_would() {
-        let me = iface::MeArgs { name: Some("Ana".into()) };
-        let unknown = Record::new().with(0, 3u64).with(1, "no such request").encode();
+        let me = iface::MeArgs {
+            name: Some("Ana".into()),
+        };
+        let unknown = Record::new()
+            .with(0, 3u64)
+            .with(1, "no such request")
+            .encode();
         let odd = Record::new().with(0, 0u64).with(2, 5u64).encode();
         let script = || {
             vec![
-                reply_message("me", &iface::MeReply { name: "Ana".into(), set: true }),
+                reply_message(
+                    "me",
+                    &iface::MeReply {
+                        name: "Ana".into(),
+                        set: true,
+                    },
+                ),
                 cardinal_interface::error_reply(1, "that name is taken"),
                 cardinal_interface::error_reply(7, ""),
                 unknown.clone(),
@@ -1094,21 +1190,25 @@ mod tests {
             ]
         };
         let (s, served) = scripted("whole-job", script());
-        let by_job: Vec<Result<iface::MeReply, api::Refused>> =
-            (0..5).map(|_| job(me.clone())(&s, &|| false).map(reply_of::<iface::MeArgs>)).collect();
+        let by_job: Vec<Result<iface::MeReply, api::Refused>> = (0..5)
+            .map(|_| job(me.clone())(&s, &|| false).map(reply_of::<iface::MeArgs>))
+            .collect();
         let asked_job = asked(s, served);
         let (s, served) = scripted("whole-pages", script());
         let by_pages: Vec<Result<iface::MeReply, api::Refused>> = (0..5)
             .map(|_| {
                 client::ask_past(&mut Link(&s, &|| false), &me)
-                    .and_then(|w| Ok(w.map(|w| w.reply).map_err(|f| refusal("me", f))?))
+                    .and_then(|w| w.map(|w| w.reply).map_err(|f| refusal("me", f)))
                     .map_err(|r| api::Refused { why: said(&r), ..r })
             })
             .collect();
         assert_eq!(by_job, by_pages);
         assert_eq!(asked_job, asked(s, served));
         assert_eq!(by_job[0].as_ref().unwrap().name, "Ana");
-        assert_eq!(by_job[2].as_ref().unwrap_err().why, "the service refused me (7)");
+        assert_eq!(
+            by_job[2].as_ref().unwrap_err().why,
+            "the service refused me (7)"
+        );
         assert_eq!(by_job[3].as_ref().unwrap_err().why, UNKNOWN_HERE);
         assert_eq!(by_job[4].as_ref().unwrap_err().status, api::MALFORMED);
     }
@@ -1121,7 +1221,8 @@ mod tests {
         LATE_AFTER.set(Duration::from_millis(100));
         let pair = || {
             let (ours, theirs) = Socket::pair(Domain::UNIX, Type::SEQPACKET, None).unwrap();
-            ours.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
+            ours.set_read_timeout(Some(Duration::from_millis(20)))
+                .unwrap();
             (ours, theirs)
         };
         let was = late();
@@ -1131,7 +1232,11 @@ mod tests {
             std::thread::sleep(Duration::from_millis(400));
             let seen = late();
             let name = "late".to_owned();
-            send(&theirs, &reply_message("me", &iface::MeReply { name, set: true })).unwrap();
+            send(
+                &theirs,
+                &reply_message("me", &iface::MeReply { name, set: true }),
+            )
+            .unwrap();
             seen
         });
         assert_eq!(whole_on(&ours, &iface::MeArgs::new()).unwrap().name, "late");
@@ -1190,7 +1295,9 @@ mod tests {
             drop(quick);
             assert_eq!(others, 40);
         });
-        ended.recv_timeout(Duration::from_secs(5)).expect("it ended");
+        ended
+            .recv_timeout(Duration::from_secs(5))
+            .expect("it ended");
     }
 
     /// At the real 30 s: a say answered after 33 s is sent once, and taken
@@ -1212,7 +1319,12 @@ mod tests {
             send(&theirs, &done.encode()).unwrap();
             (before, after, recv(&theirs).unwrap().is_none())
         });
-        let said = crate::ui::say_args(crate::records::ChatId::Person([1; 8]), "the film", None, Vec::new());
+        let said = crate::ui::say_args(
+            crate::records::ChatId::Person([1; 8]),
+            "the film",
+            None,
+            Vec::new(),
+        );
         assert_eq!(whole_on(&ours, &said).unwrap().reachable, Some(true));
         drop(ours);
         assert_eq!(served.join().unwrap(), (0, 1, true), "late, and asked once");
@@ -1224,13 +1336,19 @@ mod tests {
     /// is said so, and not as the service's refusal.
     #[test]
     fn a_typed_refusal_is_said_in_the_windows_words() {
-        let (s, served) = scripted("refused", vec![cardinal_interface::error_reply(1, "no such folder")]);
+        let (s, served) = scripted(
+            "refused",
+            vec![cardinal_interface::error_reply(1, "no such folder")],
+        );
         let e = whole_on(&s, &folder("Trip")).unwrap_err();
         assert_eq!((e.status, e.why.as_str()), (1, "no such folder"));
         asked(s, served);
         let (s, served) = scripted("refused-mute", vec![cardinal_interface::error_reply(7, "")]);
         let e = whole_on(&s, &folder("Trip")).unwrap_err();
-        assert_eq!((e.status, e.why.as_str()), (7, "the service refused files (7)"));
+        assert_eq!(
+            (e.status, e.why.as_str()),
+            (7, "the service refused files (7)")
+        );
         asked(s, served);
         // An error whose why is not text is not read leniently.
         let odd = Record::new().with(0, 1u64).with(1, 5u64).encode();
@@ -1547,7 +1665,8 @@ fn read_as<A: Ask>(reply: &[u8]) -> Result<Result<Read, Failed>, Unreadable>
 where
     A::Reply: Send + 'static,
 {
-    cardinal_interface::typed::read_reply::<A>(reply).map(|r| r.map(|reply| Box::new(reply) as Read))
+    cardinal_interface::typed::read_reply::<A>(reply)
+        .map(|r| r.map(|reply| Box::new(reply) as Read))
 }
 
 /// A request's one message out and its reply back, read by `read`; or why
@@ -1572,7 +1691,9 @@ fn reply_of<A: Ask>(read: Read) -> A::Reply
 where
     A::Reply: 'static,
 {
-    *read.downcast().expect("a job reads the reply of its own request")
+    *read
+        .downcast()
+        .expect("a job reads the reply of its own request")
 }
 
 /// Runs `f` on a thread of its own, without holding up the window, nor
@@ -1669,7 +1790,11 @@ fn late_after() -> Duration {
 /// until `left`: written once, not for each request. One that is late is
 /// counted ([`late`]).
 #[inline(never)]
-fn exchange_bytes(s: &Socket, msg: &[u8], left: &dyn Fn() -> bool) -> Result<Vec<u8>, api::Refused> {
+fn exchange_bytes(
+    s: &Socket,
+    msg: &[u8],
+    left: &dyn Fn() -> bool,
+) -> Result<Vec<u8>, api::Refused> {
     let began = std::time::Instant::now();
     let timing = crate::times::start();
     let mut is_late: Option<Late> = None;
@@ -1699,7 +1824,10 @@ fn exchange_bytes(s: &Socket, msg: &[u8], left: &dyn Fn() -> bool) -> Result<Vec
                 return Ok(reply);
             }
             Ok(None) => {
-                return Err(api::Refused::new(api::MALFORMED, "the service closed the connection"))
+                return Err(api::Refused::new(
+                    api::MALFORMED,
+                    "the service closed the connection",
+                ))
             }
             Err(e) => wait(e)?,
         }

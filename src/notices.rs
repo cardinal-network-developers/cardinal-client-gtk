@@ -261,8 +261,7 @@ pub async fn look(
             };
             let unread = t.unread as usize;
             let theirs = move |m: &[Message]| m.iter().filter(|m| !m.mine).count() >= unread;
-            let Ok((v, _)) = crate::service::newest_typed(req, t.unread + 10, theirs).await
-            else {
+            let Ok((v, _)) = crate::service::newest_typed(req, t.unread + 10, theirs).await else {
                 continue;
             };
             v.messages.iter().map(notify::said_from).collect()

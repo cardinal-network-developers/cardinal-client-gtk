@@ -23,8 +23,8 @@ use iface::typed::Ask;
 
 use crate::api::{self, Value};
 use crate::model::{self, Conversation, GroupRing, Reach, GROUP_CALL};
-use crate::notify::{self, Ring};
 use crate::named;
+use crate::notify::{self, Ring};
 use crate::records::{self, hex, ChatId};
 use crate::service;
 
@@ -46,11 +46,16 @@ pub mod ids {
     pub fn opt<'de, D: Deserializer<'de>, const N: usize>(
         d: D,
     ) -> Result<Option<[u8; N]>, D::Error> {
-        Option::<String>::deserialize(d)?.map(|s| bytes(&s)).transpose()
+        Option::<String>::deserialize(d)?
+            .map(|s| bytes(&s))
+            .transpose()
     }
 
     pub fn list<'de, D: Deserializer<'de>, const N: usize>(d: D) -> Result<Vec<[u8; N]>, D::Error> {
-        Vec::<String>::deserialize(d)?.iter().map(|s| bytes(s)).collect()
+        Vec::<String>::deserialize(d)?
+            .iter()
+            .map(|s| bytes(s))
+            .collect()
     }
 }
 
@@ -171,7 +176,10 @@ pub mod old {
 
     /// By the conversation's key, as it was: only its key, whether it is
     /// one made for a call and whether it ended are read of it.
-    pub fn find_call_group(groups: &[(Conversation, Vec<Member>)], wanted: &[String]) -> Option<String> {
+    pub fn find_call_group(
+        groups: &[(Conversation, Vec<Member>)],
+        wanted: &[String],
+    ) -> Option<String> {
         let wanted: std::collections::BTreeSet<String> = wanted.iter().cloned().collect();
         groups
             .iter()
@@ -460,7 +468,9 @@ pub mod old {
             .into_iter()
             .flatten()
             .any(|d| d["neighbour"] == true);
-        any.then(|| format!("This device keeps in touch with {name}'s, so that news reaches you both."))
+        any.then(|| {
+            format!("This device keeps in touch with {name}'s, so that news reaches you both.")
+        })
     }
 
     fn ago(secs: u64) -> String {
@@ -512,7 +522,6 @@ pub mod old {
         pub mine: bool,
     }
 
-
     /// One name in a folder.
     #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
     pub struct FileEntry {
@@ -533,7 +542,6 @@ pub mod old {
         #[serde(default)]
         pub added_by: Option<String>,
     }
-
 
     /// What a folder of the Cardinal folder is, as the service says.
     #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
@@ -613,7 +621,6 @@ pub mod old {
             .is_some_and(|l| l.iter().any(|f| f.as_str() == Some(video.as_str())))
     }
 
-
     pub fn call_cameras(call: &Value, name: &str) -> Option<Vec<Camera>> {
         if call["group"].is_null() {
             return call["camera"]
@@ -638,7 +645,6 @@ pub mod old {
             .collect()
     }
 
-
     pub fn call_voices(call: &Value) -> std::collections::HashMap<Vec<u8>, CallVoice> {
         call["voices"]
             .as_array()
@@ -657,13 +663,15 @@ pub mod old {
             .collect()
     }
 
-
     /// A name in a sentence: "you" for this person.
     pub fn member_named(m: &Value) -> Option<String> {
         if m["you"] == true {
             return Some("you".to_owned());
         }
-        m["name"].as_str().filter(|n| !n.is_empty()).map(str::to_owned)
+        m["name"]
+            .as_str()
+            .filter(|n| !n.is_empty())
+            .map(str::to_owned)
     }
 
     /// Who is calling, as the service says it (`caller`): only where a ring
@@ -714,7 +722,6 @@ pub mod old {
     pub fn ring_asks(call: &Value) -> bool {
         call["joins"] == true && call["reach"]["ask"] == true
     }
-
 
     pub fn not_saved_line(status: &Value) -> Option<String> {
         let all = status["not_saved"].as_u64().unwrap_or(0);
@@ -852,7 +859,11 @@ pub mod old {
 
     pub fn strings(v: &Value) -> Vec<String> {
         v.as_array()
-            .map(|a| a.iter().filter_map(|n| n.as_str().map(str::to_owned)).collect())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|n| n.as_str().map(str::to_owned))
+                    .collect()
+            })
             .unwrap_or_default()
     }
 
@@ -880,7 +891,11 @@ pub mod old {
     }
 
     pub fn next_wait(theirs: &Value, now: u64) -> Option<u64> {
-        waits(theirs).into_iter().filter(|t| *t > now).min().map(|t| t - now)
+        waits(theirs)
+            .into_iter()
+            .filter(|t| *t > now)
+            .min()
+            .map(|t| t - now)
     }
 
     pub fn own_waits_shown(mine: &Value, now: u64) -> Vec<String> {
@@ -919,11 +934,18 @@ pub mod old {
                 t => format!("{who}: any {t} of them can give you back who you are, after {wait}."),
             }
         };
-        let choose = if count == 0 { "Choose guardians…" } else { "Change guardians…" };
+        let choose = if count == 0 {
+            "Choose guardians…"
+        } else {
+            "Change guardians…"
+        };
         let (asked, ready) = (strings(&mine["asked"]), strings(&mine["ready"]));
         let mut said = Vec::new();
         if !ready.is_empty() {
-            said.push(format!("Accepted, and can be chosen: {}.", and_list(&ready)));
+            said.push(format!(
+                "Accepted, and can be chosen: {}.",
+                and_list(&ready)
+            ));
         }
         if !asked.is_empty() {
             said.push(format!("Asked, with no answer yet: {}.", and_list(&asked)));
@@ -967,7 +989,13 @@ pub mod old {
             }
             recovering.push(Shown::NotMe { print, tip: None });
         }
-        model::MineShown { text, choose, said: said.join(" "), changing, recovering }
+        model::MineShown {
+            text,
+            choose,
+            said: said.join(" "),
+            changing,
+            recovering,
+        }
     }
 
     fn own_change(out: &mut Vec<Shown>, c: &Value, now: u64) {
@@ -1179,7 +1207,10 @@ pub mod old {
                 Some(Heed::Endorse),
             )
         };
-        col.push(Shown::Line(format!("The new device shows “{print}”."), &["dim-label"]));
+        col.push(Shown::Line(
+            format!("The new device shows “{print}”."),
+            &["dim-label"],
+        ));
         col.push(Shown::Line(state, &[]));
         if r["objected"] == true {
             col.push(Shown::Line(
@@ -1192,7 +1223,9 @@ pub mod old {
         }
         let caution = r["caution"].as_str().map(str::to_owned);
         col.push(Shown::Heeding {
-            act: act.filter(|a| *a != Heed::Confirm || wait_over).map(|a| (a, caution)),
+            act: act
+                .filter(|a| *a != Heed::Confirm || wait_over)
+                .map(|a| (a, caution)),
             name: name.to_owned(),
             who: *who,
             print,
@@ -1210,7 +1243,13 @@ pub mod old {
             ch["delay_text"].as_str().unwrap_or("")
         );
         let (state, act) = if ch["confirmed_by_me"] == true {
-            (format!("You confirmed; {} have.", ch["confirmed"].as_u64().unwrap_or(0)), false)
+            (
+                format!(
+                    "You confirmed; {} have.",
+                    ch["confirmed"].as_u64().unwrap_or(0)
+                ),
+                false,
+            )
         } else {
             match ch["confirm_from_ms"].as_u64() {
                 Some(t) if t > now => (
@@ -1220,7 +1259,10 @@ pub mod old {
                     ),
                     false,
                 ),
-                _ => (format!("Confirm it once {name} tells you they asked for it."), true),
+                _ => (
+                    format!("Confirm it once {name} tells you they asked for it."),
+                    true,
+                ),
             }
         };
         col.push(Shown::Line(format!("{what} {state}"), &[]));
@@ -1267,8 +1309,14 @@ pub mod old {
                     "Waiting for a guardian's device to propose your recovery.".to_owned()
                 },
             ),
-            (threshold > 0 && n("endorsed") >= threshold, format!("Agreed: {}.", of("endorsed"))),
-            (in_effect, format!("Confirmed, after the wait: {}.", of("confirmed"))),
+            (
+                threshold > 0 && n("endorsed") >= threshold,
+                format!("Agreed: {}.", of("endorsed")),
+            ),
+            (
+                in_effect,
+                format!("Confirmed, after the wait: {}.", of("confirmed")),
+            ),
             (
                 in_effect,
                 if in_effect {
@@ -1298,10 +1346,17 @@ pub mod old {
     }
 
     pub fn new_words(v: &Value) -> model::NewWords {
-        let words = v["words"].as_str().unwrap_or("").split_whitespace().map(str::to_owned).collect();
+        let words = v["words"]
+            .as_str()
+            .unwrap_or("")
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect();
         let mut pair = Vec::new();
         for p in v["pair_again"].as_array().into_iter().flatten() {
-            let name = p["name"].as_str().unwrap_or("A device whose name is not remembered");
+            let name = p["name"]
+                .as_str()
+                .unwrap_or("A device whose name is not remembered");
             pair.push((name.to_owned(), p["key"].as_str().unwrap_or("").to_owned()));
         }
         let mut set_aside = Vec::new();
@@ -1319,7 +1374,11 @@ pub mod old {
                  until then."
             ));
         }
-        model::NewWords { words, pair, set_aside }
+        model::NewWords {
+            words,
+            pair,
+            set_aside,
+        }
     }
 
     /// A group change kept after a recovery, as `recover` was read by name.
@@ -1368,12 +1427,21 @@ pub mod old {
                 did.push(format!("removed {} from {}", and_list(&who), self.name));
             }
             for r in &self.roles {
-                did.push(format!("made {} {} in {}", named(&r.name), model::a_role(&r.to), self.name));
+                did.push(format!(
+                    "made {} {} in {}",
+                    named(&r.name),
+                    model::a_role(&r.to),
+                    self.name
+                ));
             }
             if let Some(h) = self.handed_to.as_deref().filter(|h| !h.is_empty()) {
                 did.push(format!("handed {} on to {}", self.name, named(h)));
             }
-            let what = if did.is_empty() { format!("moved {} on", self.name) } else { and_list(&did) };
+            let what = if did.is_empty() {
+                format!("moved {} on", self.name)
+            } else {
+                and_list(&did)
+            };
             format!("{by} {what}.")
         }
 
@@ -1424,16 +1492,36 @@ const BINS: &[(&str, &[&str])] = &[
     ("conversations", &["conversations"]),
     ("groups", &["groups", "groups-offered", "groups-after-call"]),
     ("contacts", &["contacts", "contacts-ben"]),
-    ("messages", &["messages", "messages-page", "messages-group", "messages-none"]),
+    (
+        "messages",
+        &[
+            "messages",
+            "messages-page",
+            "messages-group",
+            "messages-none",
+        ],
+    ),
     (
         "call",
         &[
-            "call-none", "call-calling", "call-ringing", "call-live", "call-live-ben",
-            "call-ended", "call-ended-ben", "call-group-calling", "call-group-ringing",
-            "call-group-live", "call-group-cy", "call-group-ended",
+            "call-none",
+            "call-calling",
+            "call-ringing",
+            "call-live",
+            "call-live-ben",
+            "call-ended",
+            "call-ended-ben",
+            "call-group-calling",
+            "call-group-ringing",
+            "call-group-live",
+            "call-group-cy",
+            "call-group-ended",
         ],
     ),
-    ("files", &["files-top", "files-people", "files-groups", "files-ben"]),
+    (
+        "files",
+        &["files-top", "files-people", "files-groups", "files-ben"],
+    ),
     ("say", &["say", "say-refused"]),
     ("mark-read", &["mark-read"]),
 ];
@@ -1448,7 +1536,12 @@ pub fn all_captured() -> &'static [Captured] {
             for f in *files {
                 let at = dir.join(format!("{f}.bin"));
                 let reply = std::fs::read(&at).unwrap_or_else(|e| panic!("{}: {e}", at.display()));
-                all.push(Captured { at: format!("{f}.bin"), request: (*request).into(), message: Vec::new(), reply });
+                all.push(Captured {
+                    at: format!("{f}.bin"),
+                    request: (*request).into(),
+                    message: Vec::new(),
+                    reply,
+                });
             }
         }
         let mut texts: Vec<_> = std::fs::read_dir(&dir)
@@ -1467,8 +1560,14 @@ pub fn all_captured() -> &'static [Captured] {
                     panic!("{name}:{}: not a request, its message and the reply", i + 1);
                 };
                 let reply = hex::decode(reply).unwrap_or_else(|e| panic!("{name}:{}: {e}", i + 1));
-                let message = hex::decode(message).unwrap_or_else(|e| panic!("{name}:{}: {e}", i + 1));
-                all.push(Captured { at: format!("{name}:{}", i + 1), request: request.into(), message, reply });
+                let message =
+                    hex::decode(message).unwrap_or_else(|e| panic!("{name}:{}: {e}", i + 1));
+                all.push(Captured {
+                    at: format!("{name}:{}", i + 1),
+                    request: request.into(),
+                    message,
+                    reply,
+                });
             }
         }
         all
@@ -1566,7 +1665,11 @@ fn groups_show_the_same() {
         assert_eq!(v["next"].as_u64(), reply.next, "{}", c.at);
         seen.0 += reply.groups.len();
         seen.1 += reply.offers.len();
-        seen.2 += reply.groups.iter().filter(|g| g.last_call.is_some()).count();
+        seen.2 += reply
+            .groups
+            .iter()
+            .filter(|g| g.last_call.is_some())
+            .count();
     });
     assert!(seen.0 > 0 && seen.1 > 0 && seen.2 > 0, "{seen:?}");
 }
@@ -1668,7 +1771,11 @@ fn messages_show_the_same() {
                 state: m.state.clone(),
                 reply_to: m.reply_to.clone(),
                 edited: m.edited,
-                reactions: m.reactions.iter().map(|r| (r.text.clone(), r.count, r.mine)).collect(),
+                reactions: m
+                    .reactions
+                    .iter()
+                    .map(|r| (r.text.clone(), r.count, r.mine))
+                    .collect(),
                 attachments: m
                     .attachments
                     .iter()
@@ -1689,7 +1796,11 @@ fn messages_show_the_same() {
                 state: m.state.as_ref().map(|s| s.to_string()),
                 reply_to: m.reply_to.map(|r| hex(&r)),
                 edited: m.edited,
-                reactions: m.reactions.iter().map(|r| (r.text.clone(), r.count, r.mine)).collect(),
+                reactions: m
+                    .reactions
+                    .iter()
+                    .map(|r| (r.text.clone(), r.count, r.mine))
+                    .collect(),
                 attachments: m
                     .attachments
                     .iter()
@@ -1702,7 +1813,12 @@ fn messages_show_the_same() {
         assert_eq!(old, new, "{}", c.at);
         // Where the next page begins, back from the newest.
         assert_eq!(v["more"].as_bool(), Some(reply.more), "{}", c.at);
-        assert_eq!(v["next"].as_str(), reply.next.map(|n| hex(&n)).as_deref(), "{}", c.at);
+        assert_eq!(
+            v["next"].as_str(),
+            reply.next.map(|n| hex(&n)).as_deref(),
+            "{}",
+            c.at
+        );
         for m in &new {
             seen[0] += usize::from(m.reply_to.is_some());
             seen[1] += usize::from(m.edited);
@@ -1749,7 +1865,10 @@ fn sorted<K: Ord, V>(m: std::collections::HashMap<K, V>) -> Vec<(K, V)> {
 
 fn call_by_name(call: &Value, members: &[old::Member]) -> Option<CallShown> {
     let name = call["name"].as_str()?;
-    let face_id = call["group"].as_str().or_else(|| call["who"].as_str()).unwrap_or_default();
+    let face_id = call["group"]
+        .as_str()
+        .or_else(|| call["who"].as_str())
+        .unwrap_or_default();
     let video = crate::call::draft_format(crate::call::VIDEO_FORMAT);
     let mut on_call: Vec<String> = call["voices"]
         .as_array()
@@ -1803,7 +1922,12 @@ fn call_typed(call: Option<&iface::Call>, members: &[iface::Member]) -> Option<C
         Some(g) => hex(&g),
         None => hex(&call_.who),
     };
-    let mut on_call: Vec<String> = call_.voices.iter().flatten().map(|v| hex(&v.identity)).collect();
+    let mut on_call: Vec<String> = call_
+        .voices
+        .iter()
+        .flatten()
+        .map(|v| hex(&v.identity))
+        .collect();
     on_call.sort();
     Some(CallShown {
         name: call_.name.clone(),
@@ -1832,7 +1956,12 @@ fn call_typed(call: Option<&iface::Call>, members: &[iface::Member]) -> Option<C
         ring: model::group_ring(call_, members),
         asks: model::ring_asks(call_),
         joins: call_.joins == Some(true),
-        admins: call_.admins.iter().flatten().map(|m| m.name.clone()).collect(),
+        admins: call_
+            .admins
+            .iter()
+            .flatten()
+            .map(|m| m.name.clone())
+            .collect(),
         on_call,
         told: Ring::of(call),
     })
@@ -1853,12 +1982,20 @@ fn calls_show_the_same() {
             .flatten()
             .map(|m| api::from_value(m.clone()).unwrap())
             .collect();
-        let admins = reply.call.as_ref().and_then(|c| c.admins.clone()).unwrap_or_default();
+        let admins = reply
+            .call
+            .as_ref()
+            .and_then(|c| c.admins.clone())
+            .unwrap_or_default();
         // A call's members never say how they are reached, nor that they
         // were taken out: `group-members` does (node 4320b4e).
         let caller = reply.call.as_ref().and_then(|c| c.caller.clone());
         for m in admins.iter().chain(caller.iter()) {
-            assert!(m.reach.is_none() && m.reaches_you.is_none() && m.through.is_none(), "{}", c.at);
+            assert!(
+                m.reach.is_none() && m.reaches_you.is_none() && m.through.is_none(),
+                "{}",
+                c.at
+            );
             assert!(m.taken_out.is_none(), "{}", c.at);
         }
         let old = call_by_name(&v["call"], &members);
@@ -1913,12 +2050,25 @@ fn calls_show_the_same() {
 /// shows of them, each way of sorting and searched.
 #[test]
 fn files_show_the_same() {
-    type Entry = (String, bool, Option<u64>, Option<u64>, bool, Option<String>, Option<String>, Option<String>);
+    type Entry = (
+        String,
+        bool,
+        Option<u64>,
+        Option<u64>,
+        bool,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    );
     both_ways::<iface::FilesArgs>(|c, v, reply| {
         let old: Vec<old::FileEntry> = api::from_value(v["files"].clone()).unwrap();
         let old: Vec<Entry> = old
             .into_iter()
-            .map(|e| (e.name, e.folder, e.size, e.time, e.category, e.who, e.group, e.added_by))
+            .map(|e| {
+                (
+                    e.name, e.folder, e.size, e.time, e.category, e.who, e.group, e.added_by,
+                )
+            })
             .collect();
         let new: Vec<Entry> = reply
             .files
@@ -1945,11 +2095,17 @@ fn files_show_the_same() {
             .map(|(name, folder, size, time, ..)| iface::File {
                 size: *size,
                 time: *time,
-                ..iface::new!(iface::File { folder: *folder, name: name.clone() })
+                ..iface::new!(iface::File {
+                    folder: *folder,
+                    name: name.clone()
+                })
             })
             .collect();
         let names = |entries: &[model::FileEntry], sort, search| -> Vec<String> {
-            model::shown_files(entries, sort, search).into_iter().map(|f| f.name).collect()
+            model::shown_files(entries, sort, search)
+                .into_iter()
+                .map(|f| f.name)
+                .collect()
         };
         for sort in [model::Sort::Name, model::Sort::Modified, model::Sort::Size] {
             for search in ["", "a", "people"] {
@@ -1977,7 +2133,12 @@ fn files_show_the_same() {
             who: place.who,
         };
         let folder = model::FOLDER;
-        assert_eq!(by_old.heading(path, folder), place.heading(path, folder), "{}", c.at);
+        assert_eq!(
+            by_old.heading(path, folder),
+            place.heading(path, folder),
+            "{}",
+            c.at
+        );
     });
 }
 
@@ -1991,17 +2152,33 @@ fn status_shows_the_same() {
     let mut seen = [0; 6];
     both_ways::<iface::StatusArgs>(|c, v, st| {
         let at = &c.at;
-        assert_eq!(v["identity"].as_str(), st.identity.map(|i| hex(&i)).as_deref(), "{at}");
+        assert_eq!(
+            v["identity"].as_str(),
+            st.identity.map(|i| hex(&i)).as_deref(),
+            "{at}"
+        );
         assert_eq!(v["identity"].is_null(), st.identity.is_none(), "{at}");
         let sync = model::sync_line(st.progress.files_pending, st.pending_changes);
         assert_eq!(old::sync_line(v), sync, "{at}");
         let folder = model::folder_name(st.mounted.as_deref());
         let not_saved = model::not_saved_line(st.not_saved, st.not_saved_undone, &folder);
         assert_eq!(old::not_saved_line(v), not_saved, "{at}");
-        assert_eq!(old::copies_line(v), model::copies_line(st.copies.as_ref()), "{at}");
-        assert_eq!(old::holder_lines(v), model::holder_lines(st.copies.as_ref()), "{at}");
-        let old_devices: Vec<model::DeviceShown> =
-            v["devices"].as_array().into_iter().flatten().map(old::device_shown).collect();
+        assert_eq!(
+            old::copies_line(v),
+            model::copies_line(st.copies.as_ref()),
+            "{at}"
+        );
+        assert_eq!(
+            old::holder_lines(v),
+            model::holder_lines(st.copies.as_ref()),
+            "{at}"
+        );
+        let old_devices: Vec<model::DeviceShown> = v["devices"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(old::device_shown)
+            .collect();
         let devices: Vec<model::DeviceShown> = st.devices.iter().map(Into::into).collect();
         assert_eq!(old_devices, devices, "{at}");
         let n: model::Network = api::from_value(v["network"].clone()).unwrap_or_default();
@@ -2012,11 +2189,22 @@ fn status_shows_the_same() {
         let b: model::Bluetooth = api::from_value(v["bluetooth"].clone()).unwrap_or_default();
         let typed_b = model::Bluetooth::from(&st.bluetooth);
         assert_eq!(b, typed_b, "{at}");
-        assert_eq!((b.line(), b.nearby(), b.closed_too()), (typed_b.line(), typed_b.nearby(), typed_b.closed_too()));
+        assert_eq!(
+            (b.line(), b.nearby(), b.closed_too()),
+            (typed_b.line(), typed_b.nearby(), typed_b.closed_too())
+        );
         assert_eq!(v["mounted"].as_str(), st.mounted.as_deref(), "{at}");
-        assert_eq!(v["retention"].as_str().unwrap_or_default(), st.retention, "{at}");
+        assert_eq!(
+            v["retention"].as_str().unwrap_or_default(),
+            st.retention,
+            "{at}"
+        );
         assert_eq!(v["name"].as_str().unwrap_or_default(), st.name, "{at}");
-        assert_eq!(v["conditions"]["metered"] == true, st.conditions.metered, "{at}");
+        assert_eq!(
+            v["conditions"]["metered"] == true,
+            st.conditions.metered,
+            "{at}"
+        );
         assert_eq!(v["next"].as_u64(), st.next, "{at}");
         seen[0] += usize::from(st.identity.is_none());
         seen[1] += usize::from(st.devices.len() > 1);
@@ -2083,8 +2271,19 @@ fn group_members_show_the_same() {
             .map(|m| {
                 let m = m.clone();
                 let words = m.reach_words();
-                (m.id, m.name, m.picture, m.shown, m.you, m.contact, m.role, m.left, m.taken_out,
-                 m.introduce, words)
+                (
+                    m.id,
+                    m.name,
+                    m.picture,
+                    m.shown,
+                    m.you,
+                    m.contact,
+                    m.role,
+                    m.left,
+                    m.taken_out,
+                    m.introduce,
+                    words,
+                )
             })
             .collect();
         let shown_new: Vec<Shown> = new
@@ -2107,8 +2306,18 @@ fn group_members_show_the_same() {
             .collect();
         assert_eq!(shown_old, shown_new, "{}", c.at);
         assert_eq!(old::left_line(&old), model::left_line(new), "{}", c.at);
-        assert_eq!(old::taken_out_members_line(&old), model::taken_out_members_line(new), "{}", c.at);
-        assert_eq!(old::no_route_line("Choir", &old), model::no_route_line("Choir", new), "{}", c.at);
+        assert_eq!(
+            old::taken_out_members_line(&old),
+            model::taken_out_members_line(new),
+            "{}",
+            c.at
+        );
+        assert_eq!(
+            old::no_route_line("Choir", &old),
+            model::no_route_line("Choir", new),
+            "{}",
+            c.at
+        );
         assert_eq!(old::others_in(&old), model::others_in(new), "{}", c.at);
         // The group made for a call of exactly the others, found both ways.
         let as_call = Conversation {
@@ -2117,13 +2326,20 @@ fn group_members_show_the_same() {
             id: ChatId::Group(reply.group).key(),
             ..Conversation::default()
         };
-        let wanted_old: Vec<String> =
-            old.iter().filter(|m| !m.you && !m.left && !m.taken_out).map(|m| m.id.clone()).collect();
-        let wanted_new: Vec<[u8; 8]> =
-            new.iter().filter(|m| !m.you && model::still_in(m)).map(|m| m.id).collect();
+        let wanted_old: Vec<String> = old
+            .iter()
+            .filter(|m| !m.you && !m.left && !m.taken_out)
+            .map(|m| m.id.clone())
+            .collect();
+        let wanted_new: Vec<[u8; 8]> = new
+            .iter()
+            .filter(|m| !m.you && model::still_in(m))
+            .map(|m| m.id)
+            .collect();
         assert_eq!(
             old::find_call_group(&[(as_call.clone(), old.clone())], &wanted_old),
-            model::find_call_group(&[(as_call, new.clone())], &wanted_new).map(|g| ChatId::Group(g).key()),
+            model::find_call_group(&[(as_call, new.clone())], &wanted_new)
+                .map(|g| ChatId::Group(g).key()),
             "{}",
             c.at
         );
@@ -2131,7 +2347,10 @@ fn group_members_show_the_same() {
         assert_eq!(v["next"].as_u64(), reply.next, "{}", c.at);
         seen[0] += new.len();
         seen[1] += new.iter().filter(|m| m.left).count();
-        seen[2] += new.iter().filter(|m| model::reach_words(m).is_some()).count();
+        seen[2] += new
+            .iter()
+            .filter(|m| model::reach_words(m).is_some())
+            .count();
         seen[3] += new.iter().filter(|m| m.picture.is_some()).count();
         seen[4] += usize::from(reply.next.is_some());
     });
@@ -2182,7 +2401,10 @@ fn group_leaving_shows_the_same() {
                 "introduce": introduce, "left": false, "you": false})
     };
     let read = |m: &Value| -> (old::Member, iface::Member) {
-        let id: [u8; 8] = hex::decode(m["id"].as_str().unwrap()).unwrap().try_into().unwrap();
+        let id: [u8; 8] = hex::decode(m["id"].as_str().unwrap())
+            .unwrap()
+            .try_into()
+            .unwrap();
         let typed = iface::Member {
             contact: m["contact"] == true,
             introduce: m["introduce"] == true,
@@ -2195,7 +2417,12 @@ fn group_leaving_shows_the_same() {
         let (m2, t2) = read(&member(2, b, true));
         let old: old::Leaving = api::from_value(pair(1, 2)).unwrap();
         let reply = iface::GroupLeavingReply {
-            relayed_for: vec![iface::RelayedFor { a: "Kids".into(), a_id: [1; 8], b: "Claude".into(), b_id: [2; 8] }],
+            relayed_for: vec![iface::RelayedFor {
+                a: "Kids".into(),
+                a_id: [1; 8],
+                b: "Claude".into(),
+                b_id: [2; 8],
+            }],
             ..iface::new!(iface::GroupLeavingReply {
                 admins: Vec::new(),
                 choose_admin: false,
@@ -2206,8 +2433,11 @@ fn group_leaving_shows_the_same() {
         };
         let new = model::Leaving::from(reply);
         let by_name: Vec<(String, String)> = old.introductions(&[m1, m2]);
-        let typed: Vec<(String, String)> =
-            new.introductions(&[t1, t2]).iter().map(|(a, b)| (hex(a), hex(b))).collect();
+        let typed: Vec<(String, String)> = new
+            .introductions(&[t1, t2])
+            .iter()
+            .map(|(a, b)| (hex(a), hex(b)))
+            .collect();
         assert_eq!(by_name, typed);
         assert_eq!(typed.is_empty(), !(a && b));
     }
@@ -2231,7 +2461,12 @@ fn group_and_contact_changes_read_the_same() {
     both_ways::<iface::GroupJoinArgs>(|c, v, r| {
         assert_eq!(v["waiting"] == true, r.waiting == Some(true), "{}", c.at);
         assert_eq!(v["name"].as_str(), r.name.as_deref(), "{}", c.at);
-        assert_eq!(v["group"].as_str().map(str::to_owned), r.group.map(|g| hex(&g)), "{}", c.at);
+        assert_eq!(
+            v["group"].as_str().map(str::to_owned),
+            r.group.map(|g| hex(&g)),
+            "{}",
+            c.at
+        );
         joined += usize::from(r.group.is_some());
     });
     assert!(joined > 0);
@@ -2241,14 +2476,22 @@ fn group_and_contact_changes_read_the_same() {
     assert!(refused > 0, "sharing with no always-on device is refused");
     both_ways::<iface::GroupLeaveArgs>(|c, v, r| {
         let made: Vec<String> = api::from_value(v["admins"].clone()).unwrap_or_default();
-        assert_eq!(model::admins_made_line(&made), model::admins_made_line(&r.admins), "{}", c.at);
+        assert_eq!(
+            model::admins_made_line(&made),
+            model::admins_made_line(&r.admins),
+            "{}",
+            c.at
+        );
     });
     both_ways::<iface::GroupRejoinArgs>(|c, v, r| {
         assert_eq!(v["name"].as_str(), Some(&*r.name), "{}", c.at);
     });
     let mut said = (0, 0);
     both_ways::<iface::ContactArgs>(|c, v, r| {
-        let named = (v["named"].as_str().unwrap_or_default(), r.named.as_deref().unwrap_or_default());
+        let named = (
+            v["named"].as_str().unwrap_or_default(),
+            r.named.as_deref().unwrap_or_default(),
+        );
         assert_eq!(named.0, named.1, "{}", c.at);
         for device in [None, Some("attic")] {
             assert_eq!(
@@ -2260,9 +2503,19 @@ fn group_and_contact_changes_read_the_same() {
         }
         let old = old::refused_reach(v);
         let new = r.reach.clone().unwrap_or_default();
-        assert_eq!(old::still_sees("Bo", &old), model::still_sees("Bo", &new), "{}", c.at);
+        assert_eq!(
+            old::still_sees("Bo", &old),
+            model::still_sees("Bo", &new),
+            "{}",
+            c.at
+        );
         let groups: Vec<String> = new.iter().map(|g| hex(&g.group)).collect();
-        assert_eq!(old.iter().map(|g| g.group.clone()).collect::<Vec<_>>(), groups, "{}", c.at);
+        assert_eq!(
+            old.iter().map(|g| g.group.clone()).collect::<Vec<_>>(),
+            groups,
+            "{}",
+            c.at
+        );
         said.0 += usize::from(r.named.is_some());
         said.1 += usize::from(r.reach.is_some());
     });
@@ -2289,11 +2542,12 @@ fn versions_and_conflicts_show_the_same() {
     let now = gtk::glib::DateTime::now_local().unwrap();
     let mut seen = [0; 3];
     both_ways::<iface::HistoryArgs>(|c, v, r| {
-        let old: Vec<model::FileVersion> = api::from_value::<Vec<old::FileVersion>>(v["versions"].clone())
-            .unwrap_or_default()
-            .iter()
-            .map(old::FileVersion::now)
-            .collect();
+        let old: Vec<model::FileVersion> =
+            api::from_value::<Vec<old::FileVersion>>(v["versions"].clone())
+                .unwrap_or_default()
+                .iter()
+                .map(old::FileVersion::now)
+                .collect();
         let new = model::versions_of(&r.versions);
         assert_eq!(old, new, "{}", c.at);
         let said = |l: Vec<model::FileVersion>| -> Vec<(String, String)> {
@@ -2308,7 +2562,12 @@ fn versions_and_conflicts_show_the_same() {
         seen[1] += usize::from(new.iter().any(|v| v.by.is_some()));
     });
     both_ways::<iface::ConflictsArgs>(|c, v, r| {
-        assert_eq!(v["conflicts"].as_array().map_or(0, Vec::len), r.conflicts.len(), "{}", c.at);
+        assert_eq!(
+            v["conflicts"].as_array().map_or(0, Vec::len),
+            r.conflicts.len(),
+            "{}",
+            c.at
+        );
         seen[2] += 1;
     });
     assert!(seen.iter().all(|n| *n > 0), "{seen:?}");
@@ -2364,7 +2623,12 @@ fn files_changes_read_the_same() {
     assert!(done > 0);
     let (_, refused) = both_ways::<iface::UndeleteArgs>(|c, v, r| {
         let at = v["path"].as_str().unwrap_or("Trip/list.txt");
-        assert_eq!(model::undeleted_note("list.txt", at), model::undeleted_note("list.txt", &r.path), "{}", c.at);
+        assert_eq!(
+            model::undeleted_note("list.txt", at),
+            model::undeleted_note("list.txt", &r.path),
+            "{}",
+            c.at
+        );
     });
     assert!(refused > 0);
 }
@@ -2377,12 +2641,19 @@ fn reaching_a_contact_shows_the_same() {
     both_ways::<iface::ContactStatusArgs>(|c, v, r| {
         let new = model::reach_now_line(&r.devices, r.looking);
         assert_eq!(old::reach_now_line(v), new, "{}", c.at);
-        assert_eq!(old::neighbour_line(v, "Ana"), model::neighbour_line(&r.devices, "Ana"), "{}", c.at);
+        assert_eq!(
+            old::neighbour_line(v, "Ana"),
+            model::neighbour_line(&r.devices, "Ana"),
+            "{}",
+            c.at
+        );
         assert_eq!(v["next"].as_u64(), r.next, "{}", c.at);
         seen[0] += r.devices.iter().filter(|d| d.online).count();
         seen[1] += r.devices.iter().filter(|d| d.path.is_some()).count();
         seen[2] += usize::from(r.devices.iter().any(|d| d.neighbour));
-        seen[3] += usize::from(new.starts_with("Not") || new.starts_with("Last") || new.starts_with("Looking"));
+        seen[3] += usize::from(
+            new.starts_with("Not") || new.starts_with("Last") || new.starts_with("Looking"),
+        );
     });
     assert!(seen.iter().all(|n| *n > 0), "{seen:?}");
 }
@@ -2514,7 +2785,10 @@ fn groups_hosts_and_adding_are_said_from_what_services_send() {
 #[test]
 fn names_are_said_with_whose_each_is_from_what_services_send() {
     fn typed<A: iface::typed::Ask>(c: &Captured) -> Option<A::Reply> {
-        let ok = Record::decode(&c.reply).unwrap().get(0).and_then(Wire::as_uint);
+        let ok = Record::decode(&c.reply)
+            .unwrap()
+            .get(0)
+            .and_then(Wire::as_uint);
         (ok == Some(iface::status::OK))
             .then(|| iface::typed::read_reply::<A>(&c.reply).unwrap().unwrap())
     }
@@ -2564,18 +2838,30 @@ fn names_are_said_with_whose_each_is_from_what_services_send() {
                 seen[2] += 1;
             }
             if m.same_name.is_some() {
-                assert!(n.same.as_deref().is_some_and(|s| s.starts_with("Same name as ")), "{}", c.at);
+                assert!(
+                    n.same
+                        .as_deref()
+                        .is_some_and(|s| s.starts_with("Same name as ")),
+                    "{}",
+                    c.at
+                );
                 seen[3] += 1;
             }
         }
     }
     for c in captured("names") {
-        let Some(r) = typed::<iface::NamesArgs>(c) else { continue };
+        let Some(r) = typed::<iface::NamesArgs>(c) else {
+            continue;
+        };
         let lines = model::names_lines(&r);
         let what: Vec<&str> = lines.iter().map(|l| &*l.what).collect();
         for claim in &r.introduced_as {
-            assert!(lines.iter().any(|l| l.what == "Introduced as"
-                && l.markup.contains(&format!("<i>{}</i>", claim.name))), "{}: {what:?}", c.at);
+            assert!(
+                lines.iter().any(|l| l.what == "Introduced as"
+                    && l.markup.contains(&format!("<i>{}</i>", claim.name))),
+                "{}: {what:?}",
+                c.at
+            );
             seen[4] += 1;
         }
         if !r.asked_as.is_empty() {
@@ -2583,12 +2869,19 @@ fn names_are_said_with_whose_each_is_from_what_services_send() {
             seen[5] += 1;
         }
         if r.petname.is_some() && r.contact {
-            assert_eq!(model::names_lead(&r), model::Named::own(&r.name), "{}", c.at);
+            assert_eq!(
+                model::names_lead(&r),
+                model::Named::own(&r.name),
+                "{}",
+                c.at
+            );
             assert_eq!(what[0], "Saved as", "{}", c.at);
         }
     }
     for c in captured("contacts") {
-        let Some(r) = typed::<iface::ContactsArgs>(c) else { continue };
+        let Some(r) = typed::<iface::ContactsArgs>(c) else {
+            continue;
+        };
         for x in &r.contacts {
             let p = model::seen_shown(x);
             if x.not_contact == Some(true) {
@@ -2600,16 +2893,27 @@ fn names_are_said_with_whose_each_is_from_what_services_send() {
         }
     }
     for c in captured("introductions") {
-        let Some(r) = typed::<iface::IntroductionsArgs>(c) else { continue };
+        let Some(r) = typed::<iface::IntroductionsArgs>(c) else {
+            continue;
+        };
         for i in r.introductions.iter().filter(|i| i.same_name.is_some()) {
-            assert!(model::same_name_said(i.same_name.as_deref()).is_some(), "{}", c.at);
+            assert!(
+                model::same_name_said(i.same_name.as_deref()).is_some(),
+                "{}",
+                c.at
+            );
             // The introducer's claim, in italics, as theirs.
             if !i.name.is_empty() {
                 assert!(model::introduction_says(i, true).contains(&format!("<i>{}</i>", i.name)));
             }
             seen[7] += 1;
         }
-        seen[8] += r.requests.iter().flatten().filter(|q| q.same_name.is_some()).count();
+        seen[8] += r
+            .requests
+            .iter()
+            .flatten()
+            .filter(|q| q.same_name.is_some())
+            .count();
     }
     assert!(seen.iter().all(|n| *n > 0), "{seen:?}");
 }
@@ -2701,11 +3005,16 @@ fn the_rest_reads_the_same() {
         assert_eq!(v["reachable"].as_bool(), said.reachable, "{}", c.at);
     });
     both_ways::<iface::MarkReadArgs>(|c, v, m| {
-        assert_eq!((v["kept"].as_bool(), v["marked"].as_bool()), (Some(m.kept), Some(m.marked)));
+        assert_eq!(
+            (v["kept"].as_bool(), v["marked"].as_bool()),
+            (Some(m.kept), Some(m.marked))
+        );
         assert_eq!(v["why"].as_str(), m.why.as_deref(), "{}", c.at);
     });
     let say = captured("say").find(|c| c.at == "say-refused.bin").unwrap();
-    let new = iface::typed::read_reply::<iface::SayArgs>(&say.reply).unwrap().unwrap_err();
+    let new = iface::typed::read_reply::<iface::SayArgs>(&say.reply)
+        .unwrap()
+        .unwrap_err();
     assert_eq!(new.why, "no contact called \"Nobody\"");
 }
 
@@ -2714,7 +3023,13 @@ fn the_rest_reads_the_same() {
 fn moments(waits: impl IntoIterator<Item = u64>) -> Vec<u64> {
     let mut at = vec![0, u64::MAX / 4];
     for t in waits {
-        at.extend([t.saturating_sub(90_000_000), t.saturating_sub(3_601_000), t.saturating_sub(1), t, t + 1]);
+        at.extend([
+            t.saturating_sub(90_000_000),
+            t.saturating_sub(3_601_000),
+            t.saturating_sub(1),
+            t,
+            t + 1,
+        ]);
     }
     at
 }
@@ -2728,8 +3043,16 @@ fn guardians_show_the_same() {
         let at = &c.at;
         let ends = m.changes.iter().filter_map(|c| c.waits_until_ms);
         for now in moments(ends) {
-            assert_eq!(old::mine_shown(v, now), model::mine_shown(m, now), "{at} at {now}");
-            assert_eq!(old::own_waits_shown(v, now), model::own_waits_shown(m, now), "{at} at {now}");
+            assert_eq!(
+                old::mine_shown(v, now),
+                model::mine_shown(m, now),
+                "{at} at {now}"
+            );
+            assert_eq!(
+                old::own_waits_shown(v, now),
+                model::own_waits_shown(m, now),
+                "{at} at {now}"
+            );
         }
         // What Ask and Choose read of it.
         assert_eq!(old::strings(&v["asked"]), m.asked, "{at}");
@@ -2746,7 +3069,10 @@ fn guardians_show_the_same() {
     });
     assert!(seen.iter().all(|n| *n > 0), "{seen:?}");
     // Nothing said: as the page shows it while no service answers.
-    assert_eq!(old::mine_shown(&Value::Null, 5), model::mine_shown(&model::no_guardians(), 5));
+    assert_eq!(
+        old::mine_shown(&Value::Null, 5),
+        model::mine_shown(&model::no_guardians(), 5)
+    );
 }
 
 /// Those this person guards, and what they are asked, as the devices page
@@ -2759,9 +3085,21 @@ fn guarding_shows_the_same() {
         assert_eq!(v["now_ms"].as_u64(), Some(t.now_ms), "{at}");
         assert_eq!(old::waits(v), model::guarding_waits(t), "{at}");
         for now in moments(model::guarding_waits(t).into_iter().chain([t.now_ms])) {
-            assert_eq!(old::guarding_shown(v, now), model::guarding_shown(t, now), "{at} at {now}");
-            assert_eq!(old::waits_shown(v, now), model::guarding_waits_shown(t, now), "{at} at {now}");
-            assert_eq!(old::next_wait(v, now), model::next_wait(t, now), "{at} at {now}");
+            assert_eq!(
+                old::guarding_shown(v, now),
+                model::guarding_shown(t, now),
+                "{at} at {now}"
+            );
+            assert_eq!(
+                old::waits_shown(v, now),
+                model::guarding_waits_shown(t, now),
+                "{at} at {now}"
+            );
+            assert_eq!(
+                old::next_wait(v, now),
+                model::next_wait(t, now),
+                "{at} at {now}"
+            );
         }
         let whom: Vec<String> = v["guarding"]
             .as_array()
@@ -2769,20 +3107,32 @@ fn guarding_shows_the_same() {
             .flatten()
             .map(|g| g["name"].as_str().unwrap_or("").to_owned())
             .collect();
-        assert_eq!(whom, t.guarding.iter().map(|g| g.name.clone()).collect::<Vec<_>>(), "{at}");
+        assert_eq!(
+            whom,
+            t.guarding
+                .iter()
+                .map(|g| g.name.clone())
+                .collect::<Vec<_>>(),
+            "{at}"
+        );
         let rs = || t.guarding.iter().flat_map(|g| &g.recoveries);
         seen[0] += t.asked.len();
         seen[1] += t.accepted.len() + t.named_in_change.len();
         seen[2] += t.guarding.iter().filter(|g| g.account_copy).count();
         seen[3] += t.guarding.iter().map(|g| g.changes.len()).sum::<usize>();
         seen[4] += rs().filter(|r| r.endorsed_by_me == Some(true)).count();
-        seen[5] += rs().filter(|r| r.confirmed_by_me == Some(true) || r.in_effect).count();
+        seen[5] += rs()
+            .filter(|r| r.confirmed_by_me == Some(true) || r.in_effect)
+            .count();
         seen[6] += t.guarding.iter().map(|g| g.never.len()).sum::<usize>();
         seen[7] += t.no_longer_needed.len();
     });
     assert!(seen.iter().all(|n| *n > 0), "{seen:?}");
     let none = Value::Null;
-    assert_eq!(old::guarding_shown(&none, 5), model::guarding_shown(&model::no_guarding(), 5));
+    assert_eq!(
+        old::guarding_shown(&none, 5),
+        model::guarding_shown(&model::no_guarding(), 5)
+    );
 }
 
 /// A recovery on this device: how far it has come, the new words and the
@@ -2792,10 +3142,20 @@ fn guarding_shows_the_same() {
 fn recovery_shows_the_same() {
     let mut seen = [0; 6];
     let kept_both = |at: &str, old: Vec<old::KeptChange>, new: &[iface::KeptChange]| {
-        let old: Vec<_> = old.iter().map(|k| (k.line(), k.undoable(), k.to.clone(), k.undone.is_some())).collect();
+        let old: Vec<_> = old
+            .iter()
+            .map(|k| (k.line(), k.undoable(), k.to.clone(), k.undone.is_some()))
+            .collect();
         let new: Vec<_> = new
             .iter()
-            .map(|k| (model::kept_change_line(k), model::kept_undoable(k), hex(&k.to), k.undone.is_some()))
+            .map(|k| {
+                (
+                    model::kept_change_line(k),
+                    model::kept_undoable(k),
+                    hex(&k.to),
+                    k.undone.is_some(),
+                )
+            })
             .collect();
         assert_eq!(old, new, "{at}");
         new.len()
@@ -2831,7 +3191,12 @@ fn recovery_shows_the_same() {
         kept_both(&c.at, old::kept_changes(v), &r.kept_changes);
     });
     both_ways::<iface::RecoverStartArgs>(|c, v, r| {
-        assert_eq!(v["fingerprint"].as_str().unwrap_or(""), r.fingerprint, "{}", c.at);
+        assert_eq!(
+            v["fingerprint"].as_str().unwrap_or(""),
+            r.fingerprint,
+            "{}",
+            c.at
+        );
     });
     both_ways::<iface::RecoverInviteArgs>(|c, v, r| {
         assert_eq!(v["code"].as_str().unwrap_or(""), r.code, "{}", c.at);
@@ -2857,7 +3222,11 @@ fn guardian_requests_read_the_same() {
     });
     assert!(done > 1 && refused > 0, "{done} {refused}");
     let words = captured("guardians-set")
-        .filter_map(|c| iface::typed::read_reply::<iface::GuardiansSetArgs>(&c.reply).unwrap().err())
+        .filter_map(|c| {
+            iface::typed::read_reply::<iface::GuardiansSetArgs>(&c.reply)
+                .unwrap()
+                .err()
+        })
         .filter(|f| f.status == iface::status::NEEDS_WORDS)
         .count();
     assert!(words > 0, "no refusal for want of the words captured");
@@ -2884,7 +3253,12 @@ fn guardian_requests_read_the_same() {
         let words: Vec<String> = api::from_value(v["words"].clone()).unwrap_or_default();
         let at: Vec<usize> = api::from_value(v["ask"].clone()).unwrap_or_default();
         assert_eq!(words, r.words, "{}", c.at);
-        assert_eq!(at, r.ask.iter().map(|&a| a as usize).collect::<Vec<_>>(), "{}", c.at);
+        assert_eq!(
+            at,
+            r.ask.iter().map(|&a| a as usize).collect::<Vec<_>>(),
+            "{}",
+            c.at
+        );
     });
 }
 
@@ -2895,11 +3269,24 @@ fn settings_and_hosting_read_the_same() {
     let mut seen = [0; 8];
     both_ways::<iface::ClipArgs>(|c, v, r| {
         let told = ("Bo".to_owned(), "an older copy".to_owned());
-        assert_eq!(old::clip_is_news(v, None), notify::clip_is_news(r, None), "{}", c.at);
-        assert_eq!(old::clip_is_news(v, Some(&told)), notify::clip_is_news(r, Some(&told)), "{}", c.at);
+        assert_eq!(
+            old::clip_is_news(v, None),
+            notify::clip_is_news(r, None),
+            "{}",
+            c.at
+        );
+        assert_eq!(
+            old::clip_is_news(v, Some(&told)),
+            notify::clip_is_news(r, Some(&told)),
+            "{}",
+            c.at
+        );
         // Copy here: the text, and whence.
         assert_eq!(v["text"].as_str(), r.text.as_deref(), "{}", c.at);
-        assert_eq!(v["from"].as_str().unwrap_or("your other device"), r.from.as_deref().unwrap_or("your other device"));
+        assert_eq!(
+            v["from"].as_str().unwrap_or("your other device"),
+            r.from.as_deref().unwrap_or("your other device")
+        );
         seen[0] += usize::from(notify::clip_is_news(r, None).is_some());
     });
     both_ways::<iface::ClipCopyArgs>(|c, v, r| {
@@ -2924,17 +3311,28 @@ fn settings_and_hosting_read_the_same() {
     });
     both_ways::<iface::HostOfferArgs>(|c, v, r| {
         assert_eq!(old::strings(&v["devices"]), r.devices, "{}", c.at);
-        assert_eq!(v["sees"].as_str().filter(|s| !s.is_empty()), Some(&*r.sees).filter(|s| !s.is_empty()));
+        assert_eq!(
+            v["sees"].as_str().filter(|s| !s.is_empty()),
+            Some(&*r.sees).filter(|s| !s.is_empty())
+        );
     });
     both_ways::<iface::SpaceUsageArgs>(|c, v, r| {
         let old: Vec<model::SpaceUsage> = api::from_value(v["spaces"].clone()).unwrap_or_default();
         let new = model::usage(r);
         assert_eq!(old, new, "{}", c.at);
         let lines = |all: &[model::SpaceUsage]| -> Vec<String> {
-            all.iter().map(|u| u.line()).chain(all.first().map(model::retention_line)).collect()
+            all.iter()
+                .map(|u| u.line())
+                .chain(all.first().map(model::retention_line))
+                .collect()
         };
         assert_eq!(lines(&old), lines(&new), "{}", c.at);
-        assert_eq!(model::usage_total(&old).line(), model::usage_total(&new).line(), "{}", c.at);
+        assert_eq!(
+            model::usage_total(&old).line(),
+            model::usage_total(&new).line(),
+            "{}",
+            c.at
+        );
         seen[3] += new.iter().filter(|u| u.history_bytes > 0).count();
     });
     both_ways::<iface::HistoryEmptyArgs>(|c, v, r| {
@@ -2950,12 +3348,21 @@ fn settings_and_hosting_read_the_same() {
         assert_eq!(v["code"].as_str().unwrap_or_default(), r.code, "{}", c.at);
     });
     both_ways::<iface::AcceptArgs>(|c, v, r| {
-        assert_eq!(v["recovery_of"].is_string(), r.recovery_of.is_some(), "{}", c.at);
+        assert_eq!(
+            v["recovery_of"].is_string(),
+            r.recovery_of.is_some(),
+            "{}",
+            c.at
+        );
         seen[5] += usize::from(r.recovery_of.is_some());
     });
     // Whom a recovery's invitation is for, asked again: error 6, kept.
     let needs_for = captured("accept")
-        .filter_map(|c| iface::typed::read_reply::<iface::AcceptArgs>(&c.reply).unwrap().err())
+        .filter_map(|c| {
+            iface::typed::read_reply::<iface::AcceptArgs>(&c.reply)
+                .unwrap()
+                .err()
+        })
         .filter(|f| f.status == iface::status::NEEDS_FOR)
         .count();
     assert!(needs_for > 0);
@@ -2980,15 +3387,28 @@ fn settings_and_hosting_read_the_same() {
     });
     both_ways::<iface::PairStatusArgs>(|c, v, r| {
         let old = match v["state"].as_str() {
-            Some("joining") => Some(model::joining_line(v["admin"].as_str(), v["power"].as_str())),
+            Some("joining") => Some(model::joining_line(
+                v["admin"].as_str(),
+                v["power"].as_str(),
+            )),
             Some("joined") => model::joined_line(v["power"].as_str()).map(str::to_owned),
-            Some("failed") => Some(v["error"].as_str().unwrap_or("That did not work.").to_owned()),
+            Some("failed") => Some(
+                v["error"]
+                    .as_str()
+                    .unwrap_or("That did not work.")
+                    .to_owned(),
+            ),
             _ => None,
         };
         let new = match &*r.state {
             "joining" => Some(model::joining_line(r.admin.as_deref(), r.power.as_deref())),
             "joined" => model::joined_line(r.power.as_deref()).map(str::to_owned),
-            "failed" => Some(r.error.as_deref().unwrap_or("That did not work.").to_owned()),
+            "failed" => Some(
+                r.error
+                    .as_deref()
+                    .unwrap_or("That did not work.")
+                    .to_owned(),
+            ),
             _ => None,
         };
         assert_eq!(old, new, "{}", c.at);
@@ -3057,16 +3477,27 @@ fn what_the_simplified_interface_says_reads_the_same() {
             assert_eq!(o["space"].as_str().is_some(), a.space.is_some(), "{}", c.at);
         }
         let by = model::approvals_by_space(&r.approvals);
-        assert_eq!(by.iter().map(|b| b.1.len()).sum::<usize>(), r.approvals.len());
+        assert_eq!(
+            by.iter().map(|b| b.1.len()).sum::<usize>(),
+            r.approvals.len()
+        );
         if r.approvals.iter().any(|a| a.space.is_some()) {
             seen[1] += 1;
         }
     });
     both_ways::<iface::AcceptArgs>(|c, v, r| {
-        assert_eq!(v["again"].as_bool() == Some(true), r.again == Some(true), "{}", c.at);
+        assert_eq!(
+            v["again"].as_bool() == Some(true),
+            r.again == Some(true),
+            "{}",
+            c.at
+        );
         if r.again == Some(true) {
             seen[2] += 1;
-            assert_eq!(model::reached_again(&r.name), format!("Reached {} again.", r.name));
+            assert_eq!(
+                model::reached_again(&r.name),
+                format!("Reached {} again.", r.name)
+            );
         }
     });
     both_ways::<iface::StatusArgs>(|c, v, st| {
@@ -3149,26 +3580,117 @@ fn the_steps_are_read_from_what_services_send() {
 /// about the states that have them), so that each is read both ways
 /// present as well as absent.
 const READ_TYPED: &[&str] = &[
-    "hello", "conversations", "contacts", "groups", "messages", "say", "mark-read", "call",
-    "call-start", "call-answer", "call-end", "files", "watch", "call-media", "status",
-    "group-members", "group-leaving", "group-create", "group-join", "group-decline",
-    "group-reach", "group-add", "group-set", "group-role", "group-remove", "group-connect",
-    "group-moved-seen", "group-post-again", "group-confirm-move", "group-leave", "group-rejoin",
-    "introduce", "contact", "react", "edit-message", "delete-message", "save-attachment",
-    "contact-status", "introductions", "introduction-accept", "introduction-decline",
-    "history", "conflicts", "deleted", "move", "mkdir", "remove", "put", "copy", "save",
-    "restore", "undelete", "share", "guardians", "guarding", "recover", "recover-start",
-    "recover-invite", "recover-finish", "recover-undo", "recover-kept-seen", "recovery-sheet",
-    "guardians-set", "guardians-object", "guardians-ask", "guarding-accept", "guarding-invite",
-    "guarding-caution", "guarding-confirm-change", "guarding-never", "guarding-endorse",
-    "guarding-confirm", "setup-begin", "setup-finish", "clip", "clip-copy", "me", "read-markers",
-    "bluetooth", "router", "network", "hosting", "host-offer", "host-accept", "host-end",
-    "space-usage", "history-empty", "keep-old", "device-rename", "invite", "accept", "pair-show",
-    "pair-status", "pair-type", "app-questions", "app-answer", "approvals", "approval-revoke",
-    "app-offers", "app-join",
-    "review", "review-keep", "remove-device", "names",
-    "contact-move", "group-move", "starts-at-boot", "journal-replace",
-    "recover-steps", "app-decline", "group-not-added-seen",
+    "hello",
+    "conversations",
+    "contacts",
+    "groups",
+    "messages",
+    "say",
+    "mark-read",
+    "call",
+    "call-start",
+    "call-answer",
+    "call-end",
+    "files",
+    "watch",
+    "call-media",
+    "status",
+    "group-members",
+    "group-leaving",
+    "group-create",
+    "group-join",
+    "group-decline",
+    "group-reach",
+    "group-add",
+    "group-set",
+    "group-role",
+    "group-remove",
+    "group-connect",
+    "group-moved-seen",
+    "group-post-again",
+    "group-confirm-move",
+    "group-leave",
+    "group-rejoin",
+    "introduce",
+    "contact",
+    "react",
+    "edit-message",
+    "delete-message",
+    "save-attachment",
+    "contact-status",
+    "introductions",
+    "introduction-accept",
+    "introduction-decline",
+    "history",
+    "conflicts",
+    "deleted",
+    "move",
+    "mkdir",
+    "remove",
+    "put",
+    "copy",
+    "save",
+    "restore",
+    "undelete",
+    "share",
+    "guardians",
+    "guarding",
+    "recover",
+    "recover-start",
+    "recover-invite",
+    "recover-finish",
+    "recover-undo",
+    "recover-kept-seen",
+    "recovery-sheet",
+    "guardians-set",
+    "guardians-object",
+    "guardians-ask",
+    "guarding-accept",
+    "guarding-invite",
+    "guarding-caution",
+    "guarding-confirm-change",
+    "guarding-never",
+    "guarding-endorse",
+    "guarding-confirm",
+    "setup-begin",
+    "setup-finish",
+    "clip",
+    "clip-copy",
+    "me",
+    "read-markers",
+    "bluetooth",
+    "router",
+    "network",
+    "hosting",
+    "host-offer",
+    "host-accept",
+    "host-end",
+    "space-usage",
+    "history-empty",
+    "keep-old",
+    "device-rename",
+    "invite",
+    "accept",
+    "pair-show",
+    "pair-status",
+    "pair-type",
+    "app-questions",
+    "app-answer",
+    "approvals",
+    "approval-revoke",
+    "app-offers",
+    "app-join",
+    "review",
+    "review-keep",
+    "remove-device",
+    "names",
+    "contact-move",
+    "group-move",
+    "starts-at-boot",
+    "journal-replace",
+    "recover-steps",
+    "app-decline",
+    "group-not-added-seen",
 ];
 
 /// Optional fields no real service sends in what [`READ_TYPED`] asks, with
@@ -3392,8 +3914,18 @@ struct ExportField {
 fn export() -> Export {
     let at = Path::new(env!("CARGO_MANIFEST_DIR")).join("../node/crates/interface/interface.bin");
     let ex = Record::decode(&std::fs::read(&at).unwrap()).unwrap();
-    let list = |r: &Record, k| r.get(k).and_then(Wire::as_list).unwrap_or_default().to_vec();
-    let text = |r: &Record, k| r.get(k).and_then(Wire::as_text).unwrap_or_default().to_owned();
+    let list = |r: &Record, k| {
+        r.get(k)
+            .and_then(Wire::as_list)
+            .unwrap_or_default()
+            .to_vec()
+    };
+    let text = |r: &Record, k| {
+        r.get(k)
+            .and_then(Wire::as_text)
+            .unwrap_or_default()
+            .to_owned()
+    };
     fn held(t: &Record) -> Option<String> {
         match t.get(1).and_then(Wire::as_text)? {
             "record" => t.get(3).and_then(Wire::as_text).map(str::to_owned),
@@ -3418,12 +3950,19 @@ fn export() -> Export {
             .iter()
             .filter_map(Wire::as_record)
             .map(|r| {
-                let (name, fs) = if k == 5 { (text(r, 2), list(r, 1)) } else { (text(r, 5), list(r, 8)) };
+                let (name, fs) = if k == 5 {
+                    (text(r, 2), list(r, 1))
+                } else {
+                    (text(r, 5), list(r, 8))
+                };
                 (name, fields(&fs))
             })
             .collect()
     };
-    Export { records: named(5), replies: named(6) }
+    Export {
+        records: named(5),
+        replies: named(6),
+    }
 }
 
 impl Export {
@@ -3433,7 +3972,13 @@ impl Export {
 
     /// Every optional field held in `fields` (of `owner`), and in the
     /// records they hold, as `owner.field`.
-    fn optional(&self, owner: &str, fields: &[ExportField], out: &mut BTreeSet<String>, held: &mut Vec<String>) {
+    fn optional(
+        &self,
+        owner: &str,
+        fields: &[ExportField],
+        out: &mut BTreeSet<String>,
+        held: &mut Vec<String>,
+    ) {
         for f in fields {
             if f.optional {
                 out.insert(format!("{owner}.{}", f.name));
@@ -3449,7 +3994,13 @@ impl Export {
 
     /// The fields of `fields` that `rec` holds, and those of the records
     /// in them, as `owner.field`.
-    fn present(&self, owner: &str, fields: &[ExportField], rec: &Record, out: &mut BTreeSet<String>) {
+    fn present(
+        &self,
+        owner: &str,
+        fields: &[ExportField],
+        rec: &Record,
+        out: &mut BTreeSet<String>,
+    ) {
         for f in fields {
             let Some(v) = rec.get(f.n) else { continue };
             out.insert(format!("{owner}.{}", f.name));

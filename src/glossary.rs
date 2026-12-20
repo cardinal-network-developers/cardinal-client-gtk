@@ -215,7 +215,7 @@ mod tests {
         assert!(!has_word("Daniel is the host-offer", "host"));
         assert!(!has_word("ghosts", "host"));
         assert!(has_word("Members", "members"));
-        assert!(!breaches("x", "let a = \"host-offer\";\n").is_empty() == false);
+        assert!(breaches("x", "let a = \"host-offer\";\n").is_empty());
         assert_eq!(breaches("x", "let a = \"Sam hosts you\";\n").len(), 1);
         assert!(breaches(
             "x",

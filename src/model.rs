@@ -778,7 +778,8 @@ pub fn joined_line(power: Option<&str>) -> Option<&'static str> {
 }
 
 /// What is said where the radio is too old (`too_old`).
-pub const BLUETOOTH_TOO_OLD: &str = "This computer's Bluetooth is too old for Cardinal Contact to find \
+pub const BLUETOOTH_TOO_OLD: &str =
+    "This computer's Bluetooth is too old for Cardinal Contact to find \
      people nearby. Wi-Fi and the internet still work.";
 
 impl Bluetooth {
@@ -1370,6 +1371,8 @@ pub const FROZEN: &str = "Two things were said of your recovery that cannot both
 pub const OBJECTED: &str = "You said it is not you, so your guardians wait twice as long.";
 
 /// A change of this person's guardians under way, with "It is not me".
+// Each is one field of the change, as the service lists them.
+#[allow(clippy::too_many_arguments)]
 pub fn own_change(
     names: &[String],
     threshold: u64,
@@ -1407,7 +1410,13 @@ pub fn own_change(
 }
 
 /// A recovery of this person's, as their own devices show it.
-pub fn own_recovery(print: &str, in_effect: bool, endorsed: u64, confirmed: u64, objected: bool) -> Vec<Shown> {
+pub fn own_recovery(
+    print: &str,
+    in_effect: bool,
+    endorsed: u64,
+    confirmed: u64,
+    objected: bool,
+) -> Vec<Shown> {
     if in_effect {
         return vec![Shown::Line(
             format!(
@@ -1459,7 +1468,13 @@ pub fn mine_shown(m: &iface::GuardiansReply, now: u64) -> MineShown {
         recovering.push(Shown::Line(FROZEN.to_owned(), &["warning"]));
     }
     for r in &m.recoveries {
-        recovering.extend(own_recovery(&r.fingerprint, r.in_effect, r.endorsed, r.confirmed, r.objected));
+        recovering.extend(own_recovery(
+            &r.fingerprint,
+            r.in_effect,
+            r.endorsed,
+            r.confirmed,
+            r.objected,
+        ));
     }
     MineShown {
         text: guardians_text(&m.names, m.guardians, m.threshold, &m.delay_text),
@@ -1491,7 +1506,10 @@ pub fn guarding_waits(t: &iface::GuardingReply) -> Vec<u64> {
 
 /// The waits a guardian is shown, in words, as of `now`.
 pub fn guarding_waits_shown(t: &iface::GuardingReply, now: u64) -> Vec<String> {
-    guarding_waits(t).into_iter().map(|t| wait_left(t, now)).collect()
+    guarding_waits(t)
+        .into_iter()
+        .map(|t| wait_left(t, now))
+        .collect()
 }
 
 /// How long until the next wait a guardian is shown ends.
@@ -1604,7 +1622,10 @@ pub fn recovery_shown(
     // What the new device shows, which the person reads out: shown, as the
     // guardian must see it, and typed back as heard.
     let mut out = vec![
-        Shown::Line(format!("The new device shows “{}”.", r.print), &["dim-label"]),
+        Shown::Line(
+            format!("The new device shows “{}”.", r.print),
+            &["dim-label"],
+        ),
         Shown::Line(state, &[]),
     ];
     if r.objected {
@@ -1661,7 +1682,10 @@ pub fn change_shown(
                 ),
                 false,
             ),
-            _ => (format!("Confirm it once {name} tells you they asked for it."), true),
+            _ => (
+                format!("Confirm it once {name} tells you they asked for it."),
+                true,
+            ),
         }
     };
     let mut out = vec![Shown::Line(format!("{what} {state}"), &[])];
@@ -1745,7 +1769,11 @@ pub fn guarding_shown(t: &iface::GuardingReply, now: u64) -> Vec<Shown> {
     let accepted = accepted_guarding(&t.accepted, &t.named_in_change);
     // Those whose guardians no longer include this person: said until they
     // are guarded again, in the service's list.
-    let gone: Vec<String> = t.no_longer_needed.iter().map(|n| no_longer_needed(&n.name)).collect();
+    let gone: Vec<String> = t
+        .no_longer_needed
+        .iter()
+        .map(|n| no_longer_needed(&n.name))
+        .collect();
     let lost = lost_held_line(t);
     if t.asked.is_empty()
         && accepted.is_empty()
@@ -1820,8 +1848,14 @@ pub fn progress_steps(
                 "Waiting for a guardian's device to propose your recovery.".to_owned()
             },
         ),
-        (threshold > 0 && endorsed >= threshold, format!("Agreed: {}.", of(endorsed))),
-        (in_effect, format!("Confirmed, after the wait: {}.", of(confirmed))),
+        (
+            threshold > 0 && endorsed >= threshold,
+            format!("Agreed: {}.", of(endorsed)),
+        ),
+        (
+            in_effect,
+            format!("Confirmed, after the wait: {}.", of(confirmed)),
+        ),
         (
             in_effect,
             if in_effect {
@@ -1880,7 +1914,10 @@ pub fn new_words(words: &str, pair: &[iface::PairAgain], lost: &[iface::LostDevi
         pair: pair
             .iter()
             .map(|p| {
-                let name = p.name.as_deref().unwrap_or("A device whose name is not remembered");
+                let name = p
+                    .name
+                    .as_deref()
+                    .unwrap_or("A device whose name is not remembered");
                 (name.to_owned(), crate::records::hex(&p.key))
             })
             .collect(),
@@ -2438,7 +2475,11 @@ impl Conversation {
     pub fn held_back_line(&self) -> Option<String> {
         let n = self.held_back;
         (n > 0 && self.open()).then(|| {
-            let (was, it) = if n == 1 { ("was", "it") } else { ("were", "them") };
+            let (was, it) = if n == 1 {
+                ("was", "it")
+            } else {
+                ("were", "them")
+            };
             format!(
                 "{} you wrote {was} not carried into {}. Send {it} again, and everyone in it \
                  will see {it}.",
@@ -2453,7 +2494,11 @@ impl Conversation {
     pub fn not_posted_line(&self) -> Option<String> {
         let n = self.not_posted;
         (n > 0 && self.open()).then(|| {
-            let (was, it) = if n == 1 { ("was", "it") } else { ("were", "them") };
+            let (was, it) = if n == 1 {
+                ("was", "it")
+            } else {
+                ("were", "them")
+            };
             format!(
                 "{} you wrote {was} not carried into {}, and your role there no longer lets \
                  you send {it} again.",
@@ -3071,7 +3116,8 @@ pub fn taken_out_members_line(members: &[iface::Member]) -> Option<String> {
 }
 
 /// What is said of data an earlier version of Cardinal wrote.
-pub const OLD_DATA: &str = "Cardinal Contact's data on this device was written by an earlier version, \
+pub const OLD_DATA: &str =
+    "Cardinal Contact's data on this device was written by an earlier version, \
     and this version cannot read it. Nothing was changed. Keep using the earlier version, or \
     copy out the files you want with it and then start again here.";
 /// And of data a later version wrote.
@@ -3079,11 +3125,13 @@ pub const LATER_DATA: &str = "Cardinal Contact's data on this device was written
     and this version cannot read it. Nothing was changed. Update Cardinal Contact on this device to \
     use it.";
 /// And where it cannot be told which.
-pub const OTHER_DATA: &str = "Cardinal Contact's data on this device was written by another version, \
+pub const OTHER_DATA: &str =
+    "Cardinal Contact's data on this device was written by another version, \
     and this version cannot read it. Nothing was changed.";
 
 /// And of data whose marker is there and cannot be read.
-pub const UNREADABLE_DATA: &str = "Cardinal Contact cannot tell what its data on this device is, so it \
+pub const UNREADABLE_DATA: &str =
+    "Cardinal Contact cannot tell what its data on this device is, so it \
     has not started. Nothing was changed.";
 
 /// What to say when the service will not start on the data it finds, from
@@ -3141,7 +3189,10 @@ impl Conversation {
     #[cfg(test)]
     pub fn of_group(mut g: Conversation) -> Conversation {
         g.chat = g.group.map_or(ChatId::None, ChatId::Group);
-        g.id = format!("{GROUP_ID}{}", g.group.map(|g| crate::records::hex(&g)).unwrap_or_default());
+        g.id = format!(
+            "{GROUP_ID}{}",
+            g.group.map(|g| crate::records::hex(&g)).unwrap_or_default()
+        );
         g.trusted = true;
         g
     }
@@ -3909,7 +3960,10 @@ pub fn reintroduction_line(i: &iface::Introduction) -> Option<String> {
         Some(n) => format!("This is your contact {n}."),
         None => "They are your contact already.".to_owned(),
     };
-    Some(format!("{} says {name} wants to reach you again. {contact}", i.from))
+    Some(format!(
+        "{} says {name} wants to reach you again. {contact}",
+        i.from
+    ))
 }
 
 /// A request waiting for this person to introduce someone (`introductions`'
@@ -4373,7 +4427,9 @@ pub fn state_word(state: &str, name: &str) -> String {
 /// service counts it: a clock years ahead does not hold its conversation at
 /// the top.
 pub fn newest_first(list: &mut [Conversation], now: u64) {
-    list.sort_by_key(|c| std::cmp::Reverse(c.last.as_ref().and_then(|l| l.time).map(|t| t.min(now))));
+    list.sort_by_key(|c| {
+        std::cmp::Reverse(c.last.as_ref().and_then(|l| l.time).map(|t| t.min(now)))
+    });
 }
 
 /// A message that was not sent, put back before whatever was written in its
@@ -4519,7 +4575,12 @@ pub fn kept_change_line(k: &iface::KeptChange) -> String {
         did.push(format!("removed {} from {}", and_list(&who), k.name));
     }
     for r in &k.roles {
-        did.push(format!("made {} {} in {}", named(&r.name), a_role(&r.to), k.name));
+        did.push(format!(
+            "made {} {} in {}",
+            named(&r.name),
+            a_role(&r.to),
+            k.name
+        ));
     }
     if let Some(h) = k.handed_to.as_deref().filter(|h| !h.is_empty()) {
         did.push(format!("handed {} on to {}", k.name, named(h)));
@@ -4609,7 +4670,8 @@ pub const JOURNAL_AFRESH_DONE: &str =
 /// Whether this device starts before anyone signs in (`starts-at-boot`,
 /// D147): the switch, and why it matters to the secrets.
 pub const STARTS_AT_BOOT: &str = "Starts before anyone signs in";
-pub const STARTS_AT_BOOT_WHY: &str = "Turn this on where this computer starts Cardinal Contact when it \
+pub const STARTS_AT_BOOT_WHY: &str =
+    "Turn this on where this computer starts Cardinal Contact when it \
      starts, before anyone signs in. No keyring is open then, so this device's secrets are kept \
      in files only your account can read.";
 
@@ -4722,7 +4784,9 @@ pub type Camera = (Vec<u8>, String, bool);
 /// yet, none is on.
 pub fn call_cameras(call: &iface::Call, name: &str) -> Option<Vec<Camera>> {
     if call.group.is_none() {
-        return call.camera.map(|on| vec![(Vec::new(), name.to_owned(), on)]);
+        return call
+            .camera
+            .map(|on| vec![(Vec::new(), name.to_owned(), on)]);
     }
     // A service from before `voices` says nobody's.
     let voices = call.voices.as_deref().unwrap_or_default();
@@ -5607,7 +5671,9 @@ pub fn app_space_picked(q: &iface::AppQuestion, picked: Option<[u8; 32]>) -> Opt
 /// The approvals of the person's, on every device, by the space each
 /// covers (D105), in the order the service lists them; those made before
 /// approvals were for one space, which cover nothing, last.
-pub fn approvals_by_space(all: &[iface::ApprovalShown]) -> Vec<(String, Vec<&iface::ApprovalShown>)> {
+pub fn approvals_by_space(
+    all: &[iface::ApprovalShown],
+) -> Vec<(String, Vec<&iface::ApprovalShown>)> {
     // the space, its heading, and the approvals under it
     type Under<'a> = (Option<[u8; 32]>, String, Vec<&'a iface::ApprovalShown>);
     let mut by: Vec<Under> = Vec::new();
@@ -5616,7 +5682,10 @@ pub fn approvals_by_space(all: &[iface::ApprovalShown]) -> Vec<(String, Vec<&ifa
             Some(_) => a.covers.clone(),
             None => OLD_APPROVALS.to_owned(),
         };
-        match by.iter_mut().find(|(s, h, _)| *s == a.space && (s.is_some() || *h == heading)) {
+        match by
+            .iter_mut()
+            .find(|(s, h, _)| *s == a.space && (s.is_some() || *h == heading))
+        {
             Some((_, _, list)) => list.push(a),
             None => by.push((a.space, heading, vec![a])),
         }
@@ -5922,7 +5991,11 @@ impl FileVersion {
 /// The versions of a file as Versions lists them: none, where one of them
 /// has no number (as the way by name read them).
 pub fn versions_of(versions: &[iface::Version]) -> Vec<FileVersion> {
-    versions.iter().map(FileVersion::of).collect::<Option<_>>().unwrap_or_default()
+    versions
+        .iter()
+        .map(FileVersion::of)
+        .collect::<Option<_>>()
+        .unwrap_or_default()
 }
 
 /// A version's line in Versions: when, newest first in the list.
@@ -6136,8 +6209,10 @@ pub fn find_call_group(
 /// What is listed under Calls: a group made for a call, or one offered.
 #[derive(Clone, Debug, PartialEq)]
 pub enum CallItem {
-    Group(Conversation),
-    Offer(Offer),
+    // Both boxed: each is large, and a conversation several times an
+    // offer's size.
+    Group(Box<Conversation>),
+    Offer(Box<Offer>),
 }
 
 impl CallItem {
@@ -6157,13 +6232,13 @@ pub fn calls_listed(groups: &[Conversation], offers: &[Offer]) -> Vec<CallItem> 
         .iter()
         .filter(|c| c.for_call)
         .cloned()
-        .map(CallItem::Group)
+        .map(|c| CallItem::Group(Box::new(c)))
         .chain(
             offers
                 .iter()
                 .filter(|o| o.for_call)
                 .cloned()
-                .map(CallItem::Offer),
+                .map(|o| CallItem::Offer(Box::new(o))),
         )
         .collect();
     all.sort_by_key(|i| std::cmp::Reverse(i.last_call().and_then(|l| l.at)));
@@ -6631,8 +6706,9 @@ pub fn secrets_line(s: Option<&iface::SecretsShown>) -> Option<(String, bool)> {
         (Some("starts at boot"), _) => ", since it starts before anyone signs in".to_owned(),
         _ => String::new(),
     };
-    let first =
-        format!("Cardinal Contact keeps this device's secrets in files only your account can read{why}.");
+    let first = format!(
+        "Cardinal Contact keeps this device's secrets in files only your account can read{why}."
+    );
     let (disk, warn) = match s.disk.as_deref() {
         Some("encrypted") => ("The disk they are on is encrypted.", false),
         Some("not encrypted") => (
@@ -7610,16 +7686,39 @@ mod tests {
     #[test]
     fn the_same_members_in_another_order_are_not_drawn_again() {
         let d = |id: &str, open, role: &str, m: &[&str]| {
-            (id.to_owned(), open, role.to_owned(), m.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+            (
+                id.to_owned(),
+                open,
+                role.to_owned(),
+                m.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+            )
         };
         let was = d("g", true, "owner", &["You", "Cy", "Bo"]);
-        assert!(same_people(&was, &d("g", true, "owner", &["Cy", "You", "Bo"])));
+        assert!(same_people(
+            &was,
+            &d("g", true, "owner", &["Cy", "You", "Bo"])
+        ));
         assert!(!same_people(&was, &d("g", true, "owner", &["You", "Cy"])));
-        assert!(!same_people(&was, &d("g", true, "owner", &["You", "Cy", "Bo", "Dee"])));
-        assert!(!same_people(&was, &d("g", true, "owner", &["You", "Cy", "Cy"])));
-        assert!(!same_people(&was, &d("g", false, "owner", &["You", "Cy", "Bo"])));
-        assert!(!same_people(&was, &d("g", true, "admin", &["You", "Cy", "Bo"])));
-        assert!(!same_people(&was, &d("h", true, "owner", &["You", "Cy", "Bo"])));
+        assert!(!same_people(
+            &was,
+            &d("g", true, "owner", &["You", "Cy", "Bo", "Dee"])
+        ));
+        assert!(!same_people(
+            &was,
+            &d("g", true, "owner", &["You", "Cy", "Cy"])
+        ));
+        assert!(!same_people(
+            &was,
+            &d("g", false, "owner", &["You", "Cy", "Bo"])
+        ));
+        assert!(!same_people(
+            &was,
+            &d("g", true, "admin", &["You", "Cy", "Bo"])
+        ));
+        assert!(!same_people(
+            &was,
+            &d("h", true, "owner", &["You", "Cy", "Bo"])
+        ));
     }
 
     /// A clock years ahead counts as now: its conversation is not held at
@@ -7628,14 +7727,28 @@ mod tests {
     fn a_clock_ahead_does_not_hold_a_conversation_at_the_top() {
         let of = |name: &str, time: u64| Conversation {
             name: name.into(),
-            last: Some(Last { mine: false, text: "hi".into(), time: Some(time), from: None }),
+            last: Some(Last {
+                mine: false,
+                text: "hi".into(),
+                time: Some(time),
+                from: None,
+            }),
             ..Conversation::default()
         };
-        let mut list = vec![of("Bo", 900), of("Ana", 1000), of("Far", (1 << 60) - 1), of("Cy", 10)];
+        let mut list = vec![
+            of("Bo", 900),
+            of("Ana", 1000),
+            of("Far", (1 << 60) - 1),
+            of("Cy", 10),
+        ];
         newest_first(&mut list, 1000);
         let names: Vec<&str> = list.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, ["Ana", "Far", "Bo", "Cy"]);
-        assert_eq!(clock((1 << 60) - 1), "", "past the calendar, nothing is said, and nothing stops");
+        assert_eq!(
+            clock((1 << 60) - 1),
+            "",
+            "past the calendar, nothing is said, and nothing stops"
+        );
     }
 
     /// What was not sent goes back before what was written since.
@@ -8355,12 +8468,25 @@ mod tests {
             ..named_member(b, name)
         };
         let members = vec![
-            iface::Member { you: true, role: "owner".into(), ..named_member(0, "You") },
-            iface::Member { contact: true, ..reached(1, "Ana", "contact", true) },
+            iface::Member {
+                you: true,
+                role: "owner".into(),
+                ..named_member(0, "You")
+            },
+            iface::Member {
+                contact: true,
+                ..reached(1, "Ana", "contact", true)
+            },
             reached(2, "Bo", "host", true),
-            iface::Member { through: Some("Ana".into()), ..reached(3, "Cy", "through", true) },
+            iface::Member {
+                through: Some("Ana".into()),
+                ..reached(3, "Cy", "through", true)
+            },
             reached(4, "Kids", "none", false),
-            iface::Member { left: true, ..named_member(5, "Dee") },
+            iface::Member {
+                left: true,
+                ..named_member(5, "Dee")
+            },
         ];
         let words: Vec<Option<String>> = members.iter().map(reach_words).collect();
         assert_eq!(
@@ -8389,7 +8515,10 @@ mod tests {
         // Silence where the service says nothing of reach.
         let old = vec![
             named_member(1, "Ana"),
-            iface::Member { contact: true, ..named_member(2, "Bo") },
+            iface::Member {
+                contact: true,
+                ..named_member(2, "Bo")
+            },
         ];
         assert_eq!(no_route_line("Test Group", &old), None);
         assert!(old.iter().all(|m| reach_words(m).is_none()));
@@ -8494,7 +8623,10 @@ mod tests {
         assert_eq!(introduction_line(&i), "Carol would like you to meet Ben.");
         assert_eq!(introduction_yes(&i), "Meet");
         i.kind = "introduced".into();
-        assert_eq!(introduction_line(&i), "Carol introduced you to Ben, who said yes.");
+        assert_eq!(
+            introduction_line(&i),
+            "Carol introduced you to Ben, who said yes."
+        );
         assert_eq!(introduction_yes(&i), "Connect");
         let met = Met {
             how: "introduced".into(),
@@ -8938,7 +9070,11 @@ mod tests {
                 voice([0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18], 0xbb, "Bo"),
                 iface::Voice {
                     you: true,
-                    ..voice([0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28], 0xcc, "You")
+                    ..voice(
+                        [0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28],
+                        0xcc,
+                        "You",
+                    )
                 },
                 // A voice the service cannot name is not there.
                 voice([0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38], 0xdd, ""),
@@ -8995,21 +9131,22 @@ mod tests {
             Some("2 changes in your Cardinal Dev folder could not be saved. They are still on this device.")
         );
         // What each device that does not count is doing.
-        let holder = |name: &str, state: &'static str, counted: bool, missed: u64, reason: Option<&str>| {
-            iface::Holder {
-                reason: reason.map(str::to_owned),
-                ..iface::new!(iface::Holder {
-                    checking: false,
-                    counted,
-                    key: [0; 8],
-                    missed,
-                    name: name.into(),
-                    online: false,
-                    state: state.into(),
-                    this: name == "laptop"
-                })
-            }
-        };
+        let holder =
+            |name: &str, state: &'static str, counted: bool, missed: u64, reason: Option<&str>| {
+                iface::Holder {
+                    reason: reason.map(str::to_owned),
+                    ..iface::new!(iface::Holder {
+                        checking: false,
+                        counted,
+                        key: [0; 8],
+                        missed,
+                        name: name.into(),
+                        online: false,
+                        state: state.into(),
+                        this: name == "laptop"
+                    })
+                }
+            };
         let copies = iface::new!(iface::Copies {
             blobs: 0,
             count: 1,
@@ -9037,8 +9174,14 @@ mod tests {
             ]
         );
         assert_eq!(holder_lines(None), Vec::<String>::new());
-        assert_eq!(copies_line(None), "No copies of your files have been checked yet");
-        assert_eq!(copies_line(copies), "Your files older than an hour are on one device");
+        assert_eq!(
+            copies_line(None),
+            "No copies of your files have been checked yet"
+        );
+        assert_eq!(
+            copies_line(copies),
+            "Your files older than an hour are on one device"
+        );
         for l in holder_lines(copies) {
             for word in [
                 "host", "key", "session", "token", "identity", "space", "chunk", "lost", "fail",
@@ -9591,7 +9734,9 @@ mod tests {
         // of updating.
         let newer = Conversation {
             name: "Family".into(),
-            ended: Some("This app can't follow Family: it uses a format this app doesn't read".into()),
+            ended: Some(
+                "This app can't follow Family: it uses a format this app doesn't read".into(),
+            ),
             ..club.clone()
         };
         assert_eq!(
@@ -9850,10 +9995,19 @@ mod tests {
         let garden = iface::KeptChange {
             device: Some("phone".into()),
             taken_out: vec!["Cy".into()],
-            ..kept(0xaa, "Garden club", true, "Undo moves Garden club on again: it adds back Cy.")
+            ..kept(
+                0xaa,
+                "Garden club",
+                true,
+                "Undo moves Garden club on again: it adds back Cy.",
+            )
         };
         let choir = iface::KeptChange {
-            roles: vec![iface::RoleChange { name: "Bo".into(), from: "member".into(), to: "reader".into() }],
+            roles: vec![iface::RoleChange {
+                name: "Bo".into(),
+                from: "member".into(),
+                to: "reader".into(),
+            }],
             undone: Some([0xee; 32]),
             ..kept(0xcc, "Choir", true, "Undo moves Choir on again.")
         };
@@ -9868,35 +10022,51 @@ mod tests {
                  they can hand it back.",
             )
         };
-        assert_eq!(kept_change_line(&garden), "Your phone removed Cy from Garden club.");
+        assert_eq!(
+            kept_change_line(&garden),
+            "Your phone removed Cy from Garden club."
+        );
         assert!(kept_undoable(&garden));
-        assert_eq!(kept_change_line(&choir), "One of your old devices made Bo a reader in Choir.");
+        assert_eq!(
+            kept_change_line(&choir),
+            "One of your old devices made Bo a reader in Choir."
+        );
         assert!(!kept_undoable(&choir), "undone already");
-        assert_eq!(kept_change_line(&band), "Your laptop handed Band on to Dee.");
+        assert_eq!(
+            kept_change_line(&band),
+            "Your laptop handed Band on to Dee."
+        );
         assert!(!kept_undoable(&band), "handed on");
         // a service before they were listed lists none
         let r = iface::new!(iface::RecoverReply { under_way: false });
         assert!(kept_changes(&r).is_empty());
-        let r = iface::RecoverReply { kept_changes: Some(vec![garden.clone()]), ..r };
+        let r = iface::RecoverReply {
+            kept_changes: Some(vec![garden.clone()]),
+            ..r
+        };
         assert_eq!(kept_changes(&r), [garden]);
     }
 
     #[test]
     fn what_a_space_costs_is_one_line() {
-        let space = |space: u8, name: &str, live_bytes, history_bytes, log_bytes| iface::SpaceUsage {
-            history_days: Some(30),
-            ..iface::new!(iface::SpaceUsage {
-                full: true,
-                history_bytes,
-                live_bytes,
-                log_bytes,
-                name: name.into(),
-                retention: "history-days".into(),
-                space: [space; 32],
-            })
-        };
+        let space =
+            |space: u8, name: &str, live_bytes, history_bytes, log_bytes| iface::SpaceUsage {
+                history_days: Some(30),
+                ..iface::new!(iface::SpaceUsage {
+                    full: true,
+                    history_bytes,
+                    live_bytes,
+                    log_bytes,
+                    name: name.into(),
+                    retention: "history-days".into(),
+                    space: [space; 32],
+                })
+            };
         let v = iface::new!(iface::SpaceUsageReply {
-            spaces: vec![space(0xaa, "files", 2_400_000, 120_000, 3_100), space(0xbb, "Bo", 500, 0, 900)],
+            spaces: vec![
+                space(0xaa, "files", 2_400_000, 120_000, 3_100),
+                space(0xbb, "Bo", 500, 0, 900)
+            ],
             more: false,
         });
         let all = usage(&v);
@@ -9921,11 +10091,19 @@ mod tests {
             "Files are kept in full, with no history"
         );
         assert_eq!(
-            emptied_line(&iface::HistoryEmptyReply { bytes: 614_400, left: 0, objects: 3 }),
+            emptied_line(&iface::HistoryEmptyReply {
+                bytes: 614_400,
+                left: 0,
+                objects: 3
+            }),
             "Emptied 614.4 kB of history on this device."
         );
         assert_eq!(
-            emptied_line(&iface::HistoryEmptyReply { bytes: 0, left: 0, objects: 0 }),
+            emptied_line(&iface::HistoryEmptyReply {
+                bytes: 0,
+                left: 0,
+                objects: 0
+            }),
             "No history to empty on this device."
         );
     }
@@ -10152,13 +10330,20 @@ mod tests {
         assert!(older.did_not_stand_lines(&|_| false)[0].starts_with("2 changes you made"));
         // Whoever was taken out is listed apart, not as having left.
         let members = vec![
-            iface::Member { you: true, role: "owner".into(), ..named_member(0, "You") },
+            iface::Member {
+                you: true,
+                role: "owner".into(),
+                ..named_member(0, "You")
+            },
             iface::Member {
                 role: "taken out".into(),
                 taken_out: Some(true),
                 ..named_member(2, "Bo")
             },
-            iface::Member { left: true, ..named_member(3, "Cy") },
+            iface::Member {
+                left: true,
+                ..named_member(3, "Cy")
+            },
         ];
         assert_eq!(
             taken_out_members_line(&members).unwrap(),
@@ -10892,29 +11077,31 @@ mod tests {
 
     #[test]
     fn whether_a_contact_can_be_reached_now_is_said_plainly() {
-        let device = |online: bool, route: Option<&'static str>, neighbour: bool| iface::SessionDevice {
-            route: route.map(Into::into),
-            ..iface::new!(iface::SessionDevice {
-                kept_in_touch: false,
-                key: [1; 8],
-                online,
-                neighbour
+        let device =
+            |online: bool, route: Option<&'static str>, neighbour: bool| iface::SessionDevice {
+                route: route.map(Into::into),
+                ..iface::new!(iface::SessionDevice {
+                    kept_in_touch: false,
+                    key: [1; 8],
+                    online,
+                    neighbour
+                })
+            };
+        let path = |seen: Option<u64>, checking: bool| iface::KnownPath {
+            confirmed_s_ago: seen,
+            ..iface::new!(iface::KnownPath {
+                addr: "203.0.113.9:7171".into(),
+                checking,
+                misses: 0,
+                next_check_s: 0,
+                probes: 0,
+                wait_s: 0
             })
         };
-        let path = |seen: Option<u64>, checking: bool| {
-            iface::KnownPath {
-                confirmed_s_ago: seen,
-                ..iface::new!(iface::KnownPath {
-                    addr: "203.0.113.9:7171".into(),
-                    checking,
-                    misses: 0,
-                    next_check_s: 0,
-                    probes: 0,
-                    wait_s: 0
-                })
-            }
+        let away = |p| iface::SessionDevice {
+            path: Some(p),
+            ..device(false, None, false)
         };
-        let away = |p| iface::SessionDevice { path: Some(p), ..device(false, None, false) };
         let direct = [device(true, Some("direct"), true)];
         assert_eq!(reach_now_line(&direct, false), "Reachable now");
         assert_eq!(
@@ -10936,7 +11123,10 @@ mod tests {
         assert_eq!(reach_now_line(&seen, false), "Last seen just now");
         let checking = [away(path(None, true))];
         assert_eq!(reach_now_line(&checking, false), "Looking for them now");
-        assert_eq!(reach_now_line(&[device(false, None, false)], false), "Not reachable now");
+        assert_eq!(
+            reach_now_line(&[device(false, None, false)], false),
+            "Not reachable now"
+        );
         assert_eq!(reach_now_line(&[], false), "Not reached yet");
     }
 
@@ -10976,7 +11166,10 @@ mod tests {
         let n = |v: &[&str]| call_group_name(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
         assert_eq!(n(&["Ana", "Bo", "Cy"]), "Ana, Bo, Cy");
         assert_eq!(n(&["Ana", "Bo", "Cy", "Dee"]), "Ana, Bo, Cy, Dee");
-        assert_eq!(n(&["Ana", "Bo", "Cy", "Dee", "Eve"]), "Ana, Bo, Cy and 2 others");
+        assert_eq!(
+            n(&["Ana", "Bo", "Cy", "Dee", "Eve"]),
+            "Ana, Bo, Cy and 2 others"
+        );
     }
 
     #[test]
@@ -10984,11 +11177,19 @@ mod tests {
         let s = |v: &[&str]| call_group_shown(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
         assert_eq!(s(&["Bo", "Cy"]).as_deref(), Some("Bo, Cy"));
         assert_eq!(s(&["Bo", "Cy", "Dee"]).as_deref(), Some("Bo, Cy, Dee"));
-        assert_eq!(s(&["Bo", "Cy", "Dee", "Eve"]).as_deref(), Some("Bo, Cy and 2 others"));
+        assert_eq!(
+            s(&["Bo", "Cy", "Dee", "Eve"]).as_deref(),
+            Some("Bo, Cy and 2 others")
+        );
         assert_eq!(s(&[]), None);
         let mut left = member(3, "Dee", "member");
         left.left = true;
-        let ms = vec![me(), member(1, "Bo", "admin"), member(2, "Cy", "member"), left];
+        let ms = vec![
+            me(),
+            member(1, "Bo", "admin"),
+            member(2, "Cy", "member"),
+            left,
+        ];
         assert_eq!(others_in(&ms), vec!["Bo".to_owned(), "Cy".to_owned()]);
     }
 
@@ -11017,7 +11218,10 @@ mod tests {
         // still in it are not it; the one Dee left is.
         assert_eq!(find_call_group(&groups, &want(&[2, 1])), Some([0xdd; 32]));
         assert_eq!(find_call_group(&groups, &want(&[1])), None);
-        assert_eq!(find_call_group(&groups, &want(&[1, 2, 3])), Some([0xcc; 32]));
+        assert_eq!(
+            find_call_group(&groups, &want(&[1, 2, 3])),
+            Some([0xcc; 32])
+        );
     }
 
     #[test]
@@ -11065,7 +11269,10 @@ mod tests {
             ..CallEnded::default()
         };
         assert_eq!(call_row_line(Some(&ended("missed")), &now), "Missed");
-        assert_eq!(call_row_line(Some(&ended("they_declined")), &now), "They declined");
+        assert_eq!(
+            call_row_line(Some(&ended("they_declined")), &now),
+            "They declined"
+        );
         assert_eq!(call_row_line(Some(&ended("over")), &now), "Ended");
         assert_eq!(call_row_line(None, &now), "No calls on this device");
         let at = (now.to_unix() as u64) * 1000;
@@ -11085,7 +11292,10 @@ mod tests {
         };
         assert_eq!(offered_call_line(&o, "Bo, Cy"), "Ana added you to Bo, Cy.");
         o.last_call = Some(ended("missed"));
-        assert_eq!(offered_call_line(&o, "Bo, Cy"), "Missed group call from Ana");
+        assert_eq!(
+            offered_call_line(&o, "Bo, Cy"),
+            "Missed group call from Ana"
+        );
     }
 
     #[test]
@@ -11154,9 +11364,16 @@ mod tests {
             )
         };
         let r = group_ring(&offered, &ms);
-        assert_eq!(r.joins.as_deref(), Some("Answering adds you to this group."));
+        assert_eq!(
+            r.joins.as_deref(),
+            Some("Answering adds you to this group.")
+        );
         assert_eq!(r.admins.as_deref(), Some("Looked after by Ana and you"));
-        assert!(r.ask.as_deref().unwrap().starts_with("You have not connected with Cy."));
+        assert!(r
+            .ask
+            .as_deref()
+            .unwrap()
+            .starts_with("You have not connected with Cy."));
         assert!(ring_asks(&offered));
         assert_eq!(r.lines().len(), 4);
     }
@@ -11201,7 +11418,10 @@ mod tests {
         assert_eq!(member_line("Cy", "admin"), "Cy · Admin");
         assert_eq!(member_line("Dee", "reader"), "Dee · Reader");
         assert_eq!(member_line("Eve", "member"), "Eve");
-        assert_eq!(who_adds_line(&["Ana".to_owned()]), "Only Ana can add people.");
+        assert_eq!(
+            who_adds_line(&["Ana".to_owned()]),
+            "Only Ana can add people."
+        );
     }
 
     #[test]

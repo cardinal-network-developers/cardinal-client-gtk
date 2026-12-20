@@ -39,7 +39,10 @@ pub fn now(what: impl FnOnce() -> String) {
 }
 
 fn say(what: &str, took: f64) {
-    eprintln!("T {:.2} {took:.2} {what}", glib::monotonic_time() as f64 / 1e3);
+    eprintln!(
+        "T {:.2} {took:.2} {what}",
+        glib::monotonic_time() as f64 / 1e3
+    );
 }
 
 /// Says of every frame the window draws how long it took, and of that how
@@ -64,7 +67,10 @@ pub fn frames(window: &impl IsA<gtk::Widget>) {
             let now = glib::monotonic_time();
             let laid = if laid == 0 { now } else { laid };
             say(
-                &format!("frame layout={:.2}", (laid - update.max(first)) as f64 / 1e3),
+                &format!(
+                    "frame layout={:.2}",
+                    (laid - update.max(first)) as f64 / 1e3
+                ),
                 (now - first) as f64 / 1e3,
             );
         });

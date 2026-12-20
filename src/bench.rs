@@ -52,7 +52,10 @@ fn allocations() -> u64 {
 
 /// Every page of `whole`, by the `after` that asks for it, as the service
 /// cuts them.
-fn pages_of<A: Ask<Answered = <A as Ask>::Reply>>(first: A, whole: A::Reply) -> HashMap<Option<u64>, Vec<u8>>
+fn pages_of<A: Ask<Answered = <A as Ask>::Reply>>(
+    first: A,
+    whole: A::Reply,
+) -> HashMap<Option<u64>, Vec<u8>>
 where
     A::Reply: Clone,
 {
@@ -131,11 +134,16 @@ fn bench_a_folder_of_5000() {
                 time: Some(1_795_000_000_000 + i),
                 versions: Some(1),
                 mine: Some(true),
-                ..iface::new!(iface::File { folder: i % 50 == 0, name })
+                ..iface::new!(iface::File {
+                    folder: i % 50 == 0,
+                    name
+                })
             }
         })
         .collect();
-    let place = iface::new!(iface::Place { kind: "mine".into() });
+    let place = iface::new!(iface::Place {
+        kind: "mine".into()
+    });
     let whole = iface::new!(iface::FilesReply {
         files: entries,
         path: "Photos".into(),
@@ -201,7 +209,10 @@ fn bench_a_conversation_list_of_300() {
         let v = service::pages(&s, &named!({"cmd": "conversations"})).unwrap();
         let mut list: Vec<Conversation> =
             api::from_value(v["conversations"].clone()).unwrap_or_default();
-        for (c, raw) in list.iter_mut().zip(v["conversations"].as_array().into_iter().flatten()) {
+        for (c, raw) in list
+            .iter_mut()
+            .zip(v["conversations"].as_array().into_iter().flatten())
+        {
             c.reach_said = raw.get("reach").is_some_and(Value::is_object);
         }
         list.len()

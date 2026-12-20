@@ -17,14 +17,14 @@ use gtk::{gdk, gio, glib};
 use crate::call::CallAudio;
 use crate::camera;
 use crate::model::{self, Conversation, FileEntry, Heed, Message};
-use crate::records::{self, hex, ChatId};
-use cardinal_interface as iface;
-use cardinal_interface::typed::Reference;
 use crate::notices::{self, Notices};
 use crate::qr::{self, Qr};
+use crate::records::{self, hex, ChatId};
 use crate::service::{self, News};
 use crate::thumbs;
 use crate::times;
+use cardinal_interface as iface;
+use cardinal_interface::typed::Reference;
 
 #[path = "ui_steps.rs"]
 mod steps_ui;
@@ -296,6 +296,17 @@ struct FaceTile {
 /// are called, whether trusted, whether open, and the list.
 type HostingDrawn = (String, String, bool, bool, Option<model::HostingList>);
 
+/// Whose members were drawn: the conversation, whether it is open, this
+/// person's role there, and who is in it.
+type MembersDrawn = (String, bool, String, Vec<iface::Member>);
+
+/// The hosting cards among the messages were drawn from: the
+/// conversation, the cards, and the lines said of them.
+type HostCardsDrawn = (String, Vec<model::HostCard>, Vec<String>);
+
+/// The ticks of a dialog, each with whom it is for.
+type Ticked<T> = Rc<RefCell<Vec<T>>>;
+
 struct Chat {
     /// Their picture, beside their name above the conversation.
     face: gtk::Box,
@@ -354,7 +365,7 @@ struct Chat {
     /// Whose members are drawn, and from what: the conversation and its
     /// name, whether it
     /// is open, this person's role there, and who is in it.
-    members_drawn: RefCell<Option<(String, bool, String, Vec<iface::Member>)>>,
+    members_drawn: RefCell<Option<MembersDrawn>>,
     /// The members of the group shown, as asked before its messages were
     /// drawn, for Details to draw without asking again.
     members_now: RefCell<Option<([u8; 32], Vec<iface::Member>)>>,
@@ -363,7 +374,7 @@ struct Chat {
     writers: RefCell<Vec<(iface::Member, model::MemberNamed)>>,
     /// The hosting cards among the messages, and what they were drawn from.
     host_cards: RefCell<Vec<gtk::Widget>>,
-    host_cards_drawn: RefCell<Option<(String, Vec<model::HostCard>, Vec<String>)>>,
+    host_cards_drawn: RefCell<Option<HostCardsDrawn>>,
     entry: crate::writing::Writing,
     send: gtk::Button,
     about: gtk::ToggleButton,
@@ -3120,7 +3131,8 @@ fn place_controls(c: &CallPage, compact: bool, portrait: bool) {
             c.buttons.set_margin_bottom(0);
             // Back below the name, how the call stands, and what a group's
             // ring says.
-            c.page.insert_child_after(&c.buttons, Some(&c.reach_answers));
+            c.page
+                .insert_child_after(&c.buttons, Some(&c.reach_answers));
             fade_controls(&c.buttons, &c.faded, false);
         }
     }
@@ -3753,7 +3765,14 @@ fn build_settings(
     let approvals_list = column(8);
     approvals.add(&approvals_list);
     programs_page.add(&approvals);
-    for page in [&general, &recovery_page, &storage_page, &helping, &programs_page, &net_page] {
+    for page in [
+        &general,
+        &recovery_page,
+        &storage_page,
+        &helping,
+        &programs_page,
+        &net_page,
+    ] {
         dialog.add(page);
     }
     (
@@ -5076,8 +5095,8 @@ fn app_actions(ui: &Rc<Ui>) {
                 // Where answering joins a group, the window says so first,
                 // and asks there about the always-on device where it must:
                 // the notification only opens it, and answers nothing.
-                let joins = cmd == "call-answer"
-                    && now.as_ref().is_some_and(|c| c.joins == Some(true));
+                let joins =
+                    cmd == "call-answer" && now.as_ref().is_some_and(|c| c.joins == Some(true));
                 // The notification names the call as its button's target.
                 let this = now.as_ref().is_some_and(|c| hex(&c.id) == call);
                 if this && !joins {
@@ -5754,7 +5773,12 @@ fn say(ui: &Rc<Ui>, text: &str, undo: Option<String>) {
 /// start of it that `conversations` lists them by.
 fn say_open(ui: &Rc<Ui>, text: &str, identity: &[u8; 8]) {
     let (u, id) = (ui.clone(), ChatId::Person(*identity).key());
-    note(ui, text, None, Some(("Open", Box::new(move || open_conversation(&u, &id)))));
+    note(
+        ui,
+        text,
+        None,
+        Some(("Open", Box::new(move || open_conversation(&u, &id)))),
+    );
 }
 
 /// A note's one button: its words, and what it does.
@@ -6075,7 +6099,8 @@ fn leave_look(ui: &Rc<Ui>) {
     if !ui.state.borrow().refreshing || service::late() == 0 {
         return;
     }
-    let late = |l: &(glib::JoinHandle<()>, std::time::Instant)| l.1.elapsed() >= service::ANSWER_WITHIN;
+    let late =
+        |l: &(glib::JoinHandle<()>, std::time::Instant)| l.1.elapsed() >= service::ANSWER_WITHIN;
     if let Some((look, _)) = ui.look.borrow_mut().take_if(|l| late(l)) {
         look.abort();
         let mut s = ui.state.borrow_mut();
@@ -6133,7 +6158,8 @@ async fn load(ui: &Rc<Ui>) {
         // A service that answers `hello` with another interface, or does
         // not answer it at all, is not the same as nothing being there.
         let running = service::running();
-        ui.away_page.set_title(if running { ANOTHER_VERSION } else { AWAY });
+        ui.away_page
+            .set_title(if running { ANOTHER_VERSION } else { AWAY });
         ui.away.set_text(if running {
             service::NOT_READ
         } else {
@@ -6173,8 +6199,10 @@ async fn load(ui: &Rc<Ui>) {
         }
         return;
     }
-    ui.sync
-        .set_text(&model::sync_line(status.progress.files_pending, status.pending_changes));
+    ui.sync.set_text(&model::sync_line(
+        status.progress.files_pending,
+        status.pending_changes,
+    ));
     let not_saved = model::not_saved_line(
         status.not_saved,
         status.not_saved_undone,
@@ -6520,7 +6548,10 @@ fn draw_kept(ui: &Rc<Ui>, kept: &[iface::KeptChange]) {
         if model::kept_undoable(k) {
             let b = gtk::Button::with_label("Undo");
             b.set_valign(gtk::Align::Center);
-            b.update_property(&[Property::Label(&format!("Undo: {}", model::kept_change_line(k)))]);
+            b.update_property(&[Property::Label(&format!(
+                "Undo: {}",
+                model::kept_change_line(k)
+            ))]);
             let (u, to) = (ui.clone(), k.to);
             b.connect_clicked(move |b| {
                 b.set_sensitive(false);
@@ -6800,7 +6831,13 @@ fn draw_call(ui: &Rc<Ui>, call: Option<&iface::Call>, view: &View) {
     };
     for slot in [&c.picture, &c.stage_face] {
         clear(slot);
-        slot.append(&face_of(&face_id, &initial_of(title), picture, 112, group_face));
+        slot.append(&face_of(
+            &face_id,
+            &initial_of(title),
+            picture,
+            112,
+            group_face,
+        ));
     }
     c.name.set_text(title);
     c.row_name.set_text(title);
@@ -7591,7 +7628,10 @@ pub(crate) fn call_start_with(
     let names = |n: &[&str]| n.iter().map(|&n| n.to_owned()).collect();
     let format_names = match chat {
         ChatId::Group(_) => None,
-        _ if video => Some(names(&[crate::call::VOICE_FORMAT, crate::call::VIDEO_FORMAT])),
+        _ if video => Some(names(&[
+            crate::call::VOICE_FORMAT,
+            crate::call::VIDEO_FORMAT,
+        ])),
         _ => Some(names(&[crate::call::VOICE_FORMAT])),
     };
     iface::CallStartArgs {
@@ -7607,7 +7647,12 @@ pub(crate) fn call_start_with(
 /// waits for the person's Show video (`basics/video.md`, Turning it off).
 pub(crate) fn call_answer() -> iface::CallAnswerArgs {
     iface::CallAnswerArgs {
-        format_names: Some(model::taking(false).into_iter().map(str::to_owned).collect()),
+        format_names: Some(
+            model::taking(false)
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+        ),
         ..iface::CallAnswerArgs::new()
     }
 }
@@ -7656,7 +7701,9 @@ fn find_video(ui: &Rc<Ui>) {
             return;
         }
         // Only what offers it: what else is on show has not changed.
-        let open = who(&u).and_then(|id| person(&u, &id)).is_some_and(|c| c.open());
+        let open = who(&u)
+            .and_then(|id| person(&u, &id))
+            .is_some_and(|c| c.open());
         let on_chat = u.stack.visible_child_name().as_deref() == Some("chat");
         u.chat.hero_video_box.set_visible(open);
         u.chat.video_call.set_visible(open && on_chat);
@@ -7794,7 +7841,12 @@ fn call_command(ui: &Rc<Ui>, cmd: &'static str) {
         let done = match cmd {
             "call-answer" => {
                 let join = joins.then_some(true);
-                service::asked(iface::CallAnswerArgs { join, ..call_answer() }).await.map(drop)
+                service::asked(iface::CallAnswerArgs {
+                    join,
+                    ..call_answer()
+                })
+                .await
+                .map(drop)
             }
             _ => service::asked(iface::CallEndArgs::new()).await.map(drop),
         };
@@ -8001,7 +8053,13 @@ fn offered_call_row(ui: &Rc<Ui>, o: &model::Offer) -> gtk::ListBoxRow {
     let col = column(6);
     margins(&col, 6, 6);
     let top = row(12);
-    top.append(&face_of(&hex(&o.group), &initial_of(&o.name), None, 40, true));
+    top.append(&face_of(
+        &hex(&o.group),
+        &initial_of(&o.name),
+        None,
+        40,
+        true,
+    ));
     let words = column(2);
     words.set_hexpand(true);
     words.set_valign(gtk::Align::Center);
@@ -8203,8 +8261,11 @@ fn add_to_group_call(ui: &Rc<Ui>, group: [u8; 32]) {
             .unwrap_or_default();
         (members, ui.calling.name.text().to_string())
     };
-    let inside: std::collections::HashSet<[u8; 8]> =
-        members.iter().filter(|m| model::still_in(m)).map(|m| m.id).collect();
+    let inside: std::collections::HashSet<[u8; 8]> = members
+        .iter()
+        .filter(|m| model::still_in(m))
+        .map(|m| m.id)
+        .collect();
     let people: Vec<Conversation> = trusted_people(ui, &[])
         .into_iter()
         .filter(|c| !c.chat.person().is_some_and(|p| inside.contains(&p)))
@@ -8342,7 +8403,12 @@ fn draw_group_call(ui: &Rc<Ui>, call: &iface::Call, state: &str) {
     let may = group.is_none() || model::may_add_people(mine);
     c.add_offered.set((live, may));
     c.in_group.set(group.is_some());
-    let admins: Vec<String> = call.admins.iter().flatten().map(|m| m.name.clone()).collect();
+    let admins: Vec<String> = call
+        .admins
+        .iter()
+        .flatten()
+        .map(|m| m.name.clone())
+        .collect();
     let why = (live && !may).then(|| model::who_adds_line(&admins));
     c.add_why.set_text(why.as_deref().unwrap_or(""));
     // The list Who is in it opens: the group as it is shown, then each
@@ -9259,7 +9325,7 @@ fn draw_moves(ui: &Rc<Ui>, c: &Conversation) {
     }
     // Who moved it and what that changed, with OK, which the service
     // keeps for every device of the person's.
-    match (c.moved_line(), c.group.clone()) {
+    match (c.moved_line(), c.group) {
         (Some(line), Some(group)) if c.moved_note() => {
             let note = row(8);
             let says = label(&line, &["dim-label", "small"]);
@@ -9279,13 +9345,14 @@ fn draw_moves(ui: &Rc<Ui>, c: &Conversation) {
             let went = c.moves_confirmed_to();
             ok.connect_clicked(move |b| {
                 b.set_sensitive(false);
-                let (u, group, shown, went) =
-                    (u.clone(), group.clone(), shown.clone(), went.clone());
+                let (u, group, shown, went) = (u.clone(), group, shown.clone(), went.clone());
                 glib::spawn_future_local(async move {
                     // The OK to a move another of their devices made keeps
                     // it, whatever becomes of that device.
                     let done = if confirm {
-                        service::asked(confirm_moves(&group, &shown, &went)).await.map(drop)
+                        service::asked(confirm_moves(&group, &shown, &went))
+                            .await
+                            .map(drop)
                     } else {
                         service::asked(moved_seen(&group)).await.map(drop)
                     };
@@ -9314,7 +9381,7 @@ fn draw_moves(ui: &Rc<Ui>, c: &Conversation) {
         moves.append(&label(&line, &["dim-label", "small"]));
         any = true;
     }
-    if let (Some(line), Some(group)) = (c.held_back_line(), c.group.clone()) {
+    if let (Some(line), Some(group)) = (c.held_back_line(), c.group) {
         let waits = row(8);
         let says = label(&line, &["small"]);
         says.set_hexpand(true);
@@ -10534,7 +10601,9 @@ fn draw_waiting(
     let refused = ui.state.borrow().refused.clone();
     if let Some((who, groups)) = refused {
         if let Some(says) = model::still_sees(&who, &groups) {
-            let stop = groups.iter().map(|g| Answer::Reach(share_with(&g.group, false)));
+            let stop = groups
+                .iter()
+                .map(|g| Answer::Reach(share_with(&g.group, false)));
             let done: Done = Some(Rc::new(|u: &Rc<Ui>| u.state.borrow_mut().refused = None));
             ask_all(
                 &[says],
@@ -10774,7 +10843,11 @@ fn draw_app_questions(ui: &Rc<Ui>, list: &[Conversation], questions: Vec<iface::
         by.set_selectable(true);
         card.append(&by);
         let share = &*q.asks == "share";
-        let allow = gtk::Button::with_label(if share { model::APP_SHARE } else { model::APP_ALLOW });
+        let allow = gtk::Button::with_label(if share {
+            model::APP_SHARE
+        } else {
+            model::APP_ALLOW
+        });
         allow.add_css_class("suggested-action");
         // Yes only once what it needs is picked.
         let ready: Rc<dyn Fn()> = {
@@ -10789,7 +10862,8 @@ fn draw_app_questions(ui: &Rc<Ui>, list: &[Conversation], questions: Vec<iface::
         match &*q.asks {
             "space" => {
                 card.append(&label(model::APP_WHICH, &["heading"]));
-                let picked = model::app_space_picked(&q, ui.state.borrow().app_space.get(&id).copied());
+                let picked =
+                    model::app_space_picked(&q, ui.state.borrow().app_space.get(&id).copied());
                 let mut first: Option<gtk::CheckButton> = None;
                 for sp in q.spaces.iter().flatten() {
                     let pick = gtk::CheckButton::with_label(&sp.name);
@@ -10810,7 +10884,13 @@ fn draw_app_questions(ui: &Rc<Ui>, list: &[Conversation], questions: Vec<iface::
             }
             "share" => {
                 card.append(&label(model::APP_WITH, &["heading"]));
-                let ticked = ui.state.borrow().app_people.get(&id).cloned().unwrap_or_default();
+                let ticked = ui
+                    .state
+                    .borrow()
+                    .app_people
+                    .get(&id)
+                    .cloned()
+                    .unwrap_or_default();
                 // The note on every add (D241, D254), of whoever is ticked.
                 let listed: Vec<([u8; 8], String)> = list
                     .iter()
@@ -11115,10 +11195,8 @@ fn draw_approvals(ui: &Rc<Ui>, all: Option<Vec<iface::ApprovalShown>>) {
                 let revoke = gtk::Button::with_label("Revoke");
                 revoke.add_css_class("flat");
                 revoke.set_valign(gtk::Align::Center);
-                revoke.update_property(&[Property::Label(&format!(
-                    "Revoke {} on {covers}",
-                    a.name
-                ))]);
+                revoke
+                    .update_property(&[Property::Label(&format!("Revoke {} on {covers}", a.name))]);
                 let (u, id) = (ui.clone(), a.id);
                 revoke.connect_clicked(move |b| {
                     b.set_sensitive(false);
@@ -11379,8 +11457,14 @@ fn member_menu(
     }
     if !roles.is_empty() {
         let b = menu_item("Change role…", "system-users-symbolic");
-        let (u, p, g, name, who, role) =
-            (ui.clone(), pop.clone(), *group, name.clone(), who.clone(), role.clone());
+        let (u, p, g, name, who, role) = (
+            ui.clone(),
+            pop.clone(),
+            *group,
+            name.clone(),
+            who.clone(),
+            role.clone(),
+        );
         b.connect_clicked(move |_| {
             p.popdown();
             change_role(&u, &g, &name, (&who, &id), &role, &roles);
@@ -11530,8 +11614,14 @@ fn change_role(
         let says = format!("{} {}", model::LOWER_ROLE_SAYS, model::replaces_line(name));
         choices.append(&label(&says, &["dim-label", "small"]));
     }
-    let (u, group, name, who, now, id) =
-        (ui.clone(), *group, name.to_owned(), who.to_owned(), now.to_owned(), *id);
+    let (u, group, name, who, now, id) = (
+        ui.clone(),
+        *group,
+        name.to_owned(),
+        who.to_owned(),
+        now.to_owned(),
+        *id,
+    );
     asking(
         ui,
         &model::role_title(&who, &name),
@@ -11569,6 +11659,8 @@ where
 
 /// A dialog that picks people: with a name above them for a new group, or
 /// just one person.
+// Three callers, each giving every one of them.
+#[allow(clippy::too_many_arguments)]
 fn pick_people(
     ui: &Rc<Ui>,
     title: &str,
@@ -11964,7 +12056,9 @@ fn share_here(ui: &Rc<Ui>, share: bool) {
         return;
     }
     let Some(id) = who(ui) else { return };
-    let ChatId::Group(group) = chat_of(ui, &id) else { return };
+    let ChatId::Group(group) = chat_of(ui, &id) else {
+        return;
+    };
     let u = ui.clone();
     glib::spawn_future_local(async move {
         Answer::Reach(share_with(&group, share)).send(&u).await;
@@ -12151,7 +12245,10 @@ fn ask_leave(ui: &Rc<Ui>, id: String, open_here: bool) {
     let Some(group) = c.group else { return };
     let u = ui.clone();
     glib::spawn_future_local(async move {
-        let leaving = service::asked(leaving_what(&group)).await.ok().map(model::Leaving::from);
+        let leaving = service::asked(leaving_what(&group))
+            .await
+            .ok()
+            .map(model::Leaving::from);
         let members: Vec<iface::Member> = match &leaving {
             Some(l) if l.choose_admin || !l.relayed_for.is_empty() => {
                 members_of(&group).await.unwrap_or_default()
@@ -12169,7 +12266,9 @@ fn ask_leave(ui: &Rc<Ui>, id: String, open_here: bool) {
         let note = if c.for_call {
             let usage = service::asked(iface::SpaceUsageArgs::new()).await.ok();
             let files = usage.as_ref().is_some_and(|v| {
-                v.spaces.iter().any(|u| u.space == group && u.live_bytes > 0)
+                v.spaces
+                    .iter()
+                    .any(|u| u.space == group && u.live_bytes > 0)
             });
             model::leaving_call_group_line(c.last.is_some(), files)
         } else {
@@ -12207,7 +12306,7 @@ fn leave_dialog(
     };
     let d = adw::AlertDialog::new(Some(&title), Some(&says));
     let under = column(8);
-    let ticks: Rc<RefCell<Vec<(gtk::CheckButton, [u8; 8])>>> = Rc::default();
+    let ticks: Ticked<(gtk::CheckButton, [u8; 8])> = Rc::default();
     if l.choose_admin {
         let others = members.iter().filter(|m| !m.you && model::still_in(m));
         let list = gtk::ListBox::new();
@@ -12946,7 +13045,10 @@ fn make_thumbs(ui: &Rc<Ui>) {
             }
             let copy = cache("thumbs").join("from").join(&job.name);
             let _ = std::fs::create_dir_all(cache("thumbs").join("from"));
-            if service::asked(save_out(&job.path, &copy, None)).await.is_err() {
+            if service::asked(save_out(&job.path, &copy, None))
+                .await
+                .is_err()
+            {
                 continue;
             }
             let (to, name) = (job.to.clone(), job.name.clone());
@@ -13163,7 +13265,7 @@ fn file_popover(
             "Open",
             Box::new(move |u| {
                 u.state.borrow_mut().path = p.clone();
-                leave_look(&u);
+                leave_look(u);
                 u.files.search.set_text("");
                 refresh(u);
             }),
@@ -13185,7 +13287,11 @@ fn file_popover(
     }
     if !e.folder && thumbs::is_picture(&e.name) {
         // `set_picture` asks by name still, with the id as hex.
-        match (place.shared(), place.who.map(|w| hex(&w)), place.name.clone()) {
+        match (
+            place.shared(),
+            place.who.map(|w| hex(&w)),
+            place.name.clone(),
+        ) {
             // in a folder shared with one person: theirs
             (true, Some(who), Some(name)) => {
                 let p = path.clone();
@@ -13607,8 +13713,12 @@ fn deleted_dialog(ui: &Rc<Ui>) {
                 let path = model::joined(&folder, &d.name);
                 restore.connect_clicked(move |b| {
                     b.set_sensitive(false);
-                    let (u, again, name, req) =
-                        (u.clone(), again.clone(), name.clone(), undelete(&path, id.as_ref()));
+                    let (u, again, name, req) = (
+                        u.clone(),
+                        again.clone(),
+                        name.clone(),
+                        undelete(&path, id.as_ref()),
+                    );
                     glib::spawn_future_local(async move {
                         match service::asked(req).await {
                             Ok(v) => say(&u, &model::undeleted_note(&name, &v.path), None),
@@ -14019,10 +14129,7 @@ fn share_dialog(ui: &Rc<Ui>, what: Sharing) {
             line.append(&n);
             // With more than one category, each person says where they are.
             if categories.len() > 1 {
-                line.append(&one_line(
-                    &c.category,
-                    &["dim-label", "small"],
-                ));
+                line.append(&one_line(&c.category, &["dim-label", "small"]));
             }
             let r = gtk::ListBoxRow::new();
             r.set_child(Some(&line));
@@ -14240,7 +14347,9 @@ fn draw_shown(ui: &Rc<Ui>, col: &gtk::Box, items: &[model::Shown]) {
                     let go = gtk::Button::with_label(act.button());
                     go.add_css_class("suggested-action");
                     let (u, n, caution) = (ui.clone(), name.clone(), caution.clone());
-                    go.connect_clicked(move |_| heed(&u, act, (&n, &who), caution.as_deref(), None));
+                    go.connect_clicked(move |_| {
+                        heed(&u, act, (&n, &who), caution.as_deref(), None)
+                    });
                     buttons.append(&go);
                 }
                 let never = gtk::Button::with_label("Never confirm this one…");
@@ -14259,10 +14368,17 @@ fn draw_shown(ui: &Rc<Ui>, col: &gtk::Box, items: &[model::Shown]) {
                 let go = gtk::Button::with_label(Heed::Change.button());
                 go.set_halign(gtk::Align::Start);
                 go.add_css_class("suggested-action");
-                let (u, n, caution, print) = (ui.clone(), name.clone(), caution.clone(), print.clone());
+                let (u, n, caution, print) =
+                    (ui.clone(), name.clone(), caution.clone(), print.clone());
                 let who = *who;
                 go.connect_clicked(move |_| {
-                    heed(&u, Heed::Change, (&n, &who), caution.as_deref(), print.as_deref())
+                    heed(
+                        &u,
+                        Heed::Change,
+                        (&n, &who),
+                        caution.as_deref(),
+                        print.as_deref(),
+                    )
                 });
                 col.append(&go);
             }
@@ -14365,7 +14481,9 @@ fn heed(
                 Heed::Change => service::asked(confirm_change(&who, change.as_deref(), understood))
                     .await
                     .map(drop),
-                Heed::Endorse => service::asked(endorse(&who, &heard, understood)).await.map(drop),
+                Heed::Endorse => service::asked(endorse(&who, &heard, understood))
+                    .await
+                    .map(drop),
                 Heed::Confirm => service::asked(confirm_recovery(&who, &heard, understood))
                     .await
                     .map(drop),
@@ -14645,7 +14763,7 @@ fn choose_guardians(ui: &Rc<Ui>) {
     let w = win.clone();
     cancel.connect_clicked(move |_| w.close());
 
-    let checks: Rc<RefCell<Vec<([u8; 8], gtk::CheckButton)>>> = Rc::default();
+    let checks: Ticked<([u8; 8], gtk::CheckButton)> = Rc::default();
     // More than half of those chosen, which is what the service takes.
     let fit = {
         let (checks, threshold, set) = (checks.clone(), threshold.clone(), set.clone());
@@ -15568,7 +15686,9 @@ fn send(ui: &Rc<Ui>) {
     }
     let editing = ui.chat.editing.borrow_mut().take();
     let replying = ui.chat.replying.borrow_mut().take();
-    let edit = editing.as_ref().map(|m| edit_message(whose(ui, &id), m, &text));
+    let edit = editing
+        .as_ref()
+        .map(|m| edit_message(whose(ui, &id), m, &text));
     let said = say_args(chat_of(ui, &id), &text, replying, files.clone());
     let says = ui.chat.doing_says.text();
     ui.chat.doing.set_visible(false);
@@ -15617,7 +15737,8 @@ fn not_sent(
         return;
     }
     let chat = &ui.chat;
-    chat.entry.set_text(&model::put_back(text, &chat.entry.text()));
+    chat.entry
+        .set_text(&model::put_back(text, &chat.entry.text()));
     chat.entry.to_end();
     let begun = chat.editing.borrow().is_some() || chat.replying.borrow().is_some();
     if !begun && (editing.is_some() || replying.is_some()) {
@@ -15707,7 +15828,12 @@ pub(crate) fn bluetooth_set(mode: &str) -> iface::BluetoothArgs {
 
 /// An offer to host a contact, by the window's key for them, on these
 /// devices, with what may wait and be relayed for them a day.
-pub(crate) fn host_offer(who: &str, devices: &[String], envelopes: u64, relay_mb: u64) -> iface::HostOfferArgs {
+pub(crate) fn host_offer(
+    who: &str,
+    devices: &[String],
+    envelopes: u64,
+    relay_mb: u64,
+) -> iface::HostOfferArgs {
     iface::HostOfferArgs {
         who: Some(records::held(who)),
         devices: Some(devices.to_vec()),
@@ -15783,7 +15909,6 @@ pub(crate) fn accept(code: &str, whom: Option<&[u8; 32]>) -> iface::AcceptArgs {
 pub(crate) fn pair_show(device: &str) -> iface::PairShowArgs {
     iface::PairShowArgs {
         device: (!device.is_empty()).then(|| device.to_owned()),
-        ..iface::PairShowArgs::new()
     }
 }
 
@@ -15982,7 +16107,11 @@ pub(crate) fn recover_undo(to: &[u8; 32]) -> iface::RecoverUndoArgs {
 /// The kept changes shown, seen: by the groups they moved to.
 pub(crate) fn kept_seen(to: &[[u8; 32]]) -> iface::RecoverKeptSeenArgs {
     iface::RecoverKeptSeenArgs {
-        to: Some(to.iter().map(|t| iface::Bytes::copy_from_slice(t)).collect()),
+        to: Some(
+            to.iter()
+                .map(|t| iface::Bytes::copy_from_slice(t))
+                .collect(),
+        ),
     }
 }
 
@@ -17610,16 +17739,21 @@ fn connect(ui: &Rc<Ui>) {
         .mine
         .connect_active_notify(move |s| answer_network(&u, s.is_active()));
     let u = ui.clone();
-    ui.settings.everywhere.connect_active_notify(move |s| {
-        set_switch(&u, router(s.is_active(), false))
-    });
+    ui.settings
+        .everywhere
+        .connect_active_notify(move |s| set_switch(&u, router(s.is_active(), false)));
     let u = ui.clone();
-    ui.settings.this_device.connect_active_notify(move |s| {
-        set_switch(&u, router(s.is_active(), true))
-    });
+    ui.settings
+        .this_device
+        .connect_active_notify(move |s| set_switch(&u, router(s.is_active(), true)));
     let u = ui.clone();
     ui.settings.read_markers.connect_active_notify(move |s| {
-        set_switch(&u, iface::ReadMarkersArgs { on: Some(s.is_active()) })
+        set_switch(
+            &u,
+            iface::ReadMarkersArgs {
+                on: Some(s.is_active()),
+            },
+        )
     });
     let u = ui.clone();
     ui.settings
@@ -17945,7 +18079,9 @@ fn connect(ui: &Rc<Ui>) {
     let u = ui.clone();
     ui.add.make.connect_clicked(move |_| make_invitation(&u));
     let u = ui.clone();
-    ui.add.meant_for.connect_activate(move |_| make_invitation(&u));
+    ui.add
+        .meant_for
+        .connect_activate(move |_| make_invitation(&u));
     let u = ui.clone();
     ui.add.copy.connect_clicked(move |b| {
         if let Some(code) = u.state.borrow().invitation.as_deref() {

@@ -51,4 +51,3 @@ impl fmt::Display for Refused {
         f.write_str(&self.why)
     }
 }
-

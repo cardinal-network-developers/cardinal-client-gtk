@@ -840,18 +840,41 @@ mod video_tests {
     #[test]
     fn a_picture_larger_than_a_calls_is_told_by_what_it_says() {
         let fits = |w, h| starts(&rtp(&[0x10], &key(w, h)));
-        for (w, h) in [(640, 360), (1280, 720), (720, 1280), (208, 360), (960, 960), (2, 2)] {
+        for (w, h) in [
+            (640, 360),
+            (1280, 720),
+            (720, 1280),
+            (208, 360),
+            (960, 960),
+            (2, 2),
+        ] {
             assert_eq!(fits(w, h), Starts::Key { fits: true }, "{w} by {h}");
             // the two high bits of each are its scale, not its size
             assert_eq!(fits(w | 0x4000, h | 0xc000), Starts::Key { fits: true });
         }
-        for (w, h) in [(16383, 16383), (1281, 16), (16, 1281), (1280, 722), (1280, 1280), (16383, 1)] {
+        for (w, h) in [
+            (16383, 16383),
+            (1281, 16),
+            (16, 1281),
+            (1280, 722),
+            (1280, 1280),
+            (16383, 1),
+        ] {
             assert_eq!(fits(w, h), Starts::Key { fits: false }, "{w} by {h}");
         }
         // behind every descriptor, and the header's own extras
         let large = key(16383, 16383);
-        for desc in [&[0x90, 0x80, 0x05][..], &[0x90, 0x80, 0x85, 1], &[0x90, 0x40, 1], &[0x90, 0xf0, 0x81, 2, 3, 4]] {
-            assert_eq!(starts(&rtp(desc, &large)), Starts::Key { fits: false }, "{desc:?}");
+        for desc in [
+            &[0x90, 0x80, 0x05][..],
+            &[0x90, 0x80, 0x85, 1],
+            &[0x90, 0x40, 1],
+            &[0x90, 0xf0, 0x81, 2, 3, 4],
+        ] {
+            assert_eq!(
+                starts(&rtp(desc, &large)),
+                Starts::Key { fits: false },
+                "{desc:?}"
+            );
         }
         let mut more = rtp(&[], &[]);
         more[0] |= 0x10 | 0x20 | 1;
@@ -865,7 +888,13 @@ mod video_tests {
         assert_eq!(starts(&rtp(&[0x00], &large)), Starts::Other);
         assert_eq!(starts(&rtp(&[0x11], &large)), Starts::Other);
         assert_eq!(starts(&rtp(&[0x10], &[0x11])), Starts::Other);
-        for none in [&rtp(&[0x10], &large[..9])[..], &rtp(&[0x10], &[]), &rtp(&[], &[]), &[], &[0x80; 11]] {
+        for none in [
+            &rtp(&[0x10], &large[..9])[..],
+            &rtp(&[0x10], &[]),
+            &rtp(&[], &[]),
+            &[],
+            &[0x80; 11],
+        ] {
             assert_eq!(starts(none), Starts::Nothing);
         }
         let mut padded = rtp(&[0x10], &large);

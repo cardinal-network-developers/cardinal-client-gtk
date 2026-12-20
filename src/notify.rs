@@ -507,7 +507,10 @@ mod tests {
         assert_eq!(said_from(&m).text, "Sent a picture");
         let m = Message {
             time: Some(1),
-            attachments: vec![attachment("plan.pdf", "application/pdf"), attachment("b", "")],
+            attachments: vec![
+                attachment("plan.pdf", "application/pdf"),
+                attachment("b", ""),
+            ],
             ..crate::records::test::message()
         };
         assert_eq!(said_from(&m).text, "plan.pdf and 1 more");
@@ -559,9 +562,7 @@ mod tests {
             (None, None)
         );
         // Another call going live is not this one answered.
-        assert!(missed_or_not(rang, call(2, "live"), None, None)
-            .1
-            .is_some());
+        assert!(missed_or_not(rang, call(2, "live"), None, None).1.is_some());
     }
 
     #[test]
@@ -575,7 +576,9 @@ mod tests {
             );
         }
         let missed = ended(1, "missed");
-        assert!(missed_or_not(rang.clone(), None, None, Some(&missed)).1.is_some());
+        assert!(missed_or_not(rang.clone(), None, None, Some(&missed))
+            .1
+            .is_some());
         // How another call ended says nothing of this one.
         let other = ended(0, "answered_elsewhere");
         assert!(missed_or_not(rang, None, None, Some(&other)).1.is_some());
@@ -603,7 +606,12 @@ mod tests {
         let mine = said(Some("x"), "carbonite", true);
         assert_eq!(clip_is_news(&mine, None), None, "not one's own");
         assert_eq!(clip_is_news(&said(None, "Saint Joseph", false), None), None);
-        let none = cardinal_interface::ClipReply { text: None, from: None, here: None, seconds: None };
+        let none = cardinal_interface::ClipReply {
+            text: None,
+            from: None,
+            here: None,
+            seconds: None,
+        };
         assert_eq!(clip_is_news(&none, None), None);
         let long = "x".repeat(100);
         assert_eq!(clip_told("a", &long).1.chars().count(), 81);
@@ -646,14 +654,23 @@ mod tests {
         let (r, _) = ring("Bo, Cy", Some([0xff; 32]), Some(ana));
         assert_eq!(
             ring_says(&r),
-            ("Ana is calling".to_owned(), "Group call · Bo, Cy".to_owned())
+            (
+                "Ana is calling".to_owned(),
+                "Group call · Bo, Cy".to_owned()
+            )
         );
         assert_eq!(missed_ring_line(&r), "Missed group call from Ana");
         let (r, _) = ring("Walk", Some([0xff; 32]), None);
         assert_eq!(ring_says(&r), ("Walk".to_owned(), "Group call".to_owned()));
         assert_eq!(missed_ring_line(&r), "Missed group call in Walk");
         let (r, _) = ring("Ana", None, None);
-        assert_eq!(ring_says(&r), ("Ana is calling".to_owned(), "Cardinal Contact call".to_owned()));
+        assert_eq!(
+            ring_says(&r),
+            (
+                "Ana is calling".to_owned(),
+                "Cardinal Contact call".to_owned()
+            )
+        );
         assert_eq!(missed_ring_line(&r), "Missed call from Ana");
     }
 

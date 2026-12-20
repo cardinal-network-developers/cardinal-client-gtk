@@ -21,8 +21,7 @@ use socket2::Socket;
 
 use cardinal_interface::typed::{Ask, Streamed};
 use cardinal_interface::{
-    AudioFrame, CallMediaArgs, CameraFrame, Frame, KeyFrame, LevelFrame, OtherFrame,
-    ViewportFrame,
+    AudioFrame, CallMediaArgs, CameraFrame, Frame, KeyFrame, LevelFrame, OtherFrame, ViewportFrame,
 };
 
 use crate::records;
@@ -1031,8 +1030,7 @@ fn run(
     let link = service::connect(&service::socket()).map_err(gone)?;
     // The service answers first, an error when no call is under way; then
     // the connection carries the call's frames both ways, one to a message.
-    link.set_read_timeout(Some(service::TICK))
-        .map_err(gone)?;
+    link.set_read_timeout(Some(service::TICK)).map_err(gone)?;
     let over = || stop.load(Ordering::Relaxed);
     match cardinal_interface::client::ask(&mut service::Link(&link, &over), &CallMediaArgs::new()) {
         Ok(Ok(_)) => {}
