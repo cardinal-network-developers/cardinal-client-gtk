@@ -90,6 +90,15 @@ def lines(screen, window=None):
     return [p["words"] for p in listed if p.get("label") and (window is None or p["window"] == window)]
 
 
+def shown(screen, window=None):
+    """Everything the window says it shows, lines and all, top first."""
+    try:
+        listed = json.loads(screen.places.read_text())
+    except (OSError, ValueError):
+        return []
+    return [p for p in listed if window is None or p["window"] == window]
+
+
 def tap(screen, words, window=None, nth=0, sensitive=True, secs=20):
     """Clicks what shows `words`, scrolling the page to it if need be.
 

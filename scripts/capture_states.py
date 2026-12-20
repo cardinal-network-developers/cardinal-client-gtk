@@ -130,7 +130,15 @@ given, two of CARDINAL_OLD_BIN (a release the later ones cannot read; the
   this device (refused), then removes it (`carried`), and puts aside the
   note of whom the move left out (`group-not-added-seen`); she asks Pip to take Barn on, withdraws it, asks Sam,
   who says no, and Pip again, who takes it on (`group-hand-on`,
-  `group-take-on`, `take_on`, `asked_take_on`).
+  `group-take-on`, `take_on`, `asked_take_on`);
+- programs ask to change a space and propose a message (D318-D321): Kai's
+  program starts Club and Shed and shares both with Lia, who joins both
+  (`app-taken`); it asks to make her a reader and to take her out, each
+  answered no (`who`); it proposes two links to her conversation, with a
+  file, and a letter to Porch, a group (`propose`'s `text`, `files`,
+  `kind`, `fields`, `group`; `basic-nodes`); Lia revokes Shed for her
+  programs and leaves it (`app-taken-revoke`, `app-leave`); Kai leaves
+  Club, which he owns, asked whom to make its admin first.
 
 After each step every request the window makes that only reads is asked
 of each, as it is and with pages small enough to need `next` (`limit`);
@@ -1759,6 +1767,89 @@ def main():
             for p in (ola, pip, rio, sam):
                 kept.look(p)
         step("a group handed on and started fresh", handed_on_and_fresh)
+
+        def programs_change_and_propose():
+            # What programs ask of the person since node round-1220a
+            # (D318-D321): Kai's program (scripts/program.py) starts Club
+            # and Shed and shares both with Lia, who joins both
+            # (`app-taken`, pages and all); it asks to make Lia a reader
+            # and to take her out (`who`), each answered no; it proposes a
+            # link to Lia's conversation, with a file, and a letter to
+            # Porch, a group (`text`, `files`, `kind`, `fields`, `group`),
+            # each sent where Kai picks (`basic-nodes`); Lia revokes Shed
+            # for her programs and leaves it (`app-taken-revoke`,
+            # `app-leave`); Kai leaves Club, which he owns, asked whom to
+            # make its admin first.
+            import program
+            kai, lia = fresh(root, "Kai"), fresh(root, "Lia")
+            people.extend([kai, lia])
+            meet(kept, kai, lia)
+            prog = program.Program(kai)
+            spaces = {}
+            for name in ("Club", "Shed"):
+                spaces[name] = program.start(kai, prog, name)
+                program.share(kai, prog, spaces[name], ident(kai, lia), "writer")
+            offers = []
+
+            def both_offered():
+                offers[:] = lia.ask({"cmd": "app-offers"}).get("offers") or []
+                return len(offers) >= 2
+            until(both_offered, "Lia is offered both", 60)
+            for o in offers:
+                kept.ask(lia, {"cmd": "app-join", "space": bytes.fromhex(o["space"])})
+            kept.ask(lia, {"cmd": "app-taken"})
+            kept.ask(lia, {"cmd": "app-taken", "limit": 1})
+            club = spaces["Club"]
+            hl = prog.member(club, "Lia")
+            for asked in ({0: program.SET_ROLE, 1: club, 2: hl, 3: "reader"},
+                          {0: program.UNSHARE, 1: club, 2: hl}):
+                prog.send(asked)
+                q = program.question(kai, None)
+                kept.ask(kai, {"cmd": "app-questions"})
+                kept.ask(kai, {"cmd": "app-answer", "id": q["id"], "yes": False})
+                prog.recv()
+            kept.ask(kai, {"cmd": "group-create", "name": "Porch", "people": [ident(kai, lia)]})
+            invite = root / "invite.txt"
+            invite.write_text("Saturday at six\n")
+            for title in ("Party", "Picnic"):
+                uri = f"cardinal-guests:open?{title.lower()}=1"
+                prog.send({0: program.PROPOSE, 1: f"{title} on Saturday {uri}", 2: program.LINK_KIND,
+                           3: {1: title, 2: prog.app, 3: uri}, 4: [str(invite)]})
+                q = program.question(kai, "propose")
+                kept.ask(kai, {"cmd": "app-questions"})
+                to = next(sp for sp in q["spaces"] if not sp.get("group"))
+                kept.ask(kai, {"cmd": "app-answer", "id": q["id"], "yes": True,
+                               "space": bytes.fromhex(to["space"])})
+                prog.recv()
+            prog.send({0: program.PROPOSE, 1: "Bring a chair.", 2: program.LETTER_KIND,
+                       3: {1: "About Saturday"}})
+            q = program.question(kai, "propose")
+            kept.ask(kai, {"cmd": "app-questions"})
+            porch = next(sp for sp in q["spaces"] if sp.get("group"))
+            kept.ask(kai, {"cmd": "app-answer", "id": q["id"], "yes": True,
+                           "space": bytes.fromhex(porch["space"])})
+            prog.recv()
+            for p, who in ((kai, ident(kai, lia)), (lia, ident(lia, kai))):
+                until(lambda: len(p.ask({"cmd": "basic-nodes", "space": who,
+                                         "kind": program.LINK_KIND}).get("nodes") or []) >= 2,
+                      f"{p.name} has both links", 60)
+                kept.ask(p, {"cmd": "basic-nodes", "space": who, "kind": program.LINK_KIND})
+                kept.ask(p, {"cmd": "basic-nodes", "space": who, "kind": program.LINK_KIND, "limit": 1})
+            kept.ask(kai, {"cmd": "basic-nodes", "space": "Porch", "kind": program.LETTER_KIND})
+            shed = next(t for t in lia.ask({"cmd": "app-taken"})["taken"] if t["name"] == "Shed")
+            kept.ask(lia, {"cmd": "app-taken-revoke", "id": bytes.fromhex(shed["id"])})
+            kept.ask(lia, {"cmd": "app-taken"})
+            kept.ask(lia, {"cmd": "app-leave", "space": bytes.fromhex(shed["space"])})
+            kept.ask(lia, {"cmd": "app-leave", "space": bytes.fromhex(shed["space"])})
+            kept.ask(lia, {"cmd": "app-taken"})
+            mine = next(u["space"] for u in kai.ask({"cmd": "space-usage"})["spaces"]
+                        if u["name"] == "Club")
+            kept.ask(kai, {"cmd": "app-leave", "space": bytes.fromhex(mine)})
+            kept.ask(kai, {"cmd": "app-leave", "space": bytes.fromhex(mine), "admins": ["Lia"]})
+            prog.close()
+            for p in (kai, lia):
+                kept.look(p)
+        step("programs ask to change a space and propose a message", programs_change_and_propose)
     finally:
         for p in people:
             p.stop()

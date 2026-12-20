@@ -5647,11 +5647,12 @@ pub fn app_role_at(role: Option<&str>) -> u32 {
 }
 
 /// Whether a program's question can be answered yes with what is picked:
-/// a space question names one of the spaces it lists (none listed, none
-/// can be picked), a share names someone, anything else needs nothing.
+/// a space question, or a message proposed (D318), names one of the
+/// spaces it lists (none listed, none can be picked), a share names
+/// someone, anything else needs nothing.
 pub fn app_yes_ready(q: &iface::AppQuestion, space: Option<&[u8; 32]>, people: usize) -> bool {
     match &*q.asks {
-        "space" => {
+        "space" | "propose" => {
             let listed = q.spaces.as_deref().unwrap_or_default();
             space.is_some_and(|s| listed.iter().any(|l| &l.space == s))
         }
@@ -5661,12 +5662,13 @@ pub fn app_yes_ready(q: &iface::AppQuestion, space: Option<&[u8; 32]>, people: u
 }
 
 /// The space picked for a space question: the person's pick where it is
-/// still listed, or the only one listed.
+/// still listed, or the only one listed. Where a message proposed goes is
+/// always the person's pick, even of one (D318).
 pub fn app_space_picked(q: &iface::AppQuestion, picked: Option<[u8; 32]>) -> Option<[u8; 32]> {
     let listed = q.spaces.as_deref().unwrap_or_default();
     match picked {
         Some(p) if listed.iter().any(|l| l.space == p) => Some(p),
-        _ if listed.len() == 1 => Some(listed[0].space),
+        _ if listed.len() == 1 && &*q.asks != "propose" => Some(listed[0].space),
         _ => None,
     }
 }
@@ -10204,6 +10206,19 @@ mod tests {
         assert_eq!(line, "203.0.113.9 is not an address.");
         assert!(!open);
         assert_eq!(invite_refused(" ", "").0, "No invitation was made.");
+        // A recovery invitation's (node f902318): no address to give, which
+        // a guardian cannot know; said whole, as the dialog says it.
+        const NONE_TO_OFFER_RECOVERY: &str = "this device is on no local network or VPN another \
+             device can reach it on, and without a host an invitation is only for someone on the \
+             same local network or VPN as the device it names. Invite from a device that is on \
+             one, or make one of your devices a host.";
+        let (line, _) = invite_refused(NONE_TO_OFFER_RECOVERY, "");
+        assert!(
+            line.ends_with("or make one of your devices a host."),
+            "{line}"
+        );
+        assert!(!line.contains("address this device is reached at"));
+        assert_eq!(line.len(), NONE_TO_OFFER_RECOVERY.len());
         assert!(INVITE_AT_EMPTY.contains("VPN") && !INVITE_AT_EMPTY.contains("this network"));
     }
 
