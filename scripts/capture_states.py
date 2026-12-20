@@ -138,7 +138,15 @@ given, two of CARDINAL_OLD_BIN (a release the later ones cannot read; the
   file, and a letter to Porch, a group (`propose`'s `text`, `files`,
   `kind`, `fields`, `group`; `basic-nodes`); Lia revokes Shed for her
   programs and leaves it (`app-taken-revoke`, `app-leave`); Kai leaves
-  Club, which he owns, asked whom to make its admin first.
+  Club, which he owns, asked whom to make its admin first;
+- contacts from a shared space (D324): Ned's Attic and Loft with Ora and
+  Pat, not each other's contacts; Ora invites Pat from Attic, withdraws it
+  and invites her again (`space-invite`, `mine`); Pat finds it (`told`,
+  `shared`), says no (`declined`), and accepts a newer one from the list;
+- handing on and stepping out (round 1220c): Rex's program shares Boats
+  and Oars with Sue and Val and asks to hand each on (`hand-on`); Sue takes
+  Boats on (`take_on_from`, `owner_leaves`, `app-take-on`), Val is offered
+  it handed on (`handed_on`), says no to Oars and leaves it (`left`).
 
 After each step every request the window makes that only reads is asked
 of each, as it is and with pages small enough to need `next` (`limit`);
@@ -213,7 +221,8 @@ class Kept:
         for cmd in ("hello", "me", "pair-status", "read-markers", "call", "clip", "guardians", "guarding",
                     "recover", "recovery-sheet", "router", "bluetooth", "network", "hosting", "status"):
             ask(cmd=cmd)
-        for cmd in ("introductions", "space-usage", "conflicts", "conversations", "contacts", "groups"):
+        for cmd in ("introductions", "space-usage", "conflicts", "conversations", "contacts", "groups",
+                    "space-invitations"):
             ask(cmd=cmd)
             ask(cmd=cmd, limit=1)
         # Everyone seen, and every name each is known by (D148, D141).
@@ -1850,6 +1859,149 @@ def main():
             for p in (kai, lia):
                 kept.look(p)
         step("programs ask to change a space and propose a message", programs_change_and_propose)
+
+        def contacts_from_a_shared_space():
+            # D324 (node round-1220c): Ned makes Attic and Loft with Ora
+            # and Pat, who are not each other's contacts. Ora invites Pat
+            # from Attic (`space-invite`), withdraws it and invites her
+            # again; Ora's own is listed (`mine`). Pat's device finds it
+            # (`told`, `shared`: Loft); she says no (`declined`), Ora writes
+            # a newer one, which stays declined, and Pat accepts it from the
+            # list (`space-invitation-accept`); asking again of a contact,
+            # or of oneself, is refused.
+            ned, ora, pat = (fresh(root, n) for n in ("Ned", "Ora", "Pat"))
+            people.extend([ned, ora, pat])
+            for p in (ora, pat):
+                meet(kept, ned, p)
+            groups = {}
+            for name in ("Attic", "Loft"):
+                groups[name] = kept.ask(ned, {"cmd": "group-create", "name": name,
+                                              "people": [ident(ned, ora), ident(ned, pat)]})["group"]
+                for p in (ora, pat):
+                    until(lambda: any(o["group"] == groups[name] for o in p.ask({"cmd": "groups"})["offers"]),
+                          f"{p.name} is offered {name}", 40)
+                    kept.ask(p, {"cmd": "group-join", "group": bytes.fromhex(groups[name])})
+            attic = bytes.fromhex(groups["Attic"])
+            pat_id = []
+
+            def pat_seen():
+                pat_id[:] = [m["id"] for m in ora.ask({"cmd": "group-members", "group": attic})["members"] or []
+                             if m["name"].strip("“”") == "Pat"]
+                return pat_id
+            until(pat_seen, "Ora sees Pat in Attic", 60)
+            who = bytes.fromhex(pat_id[0])
+            first = kept.ask(ora, {"cmd": "space-invite", "space": attic, "who": who})
+            kept.ask(ora, {"cmd": "space-invitations"})
+            kept.ask(ora, {"cmd": "space-invitation-withdraw", "id": bytes.fromhex(first["id"])})
+            kept.ask(ora, {"cmd": "space-invitations"})
+            kept.ask(ora, {"cmd": "space-invite", "space": attic, "who": who})
+            kept.ask(ora, {"cmd": "space-invite", "space": attic, "who": "Ned"})
+            kept.ask(ora, {"cmd": "space-invitations", "limit": 1})
+            listed = []
+
+            def found():
+                listed[:] = [i for i in pat.ask({"cmd": "space-invitations"}).get("invitations") or []
+                             if not i.get("mine")]
+                return listed
+            until(found, "Pat finds Ora's invitation", 90)
+            kept.ask(pat, {"cmd": "space-invitations"})
+            declined = listed[0]["id"]
+            kept.ask(pat, {"cmd": "space-invitation-decline", "id": bytes.fromhex(declined)})
+            kept.ask(pat, {"cmd": "space-invitations"})
+            kept.ask(ora, {"cmd": "space-invite", "space": attic, "who": who})
+            # The one declined is no longer Ora's to answer: used before the
+            # newer is found, it waits and fails (node 980b32c).
+            until(lambda: found() and listed[0]["id"] != declined, "Pat finds the newer one", 90)
+            kept.ask(pat, {"cmd": "space-invitations"})
+            # Pat invites Ora too: two listed, a page of one (`next`); and
+            # Pat calls Ned "Ora" for a moment, so that taking Ora's up
+            # warns of the same name (`same_name`).
+            ora_id = next(bytes.fromhex(m["id"]) for m in
+                          pat.ask({"cmd": "group-members", "group": attic})["members"]
+                          if m["name"].strip("“”") == "Ora")
+            kept.ask(pat, {"cmd": "space-invite", "space": attic, "who": ora_id})
+            kept.ask(pat, {"cmd": "space-invitations", "limit": 1})
+            ned_id = ident(pat, ned)
+            kept.ask(pat, {"cmd": "contact", "who": ned_id, "name": "Ora"})
+            kept.ask(pat, {"cmd": "space-invitation-accept", "id": bytes.fromhex(listed[0]["id"])})
+            kept.ask(pat, {"cmd": "space-invitations"})
+            kept.ask(pat, {"cmd": "space-invitation-accept", "id": bytes.fromhex(listed[0]["id"])})
+            kept.ask(pat, {"cmd": "contact", "who": ned_id, "name": "Ned"})
+            kept.ask(ora, {"cmd": "space-invite", "space": attic, "who": "Ora"})
+            until(lambda: contact(ora, pat), "Ora lists Pat", 60)
+            kept.ask(ora, {"cmd": "space-invitations"})
+            for p in (ned, ora, pat):
+                kept.look(p)
+        step("contacts from a shared space", contacts_from_a_shared_space)
+
+        def handing_on_and_stepping_out():
+            # Round 1220c: Rex's program (scripts/program.py) starts Boats and
+            # Oars and shares both with Sue and Val, his contacts and each
+            # other's, who join both. It asks to hand Boats to Sue and step
+            # out (`hand-on`, a question with `who`), Rex says yes, Sue is
+            # asked (`app-taken` `take_on_from`, `owner_leaves`) and takes it
+            # on (`app-take-on`); Val is offered it, handed on (`app-offers`
+            # `handed_on`), and joins it. Oars is asked of Val, who says no,
+            # and then leaves it (`app-taken` `left`).
+            import program
+            rex, sue, val = (fresh(root, n) for n in ("Rex", "Sue", "Val"))
+            people.extend([rex, sue, val])
+            meet(kept, rex, sue)
+            meet(kept, rex, val)
+            meet(kept, sue, val)
+            prog = program.Program(rex)
+            spaces = {}
+            for name in ("Boats", "Oars"):
+                spaces[name] = program.start(rex, prog, name)
+                prog.send({0: program.SHARE, 1: spaces[name]})
+                q = program.question(rex, "share")
+                kept.ask(rex, {"cmd": "app-answer", "id": q["id"], "yes": True,
+                               "people": [ident(rex, sue), ident(rex, val)], "role": "writer"})
+                prog.recv()
+            for p in (sue, val):
+                offers = []
+
+                def both_offered():
+                    offers[:] = p.ask({"cmd": "app-offers"}).get("offers") or []
+                    return len(offers) >= 2
+                until(both_offered, f"{p.name} is offered both", 60)
+                for o in offers:
+                    kept.ask(p, {"cmd": "app-join", "space": bytes.fromhex(o["space"])})
+            for name, to in (("Boats", sue), ("Oars", val)):
+                prog.send({0: program.HAND_ON, 1: spaces[name], 2: prog.member(spaces[name], to.name)})
+                q = program.question(rex, "hand-on")
+                kept.ask(rex, {"cmd": "app-questions"})
+                kept.ask(rex, {"cmd": "app-answer", "id": q["id"], "yes": True})
+                prog.recv()
+            asked = {}
+
+            def asked_of(p, name):
+                for t in p.ask({"cmd": "app-taken"}).get("taken") or []:
+                    if t["name"] == name and t.get("take_on_from"):
+                        asked[p.name] = t
+                        return True
+                return False
+            until(lambda: asked_of(sue, "Boats"), "Sue is asked to take Boats on", 90)
+            until(lambda: asked_of(val, "Oars"), "Val is asked to take Oars on", 90)
+            kept.ask(sue, {"cmd": "app-taken"})
+            kept.ask(val, {"cmd": "app-taken"})
+            kept.ask(sue, {"cmd": "app-take-on", "space": bytes.fromhex(asked["Sue"]["space"]), "yes": True})
+            kept.ask(val, {"cmd": "app-take-on", "space": bytes.fromhex(asked["Val"]["space"]), "yes": False})
+            kept.ask(val, {"cmd": "app-take-on", "space": bytes.fromhex(asked["Val"]["space"]), "yes": False})
+            handed = []
+
+            def offered():
+                handed[:] = [o for o in val.ask({"cmd": "app-offers"}).get("offers") or [] if o.get("handed_on")]
+                return handed
+            until(offered, "Val is offered Boats, handed on", 120)
+            kept.ask(val, {"cmd": "app-offers"})
+            kept.ask(val, {"cmd": "app-join", "space": bytes.fromhex(handed[0]["space"])})
+            kept.ask(val, {"cmd": "app-leave", "space": bytes.fromhex(asked["Val"]["space"])})
+            kept.ask(val, {"cmd": "app-taken"})
+            prog.close()
+            for p in (rex, sue, val):
+                kept.look(p)
+        step("handing on and stepping out", handing_on_and_stepping_out)
     finally:
         for p in people:
             p.stop()

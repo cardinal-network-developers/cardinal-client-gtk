@@ -4,7 +4,8 @@ service's application socket, beside its control socket (`s-apps` for
 `s`). It implements one small document, Guests, as the node's own tests do
 (`crates/cardinal/tests/applications.rs`, `guests`), so that it can start
 spaces, share them, and ask the person through their window: `share`,
-`unshare` (12) and `set-role` (13) (D321), and `propose` (14) (D318).
+`unshare` (12) and `set-role` (13) (D321), `propose` (14) (D318), and
+`hand-on` (16, round 1220c).
 
 A request that asks the person is sent with `send` and its reply read with
 `recv` once the person has answered, in the window or by the interface.
@@ -21,7 +22,7 @@ LINK_KIND = bytes.fromhex("643e1cafbbec81ebadc4c443ca91aa38dab92e5f456d33d5060ef
 LETTER_KIND = bytes.fromhex("e57274eeb2d43d6d0713a99a035ab72c9b6b369ccb264602eced4840af727fe6")
 
 HELLO, APPROVE, NEW_SPACE, SPACES, MEMBERS, SHARE = 1, 3, 4, 5, 6, 11
-UNSHARE, SET_ROLE, PROPOSE = 12, 13, 14
+UNSHARE, SET_ROLE, PROPOSE, HAND_ON = 12, 13, 14, 16
 
 
 def guests():

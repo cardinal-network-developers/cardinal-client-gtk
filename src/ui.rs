@@ -141,6 +141,14 @@ struct State {
     /// What `watch` told that a window MUST tell (events 5 to 7), each
     /// shown until the person says OK.
     told: Vec<String>,
+    /// Invitations to be a contact from a shared space (D324): the
+    /// notices `watch` event 8 told, one for each inviter, and what
+    /// `space-invitations` last listed, the person's own and theirs.
+    invited: crate::invited::Notices,
+    space_invitations: Vec<iface::SpaceInvitation>,
+    /// The Invitations dialog while it is open, with its list, drawn
+    /// again as what is listed changes.
+    invitations_open: Option<(adw::Dialog, gtk::Box)>,
     /// The spaces `status` says this device cannot read what is new in.
     locked_you: Vec<iface::SpaceShown>,
     /// What `status` says while it is so, each a card above the chats:
@@ -4888,6 +4896,9 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
             call_names: Default::default(),
             call_group: None,
             told: Vec::new(),
+            invited: Default::default(),
+            space_invitations: Vec::new(),
+            invitations_open: None,
             locked_you: Vec::new(),
             trust_lines: Vec::new(),
             locked: None,
@@ -4978,6 +4989,7 @@ fn app_menu(app: &gtk::Application) -> gtk::MenuButton {
         Some("app.clip-copy"),
     );
     first.append(Some(model::PEOPLE_SEEN), Some("app.people-seen"));
+    first.append(Some(crate::invited::TITLE), Some("app.invitations"));
     menu.append_section(None, &first);
     let last = gio::Menu::new();
     last.append(Some("Keyboard shortcuts"), Some("app.shortcuts"));
@@ -5046,6 +5058,10 @@ fn app_actions(ui: &Rc<Ui>) {
     let u = ui.clone();
     seen.connect_activate(move |_, _| people_seen(&u));
     app.add_action(&seen);
+    let invited = gio::SimpleAction::new("invitations", None);
+    let u = ui.clone();
+    invited.connect_activate(move |_, _| invitations(&u));
+    app.add_action(&invited);
     // The conversation's text size (design language §6).
     for (name, step, keys) in [
         (
@@ -5708,6 +5724,17 @@ fn listen(ui: Rc<Ui>) {
                     tell(&ui, &model::space_key_refused_line(&name))
                 }
                 News::MovedAtOnce { name, .. } => tell(&ui, &model::moved_at_once_line(&name)),
+                // An invitation from a shared space (D324): one notice for
+                // each inviter, with Accept and No thanks, once the list
+                // has it; told again of the same inviter, nothing.
+                News::Invited(t) => {
+                    let line = crate::invited::notice_line(&t.name, &t.space_name);
+                    if ui.state.borrow_mut().invited.invited(t) {
+                        log_said(&line);
+                        announce(&ui, &line);
+                        refresh(&ui);
+                    }
+                }
             }
         }
     });
@@ -6468,6 +6495,27 @@ async fn load(ui: &Rc<Ui>) {
         } else {
             always_on_addresses().await
         };
+        // Invitations to be a contact from a shared space (D324), the
+        // person's own and those for them; a service that does not answer
+        // has none.
+        let invitations = service::asked(iface::SpaceInvitationsArgs::new())
+            .await
+            .map(|r| r.invitations)
+            .unwrap_or_default();
+        let list_changed = ui.state.borrow().space_invitations != invitations;
+        ui.state.borrow_mut().space_invitations = invitations;
+        if list_changed {
+            draw_invitations_open(ui);
+        }
+        // The spaces taken for programs whose owner asks the person to
+        // take one on (round 1220c).
+        let take_on: Vec<iface::AppTaken> = service::asked(iface::AppTakenArgs::new())
+            .await
+            .map(|r| r.taken)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|t| programs::take_on_says(t).is_some())
+            .collect();
         // What programs ask, waiting for the person.
         let questions = service::asked(iface::AppQuestionsArgs::new())
             .await
@@ -6501,6 +6549,8 @@ async fn load(ui: &Rc<Ui>) {
             .map(|g| model::recovery_alerts(&g, glib::real_time() as u64 / 1000, may_object))
             .unwrap_or_default();
         draw_waiting(ui, &list, offers, intros, alerts);
+        draw_invited(ui);
+        draw_take_on_apps(ui, &take_on);
         draw_app_questions(ui, &list, questions);
         draw_requests(ui, &requests);
         draw_app_offers(ui, &app_offers, &what);
@@ -11029,6 +11079,9 @@ fn draw_app_questions(ui: &Rc<Ui>, list: &[Conversation], questions: Vec<iface::
         let by = label(&by, &["dim-label", "small"]);
         by.set_selectable(true);
         card.append(&by);
+        if let Some(d) = program_details(&q) {
+            card.append(&d);
+        }
         // What taking someone out or lowering them does beyond the
         // service's sentence (D321).
         if let Some(n) = programs::change_note(&q) {
@@ -11187,6 +11240,19 @@ fn draw_app_questions(ui: &Rc<Ui>, list: &[Conversation], questions: Vec<iface::
     }
 }
 
+/// Under who asks, closed: the program's file, for whoever wants it
+/// (G34); nothing where the program gave no other name.
+fn program_details(q: &iface::AppQuestion) -> Option<gtk::Expander> {
+    let path = programs::program_details(q)?;
+    let l = label(&path, &["dim-label", "caption"]);
+    l.set_selectable(true);
+    l.set_focusable(false);
+    let d = gtk::Expander::new(Some(programs::DETAILS));
+    d.add_css_class("caption");
+    d.set_child(Some(&l));
+    Some(d)
+}
+
 /// A message a program proposes (D318), in a window of its own: first
 /// where it goes, of the conversations and groups the service lists (a
 /// group says so), then what goes there, its text, the files it attaches
@@ -11222,8 +11288,15 @@ fn propose_dialog(ui: &Rc<Ui>, q: &iface::AppQuestion) {
     by.set_selectable(true);
     by.set_focusable(false);
     col.append(&by);
+    if let Some(d) = program_details(q) {
+        col.append(&d);
+    }
+    // As tall as the taller of its two steps, from the start: a window
+    // keeps the height it opened with, so what is sent, shown second,
+    // would otherwise open scrolled, its buttons out of sight. Each step's
+    // buttons stay at the foot.
     let pages = gtk::Stack::new();
-    pages.set_vhomogeneous(false);
+    pages.set_vhomogeneous(true);
     col.append(&pages);
 
     // Where it goes.
@@ -11263,6 +11336,8 @@ fn propose_dialog(ui: &Rc<Ui>, q: &iface::AppQuestion) {
     buttons.set_halign(gtk::Align::End);
     buttons.append(&no);
     buttons.append(&next);
+    buttons.set_vexpand(true);
+    buttons.set_valign(gtk::Align::End);
     picking.append(&buttons);
     pages.add_named(&picking, Some("where"));
 
@@ -11317,6 +11392,8 @@ fn propose_dialog(ui: &Rc<Ui>, q: &iface::AppQuestion) {
     buttons.append(&back);
     buttons.append(&no2);
     buttons.append(&send);
+    buttons.set_vexpand(true);
+    buttons.set_valign(gtk::Align::End);
     showing.append(&buttons);
     pages.add_named(&showing, Some("what"));
     pages.set_visible_child_name("where");
@@ -11347,9 +11424,29 @@ fn propose_dialog(ui: &Rc<Ui>, q: &iface::AppQuestion) {
         answer_app(&u, app_answer(id, true, Some(&sp.space), &[], None));
         w.close();
     });
-    win.set_child(Some(&col));
+    // Bounded, whatever it carries: a long link wraps where it must, and
+    // what is taller than the screen scrolls, rather than the window
+    // growing past it (apps6: 1517 pixels for one link).
+    win.set_child(Some(&bounded(&col, PROPOSE_MOST_HEIGHT)));
     closes_on_escape(&win);
     win.present();
+}
+
+/// How tall the Send window grows before what it shows scrolls.
+const PROPOSE_MOST_HEIGHT: i32 = 560;
+
+/// `inner` in a view that scrolls up and down, never across, and asks the
+/// window for no more width than `inner` needs at its narrowest, so that
+/// a window holding it keeps the width it was given and wraps its lines:
+/// a label's natural width is all its text on one line.
+fn bounded(inner: &impl IsA<gtk::Widget>, most_height: i32) -> gtk::ScrolledWindow {
+    gtk::ScrolledWindow::builder()
+        .child(inner)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_width(false)
+        .propagate_natural_height(true)
+        .max_content_height(most_height)
+        .build()
 }
 
 /// What an answer on a card does when its button is pressed.
@@ -11490,6 +11587,273 @@ fn draw_app_offers(ui: &Rc<Ui>, offers: &[iface::AppOffer], what: &[String]) {
                 ],
             );
         }
+    }
+}
+
+/// The notice of an invitation from a shared space (D324), one for each
+/// inviter, with Accept and No thanks. Accept uses it as any invitation
+/// is used; No thanks tells the inviter nothing, and leaves it in the
+/// Invitations list.
+fn draw_invited(ui: &Rc<Ui>) {
+    let standing = {
+        let mut s = ui.state.borrow_mut();
+        let listed = s.space_invitations.clone();
+        s.invited.standing(&listed)
+    };
+    for n in standing {
+        let (u, id, who) = (ui.clone(), n.id, n.identity);
+        let accept: CardAct = Rc::new(move |b: &gtk::Button| {
+            b.set_sensitive(false);
+            accept_space_invitation(&u, id, who);
+        });
+        let (u, id, who) = (ui.clone(), n.id, n.identity);
+        let no: CardAct = Rc::new(move |b: &gtk::Button| {
+            b.set_sensitive(false);
+            let u = u.clone();
+            glib::spawn_future_local(async move {
+                match service::asked(space_invitation_decline(&id)).await {
+                    Ok(_) => {
+                        u.state.borrow_mut().invited.answered(&who);
+                        say(&u, crate::invited::DECLINED_SAID, None)
+                    }
+                    Err(e) => say(&u, &e, None),
+                }
+                refresh(&u);
+            });
+        });
+        waiting_card(
+            ui,
+            &n.says,
+            vec![
+                (crate::invited::ACCEPT, accept),
+                (crate::invited::NO_THANKS, no),
+            ],
+        );
+    }
+}
+
+/// Uses an invitation from a shared space, by its node's id, with no
+/// petname: they are shown by the name they give themselves until the
+/// person gives them one. Its inviter's notice goes once it is used; one
+/// that could not be (a newer one took its place) stays, to answer the
+/// newer.
+fn accept_space_invitation(ui: &Rc<Ui>, id: [u8; 16], who: [u8; 8]) {
+    let u = ui.clone();
+    glib::spawn_future_local(async move {
+        match service::asked(space_invitation_accept(&id)).await {
+            Ok(r) => {
+                u.state.borrow_mut().invited.answered(&who);
+                say(&u, &crate::invited::accepted_line(&r), None)
+            }
+            Err(e) => say(&u, &e, None),
+        }
+        refresh(&u);
+    });
+}
+
+pub(crate) fn space_invitation_accept(id: &[u8; 16]) -> iface::SpaceInvitationAcceptArgs {
+    iface::SpaceInvitationAcceptArgs {
+        id: Some(records::id(id)),
+        name: None,
+    }
+}
+
+pub(crate) fn space_invitation_decline(id: &[u8; 16]) -> iface::SpaceInvitationDeclineArgs {
+    iface::SpaceInvitationDeclineArgs {
+        id: Some(records::id(id)),
+    }
+}
+
+pub(crate) fn space_invitation_withdraw(id: &[u8; 16]) -> iface::SpaceInvitationWithdrawArgs {
+    iface::SpaceInvitationWithdrawArgs {
+        id: Some(records::id(id)),
+    }
+}
+
+/// An invitation for a member of a group who is not a contact (D324),
+/// written there sealed to them: the group by its id, the member by the
+/// start of theirs, as `group-members` gives it.
+pub(crate) fn space_invite(space: &[u8; 32], who: &[u8; 8]) -> iface::SpaceInviteArgs {
+    iface::SpaceInviteArgs {
+        space: Some(records::id(space)),
+        who: Some(records::id(who)),
+    }
+}
+
+/// Withdraws one of the person's own invitations, and says so.
+fn withdraw_space_invitation(ui: &Rc<Ui>, id: [u8; 16], name: String) {
+    let u = ui.clone();
+    glib::spawn_future_local(async move {
+        match service::asked(space_invitation_withdraw(&id)).await {
+            Ok(_) => say(&u, &crate::invited::withdrawn_line(&name), None),
+            Err(e) => say(&u, &e, None),
+        }
+        refresh(&u);
+    });
+}
+
+/// The menu's Invitations (D324): those for the person, declined ones
+/// included, each with Accept; then their own, each with Withdraw. Drawn
+/// again while open as what is listed changes.
+fn invitations(ui: &Rc<Ui>) {
+    if let Some((d, _)) = ui.state.borrow().invitations_open.clone() {
+        d.present(Some(&ui.window));
+        return;
+    }
+    let col = column(12);
+    margins(&col, 18, 18);
+    col.append(&label(crate::invited::SAYS, &["dim-label"]));
+    let listed = column(12);
+    col.append(&listed);
+    let view = adw::ToolbarView::new();
+    view.add_top_bar(&adw::HeaderBar::new());
+    view.set_content(Some(
+        &gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_height(true)
+            .child(&col)
+            .build(),
+    ));
+    let d = adw::Dialog::builder()
+        .title(crate::invited::TITLE)
+        .content_width(480)
+        .content_height(560)
+        .child(&view)
+        .build();
+    let done = done_button(&d);
+    col.append(&done);
+    d.set_focus(Some(&done));
+    let u = ui.clone();
+    d.connect_closed(move |_| u.state.borrow_mut().invitations_open = None);
+    ui.state.borrow_mut().invitations_open = Some((d.clone(), listed));
+    draw_invitations_open(ui);
+    d.present(Some(&ui.window));
+    refresh(ui);
+}
+
+/// The Invitations dialog's list, where it is open, as last listed.
+fn draw_invitations_open(ui: &Rc<Ui>) {
+    let Some((_, listed)) = ui.state.borrow().invitations_open.clone() else {
+        return;
+    };
+    clear_unfocused(ui, &listed);
+    let all = ui.state.borrow().space_invitations.clone();
+    let (for_you, yours) = crate::invited::split(&all);
+    if all.is_empty() {
+        let none = label(crate::invited::NONE, &[]);
+        none.set_selectable(true);
+        listed.append(&none);
+    }
+    let part = |title: &str| {
+        let head = label(title, &["heading"]);
+        listed.append(&head);
+        let list = gtk::ListBox::new();
+        list.add_css_class("boxed-list");
+        list.set_selection_mode(gtk::SelectionMode::None);
+        listed.append(&list);
+        list
+    };
+    let line_of = |lead: &str, markup: &str, lines: &[String], button: gtk::Button| {
+        let line = row(10);
+        margins(&line, 8, 10);
+        let words = column(2);
+        words.set_hexpand(true);
+        let l = one_line(lead, &["heading"]);
+        l.set_markup(markup);
+        l.set_selectable(true);
+        words.append(&l);
+        for t in lines {
+            let w = label(t, &["dim-label", "caption"]);
+            w.set_selectable(true);
+            words.append(&w);
+        }
+        line.append(&words);
+        button.set_valign(gtk::Align::Center);
+        line.append(&button);
+        line
+    };
+    if !for_you.is_empty() {
+        let list = part(crate::invited::FOR_YOU);
+        for i in for_you {
+            // Their own name, in quotation marks, as such a name is (D141).
+            let theirs = model::Named::theirs(&i.name);
+            let accept = gtk::Button::with_label(crate::invited::ACCEPT);
+            accept.add_css_class("suggested-action");
+            let says = format!("{} {}", crate::invited::ACCEPT, i.name);
+            accept.update_property(&[Property::Label(&says)]);
+            note_words(&accept, &says);
+            let (u, id, who) = (ui.clone(), i.id, i.identity);
+            accept.connect_clicked(move |b| {
+                b.set_sensitive(false);
+                let mut short = [0u8; 8];
+                short.copy_from_slice(&who[..8]);
+                accept_space_invitation(&u, id, short);
+            });
+            let lines = crate::invited::for_you_lines(i);
+            list.append(&line_of(&theirs.text(), &theirs.markup(), &lines, accept));
+        }
+    }
+    if !yours.is_empty() {
+        let list = part(crate::invited::YOURS);
+        for i in yours {
+            let withdraw = gtk::Button::with_label(crate::invited::WITHDRAW);
+            withdraw.add_css_class("flat");
+            let says = format!("{} the invitation for {}", crate::invited::WITHDRAW, i.name);
+            withdraw.update_property(&[Property::Label(&says)]);
+            note_words(&withdraw, &says);
+            let (u, id, name) = (ui.clone(), i.id, i.name.clone());
+            withdraw.connect_clicked(move |b| {
+                b.set_sensitive(false);
+                withdraw_space_invitation(&u, id, name.clone());
+            });
+            let markup = glib::markup_escape_text(&i.name).to_string();
+            let lines = [crate::invited::yours_line(i)];
+            list.append(&line_of(&i.name, &markup, &lines, withdraw));
+        }
+    }
+}
+
+/// An application's space the person took, whose owner asks them to take
+/// it on (`app-taken` 8, 9; round 1220c), in spaces.md's words, as a
+/// group's ask is put: Take it on, or No thanks, which the owner is not
+/// told.
+fn draw_take_on_apps(ui: &Rc<Ui>, asked: &[iface::AppTaken]) {
+    for t in asked {
+        let Some(says) = programs::take_on_says(t) else {
+            continue;
+        };
+        let name = programs::taken_name(t, None);
+        let answer = |yes: bool| -> CardAct {
+            let (u, space, name) = (ui.clone(), t.space, name.clone());
+            Rc::new(move |b: &gtk::Button| {
+                b.set_sensitive(false);
+                let (u, name) = (u.clone(), name.clone());
+                glib::spawn_future_local(async move {
+                    match service::asked(app_take_on(&space, yes)).await {
+                        Ok(_) => say(&u, &programs::took_on_line(&name, yes), None),
+                        Err(e) => say(&u, &e, None),
+                    }
+                    refresh(&u);
+                });
+            })
+        };
+        waiting_card(
+            ui,
+            &[says],
+            vec![
+                (model::TAKE_IT_ON, answer(true)),
+                (model::APP_DECLINE, answer(false)),
+            ],
+        );
+    }
+}
+
+/// The person's answer to an owner's ask to take an application's space
+/// on (`app-take-on`).
+pub(crate) fn app_take_on(space: &[u8; 32], yes: bool) -> iface::AppTakeOnArgs {
+    iface::AppTakeOnArgs {
+        space: Some(records::id(space)),
+        yes: Some(yes),
     }
 }
 
@@ -11828,7 +12192,19 @@ fn draw_members(ui: &Rc<Ui>, c: &Conversation, members: &[iface::Member]) {
     // anything else leaves the lines, and a menu open on one, as they are.
     // The service may list the same people in another order. The group's
     // name is in what its menus say, so it is part of it.
-    let whose = format!("{}\n{}\n{:?}", c.id, c.name, c.asked_take_on_ids);
+    // The person's own invitations waiting there (D324) change the lines.
+    let invited: Vec<[u8; 8]> = {
+        let listed = &ui.state.borrow().space_invitations;
+        members
+            .iter()
+            .filter(|m| crate::invited::mine_for(listed, &group, &m.id).is_some())
+            .map(|m| m.id)
+            .collect()
+    };
+    let whose = format!(
+        "{}\n{}\n{:?}\n{invited:?}",
+        c.id, c.name, c.asked_take_on_ids
+    );
     let now = (whose, c.open(), mine.to_owned(), members.to_vec());
     let same = ui
         .chat
@@ -11905,22 +12281,62 @@ fn draw_members(ui: &Rc<Ui>, c: &Conversation, members: &[iface::Member]) {
         if let Some(reach) = model::reach_words(m) {
             words.append(&one_line(&reach, &["dim-label", "caption"]));
         }
+        // Someone in it who is not a contact (D324): Add as a contact, or,
+        // once invited, that it waits, with Withdraw. Not to someone this
+        // device knows to be contested or frozen.
+        let stranger = !m.you && !m.contact && c.open();
+        let trusted = m.contested != Some(true) && m.frozen != Some(true);
+        let waiting = {
+            let listed = &ui.state.borrow().space_invitations;
+            crate::invited::mine_for(listed, &group, &m.id).map(|i| i.id)
+        };
+        if stranger && trusted && waiting.is_some() {
+            // Whole, on two lines if need be: the row is narrow beside
+            // Withdraw.
+            words.append(&label(
+                crate::invited::INVITED_MARK,
+                &["dim-label", "caption"],
+            ));
+        }
         line.append(&words);
-        if !m.you && !m.contact {
-            let meet = gtk::Button::with_label("Ask to meet");
-            meet.add_css_class("flat");
-            let req = ask_to_meet(&group, &m.id);
-            let u = ui.clone();
-            meet.connect_clicked(move |_| {
-                let (u, req) = (u.clone(), req.clone());
-                glib::spawn_future_local(async move {
-                    match service::asked(req).await {
-                        Ok(_) => say(&u, "Asked", None),
-                        Err(e) => say(&u, &e, None),
-                    }
-                });
-            });
-            line.append(&meet);
+        if stranger && trusted {
+            let shown = n.lead.name.clone();
+            let b = match waiting {
+                Some(id) => {
+                    let b = gtk::Button::with_label(crate::invited::WITHDRAW);
+                    let says = format!("{} the invitation for {shown}", crate::invited::WITHDRAW);
+                    b.update_property(&[Property::Label(&says)]);
+                    note_words(&b, &says);
+                    let (u, name) = (ui.clone(), shown.clone());
+                    b.connect_clicked(move |b| {
+                        b.set_sensitive(false);
+                        withdraw_space_invitation(&u, id, name.clone());
+                    });
+                    b
+                }
+                None => {
+                    let b = gtk::Button::with_label(crate::invited::ADD_AS_CONTACT);
+                    let says = format!("{} {shown}", crate::invited::ADD_AS_CONTACT);
+                    b.update_property(&[Property::Label(&says)]);
+                    note_words(&b, &says);
+                    let (u, req, name) = (ui.clone(), space_invite(&group, &m.id), shown.clone());
+                    b.connect_clicked(move |b| {
+                        b.set_sensitive(false);
+                        let (u, req, name) = (u.clone(), req.clone(), name.clone());
+                        glib::spawn_future_local(async move {
+                            match service::asked(req).await {
+                                Ok(_) => say(&u, &crate::invited::invited_line(&name), None),
+                                Err(e) => say(&u, &e, None),
+                            }
+                            refresh(&u);
+                        });
+                    });
+                    b
+                }
+            };
+            b.add_css_class("flat");
+            b.set_valign(gtk::Align::Center);
+            line.append(&b);
         }
         // Make admin is its own item; Change role… offers the rest.
         let admin = model::may_make_admin(mine, &m.role, m.you);
@@ -11938,8 +12354,18 @@ fn draw_members(ui: &Rc<Ui>, c: &Conversation, members: &[iface::Member]) {
         let out = model::may_take_out(mine, &m.role, m.you);
         // To the owner: ask them to take it on, or take the ask back (D293).
         let hand = model::may_hand_on(mine, m).then(|| model::was_asked_take_on(c, &m.id));
-        if out || admin || !roles.is_empty() || hand.is_some() {
-            line.append(&member_menu(ui, c, &group, m, (out, admin, hand), roles));
+        // Asking whoever looks after the group to introduce them (D244),
+        // beside adding them directly.
+        let meet = !m.you && !m.contact;
+        if out || admin || !roles.is_empty() || hand.is_some() || meet {
+            line.append(&member_menu(
+                ui,
+                c,
+                &group,
+                m,
+                (out, admin, hand, meet),
+                roles,
+            ));
         }
         list.append(&line);
     }
@@ -11959,7 +12385,7 @@ fn member_menu(
     c: &Conversation,
     group: &[u8; 32],
     m: &iface::Member,
-    (out, admin, hand): (bool, bool, Option<bool>),
+    (out, admin, hand, meet): (bool, bool, Option<bool>, bool),
     roles: Vec<&'static str>,
 ) -> gtk::MenuButton {
     let menu = gtk::MenuButton::new();
@@ -11973,6 +12399,21 @@ fn member_menu(
     let items = column(0);
     let (name, who, role) = (c.name.clone(), m.name.clone(), m.role.to_string());
     let id = m.id;
+    if meet {
+        let b = menu_item("Ask to meet", "system-users-symbolic");
+        let (u, p, req) = (ui.clone(), pop.clone(), ask_to_meet(group, &id));
+        b.connect_clicked(move |_| {
+            p.popdown();
+            let (u, req) = (u.clone(), req.clone());
+            glib::spawn_future_local(async move {
+                match service::asked(req).await {
+                    Ok(_) => say(&u, "Asked", None),
+                    Err(e) => say(&u, &e, None),
+                }
+            });
+        });
+        items.append(&b);
+    }
     if admin {
         let b = menu_item(&format!("{}…", model::MAKE_ADMIN), "starred-symbolic");
         let (u, p, g, name, m) = (ui.clone(), pop.clone(), *group, name.clone(), m.clone());

@@ -3447,7 +3447,19 @@ fn what_the_simplified_interface_says_reads_the_same() {
             assert_eq!(o["what"].as_str(), Some(q.what.as_str()), "{}", c.at);
             assert_eq!(o["asks"].as_str(), Some(&*q.asks), "{}", c.at);
             let (what, by) = model::app_question_lines(q);
-            assert!(!what.is_empty() && by.ends_with(&q.program), "{}", c.at);
+            assert!(!what.is_empty(), "{}", c.at);
+            // The program by the name it gave itself, never its path (G34).
+            let named = if q.name.trim().is_empty() {
+                &q.program
+            } else {
+                &q.name
+            };
+            assert_eq!(by, format!("Asked by {}", named.trim()), "{}", c.at);
+            assert!(
+                q.name.trim().is_empty() || !by.contains(&q.program),
+                "{}",
+                c.at
+            );
             let names: Vec<&str> = o["spaces"]
                 .as_array()
                 .map(|l| l.iter().filter_map(|s| s["name"].as_str()).collect())
@@ -3718,6 +3730,140 @@ fn what_programs_ask_and_send_reads_the_same() {
     assert!(seen.iter().all(|n| *n > 0), "{seen:?}");
 }
 
+/// Contacts from a shared space (D324) and handing an application's space
+/// on (round 1220c), read both ways and shown in the window's words: the
+/// invitations, the person's own and theirs, declined, with what else is
+/// shared; one accepted; the owner's ask to take a space on, stepping out;
+/// the space handed on, offered; and the program's question.
+#[test]
+fn contacts_from_a_shared_space_and_handing_on_read_the_same() {
+    use crate::{invited, programs};
+    // mine, theirs, declined, shared, accepted, asked, stepping out,
+    // offered handed on, the program's question
+    let mut seen = [0usize; 9];
+    both_ways::<iface::SpaceInvitationsArgs>(|c, v, r| {
+        let old = v["invitations"].as_array().cloned().unwrap_or_default();
+        assert_eq!(old.len(), r.invitations.len(), "{}", c.at);
+        for (o, i) in old.iter().zip(&r.invitations) {
+            assert_eq!(o["name"].as_str(), Some(i.name.as_str()), "{}", c.at);
+            assert_eq!(o["mine"].as_bool(), Some(i.mine), "{}", c.at);
+            assert_eq!(o["declined"].as_bool(), i.declined, "{}", c.at);
+            assert_eq!(o["told"].as_u64(), i.told, "{}", c.at);
+            if i.mine {
+                assert!(invited::yours_line(i).ends_with("Waiting for them to accept."));
+                assert!(i.told.is_none() && i.declined.is_none(), "{}", c.at);
+                seen[0] += 1;
+                continue;
+            }
+            seen[1] += 1;
+            let lines = invited::for_you_lines(i);
+            assert_eq!(
+                lines.iter().any(|l| l == invited::DECLINED_MARK),
+                i.declined == Some(true),
+                "{}",
+                c.at
+            );
+            if i.declined == Some(true) {
+                seen[2] += 1;
+            }
+            if !i.shared.as_deref().unwrap_or_default().is_empty() {
+                assert!(lines.iter().any(|l| l.starts_with("You are also both in ")));
+                seen[3] += 1;
+            }
+            // Its notice, once told, answers the newest from them.
+            let mut n = invited::Notices::default();
+            let mut start = [0u8; 8];
+            start.copy_from_slice(&i.identity[..8]);
+            n.invited(invited::Told {
+                identity: start,
+                name: i.name.clone(),
+                space_name: i.space_name.clone(),
+                id: i.id,
+            });
+            let shown = n.standing(&r.invitations);
+            assert_eq!(
+                shown.len(),
+                usize::from(i.declined != Some(true)),
+                "{}",
+                c.at
+            );
+        }
+    });
+    both_ways::<iface::SpaceInvitationAcceptArgs>(|c, _, r| {
+        assert!(
+            invited::accepted_line(r).starts_with(&format!("{} is now your contact.", r.name)),
+            "{}",
+            c.at
+        );
+        seen[4] += 1;
+    });
+    both_ways::<iface::AppTakenArgs>(|c, v, r| {
+        let old = v["taken"].as_array().cloned().unwrap_or_default();
+        for (o, t) in old.iter().zip(&r.taken) {
+            assert_eq!(
+                o["take_on_from"].as_str(),
+                t.take_on_from.as_deref(),
+                "{}",
+                c.at
+            );
+            assert_eq!(o["owner_leaves"].as_bool(), t.owner_leaves, "{}", c.at);
+            let Some(says) = programs::take_on_says(t) else {
+                continue;
+            };
+            seen[5] += 1;
+            assert_eq!(
+                says.contains("and step out of it"),
+                t.owner_leaves == Some(true),
+                "{}",
+                c.at
+            );
+            if t.owner_leaves == Some(true) {
+                seen[6] += 1;
+            }
+        }
+    });
+    both_ways::<iface::AppOffersArgs>(|c, v, r| {
+        let old = v["offers"].as_array().cloned().unwrap_or_default();
+        for (o, f) in old.iter().zip(&r.offers) {
+            assert_eq!(o["handed_on"].as_str(), f.handed_on.as_deref(), "{}", c.at);
+            if let Some(h) = &f.handed_on {
+                assert!(
+                    model::app_offer_lines(f)[0].starts_with(h.trim()),
+                    "{}",
+                    c.at
+                );
+                seen[7] += 1;
+            }
+        }
+    });
+    both_ways::<iface::AppQuestionsArgs>(|c, _, r| {
+        for q in r.questions.iter().filter(|q| q.asks == "hand-on") {
+            let (who, space) = (q.who.as_deref(), q.space_name.as_deref());
+            assert_eq!(
+                programs::yes_words(q),
+                format!("Hand {} to {}", space.unwrap(), who.unwrap()),
+                "{}",
+                c.at
+            );
+            assert_eq!(
+                model::app_question_lines(q).1,
+                "Asked by Guests",
+                "{}",
+                c.at
+            );
+            seen[8] += 1;
+        }
+    });
+    let (_, refused) = both_ways::<iface::SpaceInviteArgs>(|c, _, r| {
+        assert_ne!(r.id, [0; 16], "{}", c.at);
+    });
+    assert!(refused > 0, "asking a contact, or oneself, is refused");
+    both_ways::<iface::AppTakeOnArgs>(|_, _, _| {});
+    both_ways::<iface::SpaceInvitationDeclineArgs>(|_, _, _| {});
+    both_ways::<iface::SpaceInvitationWithdrawArgs>(|_, _, _| {});
+    assert!(seen.iter().all(|n| *n > 0), "{seen:?}");
+}
+
 /// The requests the window reads typed: every optional field of their
 /// replies, and of the records in them, is to be seen present in some
 /// reply captured from a real service (`scripts/capture_states.py` brings
@@ -3839,6 +3985,12 @@ const READ_TYPED: &[&str] = &[
     "app-taken-revoke",
     "app-leave",
     "basic-nodes",
+    "space-invite",
+    "space-invitations",
+    "space-invitation-accept",
+    "space-invitation-decline",
+    "space-invitation-withdraw",
+    "app-take-on",
 ];
 
 /// Optional fields no real service sends in what [`READ_TYPED`] asks, with

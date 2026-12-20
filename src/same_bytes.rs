@@ -149,6 +149,8 @@ fn pages_after_the_first() {
         why: "too large".into(),
         at: Some(7),
         id: Some(m().to_vec()),
+        choose_admins: None,
+        relayed_for: None,
     };
     let past = ui::files_in("Trip").past(&too_large).unwrap();
     same(

@@ -9,6 +9,8 @@ own (scripts/program.py), at Ana's application interface:
   again, and she says yes: a successor, Ben a reader there; it asks to take
   him out (`unshare`): No changes nothing, Take Ben out makes a new Club
   without him;
+- each question says it is asked by Guests, the name the program gave
+  itself, never by its path (G34);
 - it proposes a message with a link under it and a file (`propose`): the
   window's picker lists Ben's conversation and Book club, a group, marked
   so, first, and Don't send writes nothing; then Ben, Next, what will be
@@ -18,7 +20,8 @@ own (scripts/program.py), at Ana's application interface:
   this computer (a desktop entry of the drive's own, handling
   `cardinal-guests:` as the suite's programs register, apps
   docs/SUITE.md) and Open, which hands that program the URI; a link nothing
-  here opens shows as its text; a letter's heading as its subject;
+  here opens shows as its text; a letter's heading as its subject; a long
+  link keeps the Send window its width, wrapped (apps6: 1517 pixels);
 - Ben's program shares Picnic with Ana, who joins it in the window: it is
   given to her program with no second question, and Preferences › Programs
   lists it beside the approvals (`app-taken`), with Revoke and Leave…;
@@ -164,6 +167,8 @@ def changes(ana, ben, prog):
     check("a set-role question names Ben, Club and the role (D321)",
           (q.get("who"), q.get("space_name"), q.get("role")) == ("Ben", "Club", "reader"))
     check("the window says what the program asks, in the service's words", says(q["what"]))
+    check("asked by Guests, the name the program gave itself, not its path (G34)",
+          says("Asked by Guests") and not any(l.startswith("Asked by /") for l in lines()))
     check("and that Club is made again, Ben only seeing it in the new one",
           guardians.until_true(lambda: any("Club is made again" in l and "Ben can see it and change nothing" in l
                                            for l in lines()), 10))
@@ -285,9 +290,43 @@ def proposals(root, ana, ben, prog, opened):
     check("with no Open", not guardians.found(W, "Open Quiz", MAIN))
     check("a letter shows its subject over its text", says("About Saturday", secs=20) and "Bring a chair." in lines())
     shot("gtk2-19-letter-and-link.png")
+    long_link(ana, prog)
     check("Ben has the message and the links under it", guardians.until_true(
         lambda: len(ben.ask({"cmd": "basic-nodes", "space": ident(ben, "Ana"),
                              "kind": program.LINK_KIND})["nodes"] or []) == 2, 60))
+
+
+def width_of(title):
+    """The width of the window titled `title`, as X has it."""
+    for line in xdo("search", "--name", f"^{title}$", "getwindowgeometry").splitlines():
+        if "Geometry:" in line:
+            return int(line.split()[-1].split("x")[0])
+    return None
+
+
+def long_link(ana, prog):
+    """A proposal holding a long link: the Send window wraps it and keeps
+    its width (apps6: 1517 pixels wide)."""
+    space = "2b8c20e1757fc3d45222413d08d4274a" * 2
+    uri = f"cardinal-guests:open?app={'f1e435662c08c744e4f44790c2374bd8' * 2}&space={space}&node={'e6' * 16}"
+    text = f"Grandma's 80th, in Guests: {uri}"
+    prog.send({0: program.PROPOSE, 1: text, 2: program.LINK_KIND,
+               3: {1: "Grandma's 80th", 2: prog.app, 3: uri}})
+    program.question(ana, "propose")
+    guardians.tap_open(W, "Choose where…", SEND, "Don't send")
+    tap("Ben", SEND)
+    tap("Next", SEND)
+    check("a long link: what will be sent shows", says("This goes to Ben:", SEND, 10))
+    time.sleep(0.8)
+    wide = width_of(SEND)
+    check(f"the Send window keeps its width with a long link ({wide} px, at most 600)",
+          wide is not None and wide <= 600)
+    check("the link's text is shown, wrapped in the window", text in lines(SEND))
+    check("Send is on the window", shows("Send", SEND))
+    shot("gtk2-20-send-long-link.png")
+    tap("Don't send", SEND)
+    r = prog.recv()
+    check("Don't send: nothing sent", r.get(0) == 0 and r.get(2) is None)
 
 
 def taken(ana, ben, log):

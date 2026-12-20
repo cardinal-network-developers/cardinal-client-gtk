@@ -45,15 +45,45 @@ pub fn change_note(q: &iface::AppQuestion) -> Option<String> {
 pub fn yes_words(q: &iface::AppQuestion) -> String {
     let who = q.who.as_deref().map(str::trim).filter(|w| !w.is_empty());
     let who = who.unwrap_or("them");
+    let space = q
+        .space_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     match (&*q.asks, q.role.as_deref()) {
         ("share", _) => model::APP_SHARE.to_owned(),
         ("unshare", _) => format!("Take {who} out"),
         ("set-role", Some("reader")) => format!("Only let {who} see it"),
         ("set-role", _) => format!("Let {who} change it"),
         ("propose", _) => PROPOSE_CHOOSE.to_owned(),
+        // Handing a space on and stepping out of it (round 1220c): the
+        // service's sentence says the rest.
+        ("hand-on", _) => match space {
+            Some(s) => format!("Hand {s} to {who}"),
+            None => format!("Hand it to {who}"),
+        },
         _ => model::APP_ALLOW.to_owned(),
     }
 }
+
+/// Who asks, under a program's question: the program by the name it gave
+/// itself (`hello`), never its file's path, which a person need not read
+/// (G34). A program that gave no name is named by its path.
+pub fn asked_by(q: &iface::AppQuestion) -> String {
+    let name = q.name.trim();
+    let program = q.program.trim();
+    format!("Asked by {}", if name.is_empty() { program } else { name })
+}
+
+/// Under "Details", for whoever wants it: the program's file, where the
+/// name it gave itself is something else.
+pub fn program_details(q: &iface::AppQuestion) -> Option<String> {
+    let (name, program) = (q.name.trim(), q.program.trim());
+    (!name.is_empty() && !program.is_empty() && name != program)
+        .then(|| format!("Program: {program}"))
+}
+
+pub const DETAILS: &str = "Details";
 
 /// The no of a program's question.
 pub fn no_words(q: &iface::AppQuestion) -> &'static str {
@@ -273,6 +303,35 @@ pub fn taken_line(t: &iface::AppTaken) -> String {
     match app {
         Some(a) => format!("{a}. {what}."),
         None => format!("{what}."),
+    }
+}
+
+/// Its owner asks the person to take a space taken for programs on
+/// (`app-taken` 8, 9; round 1220c): in spaces.md's words, as a group's
+/// ask is put, and whether the owner steps out of it.
+pub fn take_on_says(t: &iface::AppTaken) -> Option<String> {
+    let from = t
+        .take_on_from
+        .as_deref()
+        .map(str::trim)
+        .filter(|f| !f.is_empty())?;
+    let name = taken_name(t, None);
+    Some(if t.owner_leaves == Some(true) {
+        format!(
+            "{from} wants to hand {name} to you and step out of it. You would look after it. \
+             Take it on?"
+        )
+    } else {
+        model::take_on_says(from, &name)
+    })
+}
+
+/// Said once the person answered (`app-take-on`).
+pub fn took_on_line(name: &str, yes: bool) -> String {
+    if yes {
+        format!("You are taking {name} on. Everyone else in it is offered the one you look after.")
+    } else {
+        format!("You said no to taking {name} on.")
     }
 }
 
@@ -602,6 +661,9 @@ mod tests {
             application: app.map(str::to_owned),
             revoked,
             programs: programs.iter().map(|p| (*p).to_owned()).collect(),
+            left: None,
+            take_on_from: None,
+            owner_leaves: None,
         }
     }
 
@@ -623,6 +685,94 @@ mod tests {
         assert_eq!(
             taken_line(&taken(None, true, &["A"])),
             "Revoked: no program is given it."
+        );
+    }
+
+    /// G34: who asks is the program by the name it gave itself, never its
+    /// file's path, which waits under Details; a program that gave no name
+    /// is named by its path, with no Details.
+    #[test]
+    fn a_program_is_named_by_the_name_it_gave_itself() {
+        let q = question("space");
+        assert_eq!(asked_by(&q), "Asked by Calendar");
+        assert!(!asked_by(&q).contains('/'));
+        assert_eq!(
+            model::app_question_lines(&q),
+            (
+                "Calendar wants something.".to_owned(),
+                "Asked by Calendar".to_owned()
+            )
+        );
+        assert_eq!(
+            program_details(&q).as_deref(),
+            Some("Program: /usr/bin/cardinal-calendar")
+        );
+        let mut nameless = question("space");
+        nameless.name = " ".into();
+        assert_eq!(asked_by(&nameless), "Asked by /usr/bin/cardinal-calendar");
+        assert_eq!(program_details(&nameless), None);
+    }
+
+    /// Round 1220c: a program asks to hand a space on and step out; the
+    /// card is the service's sentence, its yes says what it does.
+    #[test]
+    fn handing_on_says_to_whom() {
+        let mut q = question("hand-on");
+        q.who = Some("Ana".into());
+        q.space_name = Some("Boats".into());
+        assert_eq!(yes_words(&q), "Hand Boats to Ana");
+        assert_eq!(no_words(&q), model::APP_NO);
+        assert_eq!(change_note(&q), None);
+        assert!(model::app_yes_ready(&q, None, 0));
+        q.space_name = None;
+        assert_eq!(yes_words(&q), "Hand it to Ana");
+    }
+
+    /// Round 1220c: the owner's ask to take a space on, in spaces.md's
+    /// words, saying whether they step out; nothing where none asks.
+    #[test]
+    fn an_owner_asks_the_person_to_take_a_space_on() {
+        let mut t = taken(Some("Guests"), false, &[]);
+        assert_eq!(take_on_says(&t), None);
+        t.take_on_from = Some("Ben".into());
+        t.owner_leaves = Some(true);
+        assert_eq!(
+            take_on_says(&t).as_deref(),
+            Some(
+                "Ben wants to hand Kitchen to you and step out of it. You would look after it. \
+                 Take it on?"
+            )
+        );
+        t.owner_leaves = None;
+        assert_eq!(
+            take_on_says(&t).as_deref(),
+            Some("Ben wants to hand Kitchen to you. You would look after it. Take it on?")
+        );
+        assert_eq!(
+            took_on_line("Kitchen", false),
+            "You said no to taking Kitchen on."
+        );
+        assert!(took_on_line("Kitchen", true).starts_with("You are taking Kitchen on."));
+    }
+
+    /// Round 1220c: a space handed on in place of one the person took is
+    /// offered in the service's words of how, in place of who offered it.
+    #[test]
+    fn a_space_handed_on_is_offered_in_the_service_s_words() {
+        let mut o = iface::new!(iface::AppOffer {
+            from: "Ana".into(),
+            name: "Boats".into(),
+            space: [3; 32]
+        });
+        o.handed_on = Some("Ben handed Boats to Ana and stepped out of it".into());
+        assert_eq!(
+            model::app_offer_lines(&o),
+            ["Ben handed Boats to Ana and stepped out of it."]
+        );
+        o.application = Some("Guests".into());
+        assert_eq!(
+            model::app_offer_lines(&o),
+            ["Ben handed Boats to Ana and stepped out of it. In Guests."]
         );
     }
 

@@ -16,6 +16,7 @@ mod camera;
 mod faces;
 mod fraction;
 mod glossary;
+mod invited;
 mod model;
 mod notices;
 mod notify;

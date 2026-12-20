@@ -601,6 +601,23 @@ mod tests {
                 name: "Bo".into()
             }
         );
+        let invited = Record::new()
+            .with(0, 8u64)
+            .with(1, [15u8; 8])
+            .with(2, "Bo")
+            .with(3, [16u8; 32])
+            .with(4, "Club")
+            .with(5, [17u8; 16]);
+        send(&shown, &invited.encode()).unwrap();
+        assert_eq!(
+            rx.recv_blocking().unwrap(),
+            News::Invited(crate::invited::Told {
+                identity: [15; 8],
+                name: "Bo".into(),
+                space_name: "Club".into(),
+                id: [17; 16]
+            })
+        );
         // The same again changes nothing.
         w.set_shown(true);
         w.set_shown(false);
@@ -1987,6 +2004,10 @@ pub enum News {
     /// and neither move was taken (event 7, D219): a window MUST tell its
     /// person that nothing changed and either may move it again.
     MovedAtOnce { identity: [u8; 8], name: String },
+    /// A member of a space the person shares, who is not their contact,
+    /// wrote an invitation there for them (event 8, D324): told once for
+    /// each inviter, by the name they give themselves.
+    Invited(crate::invited::Told),
 }
 
 /// Says on the watch connection whether the window is shown: the service
@@ -2080,8 +2101,9 @@ fn watch_request(window: bool) -> cardinal_interface::WatchArgs {
 
 /// What a `watch` event says, read by its key 0: that something changed,
 /// whatever its count; what an invitation did (D109, D110), or was refused
-/// (event 5); a contact renamed (event 4); a key refused (event 6); or two
-/// moves at once (event 7). One this window does not know says nothing.
+/// (event 5); a contact renamed (event 4); a key refused (event 6); two
+/// moves at once (event 7); or an invitation from a shared space (event 8,
+/// D324). One this window does not know says nothing.
 fn news_of(msg: &[u8]) -> Option<News> {
     match Event::read(msg) {
         Ok(Some(Event::Changed(_))) => Some(News::Changed),
@@ -2115,6 +2137,12 @@ fn news_of(msg: &[u8]) -> Option<News> {
             identity: m.identity,
             name: m.name,
         }),
+        Ok(Some(Event::Invited(i))) => Some(News::Invited(crate::invited::Told {
+            identity: i.identity,
+            name: i.name,
+            space_name: i.space_name,
+            id: i.id,
+        })),
         _ => None,
     }
 }

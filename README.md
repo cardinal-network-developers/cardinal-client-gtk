@@ -427,7 +427,36 @@ go, the conversations and groups the service gives (a group says so:
 the files it attaches by name, and the card its node will be drawn as.
 Send answers yes with the one picked (`space`), even where only one is
 listed; Don't send is the no; closing the window leaves the question
-waiting.
+waiting. The window keeps its width whatever it carries: a long link
+wraps, and what is taller than it scrolls. Every question names the
+program by the name it gave itself (`hello`), "Asked by Guests", never by
+its file's path, which is under a closed Details (G34).
+
+A program may ask to hand a space it may change, which the person owns,
+to a member and step out of it (`hand-on`, round 1220c): the card says it
+in the service's words, with "Hand Boats to Ana" and Don't allow. The
+member is asked above their chats, in spaces.md's words: "Ben wants to
+hand Boats to you and step out of it. You would look after it. Take it
+on?", with Take it on and No thanks (`app-take-on`; the owner is not told
+of a no). Everyone else in it is offered the space in its place as the
+service says it, "Ben handed Boats to Ana and stepped out of it.", in
+place of who offered it (`app-offers`' `handed_on`), with Join.
+
+Contacts from a shared space (D324): in a group's Details, a member who
+is not a contact has Add as a contact (`space-invite`), which writes an
+invitation for them alone in the group; until they answer the row says
+so, with Withdraw. Asking whoever looks after the group to introduce them
+(Ask to meet) is in the row's menu. The person invited is told once for
+each inviter (`watch` event 8), above their chats: "“Bo” would like to be
+a contact (as they call themselves), from Club.", by the name the inviter
+gives themselves, with the other groups and spaces they share, and Accept
+and No thanks. No thanks tells the inviter nothing. A newer invitation
+from the same inviter tells nothing more: the window shows one notice for
+each inviter while it is open, answering the newest. Invitations, in the
+menu, lists those for the person, declined ones included, each with
+Accept, and the person's own, each with Withdraw (`space-invitations`).
+An application space's members are not listed in the window, so Add as a
+contact is offered in groups only.
 
 A message with a link under it (`basics/links.md`) shows as a card: what
 it is (field 1), what opens it on this computer, and Open, which hands

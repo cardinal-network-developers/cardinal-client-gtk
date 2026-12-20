@@ -485,9 +485,14 @@ pub fn app_history_note(names: &[String], space: Option<&str>) -> String {
 /// A program's space offered to the person (`app-offers`): who shared
 /// what, with which program, and the program's own sentence beneath.
 pub fn app_offer_lines(o: &iface::AppOffer) -> Vec<String> {
-    let first = match o.application.as_deref().filter(|a| !a.trim().is_empty()) {
-        Some(app) => format!("{} shared {} with you, in {app}.", o.from, o.name),
-        None => format!("{} shared {} with you.", o.from, o.name),
+    let app = o.application.as_deref().filter(|a| !a.trim().is_empty());
+    // One handed on in place of a space the person took: the service's
+    // words of how, in place of who offered it (round 1220c).
+    let first = match (said_text(o.handed_on.as_deref()), app) {
+        (Some(h), Some(app)) => format!("{} In {app}.", sentence(&h)),
+        (Some(h), None) => sentence(&h),
+        (None, Some(app)) => format!("{} shared {} with you, in {app}.", o.from, o.name),
+        (None, None) => format!("{} shared {} with you.", o.from, o.name),
     };
     let mut lines = vec![first];
     if let Some(s) = o
@@ -5619,9 +5624,10 @@ pub fn invitation_ready(meant_for: Option<&str>) -> String {
 }
 
 /// What a program asks of the person (`app-questions`), as a card shows
-/// it: the service's sentence, then which program asks.
+/// it: the service's sentence, then which program asks, by the name it
+/// gave itself (G34).
 pub fn app_question_lines(q: &iface::AppQuestion) -> (String, String) {
-    (q.what.trim().to_owned(), format!("Asked by {}", q.program))
+    (q.what.trim().to_owned(), crate::programs::asked_by(q))
 }
 
 /// The answers to a program's question.
