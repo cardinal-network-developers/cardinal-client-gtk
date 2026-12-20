@@ -802,9 +802,9 @@ clients.md's step 7, and what comes with removing a lost device:
                            # them, and Empty now on this device emptying the history
     scripts/simplified.py  # interface 4: an invitation meant for Bob, used by Thunder, both
                            # said; reached again both ways, nothing made; the calendar asks
-                           # to start one (Allow), to share it (Ben ticked, see and change)
-                           # and to see one of two (picked, the other not approved), and
-                           # is told no; Programs by space, Revoke; the cross-version checks:
+                           # to see one of two (picked, the other then its with no question,
+                           # D320), is told no, starts one (Allow) and shares it (Ben ticked,
+                           # see and change); Programs by space, Revoke; the cross-version checks:
                            # with CARDINAL_OLD_BIN, an earlier 2 line release, a device of the
                            # person's on it that goes on syncing, nothing said of it; with
                            # software from before D113 (CARDINAL_PRE_D113_BIN) a device on it,
