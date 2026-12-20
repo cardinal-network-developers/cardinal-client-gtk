@@ -152,14 +152,14 @@ dependencies = [
 
 [[package]]
 name = "cardinal-encoding"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "blake3",
 ]
 
 [[package]]
 name = "cardinal-interface"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "bytes",
  "cardinal-encoding",
