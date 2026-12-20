@@ -21,8 +21,12 @@ Judged by what the services hold, and what the windows show. Same
 isolation as scene.py.
 
     scripts/app_members.py [shots-directory]
+
+APP_MEMBERS_REPLACED=1 takes only the second part, Ana's invitation written
+by the interface: for a window that has no Members.
 """
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -42,6 +46,9 @@ from guardians import finish, found, lines, meet, shown, tap, until_true, window
 OUT = Path(out_arg or scene.HERE / "shots")
 call.OUT = OUT
 NOTICE = "“Ana” would like to be a contact (as they call themselves), from Deck."
+# APP_MEMBERS_REPLACED=1: only the replaced invitation, Ana's invitation
+# written by the interface (for a window with no Members).
+REPLACED_ONLY = os.environ.get("APP_MEMBERS_REPLACED") == "1"
 # Carl gives no name in Deck, and is no contact of Ana's: she sees him as
 # "Someone", told apart by his id alone, which is what the window sends.
 INVITED = "You invited Someone to be a contact. They are told once, and can say yes when they like."
@@ -135,37 +142,42 @@ def main():
         c = window(":187", carl, root, "")
         screens += [a, c]
 
-        # Preferences › Programs: Deck, with Members.
-        a.xdo("key", "ctrl+comma")
-        time.sleep(1)
-        tap(a, "Programs")
-        check("Preferences › Programs lists Deck, joined, with Members",
-              until_true(lambda: "Deck" in lines(a) and found(a, "Members of Deck"), 20)
-              or print("  ", lines(a)))
-        tap(a, "Members of Deck")
-        check("Members lists Carl, as Someone, with Add as a contact",
-              until_true(lambda: found(a, "Add as a contact Someone"), 20) or print("  ", lines(a)))
-        check("and Ben, her contact, with nothing to add",
-              any(l.startswith("Ben") for l in lines(a)) and not found(a, "Add as a contact Ben"))
-        check("nor beside herself", [p["words"] for p in shown(a) if p["words"].startswith("Add as a contact")]
-              == ["Add as a contact Someone"])
-        time.sleep(0.5)
-        a.shot("gtk2-21-app-members.png")
-        tap(a, "Add as a contact Someone")
-        check("the note says so whole, not cut short",
-              until_true(lambda: note_whole(a, INVITED), 6) or print("  ", [
-                  p for p in shown(a) if p.get("toast")]))
-        check("Add as a contact writes an invitation for Carl, by his id, in Deck",
-              until_true(lambda: [i for i in listed(ana, True)
-                                  if bytes.fromhex(i["identity"]).startswith(carl_id)
-                                  and bytes.fromhex(i["space"]) == ana_deck], 20)
-              or print("  ", listed(ana, True), carl_whole.hex()))
-        first = listed(ana, True)[0]["id"]
-        check("his row says he is invited, with Withdraw",
-              until_true(lambda: "Invited to be your contact" in lines(a)
-                         and found(a, "Withdraw the invitation for Someone"), 20))
-        time.sleep(0.5)
-        a.shot("gtk2-21-app-member-invited.png")
+        if REPLACED_ONLY:
+            # Only the replaced invitation: Ana invites Carl by the
+            # interface, by his id, as the window would.
+            first = ana.ask({"cmd": "space-invite", "space": ana_deck, "who": carl_id})["id"]
+        else:
+            # Preferences › Programs: Deck, with Members.
+            a.xdo("key", "ctrl+comma")
+            time.sleep(1)
+            tap(a, "Programs")
+            check("Preferences › Programs lists Deck, joined, with Members",
+                  until_true(lambda: "Deck" in lines(a) and found(a, "Members of Deck"), 20)
+                  or print("  ", lines(a)))
+            tap(a, "Members of Deck")
+            check("Members lists Carl, as Someone, with Add as a contact",
+                  until_true(lambda: found(a, "Add as a contact Someone"), 20) or print("  ", lines(a)))
+            check("and Ben, her contact, with nothing to add",
+                  any(l.startswith("Ben") for l in lines(a)) and not found(a, "Add as a contact Ben"))
+            check("nor beside herself", [p["words"] for p in shown(a) if p["words"].startswith("Add as a contact")]
+                  == ["Add as a contact Someone"])
+            time.sleep(0.5)
+            a.shot("gtk2-21-app-members.png")
+            tap(a, "Add as a contact Someone")
+            check("the note says so whole, not cut short",
+                  until_true(lambda: note_whole(a, INVITED), 6) or print("  ", [
+                      p for p in shown(a) if p.get("toast")]))
+            check("Add as a contact writes an invitation for Carl, by his id, in Deck",
+                  until_true(lambda: [i for i in listed(ana, True)
+                                      if bytes.fromhex(i["identity"]).startswith(carl_id)
+                                      and bytes.fromhex(i["space"]) == ana_deck], 20)
+                  or print("  ", listed(ana, True), carl_whole.hex()))
+            first = listed(ana, True)[0]["id"]
+            check("his row says he is invited, with Withdraw",
+                  until_true(lambda: "Invited to be your contact" in lines(a)
+                             and found(a, "Withdraw the invitation for Someone"), 20))
+            time.sleep(0.5)
+            a.shot("gtk2-21-app-member-invited.png")
 
         # Carl: the one notice.
         check("Carl's window gives the notice: Ana's own name, from Deck",
@@ -200,6 +212,11 @@ def main():
         check("the newer one, once listed, is accepted: Ana and Carl are contacts",
               until_true(contacts_now, 180) or print("  ", lines(c), listed(carl)))
         check("with no second notice", not second)
+        check("Carl's window says so, whole",
+              until_true(lambda: any(p["words"].endswith("is now your contact. They call themselves “Ana”.")
+                                     and p.get("toast") and p.get("cut") is False for p in shown(c)), 8)
+              or print("  ", [p for p in shown(c) if p.get("toast")]))
+        c.shot("gtk2-21-newer-accepted.png")
         check("nothing waits on either side", until_true(lambda: not listed(ana) and not listed(carl), 30))
         check("Ana's Members offer nothing more for Carl",
               until_true(lambda: not found(a, "Add as a contact Someone")
