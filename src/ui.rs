@@ -17328,11 +17328,12 @@ fn leave_pairing(ui: &Rc<Ui>, new_code: bool) {
 }
 
 /// Whether the page shown is a pairing that failed (its "Show a new code"
-/// is shown then alone).
+/// is shown then alone), the window shown or just hidden: the button's
+/// own flag, not whether the window shows it.
 fn failure_on_show(ui: &Ui) -> bool {
     ui.whole.visible_child_name().as_deref() == Some("setup")
         && ui.setup.steps.visible_child_name().as_deref() == Some("pairing")
-        && ui.setup.pair_new.is_visible()
+        && ui.setup.pair_new.get_visible()
 }
 
 fn add_device(ui: &Rc<Ui>) {

@@ -12,9 +12,9 @@ the pairing failed and offers "Show a new code" beside the way back.
 
 Each way of leaving a failed pairing asks `pair-stop`, which clears the
 failure (D317), so that it does not come back when the window opens
-again: closing the window (opened again, it shows the start), Back, and
-"Show a new code", whose new code, typed on Ana's device with its
-address, adds the device.
+again: closing the window (opened again, it shows the start), Back, Quit
+(started again, the window shows the start), and "Show a new code",
+whose new code, typed on Ana's device with its address, adds the device.
 
 With CARDINAL_OLD_BIN, the release before (of the 2 line, before D317),
 whose service keeps a failure it is asked to stop: the window leaves the
@@ -74,6 +74,17 @@ def wrong(code):
     if turned == w:
         turned = w[1:] + w[:1]
     return "-".join([n, *turned])
+
+
+def close(N):
+    """The header bar's close button, clicked once the pointer is over it
+    (a button takes a press only after the pointer has come in)."""
+    N.xdo("mousemove", CLOSE[0] - 20, CLOSE[1] + 20)
+    time.sleep(0.3)
+    N.xdo("mousemove", *CLOSE)
+    time.sleep(0.5)
+    N.xdo("click", 1)
+    time.sleep(0.5)
 
 
 def cleared(p):
@@ -254,7 +265,8 @@ def main():
 
         # Closed on the failure, the window clears it (D317), and opened
         # again shows the start.
-        N.click(CLOSE)
+        close(N)
+        N.shot("pair-stop-closed.png")
         check("closing the window on a failed pairing clears it: pair-status says idle (D317)",
               guardians.until_true(lambda: pair_status(new).get("state") == "idle", 10)
               or print("  ", pair_status(new)))
@@ -277,13 +289,32 @@ def main():
               and cleared(new) == 2 or print("  ", pair_status(new)))
         check("and the start is shown", guardians.until_true(lambda: shown(N, START), 10))
 
+        # Failed again, Quit clears it before the program ends.
+        show_again(N, new, "a fourth code shows")
+        fail(ana, new, N)
+        check("failed once more, the window says so", shown(N, NEW_CODE))
+        key(N, "ctrl+q")
+        try:
+            w.wait(10)
+        except subprocess.TimeoutExpired:
+            pass
+        check("Quit on a failed pairing ends the program", w.poll() is not None)
+        check("and clears the failure first: pair-status says idle (D317)",
+              pair_status(new).get("state") == "idle" and cleared(new) == 3
+              or print("  ", pair_status(new)))
+        windows.remove(w)
+        w = window(root, N, new.sock, "new", START)
+        windows.append(w)
+        check("started again, the window shows the start",
+              guardians.until_true(lambda: shown(N, START), 10) and not shown(N, NEW_CODE))
+
         # Failed a third time, "Show a new code" clears it before the new
         # code is shown.
-        second = show_again(N, new, "a fourth code shows")
+        second = show_again(N, new, "a fifth code shows")
         fail(ana, new, N)
         guardians.tap(N, NEW_CODE, TITLE)
-        until(lambda: pair_status(new).get("state") == "showing", "a fifth code shows", 15)
-        check("Show a new code clears the failure first (D317)", cleared(new) == 3)
+        until(lambda: pair_status(new).get("state") == "showing", "a sixth code shows", 15)
+        check("Show a new code clears the failure first (D317)", cleared(new) == 4)
         third = pair_status(new)
         check("Show a new code shows another code",
               third["code"] != second["code"]
