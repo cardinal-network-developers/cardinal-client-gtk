@@ -682,10 +682,13 @@ pub const INVITE_AT_EMPTY: &str = "Left empty, your always-on device answers. Wi
     device does, on its local network or VPN.";
 
 /// Where a pairing code is shown with no address (D316: the device is on
-/// no local network or VPN another can reach it on): the code is still
-/// found without one.
-pub const PAIR_NO_ADDRS: &str = "This device has no address to give. Your other device can \
-    still find it by itself: on the same local network, or over Bluetooth.";
+/// no local network or VPN another can reach it on): why, and how the code
+/// may still be found: over Bluetooth, or, once the device is on a
+/// network, by a new code, which gives its address (a code's addresses
+/// are those it was shown with).
+pub const PAIR_NO_ADDRS: &str = "This device is on no local network or VPN, so it has no \
+    address to give. Your other device may still find it over Bluetooth. Once this device is on \
+    a network, go back and show a new code, with its address.";
 
 /// Where a pairing code is shown, under "Advanced": what is said of this
 /// device's addresses (`pair-show`, `addrs`), then each on its own line,
@@ -10172,7 +10175,14 @@ mod tests {
         assert_eq!(pair_addrs_lines(&[]), [PAIR_NO_ADDRS]);
         assert!(!PAIR_NO_ADDRS.contains("cardinal2") && !PAIR_NO_ADDRS.contains("--"));
         assert_eq!(pair_addrs_lines(&[" ".to_owned()]), [PAIR_NO_ADDRS]);
-        assert!(PAIR_NO_ADDRS.contains("local network") && PAIR_NO_ADDRS.contains("Bluetooth"));
+        // Said truthfully: the device is on no local network, so it is not
+        // told it may be found on one; Bluetooth, or a new code once it is
+        // on a network (a code keeps the addresses it was shown with).
+        assert!(PAIR_NO_ADDRS.starts_with("This device is on no local network or VPN"));
+        assert!(!PAIR_NO_ADDRS.contains("same local network"));
+        assert!(PAIR_NO_ADDRS.contains("over Bluetooth"));
+        assert!(PAIR_NO_ADDRS.contains("Once this device is on a network"));
+        assert!(PAIR_NO_ADDRS.contains("new code"));
     }
 
     /// An invitation refused is said on the page in full, as a sentence;

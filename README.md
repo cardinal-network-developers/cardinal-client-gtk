@@ -296,8 +296,9 @@ Where one device cannot find the other (another network, a VPN), both
 sides have a closed "Advanced": where the code is shown, this device's
 addresses (`pair-show` `addrs`), one to a line to copy, each the service
 gives and in its order; or, where it gives none (D316: the device is on
-no local network or VPN), that the other device can still find this one
-by itself, on the same local network or over Bluetooth; where a code is typed (Your devices, and step 5's pair again), the
+no local network or VPN), that it is on none, that the other device may
+still find it over Bluetooth, and that once it is on a network a new code
+gives its address; where a code is typed (Your devices, and step 5's pair again), the
 other device's address as `IP:PORT` (`pair-type` `at`), sent only when
 typed. A refusal is shown as the service says it. The page with the code,
 and the step that names the device before it, each have Back to the
@@ -305,7 +306,11 @@ start; leaving the code asks the service to stop it (`pair-stop`, D315),
 and where the device is already being added the service's refusal is
 said and the page stays (a service without `pair-stop` is left all the
 same). A pairing that failed is said, its code and addresses no longer
-shown, with "Show a new code" beside Back.
+shown, with "Show a new code" beside Back. Leaving it, by Back, "Show a
+new code", closing the window or Quit, asks `pair-stop` too, which clears
+the failure (D317), so that it does not come back when the window opens
+again; a service from before D317 keeps it, and the window leaves the
+page all the same (it does not take a failure up as it opens).
 A window opened while a code is on show shows that code and its
 addresses (`status` `pairing`) and follows it. Your devices also
 says how many devices hold the person's files: a device that has not
@@ -332,7 +337,9 @@ this isn't you, object.", the change as the guardians page says it, and
 Object.
 
 For the people they guard, a guardian gives a recovery invitation, as text
-and a QR code (`guarding-invite`). A recovery of someone shows the five
+and a QR code (`guarding-invite`); refused (D316: this device is on no
+local network or VPN, and has no host), the service's words are said whole
+in the dialog instead. A recovery of someone shows the five
 words its new device shows; Agree and, after the wait, Confirm first show
 the service's warning (`caution`), word for word, and go on only with "I
 understand" ticked and the five words typed as the person reads them.

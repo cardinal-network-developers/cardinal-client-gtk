@@ -16,6 +16,10 @@ window at a time on a display of their own:
   window says them on the page, whole, as a sentence, and opens Advanced.
   With the address typed there, where the window says what an empty field
   does, the invitation is made, and Bo connects with it.
+- Away then guards Bo. Its recovery invitation for Bo is refused the same
+  way (the persona's service listens where Away's does), and the window
+  says the refusal whole, in the invitation's dialog, not in a passing
+  note that cuts it.
 
 What was done is judged by the services, never by what the windows show.
 """
@@ -43,8 +47,9 @@ ADD_THIS = "I already use Cardinal Contact on another device"
 SHOW = "Show the code"
 GIVE = pairing.GIVE
 # model::PAIR_NO_ADDRS and model::INVITE_AT_EMPTY.
-NO_ADDRS = ("This device has no address to give. Your other device can still find it by itself: "
-            "on the same local network, or over Bluetooth.")
+NO_ADDRS = ("This device is on no local network or VPN, so it has no address to give. Your other "
+            "device may still find it over Bluetooth. Once this device is on a network, go back "
+            "and show a new code, with its address.")
 AT_EMPTY = "Left empty, your always-on device answers. With none, this device does, on its local network or VPN."
 # The node's interfaces for each (addresses.rs, test_interfaces).
 HOME = ("lo loopback 127.0.0.1/8; rmnet_data0 100.72.9.9/10; wg0 p2p 10.232.202.250/24; "
@@ -86,6 +91,41 @@ def invite(N):
     key(N, "space")
 
 
+def guardian_refused(root, N, away, bo, said_bo, windows):
+    """Away guards Bo; its recovery invitation for him is refused, as its
+    own invitation was, and the window says the refusal whole."""
+    until(lambda: any(c["name"] == "Bo" and c["connected"] for c in away.ask({"cmd": "contacts"})["contacts"]),
+          "Away and Bo are connected", 30)
+    away.ask({"cmd": "guarding-accept", "who": "Bo"})
+    guardians.name_guardians(bo, [away], guardians.words_of(said_bo))
+    direct = away.ask({"cmd": "guarding-invite", "who": "Bo"})
+    why = direct.get("error") or ""
+    print(f"  the service's refusal of a recovery invitation: {why!r}", flush=True)
+    check("Away's recovery invitation for Bo is refused: no local network or VPN, no host",
+          direct.get("ok") is False and "no local network or VPN" in why
+          and "cardinal2" not in why and "--" not in why)
+    w = windows.pop()
+    pairing.stop(w)
+    os.environ["CARDINAL_UI_OPEN"] = "recovery"
+    try:
+        windows.append(window(root, N, away.sock, "away-recovery", "Recovery invitation…"))
+    finally:
+        os.environ.pop("CARDINAL_UI_OPEN")
+    guardians.tap(N, "Recovery invitation…")
+    whole = why[:1].upper() + why[1:]
+    if not whole.endswith("."):
+        whole += "."
+    check("the window says the refusal whole, in the invitation's dialog",
+          guardians.until_true(lambda: whole in guardians.lines(N, "Recovery invitation"), 10) or print("  ", lines(N)))
+    check("under the heading the invitation would have had",
+          "For Bo's new device" in guardians.lines(N, "Recovery invitation"))
+    time.sleep(0.4)
+    N.shot("gtk2-18-guardian-refused.png")
+    guardians.tap(N, "Done", "Recovery invitation")
+    check("Done closes it", guardians.until_true(lambda: not guardians.lines(N, "Recovery invitation"), 10))
+    check("the window stays up", all(p.poll() is None for p in windows))
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix="ca", dir=scene.TMP))
@@ -95,7 +135,7 @@ def main():
         away = Person(root, "Away", listen="0.0.0.0", env={"CARDINAL2_TEST_INTERFACES": AWAY})
         bo = Person(root, "Bo")
         people = [home, away, bo]
-        bo.cli("init", "--yes", "--name", "Bo")
+        said_bo = bo.cli("init", "--yes", "--name", "Bo")
         xvfbs.append(subprocess.Popen(["Xvfb", DISPLAY, "-screen", "0", "1120x720x24", "-nolisten", "tcp"],
                                       stderr=subprocess.DEVNULL))
         time.sleep(0.8)
@@ -180,6 +220,8 @@ def main():
         else:
             check("and the window shows its code", False)
         check("the window stays up", all(p.poll() is None for p in windows))
+        if code:
+            guardian_refused(root, N, away, bo, said_bo, windows)
     finally:
         for w in windows:
             pairing.stop(w)

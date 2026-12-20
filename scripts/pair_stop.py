@@ -8,8 +8,19 @@ start is shown again, the service says `idle`, and the old code typed at
 its address finds nothing. A new code shown, the window is closed and
 opened again: it shows that code and its addresses (`status`'s `pairing`)
 and follows it, so that when the code is typed wrong too often it says
-the pairing failed and offers "Show a new code" beside the way back. The
-new code, typed on Ana's device with its address, adds the device.
+the pairing failed and offers "Show a new code" beside the way back.
+
+Each way of leaving a failed pairing asks `pair-stop`, which clears the
+failure (D317), so that it does not come back when the window opens
+again: closing the window (opened again, it shows the start), Back, and
+"Show a new code", whose new code, typed on Ana's device with its
+address, adds the device.
+
+With CARDINAL_OLD_BIN, the release before (of the 2 line, before D317),
+whose service keeps a failure it is asked to stop: the window leaves the
+page all the same, says nothing of it, and opened again shows the start
+and shows a new code when asked. Without it, that is said as
+CROSS-VERSION SKIPPED (scripts/drives.py).
 
 What was done is judged by the services, never by what the windows show.
 """
@@ -36,6 +47,11 @@ START = "This is my first device"
 ADD_THIS = "I already use Cardinal Contact on another device"
 SHOW = "Show the code"
 NEW_CODE = "Show a new code"  # model::SHOW_NEW_CODE
+# The header bar's close button, top right, as notify.py clicks it.
+CLOSE = (1092, 29)
+# What the service logs as it clears a failure (node pair.rs, D317).
+CLEARED = "the pairing that failed was cleared"
+OLD_BIN = os.environ.get("CARDINAL_OLD_BIN")
 # How many times a code may be typed wrong (contact crate, MAX_ATTEMPTS).
 TRIES = 3
 results = []
@@ -58,6 +74,92 @@ def wrong(code):
     if turned == w:
         turned = w[1:] + w[:1]
     return "-".join([n, *turned])
+
+
+def cleared(p):
+    """How many times `p`'s service has logged clearing a failure."""
+    return (p.home / "log").read_bytes().count(CLEARED.encode())
+
+
+def fail(ana, p, N):
+    """`p`'s code on show, typed wrong too often on Ana's device at its
+    address: the service says `failed`, and the window says so, as a
+    sentence, with "Show a new code". The code and the sentence."""
+    st = pair_status(p)
+    bad = wrong(st["code"])
+    at = scene.reachable(st.get("addrs"))
+    for i in range(TRIES):
+        r = ana.ask({"cmd": "pair-type", "code": bad, "at": at})
+        print(f"  wrong code {i + 1}: {r.get('error')!r}", flush=True)
+    until(lambda: pair_status(p).get("state") == "failed", "the pairing fails", 30)
+    why = pair_status(p).get("error") or ""
+    said = why[:1].upper() + why[1:].rstrip(".") + "."
+    print(f"  the service: {why!r}", flush=True)
+    guardians.until_true(lambda: said in lines(N) and shown(N, NEW_CODE), 10)
+    return st["code"], said
+
+
+def show_again(N, p, what):
+    """From the start, a code shown again (the device's name kept)."""
+    guardians.tap(N, ADD_THIS, TITLE)
+    guardians.tap(N, SHOW, TITLE)
+    until(lambda: pair_status(p).get("state") == "showing", what, 15)
+    return pair_status(p)
+
+
+def older_service(root, ana, N, windows):
+    """A new device on the release before D317: its service keeps a failure
+    `pair-stop` is asked to clear, and the window leaves it all the same."""
+    if not OLD_BIN:
+        print("CROSS-VERSION SKIPPED a failed pairing left on a service from before D317 "
+              "(no CARDINAL_OLD_BIN)", flush=True)
+        return
+    was = scene.BIN
+    scene.BIN = OLD_BIN
+    try:
+        old = Person(root, "Old")
+    finally:
+        scene.BIN = was
+    try:
+        w = window(root, N, old.sock, "old", ADD_THIS)
+        windows.append(w)
+        guardians.tap(N, ADD_THIS, TITLE)
+        guardians.tap(N, "This device's name", TITLE)
+        key(N, "ctrl+a")
+        type_text(N, "Ana's old laptop")
+        guardians.tap(N, SHOW, TITLE)
+        until(lambda: pair_status(old).get("state") == "showing", "the older service's code shows", 15)
+        code, said = fail(ana, old, N)
+        check("the older service's failure is said, with a new code offered",
+              said in lines(N) and shown(N, NEW_CODE) or print("  ", lines(N)))
+        guardians.tap(N, "Back", TITLE)
+        check("Back from it is the start again",
+              guardians.until_true(lambda: shown(N, START), 10) and said not in lines(N))
+        st = pair_status(old)
+        print(f"  the older service after pair-stop: {st}", flush=True)
+        check("the older service keeps the failure (before D317), and is not told otherwise",
+              st.get("state") == "failed" or print("  ", st))
+        time.sleep(2.5)
+        check("the window stays at the start, saying nothing of it",
+              shown(N, START) and said not in lines(N) and not shown(N, NEW_CODE)
+              or print("  ", lines(N)))
+        pairing.stop(w)
+        windows.remove(w)
+        w = window(root, N, old.sock, "old", ADD_THIS)
+        windows.append(w)
+        time.sleep(2.5)
+        check("opened again, the window shows the start, not the failure it kept",
+              shown(N, START) and said not in lines(N) and not shown(N, NEW_CODE)
+              or print("  ", lines(N)))
+        st = show_again(N, old, "a new code on the older service")
+        check("and a new code is shown when asked",
+              st["code"] != code and guardians.until_true(lambda: st["code"] in lines(N), 10))
+        guardians.tap(N, "Back", TITLE)
+        until(lambda: pair_status(old).get("state") == "idle", "the older service's code stops", 10)
+        pairing.stop(w)
+        windows.remove(w)
+    finally:
+        old.stop()
 
 
 def main():
@@ -124,6 +226,9 @@ def main():
         check("a second code is another code", second["code"] != code)
         pairing.stop(w)
         windows.remove(w)
+        # One window for the program, as a person has: started again, it is
+        # the one shown (CARDINAL_UI_UNIQUE, on this run's own bus).
+        os.environ["CARDINAL_UI_UNIQUE"] = "1"
         w = window(root, N, new.sock, "new", "Back")
         windows.append(w)
         check("opened again, the window shows the code on show",
@@ -136,14 +241,7 @@ def main():
               pair_status(new).get("code") == second["code"])
 
         # Typed wrong too often: the window that took it up follows it.
-        bad = wrong(second["code"])
-        for i in range(TRIES):
-            r = ana.ask({"cmd": "pair-type", "code": bad, "at": scene.reachable(second["addrs"])})
-            print(f"  wrong code {i + 1}: {r.get('error')!r}", flush=True)
-        until(lambda: pair_status(new).get("state") == "failed", "the pairing fails", 30)
-        why = pair_status(new).get("error") or ""
-        said = why[:1].upper() + why[1:].rstrip(".") + "."
-        print(f"  the service: {why!r}", flush=True)
+        _, said = fail(ana, new, N)
         check("the window says the pairing failed, as a sentence",
               guardians.until_true(lambda: said in lines(N), 10) or print("  ", lines(N)))
         check("and offers a new code beside Back",
@@ -154,9 +252,38 @@ def main():
         time.sleep(0.4)
         N.shot("gtk2-15-failed.png")
 
-        # A new code, typed with its address on Ana's device.
+        # Closed on the failure, the window clears it (D317), and opened
+        # again shows the start.
+        N.click(CLOSE)
+        check("closing the window on a failed pairing clears it: pair-status says idle (D317)",
+              guardians.until_true(lambda: pair_status(new).get("state") == "idle", 10)
+              or print("  ", pair_status(new)))
+        check("and status has no pairing", "pairing" not in new.ask({"cmd": "status"}))
+        check("the service cleared it as asked", cleared(new) == 1)
+        again = window(root, N, new.sock, "new-again", START)
+        again.wait(10)
+        check("opened again, the window shows the start, not the failure",
+              guardians.until_true(lambda: shown(N, START), 10)
+              and said not in lines(N) and not shown(N, NEW_CODE) or print("  ", lines(N)))
+        check("the window that was closed is the one shown", w.poll() is None)
+
+        # Failed again, Back clears it.
+        st = show_again(N, new, "a third code shows")
+        fail(ana, new, N)
+        check("failed again, the window says so", shown(N, NEW_CODE))
+        guardians.tap(N, "Back", TITLE)
+        check("Back from a failed pairing clears it: pair-status says idle (D317)",
+              guardians.until_true(lambda: pair_status(new).get("state") == "idle", 10)
+              and cleared(new) == 2 or print("  ", pair_status(new)))
+        check("and the start is shown", guardians.until_true(lambda: shown(N, START), 10))
+
+        # Failed a third time, "Show a new code" clears it before the new
+        # code is shown.
+        second = show_again(N, new, "a fourth code shows")
+        fail(ana, new, N)
         guardians.tap(N, NEW_CODE, TITLE)
-        until(lambda: pair_status(new).get("state") == "showing", "a third code shows", 15)
+        until(lambda: pair_status(new).get("state") == "showing", "a fifth code shows", 15)
+        check("Show a new code clears the failure first (D317)", cleared(new) == 3)
         third = pair_status(new)
         check("Show a new code shows another code",
               third["code"] != second["code"]
@@ -174,7 +301,12 @@ def main():
         check("the window leaves setup",
               guardians.until_true(lambda: not shown(N, NEW_CODE) and third["code"] not in lines(N), 20))
         check("the windows stay up", all(p.poll() is None for p in windows))
+        os.environ.pop("CARDINAL_UI_UNIQUE", None)
+        pairing.stop(w)
+        windows.remove(w)
+        older_service(root, ana, N, windows)
     finally:
+        os.environ.pop("CARDINAL_UI_UNIQUE", None)
         for w in windows:
             pairing.stop(w)
         for x in xvfbs:

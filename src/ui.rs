@@ -4623,8 +4623,15 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
         window.set_default_size(w, h);
     }
     // Closed, it goes on watching, as a messaging app does; Quit ends it.
+    // A pairing that failed is left by closing: cleared (D317), so that it
+    // does not come back when the window is opened again.
     window.connect_close_request(|w| {
         w.set_visible(false);
+        if let Some(ui) = WINDOW.with(|x| x.borrow().clone()) {
+            if failure_on_show(&ui) {
+                leave_pairing(&ui, false);
+            }
+        }
         glib::Propagation::Stop
     });
     std::mem::forget(app.hold());
@@ -4807,7 +4814,10 @@ fn app_menu(app: &gtk::Application) -> gtk::MenuButton {
     let menu = gio::Menu::new();
     let first = gio::Menu::new();
     first.append(Some("Preferences"), Some("app.settings"));
-    first.append(Some("Send clipboard to your devices"), Some("app.clip-copy"));
+    first.append(
+        Some("Send clipboard to your devices"),
+        Some("app.clip-copy"),
+    );
     first.append(Some(model::PEOPLE_SEEN), Some("app.people-seen"));
     menu.append_section(None, &first);
     let last = gio::Menu::new();
@@ -4847,8 +4857,22 @@ fn app_menu(app: &gtk::Application) -> gtk::MenuButton {
 fn app_actions(ui: &Rc<Ui>) {
     let app = &ui.app;
     let quit = gio::SimpleAction::new("quit", None);
-    let a = app.clone();
-    quit.connect_activate(move |_, _| a.quit());
+    let (a, u) = (app.clone(), ui.clone());
+    quit.connect_activate(move |_, _| {
+        if !failure_on_show(&u) {
+            a.quit();
+            return;
+        }
+        // A pairing that failed, left by quitting: cleared first (D317),
+        // as by closing; a service that does not answer is not waited for.
+        let a2 = a.clone();
+        glib::timeout_add_local_once(std::time::Duration::from_secs(3), move || a2.quit());
+        let a = a.clone();
+        glib::spawn_future_local(async move {
+            let _ = service::refused_typed(iface::PairStopArgs::new()).await;
+            a.quit();
+        });
+    });
     app.add_action(&quit);
     app.set_accels_for_action("app.quit", &["<Control>q"]);
     let settings = gio::SimpleAction::new("settings", None);
@@ -14321,7 +14345,15 @@ fn draw_shown(ui: &Rc<Ui>, col: &gtk::Box, items: &[model::Shown]) {
                                 ),
                                 &v.code,
                             ),
-                            Err(e) => say(&u, &e, None),
+                            // Whole, as Invite someone says it: a passing
+                            // note cuts a refusal that says what to do
+                            // (D316's names three ways).
+                            Err(e) => show_refused(
+                                &u,
+                                "Recovery invitation",
+                                &format!("For {n}'s new device"),
+                                &model::invite_refused(&e, "").0,
+                            ),
                         }
                     });
                 });
@@ -14598,6 +14630,35 @@ fn show_invitation(ui: &Rc<Ui>, title: &str, heading: &str, says: &str, code: &s
     closes_on_escape(&win);
     win.present();
     // Not the invitation, which would show all of it marked.
+    done.grab_focus();
+}
+
+/// Where something asked for was not made: the service's refusal, whole,
+/// in a dialog of its own, under the heading the thing would have had.
+fn show_refused(ui: &Rc<Ui>, title: &str, heading: &str, why: &str) {
+    log_said(why);
+    let win = gtk::Window::builder()
+        .title(title)
+        .transient_for(&ui.window)
+        .modal(true)
+        .default_width(460)
+        .build();
+    let col = column(10);
+    margins(&col, 16, 16);
+    col.append(&label(heading, &["heading"]));
+    let said = label(why, &[]);
+    said.set_selectable(true);
+    said.set_focusable(false);
+    col.append(&said);
+    let done = gtk::Button::with_label("Done");
+    done.set_halign(gtk::Align::End);
+    done.add_css_class("suggested-action");
+    col.append(&done);
+    win.set_child(Some(&col));
+    let w = win.clone();
+    done.connect_clicked(move |_| w.close());
+    closes_on_escape(&win);
+    win.present();
     done.grab_focus();
 }
 
@@ -17229,17 +17290,23 @@ async fn follow_pairing(ui: &Rc<Ui>) {
     }
 }
 
-/// Back from the code on show: the service stops it (`pair-stop`, D315)
-/// and the start is shown; a service that does not know `pair-stop` is
-/// left all the same. Once the device is being added it is refused, said,
-/// and the page stays.
-fn leave_pairing(ui: &Rc<Ui>) {
+/// Back from the code on show, or from a pairing that failed: the service
+/// stops the code (`pair-stop`, D315) and clears the failure (D317), so
+/// that it does not come back when the window opens again; then the start
+/// is shown, or with `new_code` another code. A service that does not
+/// know `pair-stop`, or one from before D317, which keeps the failure, is
+/// left all the same (this window does not take a failure up as it
+/// opens). Once the device is being added it is refused, said, and the
+/// page stays.
+fn leave_pairing(ui: &Rc<Ui>, new_code: bool) {
     let ui = ui.clone();
     ui.setup.pair_back.set_sensitive(false);
+    ui.setup.pair_new.set_sensitive(false);
     glib::spawn_future_local(async move {
         let r = service::refused_typed(iface::PairStopArgs::new()).await;
         let s = &ui.setup;
         s.pair_back.set_sensitive(true);
+        s.pair_new.set_sensitive(true);
         let refused = r.as_ref().err().map(|e| (e.status, e.why.as_str()));
         if let Some(why) = model::pair_stop_stays(refused) {
             s.pair_said.set_text(&why);
@@ -17249,11 +17316,23 @@ fn leave_pairing(ui: &Rc<Ui>) {
         s.follow.set(s.follow.get() + 1);
         s.following.set(false);
         s.left.replace(Some(s.code.text().to_string()));
+        if new_code {
+            join_devices(&ui);
+            return;
+        }
         s.joining.set_text("");
         s.pair_said.set_visible(false);
         s.pair_new.set_visible(false);
         s.steps.set_visible_child_name("start");
     });
+}
+
+/// Whether the page shown is a pairing that failed (its "Show a new code"
+/// is shown then alone).
+fn failure_on_show(ui: &Ui) -> bool {
+    ui.whole.visible_child_name().as_deref() == Some("setup")
+        && ui.setup.steps.visible_child_name().as_deref() == Some("pairing")
+        && ui.setup.pair_new.is_visible()
 }
 
 fn add_device(ui: &Rc<Ui>) {
@@ -17316,9 +17395,11 @@ fn connect(ui: &Rc<Ui>) {
     let u = ui.clone();
     ui.setup
         .pair_back
-        .connect_clicked(move |_| leave_pairing(&u));
+        .connect_clicked(move |_| leave_pairing(&u, false));
     let u = ui.clone();
-    ui.setup.pair_new.connect_clicked(move |_| join_devices(&u));
+    ui.setup
+        .pair_new
+        .connect_clicked(move |_| leave_pairing(&u, true));
 
     let u = ui.clone();
     ui.people.connect_row_activated(move |_, r| {
