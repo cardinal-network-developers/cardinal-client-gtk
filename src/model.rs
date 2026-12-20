@@ -3448,7 +3448,8 @@ pub fn list_beneath(c: &Conversation) -> Option<String> {
 pub struct MemberNamed {
     pub lead: Named,
     /// The name the group gives them, with whose it is, where it is not
-    /// the one that leads.
+    /// the one that leads; of one whose name this device never heard, the
+    /// start of their id ([`unheard`]).
     pub beneath: Option<Named>,
     /// The name they give themselves, where another leads: a message's
     /// first in a run has it beneath.
@@ -3456,6 +3457,20 @@ pub struct MemberNamed {
     /// "Same name as …", where a warning stands.
     pub same: Option<String>,
     pub contact: bool,
+    /// Their name was never heard here ([`unheard`]).
+    pub unheard: bool,
+}
+
+impl MemberNamed {
+    /// How a sentence names them: the name that leads, and of one whose
+    /// name was never heard, the start of their id with it, so that two
+    /// are told apart there too: "someone in Deck (id 3fa2 91c0)".
+    pub fn said(&self) -> String {
+        match (&self.beneath, self.unheard) {
+            (Some(id), true) => format!("{} ({})", self.lead.name, id.name),
+            _ => self.lead.name.clone(),
+        }
+    }
 }
 
 /// In a group a contact leads with the name the person introduces them
@@ -3464,7 +3479,8 @@ pub struct MemberNamed {
 /// name they give themselves, in quotation marks. Beneath, the group's
 /// name for them, with whose it is. `group-members` gives the name each
 /// member gives themselves (`suggested`) of every member, contact or not
-/// (D283), so nothing more is asked.
+/// (D283), so nothing more is asked. One whose name this device has never
+/// heard, nor the group given, leads as someone in it ([`unheard`]).
 pub fn in_group(
     m: &iface::Member,
     group: &str,
@@ -3484,7 +3500,17 @@ pub fn in_group(
         match (theirs, shown) {
             (Some(t), _) => Named::theirs(t),
             (None, Some(s)) => Named::others(s, group),
-            (None, None) => Named::own(&m.name),
+            (None, None) => {
+                let (lead, id) = unheard(m, group);
+                return MemberNamed {
+                    lead,
+                    beneath: Some(id),
+                    self_given: None,
+                    same: same_name_line(m.same_name.as_deref().unwrap_or_default(), by),
+                    contact: false,
+                    unheard: true,
+                };
+            }
         }
     };
     let beneath = shown
@@ -3499,7 +3525,28 @@ pub fn in_group(
         self_given,
         same: same_name_line(m.same_name.as_deref().unwrap_or_default(), by),
         contact: m.contact && !m.you,
+        unheard: false,
     }
+}
+
+/// A member who is not a contact, and whose name this device has never
+/// heard: no name they gave themselves, and none the space gives them (an
+/// application's space gives none). The service calls them "Someone"; the
+/// window says where they are, "someone in Deck", and beneath, the start of
+/// their id, so that two such members are told apart. The service does
+/// not say who added a member, so "someone Ana added" cannot be said yet.
+pub fn unheard(m: &iface::Member, space: &str) -> (Named, Named) {
+    let space = space.trim();
+    let lead = if space.is_empty() {
+        "someone".to_owned()
+    } else {
+        format!("someone in {space}")
+    };
+    let id = hex::encode(&m.id[..4]);
+    (
+        Named::own(&lead),
+        Named::own(&format!("id {} {}", &id[..4], &id[4..])),
+    )
 }
 
 /// Who wrote a message in a group, by the member it came from: by its
@@ -5068,9 +5115,58 @@ pub fn host_button(name: &str) -> String {
     format!("Offer to keep {name}'s messages…")
 }
 
-/// Said to the host's person before they offer.
+/// Said to the host's person before they offer (D328): the contact's
+/// network learns where the serving devices are, which is more than their
+/// contacts: everyone in a space where they say yes to it.
 pub fn host_tells(name: &str) -> String {
-    format!("{name}'s contacts will learn where these devices are.")
+    format!(
+        "{name}'s network will learn where these devices are: {name}'s trusted contacts, and \
+         the people in any group or space where {name} says yes to it."
+    )
+}
+
+impl HostingList {
+    /// The contacts who keep this person's messages now, each with how
+    /// many of their devices keep them: what a yes by hand in a space
+    /// names besides the person's own always-on devices (D328). A device
+    /// that keeps no mail is named nowhere. The service gives another's
+    /// devices by the start of a key, not by name, so they are counted.
+    pub fn named_with_mine(&self) -> Vec<(String, usize)> {
+        self.hosting
+            .iter()
+            .filter(|h| !h.mine && h.accepted && !h.ended)
+            .map(|h| {
+                let mail = h
+                    .serving
+                    .iter()
+                    .filter(|d| d.services.iter().any(|s| s == "mailbox"))
+                    .count();
+                (h.name.trim().to_owned(), mail)
+            })
+            .filter(|(_, n)| *n > 0)
+            .collect()
+    }
+}
+
+/// Beside a yes by hand in `space` to sharing the always-on device, where
+/// a contact keeps the person's messages: whose devices the yes names too,
+/// so the person knows it points to a friend's home (D328).
+pub fn friends_named_line(named: &[(String, usize)], space: &str) -> Option<String> {
+    let devices: usize = named.iter().map(|(_, n)| n).sum();
+    let whose: Vec<String> = named.iter().map(|(who, _)| format!("{who}'s")).collect();
+    match devices {
+        0 => None,
+        1 => Some(format!(
+            "Sharing also names {} device that keeps your messages: the people in {space} will \
+             see where it is.",
+            whose[0]
+        )),
+        _ => Some(format!(
+            "Sharing also names {} devices that keep your messages: the people in {space} will \
+             see where they are.",
+            list_and(&whose)
+        )),
+    }
 }
 
 impl Hosting {
@@ -9382,6 +9478,47 @@ mod tests {
         );
     }
 
+    /// Round 1220f: a member whose name this device has never heard (an
+    /// application's space gives none) is "someone in Deck", told apart
+    /// from another such member by the start of their id beneath.
+    #[test]
+    fn someone_never_heard_is_said_where_they_are_and_told_apart() {
+        let none = |_: &iface::SameName| None;
+        let mut wes = group_member("Someone", 0x3f, false);
+        wes.id = [0x3f, 0xa2, 0x91, 0xc0, 1, 2, 3, 4];
+        let mut uma = wes.clone();
+        uma.id = [0x07, 0x00, 0xbe, 0xef, 1, 2, 3, 4];
+        let (w, u) = (in_group(&wes, "Deck", &none), in_group(&uma, "Deck", &none));
+        assert_eq!(w.lead, Named::own("someone in Deck"));
+        assert_eq!(w.lead, u.lead);
+        assert_eq!(w.beneath, Some(Named::own("id 3fa2 91c0")));
+        assert_eq!(
+            u.beneath.as_ref().map(Named::whole).as_deref(),
+            Some("id 0700 beef")
+        );
+        assert_ne!(w.beneath, u.beneath, "told apart");
+        assert!(!w.contact && w.self_given.is_none() && w.unheard);
+        assert_eq!(w.said(), "someone in Deck (id 3fa2 91c0)");
+        assert_eq!(unheard(&wes, " ").0, Named::own("someone"));
+        // A name heard, or the space's for them: that leads, as before.
+        wes.suggested = Some("Wes".into());
+        let heard = in_group(&wes, "Deck", &none);
+        assert_eq!(heard.lead, Named::theirs("Wes"));
+        assert_eq!(heard.said(), "Wes");
+        uma.shown = Some("Uma".into());
+        assert_eq!(
+            in_group(&uma, "Deck", &none).lead,
+            Named::others("Uma", "Deck")
+        );
+        // The person, and a contact, never.
+        let mut you = group_member("You", 3, false);
+        you.you = true;
+        assert_eq!(in_group(&you, "Deck", &none).lead, Named::own("You"));
+        let mut bo = group_member("Bo", 1, true);
+        bo.own = Some(true);
+        assert_eq!(in_group(&bo, "Deck", &none).lead, Named::own("Bo"));
+    }
+
     /// A message says who wrote it by that same leading name, with the
     /// same-name warning beside it in brackets; the writer is found by the
     /// name the service shows them by, and only where one member has it.
@@ -10836,7 +10973,8 @@ mod tests {
         assert_eq!(host_button("Grandma"), "Offer to keep Grandma's messages…");
         assert_eq!(
             host_tells("Grandma"),
-            "Grandma's contacts will learn where these devices are."
+            "Grandma's network will learn where these devices are: Grandma's trusted \
+             contacts, and the people in any group or space where Grandma says yes to it."
         );
         assert_eq!(
             can_host_line(&["Den".into()]),
@@ -10933,6 +11071,62 @@ mod tests {
             hosting: h,
             ..Default::default()
         }
+    }
+
+    /// D328: a yes by hand in a space names the devices of contacts that
+    /// keep the person's messages, and the window says whose they are.
+    #[test]
+    fn a_yes_by_hand_says_whose_devices_it_names() {
+        let who = "ab".repeat(32);
+        let none = listing(vec![
+            hosting(&who, false, false, &["mailbox"]),
+            hosting(&who, true, true, &["mailbox"]),
+            hosting(&who, false, true, &["relay"]),
+        ]);
+        assert!(
+            none.named_with_mine().is_empty(),
+            "offered only, the person's own hosting, or no mailbox: nothing named"
+        );
+        assert_eq!(friends_named_line(&[], "Club"), None);
+        let one = listing(vec![hosting(&who, false, true, &["mailbox", "relay"])]);
+        let named = one.named_with_mine();
+        assert_eq!(named, [("Daniel".to_owned(), 1)]);
+        assert_eq!(
+            friends_named_line(&named, "Club").as_deref(),
+            Some(
+                "Sharing also names Daniel's device that keeps your messages: the people in \
+                 Club will see where it is."
+            )
+        );
+        let mut two = hosting(&who, false, true, &["mailbox"]);
+        two.serving.push(Hostable {
+            name: "1a2b3c4d".into(),
+            services: vec!["mailbox".into()],
+            ..Default::default()
+        });
+        let mut ended = hosting(&who, false, true, &["mailbox"]);
+        ended.ended = true;
+        let named = listing(vec![two, ended]).named_with_mine();
+        assert_eq!(
+            friends_named_line(&named, "Deck").as_deref(),
+            Some(
+                "Sharing also names Daniel's devices that keep your messages: the people in \
+                 Deck will see where they are."
+            )
+        );
+        let mut ana = hosting(&who, false, true, &["mailbox"]);
+        ana.name = "Ana".into();
+        assert_eq!(
+            friends_named_line(
+                &listing(vec![one.hosting[0].clone(), ana]).named_with_mine(),
+                "Deck"
+            )
+            .as_deref(),
+            Some(
+                "Sharing also names Daniel's and Ana's devices that keep your messages: the \
+                 people in Deck will see where they are."
+            )
+        );
     }
 
     #[test]

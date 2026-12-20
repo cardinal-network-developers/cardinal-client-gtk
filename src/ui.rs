@@ -497,6 +497,9 @@ struct Chat {
     share_here: gtk::CheckButton,
     /// Under it: a yes that waits for the always-on device.
     share_waits: gtk::Label,
+    /// And whose devices a yes names besides the person's own: those of
+    /// contacts who keep their messages (D328).
+    share_names: gtk::Label,
     sharing: gtk::Box,
     /// For the group's owner and admins: whether their devices introduce
     /// people who ask, unasked (D167). Shown only where the service says.
@@ -2700,6 +2703,9 @@ fn build_chat() -> (adw::OverlaySplitView, Chat) {
     let share_waits = label("", &["dim-label", "small"]);
     share_waits.set_visible(false);
     sharing.append(&share_waits);
+    let share_names = label("", &["dim-label", "small"]);
+    share_names.set_visible(false);
+    sharing.append(&share_names);
     sharing.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     sharing.set_visible(false);
     group.append(&sharing);
@@ -2862,6 +2868,7 @@ fn build_chat() -> (adw::OverlaySplitView, Chat) {
         keep,
         share_here,
         share_waits,
+        share_names,
         sharing,
         introduce_unasked,
         leave,
@@ -8331,7 +8338,11 @@ fn offered_call_row(ui: &Rc<Ui>, o: &model::Offer) -> gtk::ListBoxRow {
     let join = |reach| Answer::Join(group_join(&o.group, reach));
     let no = ("No thanks", Answer::Decline(group_decline(&o.group)));
     let answers = if o.reach.ask {
-        let q = label(&o.reach.question(&o.name), &["dim-label", "caption"]);
+        let mut q = o.reach.question(&o.name);
+        if let Some(f) = friends_named(ui, &o.name) {
+            q = format!("{q} {f}");
+        }
+        let q = label(&q, &["dim-label", "caption"]);
         q.set_xalign(0.0);
         col.append(&q);
         vec![
@@ -9214,6 +9225,9 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
     let waits = c.reach.waits(&c.name);
     chat.share_waits.set_text(waits.as_deref().unwrap_or(""));
     chat.share_waits.set_visible(waits.is_some());
+    let names = friends_named(ui, &c.name);
+    chat.share_names.set_text(names.as_deref().unwrap_or(""));
+    chat.share_names.set_visible(names.is_some());
     // Shown only where there is one to share; and where it is shared or
     // waits, so that it can be stopped.
     chat.sharing
@@ -9821,7 +9835,7 @@ fn draw_hosting_of(ui: &Rc<Ui>, c: &Conversation) {
             .subtitle(why.clone().unwrap_or_else(|| model::host_tells(&c.name)))
             .activatable(why.is_none())
             .build();
-        r.set_subtitle_lines(3);
+        r.set_subtitle_lines(5);
         r.set_sensitive(why.is_none());
         let (u, c) = (ui.clone(), c.clone());
         r.connect_activated(move |_| host_dialog(&u, &c.id, &c.name, None));
@@ -10487,7 +10501,8 @@ fn draw_hosting_list(ui: &Rc<Ui>) {
 /// devices that can host do so (all of them, at first), each with whether it
 /// can be reached from outside, what it gives and sees, the envelopes that
 /// may wait for them and what is relayed for them a day; and, before it is
-/// offered, that their trusted contacts will learn where these devices are.
+/// offered, that their network will learn where these devices are: their
+/// trusted contacts, and the people in spaces where they say yes (D328).
 fn host_dialog(ui: &Rc<Ui>, who: &str, name: &str, standing: Option<model::Hosting>) {
     let list = ui.state.borrow().hosting.clone().unwrap_or_default();
     let title = model::host_button(name).trim_end_matches('…').to_owned();
@@ -10882,6 +10897,7 @@ fn draw_waiting(
         // The service says when the person has to be asked, and of what.
         if o.reach.ask {
             says.push(o.reach.question(&o.name));
+            says.extend(friends_named(ui, &o.name));
             let yes = (model::JOIN_SHARING, join(Some(true)));
             let without = (model::JOIN_NOT_SHARING, join(Some(false)));
             ask_one(&says, vec![yes, without, no]);
@@ -11605,6 +11621,7 @@ fn draw_app_offers(ui: &Rc<Ui>, offers: &[iface::AppOffer], what: &[String]) {
             );
         } else {
             says.push(model::share_question(&o.name, what));
+            says.extend(friends_named(ui, &o.name));
             waiting_card(
                 ui,
                 &says,
@@ -11664,9 +11681,10 @@ fn draw_invited(ui: &Rc<Ui>) {
 /// petname: they are shown by the name they give themselves until the
 /// person gives them one. Its inviter's notice goes once it is used. One
 /// their device no longer takes (a newer one took its place, node round
-/// 1220d) is hidden, and the newer one is accepted once it is listed, with
-/// no second notice (D324); if none comes within a while, the service's
-/// words are said. Any other failure is said, and the notice stays.
+/// 1220d) is hidden, and a newer one listed within a while is accepted,
+/// with no second notice (D324); if none comes, the service's words are
+/// said and the Accept holds no longer: one that comes later waits in
+/// Invitations. Any other failure is said, and the notice stays.
 fn accept_space_invitation(ui: &Rc<Ui>, id: [u8; 16], who: [u8; 8]) {
     let u = ui.clone();
     glib::spawn_future_local(async move {
@@ -11683,8 +11701,9 @@ fn accept_space_invitation(ui: &Rc<Ui>, id: [u8; 16], who: [u8; 8]) {
                 glib::timeout_add_local_once(
                     std::time::Duration::from_millis(crate::invited::NEWER_WITHIN_MS),
                     move || {
-                        if w.state.borrow_mut().invited.still_waiting(&who) {
+                        if w.state.borrow_mut().invited.lapsed(&who) {
                             say(&w, &e, None);
+                            refresh(&w);
                         }
                     },
                 );
@@ -11697,7 +11716,8 @@ fn accept_space_invitation(ui: &Rc<Ui>, id: [u8; 16], who: [u8; 8]) {
 
 /// The newer invitations to accept, of inviters whose older one the
 /// person accepted here and they no longer took: answered as they are
-/// listed, with no notice of their own.
+/// listed, with no notice of their own, until that Accept lapses
+/// ([`crate::invited::NEWER_WITHIN_MS`]).
 fn accept_newer_invitations(ui: &Rc<Ui>) {
     let todo = {
         let mut s = ui.state.borrow_mut();
@@ -12240,7 +12260,7 @@ async fn load_app_members(ui: &Rc<Ui>) {
         for untrusted in model::member_untrusted_lines(m) {
             words.append(&label(&untrusted, &["warning", "caption"]));
         }
-        let invite = invite_button(ui, &space, m, &n.lead.name, true, &words);
+        let invite = invite_button(ui, &space, m, &n.said(), true, &words);
         line.append(&words);
         if let Some(b) = invite {
             line.append(&b);
@@ -12531,7 +12551,7 @@ fn draw_members(ui: &Rc<Ui>, c: &Conversation, members: &[iface::Member]) {
         }
         // Someone in it who is not a contact (D324): Add as a contact, or,
         // once invited, that it waits, with Withdraw.
-        let invite = invite_button(ui, &group, m, &n.lead.name, c.open(), &words);
+        let invite = invite_button(ui, &group, m, &n.said(), c.open(), &words);
         line.append(&words);
         if let Some(b) = invite {
             line.append(&b);
@@ -13115,6 +13135,19 @@ async fn always_on_addresses() -> Vec<String> {
     hosts.into_iter().flat_map(|h| h.addresses).collect()
 }
 
+/// Whose devices a yes by hand in `space` names besides the person's own
+/// always-on devices: those of contacts who keep their messages (D328).
+fn friends_named(ui: &Ui, space: &str) -> Option<String> {
+    let named = ui
+        .state
+        .borrow()
+        .hosting
+        .as_ref()
+        .map(model::HostingList::named_with_mine)
+        .unwrap_or_default();
+    model::friends_named_line(&named, space)
+}
+
 /// New group: who is in it, the note that they see its whole history
 /// (D254), and, where the person has an always-on device, whether the
 /// group may see it, asked as it is made (D166, D182): unticked is the
@@ -13125,10 +13158,11 @@ fn new_group_asking(ui: &Rc<Ui>, what: Vec<String>) {
     let more = share.as_ref().map(|share| {
         let part = column(4);
         part.append(share);
-        let says = label(
-            &model::share_question("this group", &what),
-            &["dim-label", "small"],
-        );
+        let mut says = model::share_question("this group", &what);
+        if let Some(f) = friends_named(ui, "this group") {
+            says = format!("{says} {f}");
+        }
+        let says = label(&says, &["dim-label", "small"]);
         says.set_xalign(0.0);
         part.append(&says);
         part.upcast::<gtk::Widget>()

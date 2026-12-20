@@ -6,7 +6,7 @@
 //!
 //! Decides nothing: what to draw from what the service gave.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use cardinal_interface as iface;
 
@@ -144,9 +144,12 @@ pub fn no_longer_taken(why: &str) -> bool {
     why.contains(NO_LONGER_TAKEN)
 }
 
-/// How long the window waits, after an invitation was no longer taken,
-/// for a newer one from the same inviter before it says why nothing
-/// happened. It still answers a newer one that comes later.
+/// How long the person's Accept holds, after the invitation they accepted
+/// was no longer taken: a newer one from the same inviter listed within
+/// it replaced the older, and is accepted (round 1220d's race). Then the
+/// window says why nothing happened, and the Accept holds no longer: one
+/// that comes later (after a withdrawal) waits in Invitations, with no
+/// notice of its own, since the inviter's one notice was given (D324).
 pub const NEWER_WITHIN_MS: u64 = 30_000;
 
 /// What `watch` event 8 told: who invited the person, by the start of
@@ -180,9 +183,9 @@ pub struct Notices {
     gone: HashSet<[u8; 16]>,
     /// Inviters whose invitation the person accepted here, which they no
     /// longer took: the newer one from them is accepted as it is listed,
-    /// with no notice of it (D324: one notice per inviter). With whether
-    /// the person was told why nothing happened yet.
-    accepting: HashMap<[u8; 8], bool>,
+    /// with no notice of it (D324: one notice per inviter), until the
+    /// Accept lapses ([`Notices::lapsed`]).
+    accepting: HashSet<[u8; 8]>,
 }
 
 impl Notices {
@@ -208,7 +211,7 @@ impl Notices {
     /// ([`Notices::newer_to_accept`]).
     pub fn no_longer_taken(&mut self, identity: [u8; 8], id: [u8; 16]) {
         self.gone.insert(id);
-        self.accepting.entry(identity).or_insert(false);
+        self.accepting.insert(identity);
     }
 
     /// Whether this invitation is one its inviter no longer takes: not
@@ -227,7 +230,7 @@ impl Notices {
         listed: &[iface::SpaceInvitation],
     ) -> Vec<([u8; 8], [u8; 16])> {
         let mut out = Vec::new();
-        for who in self.accepting.keys() {
+        for who in &self.accepting {
             let newest = listed
                 .iter()
                 .filter(|i| !i.mine && i.identity.starts_with(who) && !self.gone.contains(&i.id))
@@ -242,17 +245,18 @@ impl Notices {
         out
     }
 
-    /// Of those the person accepted and that were no longer taken, whether
-    /// `identity`'s is still waiting for a newer one, not yet said: said
-    /// once, after [`NEWER_WITHIN_MS`].
-    pub fn still_waiting(&mut self, identity: &[u8; 8]) -> bool {
-        match self.accepting.get_mut(identity) {
-            Some(said @ false) => {
-                *said = true;
-                true
-            }
-            _ => false,
+    /// [`NEWER_WITHIN_MS`] after `identity`'s invitation was no longer
+    /// taken: where no newer one was accepted meanwhile, the person's
+    /// Accept lapses, and whether to say why nothing happened (once). Their
+    /// notice was answered by that Accept, so it goes: one written later,
+    /// after a withdrawal, is no replacement; it is not accepted, and waits
+    /// in Invitations with no notice, the inviter's one notice given (D324).
+    pub fn lapsed(&mut self, identity: &[u8; 8]) -> bool {
+        if !self.accepting.remove(identity) {
+            return false;
         }
+        self.waiting.retain(|t| &t.identity != identity);
+        true
     }
 
     /// The notices that stand, against what `space-invitations` lists:
@@ -274,7 +278,7 @@ impl Notices {
         let mut out = Vec::new();
         for t in &self.waiting {
             // Accepted here: the newer one is answered, not noticed again.
-            if self.accepting.contains_key(&t.identity) {
+            if self.accepting.contains(&t.identity) {
                 continue;
             }
             let Some(i) = from(&t.identity) else {
@@ -448,8 +452,6 @@ mod tests {
             n.newer_to_accept(std::slice::from_ref(&old)).is_empty(),
             "nothing newer yet"
         );
-        assert!(n.still_waiting(&[2; 8]), "said once");
-        assert!(!n.still_waiting(&[2; 8]));
         let mut newer = old.clone();
         newer.id = [7; 16];
         let both = [old.clone(), newer.clone()];
@@ -459,10 +461,7 @@ mod tests {
         );
         assert_eq!(n.newer_to_accept(&both), [([2; 8], [7; 16])]);
         assert!(n.newer_to_accept(&both).is_empty(), "given once");
-        assert!(
-            !n.still_waiting(&[2; 8]),
-            "nothing more to say once answered"
-        );
+        assert!(!n.lapsed(&[2; 8]), "nothing to say once answered");
         // Accepted: the notice goes for good.
         n.answered(&[2; 8]);
         assert!(n.standing(&both).is_empty());
@@ -478,5 +477,44 @@ mod tests {
         let mut again = cy.clone();
         again.id = [9; 16];
         assert_eq!(m.newer_to_accept(&[cy, again]), [([4; 8], [9; 16])]);
+    }
+
+    /// Round 1220f: the person's Accept holds only for a replacement. Once
+    /// it lapses ([`NEWER_WITHIN_MS`] with nothing newer), the words are
+    /// said once, the notice is gone for good, and an invitation from that
+    /// inviter written later (after a withdrawal) is neither accepted nor
+    /// noticed: it waits in Invitations, where Accept works as ever.
+    #[test]
+    fn an_accept_holds_only_for_a_replacement() {
+        let mut n = Notices::default();
+        n.invited(told(2));
+        let old = listed(2, false, "Club");
+        n.no_longer_taken([2; 8], old.id);
+        assert!(n.standing(&[]).is_empty(), "withdrawn: nothing listed");
+        assert!(n.lapsed(&[2; 8]), "said once");
+        assert!(!n.lapsed(&[2; 8]));
+        let mut later = old.clone();
+        later.id = [7; 16];
+        assert!(
+            n.newer_to_accept(&[later.clone()]).is_empty(),
+            "written after the Accept lapsed: not accepted"
+        );
+        assert!(
+            n.standing(&[later.clone()]).is_empty(),
+            "nor a second notice"
+        );
+        assert!(!n.invited(told(2)), "told of them again: nothing");
+        assert!(n.standing(&[later.clone()]).is_empty());
+        assert!(!n.is_gone(&later.id), "listed in Invitations, to accept");
+        // Within the while, the newer one is accepted, and nothing is said.
+        let mut m = Notices::default();
+        m.invited(told(4));
+        let cy = listed(4, false, "Choir");
+        m.no_longer_taken([4; 8], cy.id);
+        let mut newer = cy.clone();
+        newer.id = [9; 16];
+        assert_eq!(m.newer_to_accept(&[cy, newer]), [([4; 8], [9; 16])]);
+        m.answered(&[4; 8]);
+        assert!(!m.lapsed(&[4; 8]), "accepted: nothing to say");
     }
 }

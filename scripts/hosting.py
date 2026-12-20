@@ -11,8 +11,9 @@ Daniel's messages…" is greyed, with why in the service's words, and
 Connection says whether he can be reached now. In Daniel's Details for
 Grandma, "Offer to keep Grandma's messages…" opens the offer: both his
 devices, ticked, each with how it is reached, what it gives and what it
-sees, the waiting messages, and that her contacts will learn where they
-are; he gives 100 and offers, and is told what she is told the devices
+sees, the waiting messages, and that her network will learn where they
+are: her trusted contacts, and the people in any group or space where she
+says yes to it (D328); he gives 100 and offers, and is told what she is told the devices
 see. Her window shows the offer with what his devices see, and she accepts
 there. In Preferences › Helping others his list says whose messages he
 keeps, on what, the quota, and each device serving her with what it gives;
@@ -20,7 +21,10 @@ he changes the quota there (Change…, 300). Grandma ends it from her
 Connection page (End hosting, confirmed); he offers again and she accepts
 through the service, and he ends it from his list; he offers once more on
 Den alone, and her window says Den keeps no mail for her, and she declines
-there. Each step is judged by what the services hold, with screenshots.
+there. He offers on his first once more and she accepts; with an
+always-on device of her own, the group Porch he makes asks her whether to
+share it, and says a yes names his device too (D328). Each step is judged
+by what the services hold, with screenshots.
 Same isolation as scene.py.
 
     scripts/hosting.py [shots-directory]
@@ -184,8 +188,11 @@ def main():
               SESSIONS in shown)
         check("each says what it sees, in the service's words",
               by_name["Den"]["sees"] in shown and by_name[first]["sees"] in shown)
-        check("before offering, it says her contacts will learn where they are",
-              f"{her}'s contacts will learn where these devices are." in shown)
+        check("before offering, it says her network will learn where they are: her trusted "
+              "contacts, and the people in spaces where she says yes (D328)",
+              f"{her}'s network will learn where these devices are: {her}'s trusted contacts, and "
+              f"the people in any group or space where {her} says yes to it." in shown
+              or print("  ", shown))
         typed(d, "Waiting messages, at most", title, "100")
         time.sleep(0.6)
         d.shot("hosting-2-daniel-offer.png")
@@ -290,6 +297,26 @@ def main():
         time.sleep(1.5)
         g.shot("hosting-8-grandma-declined.png")
         d.shot("hosting-9-daniel-none.png")
+
+        # D328: Daniel keeps her messages again, on his first device. Once
+        # she has an always-on device of her own, a group he makes asks her
+        # whether to share it, and says whose device a yes names too.
+        daniel.ask({"cmd": "host-offer", "who": her, "devices": [first]})
+        until_true(lambda: hostings(grandma, False), 30)
+        grandma.ask({"cmd": "host-accept", "who": him})
+        check("offered on his first alone, and accepted, through the services",
+              until_true(lambda: [h["accepted"] for h in hostings(daniel, True)] == [True], 30))
+        grandma.ask({"cmd": "conditions", "plugged_in": True, "metered": False})
+        grandma.cli("host", "--address", f"127.0.0.1:{grandma.port}")
+        daniel.ask({"cmd": "group-create", "name": "Porch", "people": [her]})
+        names = (f"Sharing also names {him}'s device that keeps your messages: the people in Porch "
+                 "will see where it is.")
+        check("Grandma, asked whether to share her always-on device with Porch, is told that a yes "
+              f"names {him}'s device too",
+              until_true(lambda: any(names in l for l in lines(g, "Cardinal Contact")), 90)
+              or print("  ", lines(g, "Cardinal Contact")))
+        time.sleep(1)
+        g.shot("hosting-10-grandma-names-his.png")
     except SystemExit as stopped:
         check(f"stopped: {stopped.code}", False)
     except Exception:
