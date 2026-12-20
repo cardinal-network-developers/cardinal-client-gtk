@@ -662,9 +662,24 @@ pub const PAIR_AT_SAYS: &str =
 /// The field's placeholder: an address and a port, as `pair-show` gives them.
 pub const PAIR_AT_PLACEHOLDER: &str = "IP:PORT";
 
+/// Under the invitation's address, under "Advanced": where it is left
+/// empty, the invitation names the always-on device, else this one at its
+/// local network's or VPN's address, never one others cannot reach; with
+/// neither, the service refuses, saying why (D316).
+pub const INVITE_AT_EMPTY: &str = "Left empty, your always-on device answers. With none, this \
+    device does, on its local network or VPN.";
+
+/// Where a pairing code is shown with no address (D316: the device is on
+/// no local network or VPN another can reach it on): the code is still
+/// found without one.
+pub const PAIR_NO_ADDRS: &str = "This device has no address to give. Your other device can \
+    still find it by itself: on the same local network, or over Bluetooth.";
+
 /// Where a pairing code is shown, under "Advanced": what is said of this
-/// device's addresses (`pair-show`, `addrs`), then each on its own line.
-/// None given, it is said there are none.
+/// device's addresses (`pair-show`, `addrs`), then each on its own line,
+/// in the service's order, none left out. None given, which a device on
+/// no local network or VPN gives (D316), it is said the code is found
+/// without one ([`PAIR_NO_ADDRS`]).
 pub fn pair_addrs_lines(addrs: &[String]) -> Vec<String> {
     let addrs: Vec<String> = addrs
         .iter()
@@ -672,7 +687,7 @@ pub fn pair_addrs_lines(addrs: &[String]) -> Vec<String> {
         .filter(|a| !a.is_empty())
         .collect();
     if addrs.is_empty() {
-        return vec!["This device has no address to give.".to_owned()];
+        return vec![PAIR_NO_ADDRS.to_owned()];
     }
     let mut lines = vec![
         "If your other device cannot find this one, give it one of these addresses.".to_owned(),
@@ -9964,14 +9979,9 @@ mod tests {
                 "[fd00::7]:41234",
             ]
         );
-        assert_eq!(
-            pair_addrs_lines(&[]),
-            ["This device has no address to give."]
-        );
-        assert_eq!(
-            pair_addrs_lines(&[" ".to_owned()]),
-            ["This device has no address to give."]
-        );
+        assert_eq!(pair_addrs_lines(&[]), [PAIR_NO_ADDRS]);
+        assert_eq!(pair_addrs_lines(&[" ".to_owned()]), [PAIR_NO_ADDRS]);
+        assert!(PAIR_NO_ADDRS.contains("local network") && PAIR_NO_ADDRS.contains("Bluetooth"));
     }
 
     /// Leaving the page with a code on show (D315): the page goes where

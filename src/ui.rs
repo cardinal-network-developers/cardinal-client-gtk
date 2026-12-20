@@ -3824,10 +3824,7 @@ fn build_add() -> (gtk::ScrolledWindow, Add) {
     address.set_placeholder_text(Some("203.0.113.9:7171"));
     address.update_property(&[Property::Label("Where they can reach this device")]);
     advanced.append(&address);
-    advanced.append(&label(
-        "Left empty, your always-on device answers, or this one on this network if you have none.",
-        &["dim-label", "caption"],
-    ));
+    advanced.append(&label(model::INVITE_AT_EMPTY, &["dim-label", "caption"]));
     let more = gtk::Expander::new(Some("Advanced"));
     more.set_child(Some(&advanced));
     invite.append(&more);

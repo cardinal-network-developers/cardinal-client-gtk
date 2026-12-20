@@ -107,14 +107,6 @@ def first_run(root, out, env):
         fresh.stop()
 
 
-def udp_ports(pid):
-    """The UDP ports a process has open on loopback, or on every address: a
-    service up to 0.1.28 shows a code there whatever it listens on."""
-    r = subprocess.run(["ss", "-lunpH"], capture_output=True, text=True, timeout=10)
-    return {line.split()[3].rsplit(":", 1)[1] for line in r.stdout.splitlines()
-            if f"pid={pid}," in line and line.split()[3].startswith(("127.0.0.1:", "0.0.0.0:"))}
-
-
 def joining(root, out, env, ana):
     """A new device of Ana's, from its welcome page, shows a code; Ana's
     device types it and chooses that it joins as an admin. The new device
@@ -134,16 +126,18 @@ def joining(root, out, env, ana):
         tap("This device's name")
         key("ctrl+a")
         type_text("second")
-        before = udp_ports(new.proc.pid)
         tap("Show the code")
         until(lambda: new.ask({"cmd": "pair-status"}).get("state") == "showing", "the code shows", 15)
-        code = new.ask({"cmd": "pair-status"})["code"]
+        showing = new.ask({"cmd": "pair-status"})
+        code = showing["code"]
         time.sleep(0.5)
         shot(out / "joining-1-code.png")
-        # The code's own port: new since Show the code, and not mDNS's.
-        ports = sorted(udp_ports(new.proc.pid) - before - {"5353"})
-        check("the new device's window shows a code to type", bool(code) and ports or print("  ports:", ports))
-        typer = subprocess.Popen([scene.BIN, "pair", code, "--admin", "--at", f"127.0.0.1:{ports[0]}"],
+        # Typed at an address the code's own list gives (D316): the one on
+        # loopback, where the new device's service listens, as given.
+        at = scene.reachable(showing.get("addrs"))
+        check("the new device's window shows a code to type, at an address its list gives",
+              bool(code) and at or print("  addrs:", showing.get("addrs")))
+        typer = subprocess.Popen([scene.BIN, "pair", code, "--admin", "--at", at or ""],
                                  env=ana.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         seen = None
         end = time.time() + 30

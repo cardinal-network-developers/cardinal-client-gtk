@@ -125,7 +125,15 @@ def free_port():
 
 
 class Person:
-    def __init__(self, root, name):
+    """A service of its own. Each listens on loopback, at its port, as
+    given (`--listen`), so that a code shows that address alone and an
+    invitation names it (D316: a service that listens on one address
+    names that address, as given). `listen` and `env` change that for a
+    test of the addresses a device offers: listening on 0.0.0.0 with
+    CARDINAL2_TEST_INTERFACES naming the device's interfaces (debug
+    builds only), it offers what those interfaces give."""
+
+    def __init__(self, root, name, listen="127.0.0.1", env=None):
         self.name = name
         self.home = Path(root) / name
         self.home.mkdir()
@@ -149,9 +157,10 @@ class Person:
             # asked through loopback, where nothing answers.
             "CARDINAL2_TEST_MDNS_INTERFACE": "127.0.0.1",
             "ALL_PROXY": "http://127.0.0.1:9",
+            **(env or {}),
         }
         self.proc = subprocess.Popen(
-            [BIN, "daemon", "--no-discovery", "--listen", f"127.0.0.1:{self.port}", "--mount", str(self.mount)],
+            [BIN, "daemon", "--no-discovery", "--listen", f"{listen}:{self.port}", "--mount", str(self.mount)],
             env=self.env,
             stdout=open(self.home / "log", "wb"),
             stderr=subprocess.STDOUT,
@@ -192,6 +201,17 @@ class Person:
             self.proc.wait(10)
         except subprocess.TimeoutExpired:
             self.proc.kill()
+
+
+def reachable(addrs):
+    """Of the addresses a code shows (`pair-show` or `pair-status`
+    `addrs`), the one this run's devices reach it at: the first on
+    loopback, where every service here listens. None where the list gives
+    none; never one the list does not give."""
+    for a in addrs or []:
+        if a.rsplit(":", 1)[0] == "127.0.0.1":
+            return a
+    return None
 
 
 def until(f, what, secs=30):

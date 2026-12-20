@@ -1327,6 +1327,75 @@ mod tests {
             [r#"{0: 16, 1: "4-amber-harbor-quiet", 2: "10.8.0.2:41234", 3: 1}"#]
         );
     }
+
+    /// A device on no local network or VPN shows its code with no address
+    /// (D316), as the service writes it: read, and said as found without
+    /// one; a window opened again takes up that code with none too. Where
+    /// there are several, each is shown in the service's order.
+    #[test]
+    fn a_code_with_no_address_is_read_and_said_found_without_one() {
+        use cardinal_interface::PairShowArgs;
+        let none = PairShowArgs::new().reply_bytes(iface::PairShowReply {
+            code: "4-amber-harbor-quiet".into(),
+            addrs: Vec::new(),
+        });
+        let (s, served) = scripted("no-addrs", vec![none]);
+        let shown = whole_on(&s, &crate::ui::pair_show("Ana's laptop")).unwrap();
+        assert_eq!(shown.code, "4-amber-harbor-quiet");
+        assert!(shown.addrs.is_empty());
+        assert_eq!(asked(s, served), [r#"{0: 14, 2: "Ana's laptop"}"#]);
+        assert_eq!(
+            crate::model::pair_addrs_lines(&shown.addrs),
+            [crate::model::PAIR_NO_ADDRS]
+        );
+        let mut on_show = new!(iface::Pairing {
+            state: "showing".into()
+        });
+        on_show.code = Some("4-amber-harbor-quiet".into());
+        on_show.addrs = Some(Vec::new());
+        assert_eq!(
+            crate::model::pairing_on_show(Some(&on_show), None),
+            Some(("4-amber-harbor-quiet".to_owned(), Vec::new()))
+        );
+        let two = PairShowArgs::new().reply_bytes(iface::PairShowReply {
+            code: "4-amber-harbor-quiet".into(),
+            addrs: vec!["172.20.0.20:41234".into(), "10.232.202.250:41234".into()],
+        });
+        let (s, served) = scripted("two-addrs", vec![two]);
+        let shown = whole_on(&s, &crate::ui::pair_show("")).unwrap();
+        drop(asked(s, served));
+        assert_eq!(
+            crate::model::pair_addrs_lines(&shown.addrs)[1..],
+            ["172.20.0.20:41234", "10.232.202.250:41234"]
+        );
+    }
+
+    /// Without a host and on no local network or VPN, an invitation is
+    /// refused (D316), in words that name no command: said as said. With
+    /// the address typed under Advanced, it is sent and made.
+    #[test]
+    fn an_invitation_refused_for_no_address_is_said_and_one_typed_is_sent() {
+        const NONE_TO_OFFER: &str = "this device is on no local network or VPN another device \
+             can reach it on, and without a host an invitation is only for someone on the same \
+             local network or VPN as the device it names. Invite from a device that is on one, \
+             make one of your devices a host, or give the address this device is reached at.";
+        let (s, served) = scripted(
+            "no-address",
+            vec![cardinal_interface::error_reply(1, NONE_TO_OFFER)],
+        );
+        let e = whole_on(&s, &crate::ui::invite_for(false, "", "Bo")).unwrap_err();
+        assert_eq!((e.status, e.why.as_str()), (1, NONE_TO_OFFER));
+        assert!(!e.why.contains("cardinal2") && !e.why.contains("--"));
+        assert_eq!(asked(s, served), [r#"{0: 42, 3: 0, 5: "Bo"}"#]);
+        let made = Record::new().with(0, 0u64).with(2, "cardinal:abc");
+        let (s, served) = scripted("typed", vec![made.encode()]);
+        let invite = crate::ui::invite_for(false, "203.0.113.9:7171", "");
+        assert_eq!(whole_on(&s, &invite).unwrap().code, "cardinal:abc");
+        assert_eq!(
+            asked(s, served),
+            [r#"{0: 42, 1: "203.0.113.9:7171", 3: 0}"#]
+        );
+    }
 }
 
 /// The window's old way of reading a conversation back from the newest,

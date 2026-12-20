@@ -331,17 +331,18 @@ def main():
             tap(a, "Pair it again", "Pair this device again")
         check("on her word, the laptop starts again with no identity, keeping what it holds, and shows a code",
               until_true(lambda: pairing(ana).get("state") == "showing", 90))
-        code = ana.ask({"cmd": "pair-status"}).get("code") or ""
-        # The code's own port (scripts/drive.py): the laptop's service is
-        # the same process, started again in place.
-        ports = sorted(drive.udp_ports(ana.proc.pid) - {"5353", str(ana.port)})
+        showing = ana.ask({"cmd": "pair-status"})
+        code = showing.get("code") or ""
+        # Where the code's list says it is (D316): on loopback, where the
+        # laptop's service listens, as given.
+        at = scene.reachable(showing.get("addrs")) or ""
         check("its window shows the code, under the name it had",
               until_true(lambda: code and code in lines(a), 30)
               and ana.ask({"cmd": "status"}).get("name") == ana_device)
         a.shot("recovering-14-laptop-code.png")
         # Typed on the new device; with no local discovery in a test, by
         # the CLI, with where the laptop listens.
-        typed = subprocess.run([BIN, "pair", code, "--at", f"127.0.0.1:{ports[0] if ports else 0}"],
+        typed = subprocess.run([BIN, "pair", code, "--at", at],
                                env=new.env, capture_output=True, text=True, timeout=60)
         print("pair:", typed.stdout.strip(), typed.stderr.strip(), flush=True)
         check("the new device adds it again, by the same name",

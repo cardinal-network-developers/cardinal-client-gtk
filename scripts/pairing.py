@@ -182,7 +182,7 @@ def main():
         check("Advanced, opened, offers the other device's address",
               guardians.until_true(lambda: shown(A, AT_FIELD), 10) and AT_SAYS in lines(A))
         guardians.tap(A, AT_FIELD, TITLE)
-        type_text(A, addrs[0] if addrs else "")
+        type_text(A, scene.reachable(addrs) or "")
         time.sleep(0.4)
         A.shot("gtk2-14-type-open.png")
         guardians.tap(A, "Add", TITLE)

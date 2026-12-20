@@ -294,8 +294,10 @@ devices", `pair-type` `admin`). The new device, waiting, says the power it
 will join at (`pair-status` `power`), and says it again once joined.
 Where one device cannot find the other (another network, a VPN), both
 sides have a closed "Advanced": where the code is shown, this device's
-addresses (`pair-show` `addrs`), one to a line to copy, or that there are
-none; where a code is typed (Your devices, and step 5's pair again), the
+addresses (`pair-show` `addrs`), one to a line to copy, each the service
+gives and in its order; or, where it gives none (D316: the device is on
+no local network or VPN), that the other device can still find this one
+by itself, on the same local network or over Bluetooth; where a code is typed (Your devices, and step 5's pair again), the
 other device's address as `IP:PORT` (`pair-type` `at`), sent only when
 typed. A refusal is shown as the service says it. The page with the code,
 and the step that names the device before it, each have Back to the
@@ -363,7 +365,11 @@ to update (D132).
 ## Invitations and programs (from interface 4)
 
 What the simplified specification brought (D102 to D113, interface 4 on
-the 1 line) is always offered. Invite someone asks, optionally, who it is for: the name
+the 1 line) is always offered. Under Advanced, an invitation's address
+may be typed (`invite` `address`); left empty, the always-on device is
+named, else this device at its local network's or VPN's address, and on
+neither the service refuses, in words the window shows as said (D316).
+Invite someone asks, optionally, who it is for: the name
 goes with the invitation as `meant_for`, is never sent, and is what the
 person's service calls whoever uses it; the window then says "Your
 invitation for Bob is ready." When it is used by someone who calls
@@ -769,6 +775,11 @@ clients.md's step 7, and what comes with removing a lost device:
                            # its address finds nothing); the window opened again shows the
                            # code on show and its addresses, follows it to a failure (typed
                            # wrong too often) and offers "Show a new code", which pairs
+    scripts/pair_addrs.py  # the addresses a device offers (D316), services on 0.0.0.0 told
+                           # their interfaces: a local network's then a VPN's shown under
+                           # Advanced, never loopback or a carrier's; none, said found
+                           # without one; an invitation refused for no address, said as
+                           # said, then made with the address typed, and used; three shots
     scripts/names.py       # set up with a person's name, the device named after the machine;
                            # your name changed in Preferences' Profile; a contact's name cleared
                            # to theirs; a picture from the conversation, and one from Files,

@@ -107,7 +107,7 @@ def main():
         check("the service stopped the code: pair-status says idle, with no addresses",
               st.get("state") == "idle" and "addrs" not in st or print("  ", st))
         check("and status has no pairing", "pairing" not in new.ask({"cmd": "status"}))
-        old = ana.ask({"cmd": "pair-type", "code": code, "at": first["addrs"][0]})
+        old = ana.ask({"cmd": "pair-type", "code": code, "at": scene.reachable(first["addrs"])})
         print(f"  the old code typed at its address: {old.get('error')!r}", flush=True)
         check("the old code typed at its address finds nothing", old.get("ok") is False)
         time.sleep(2.5)
@@ -138,7 +138,7 @@ def main():
         # Typed wrong too often: the window that took it up follows it.
         bad = wrong(second["code"])
         for i in range(TRIES):
-            r = ana.ask({"cmd": "pair-type", "code": bad, "at": second["addrs"][0]})
+            r = ana.ask({"cmd": "pair-type", "code": bad, "at": scene.reachable(second["addrs"])})
             print(f"  wrong code {i + 1}: {r.get('error')!r}", flush=True)
         until(lambda: pair_status(new).get("state") == "failed", "the pairing fails", 30)
         why = pair_status(new).get("error") or ""
@@ -162,7 +162,7 @@ def main():
               third["code"] != second["code"]
               and guardians.until_true(lambda: third["code"] in lines(N), 10)
               and not shown(N, NEW_CODE))
-        r = ana.ask({"cmd": "pair-type", "code": third["code"], "at": third["addrs"][0]})
+        r = ana.ask({"cmd": "pair-type", "code": third["code"], "at": scene.reachable(third["addrs"])})
         check("Ana's device takes the new code", r.get("ok") is not False or print("  ", r))
         until(lambda: new.ask({"cmd": "status"}).get("identity"), "the new device joins", 60)
         check("the new device joins Ana's",
