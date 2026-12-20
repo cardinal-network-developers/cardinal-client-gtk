@@ -581,6 +581,48 @@ fn group_requests_say_what_they_said_by_name() {
     );
 }
 
+/// Members of a shared space who are not contacts are named by their ids,
+/// never by a name (round 1220d, "Found on the way" 1: `space-invite`'s
+/// `who` "Carl" found nobody): Add as a contact, Withdraw and accepting,
+/// an application's space's members, and whom leaving one makes admins.
+#[test]
+fn members_who_are_not_contacts_are_named_by_their_ids() {
+    let gb = gb();
+    let space = api::id(&g());
+    same(
+        named!({"cmd": "space-invite", "space": space.clone(), "who": api::id(P)}),
+        ui::space_invite(&gb, &p()),
+    );
+    same(
+        named!({"cmd": "space-invitation-accept", "id": api::id(M)}),
+        ui::space_invitation_accept(&m()),
+    );
+    same(
+        named!({"cmd": "space-invitation-withdraw", "id": api::id(M)}),
+        ui::space_invitation_withdraw(&m()),
+    );
+    same(
+        named!({"cmd": "app-members", "space": space.clone()}),
+        ui::app_members(&gb),
+    );
+    same(
+        named!({"cmd": "app-leave", "space": space.clone()}),
+        ui::app_leave(&gb, &[], false),
+    );
+    let mut old = named!({"cmd": "app-leave", "space": space, "anyway": true});
+    old["admins"] = Value::List(vec![api::id(P), api::id(Q)]);
+    same(old, ui::app_leave(&gb, &[p(), q()], true));
+    let typed = ui::app_leave(&gb, &[p()], false);
+    assert!(
+        typed
+            .admins
+            .iter()
+            .flatten()
+            .all(|a| matches!(a, iface::typed::Reference::Id(_))),
+        "never by name"
+    );
+}
+
 /// What the window asks about a message: a reaction given or taken back,
 /// one taken back for everyone, one's own changed, a file that came with
 /// one saved; in a person's conversation and a group's, and by a key the

@@ -33,6 +33,10 @@ pub struct Refused {
     pub at: Option<u64>,
     /// And by its id, where its records have one.
     pub id: Option<Vec<u8>>,
+    /// Of a leaving that asks first: whom the person may choose to look
+    /// after it, each by the start of their id and the name this person
+    /// sees, so that the choice names them by their id.
+    pub choose_admins: Vec<([u8; 8], String)>,
 }
 
 impl Refused {

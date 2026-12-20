@@ -606,6 +606,20 @@ fn refusal(name: &str, status: u64, r: &Record) -> Refused {
             .get("id")
             .and_then(Value::as_str)
             .and_then(|h| hex::decode(h).ok()),
+        // and whom a leaving that asks first lets the person choose
+        choose_admins: said
+            .get("choose_admins")
+            .and_then(Value::as_array)
+            .map(|l| {
+                l.iter()
+                    .filter_map(|s| {
+                        let id = s.get("id").and_then(Value::as_str)?;
+                        let id: [u8; 8] = hex::decode(id).ok()?.try_into().ok()?;
+                        Some((id, s.get("name").and_then(Value::as_str)?.to_owned()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
     }
 }
 

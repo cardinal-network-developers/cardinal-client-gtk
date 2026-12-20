@@ -32,6 +32,8 @@ mod steps_ui;
 
 /// How long a note stays up.
 const NOTE_FOR: u64 = 7;
+/// The most characters a note's line holds before it goes on to the next.
+const NOTE_WIDTH: i32 = 40;
 /// How many pixels each square of a QR code takes on screen.
 const QR_PIXELS: usize = 4;
 
@@ -149,6 +151,10 @@ struct State {
     /// The Invitations dialog while it is open, with its list, drawn
     /// again as what is listed changes.
     invitations_open: Option<(adw::Dialog, gtk::Box)>,
+    /// The members of an application's space the person took, while their
+    /// dialog is open from Preferences › Programs (`app-members`, 236):
+    /// drawn again as they, or the person's invitations, change.
+    app_members_open: Option<AppMembersOpen>,
     /// The spaces `status` says this device cannot read what is new in.
     locked_you: Vec<iface::SpaceShown>,
     /// What `status` says while it is so, each a card above the chats:
@@ -4899,6 +4905,7 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
             invited: Default::default(),
             space_invitations: Vec::new(),
             invitations_open: None,
+            app_members_open: None,
             locked_you: Vec::new(),
             trust_lines: Vec::new(),
             locked: None,
@@ -6032,6 +6039,17 @@ fn note(ui: &Rc<Ui>, text: &str, undo: Option<String>, button: Option<NoteButton
         .title(text)
         .timeout(NOTE_FOR as u32)
         .build();
+    // Whole, on as many lines as it takes: libadwaita's own title is one
+    // line, cut short, and what the service says is often longer ("this
+    // space needs a new key, and this device does not yet know …"). Bounded
+    // across, so that a long note never widens the window.
+    let title = gtk::Label::new(Some(text));
+    title.add_css_class("heading");
+    title.set_xalign(0.0);
+    title.set_wrap(true);
+    title.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    title.set_max_width_chars(NOTE_WIDTH);
+    toast.set_custom_title(Some(&title));
     if let Some((words, then)) = button {
         toast.set_button_label(Some(words));
         toast.connect_button_clicked(move |_| then());
@@ -6251,8 +6269,11 @@ fn note_places_in(
                 // Scrolled out of its list's view: to be scrolled to first.
                 "in_view": in_view,
             });
-            if selectable.is_some() {
+            if let Some(l) = selectable {
                 place["label"] = serde_json::json!(true);
+                // Whether it is shown cut short, with an ellipsis: not as
+                // it is.
+                place["cut"] = serde_json::json!(l.layout().is_ellipsized());
             }
             // A note at the bottom covers what is under it for a while.
             let mut a = w.parent();
@@ -6507,6 +6528,7 @@ async fn load(ui: &Rc<Ui>) {
         if list_changed {
             draw_invitations_open(ui);
         }
+        accept_newer_invitations(ui);
         // The spaces taken for programs whose owner asks the person to
         // take one on (round 1220c).
         let take_on: Vec<iface::AppTaken> = service::asked(iface::AppTakenArgs::new())
@@ -6641,6 +6663,7 @@ async fn load(ui: &Rc<Ui>) {
             draw_approvals(ui, approvals.map(|a| a.approvals));
             let taken = service::asked(iface::AppTakenArgs::new()).await.ok();
             draw_taken(ui, taken.map(|t| t.taken));
+            load_app_members(ui).await;
         }
     }
 }
@@ -11639,9 +11662,11 @@ fn draw_invited(ui: &Rc<Ui>) {
 
 /// Uses an invitation from a shared space, by its node's id, with no
 /// petname: they are shown by the name they give themselves until the
-/// person gives them one. Its inviter's notice goes once it is used; one
-/// that could not be (a newer one took its place) stays, to answer the
-/// newer.
+/// person gives them one. Its inviter's notice goes once it is used. One
+/// their device no longer takes (a newer one took its place, node round
+/// 1220d) is hidden, and the newer one is accepted once it is listed, with
+/// no second notice (D324); if none comes within a while, the service's
+/// words are said. Any other failure is said, and the notice stays.
 fn accept_space_invitation(ui: &Rc<Ui>, id: [u8; 16], who: [u8; 8]) {
     let u = ui.clone();
     glib::spawn_future_local(async move {
@@ -11650,10 +11675,38 @@ fn accept_space_invitation(ui: &Rc<Ui>, id: [u8; 16], who: [u8; 8]) {
                 u.state.borrow_mut().invited.answered(&who);
                 say(&u, &crate::invited::accepted_line(&r), None)
             }
+            Err(e) if crate::invited::no_longer_taken(&e) => {
+                log_said(&e);
+                u.state.borrow_mut().invited.no_longer_taken(who, id);
+                draw_invitations_open(&u);
+                let w = u.clone();
+                glib::timeout_add_local_once(
+                    std::time::Duration::from_millis(crate::invited::NEWER_WITHIN_MS),
+                    move || {
+                        if w.state.borrow_mut().invited.still_waiting(&who) {
+                            say(&w, &e, None);
+                        }
+                    },
+                );
+            }
             Err(e) => say(&u, &e, None),
         }
         refresh(&u);
     });
+}
+
+/// The newer invitations to accept, of inviters whose older one the
+/// person accepted here and they no longer took: answered as they are
+/// listed, with no notice of their own.
+fn accept_newer_invitations(ui: &Rc<Ui>) {
+    let todo = {
+        let mut s = ui.state.borrow_mut();
+        let listed = s.space_invitations.clone();
+        s.invited.newer_to_accept(&listed)
+    };
+    for (who, id) in todo {
+        accept_space_invitation(ui, id, who);
+    }
 }
 
 pub(crate) fn space_invitation_accept(id: &[u8; 16]) -> iface::SpaceInvitationAcceptArgs {
@@ -11742,7 +11795,15 @@ fn draw_invitations_open(ui: &Rc<Ui>) {
         return;
     };
     clear_unfocused(ui, &listed);
-    let all = ui.state.borrow().space_invitations.clone();
+    // Not one its inviter no longer takes, while the service still lists it.
+    let all: Vec<iface::SpaceInvitation> = {
+        let s = ui.state.borrow();
+        s.space_invitations
+            .iter()
+            .filter(|i| i.mine || !s.invited.is_gone(&i.id))
+            .cloned()
+            .collect()
+    };
     let (for_you, yours) = crate::invited::split(&all);
     if all.is_empty() {
         let none = label(crate::invited::NONE, &[]);
@@ -12006,6 +12067,17 @@ fn draw_taken(ui: &Rc<Ui>, all: Option<Vec<iface::AppTaken>>) {
             line.append(&revoke);
         }
         if !left {
+            // Who is in it, with Add as a contact on those who are not
+            // (D324), as in a group.
+            let members = gtk::Button::with_label(programs::TAKEN_MEMBERS);
+            members.add_css_class("flat");
+            members.set_valign(gtk::Align::Center);
+            let tells = programs::members_title(&named);
+            members.update_property(&[Property::Label(&tells)]);
+            note_words(&members, &tells);
+            let (u, space, name) = (ui.clone(), t.space, named.clone());
+            members.connect_clicked(move |_| app_members_dialog(&u, space, &name));
+            line.append(&members);
             let leave = gtk::Button::with_label(programs::TAKEN_LEAVE);
             leave.add_css_class("flat");
             leave.add_css_class("error");
@@ -12018,6 +12090,173 @@ fn draw_taken(ui: &Rc<Ui>, all: Option<Vec<iface::AppTaken>>) {
             line.append(&leave);
         }
         p.taken_list.append(&line);
+    }
+}
+
+/// The members dialog of an application's space, and what it last drew.
+struct AppMembersOpen {
+    dialog: adw::Dialog,
+    list: gtk::Box,
+    space: [u8; 32],
+    name: String,
+    drawn: Option<(Vec<iface::Member>, Vec<[u8; 8]>)>,
+}
+
+/// Who is in an application's space the person took (`app-members`, 236),
+/// from Preferences › Programs: each by the name this person sees, a
+/// contact with the check mark, with their role; and beside each who is
+/// not a contact Add as a contact, or, once invited, Withdraw, as a
+/// group's Details offers (D324). Drawn again while open.
+fn app_members_dialog(ui: &Rc<Ui>, space: [u8; 32], name: &str) {
+    if let Some(open) = ui.state.borrow_mut().app_members_open.take() {
+        open.dialog.force_close();
+    }
+    let col = column(12);
+    margins(&col, 18, 18);
+    col.append(&label(programs::MEMBERS_SAYS, &["dim-label"]));
+    let list = column(8);
+    col.append(&list);
+    let view = adw::ToolbarView::new();
+    view.add_top_bar(&adw::HeaderBar::new());
+    view.set_content(Some(
+        &gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_height(true)
+            .child(&col)
+            .build(),
+    ));
+    let d = adw::Dialog::builder()
+        .title(programs::members_title(name))
+        .content_width(440)
+        .content_height(520)
+        .child(&view)
+        .build();
+    let done = done_button(&d);
+    col.append(&done);
+    d.set_focus(Some(&done));
+    let u = ui.clone();
+    d.connect_closed(move |closed| {
+        let mut s = u.state.borrow_mut();
+        if s.app_members_open
+            .as_ref()
+            .is_some_and(|o| &o.dialog == closed)
+        {
+            s.app_members_open = None;
+        }
+    });
+    ui.state.borrow_mut().app_members_open = Some(AppMembersOpen {
+        dialog: d.clone(),
+        list,
+        space,
+        name: name.to_owned(),
+        drawn: None,
+    });
+    d.present(Some(&ui.window));
+    let u = ui.clone();
+    glib::spawn_future_local(async move { load_app_members(&u).await });
+}
+
+/// The open members dialog's list, asked anew; drawn again only where its
+/// members, or the person's invitations among them, changed. A service
+/// that cannot say says why, in the list.
+async fn load_app_members(ui: &Rc<Ui>) {
+    let Some(space) = ui.state.borrow().app_members_open.as_ref().map(|o| o.space) else {
+        return;
+    };
+    let asked = service::asked(app_members(&space)).await;
+    let (list, name) = {
+        let s = ui.state.borrow();
+        let Some(open) = s.app_members_open.as_ref().filter(|o| o.space == space) else {
+            return;
+        };
+        (open.list.clone(), open.name.clone())
+    };
+    let members = match asked {
+        Ok(r) => r.members,
+        Err(e) => {
+            clear(&list);
+            let why = label(&e, &["dim-label"]);
+            why.set_selectable(true);
+            list.append(&why);
+            if let Some(open) = ui.state.borrow_mut().app_members_open.as_mut() {
+                open.drawn = None;
+            }
+            return;
+        }
+    };
+    let invited: Vec<[u8; 8]> = {
+        let listed = &ui.state.borrow().space_invitations;
+        members
+            .iter()
+            .filter(|m| crate::invited::mine_for(listed, &space, &m.id).is_some())
+            .map(|m| m.id)
+            .collect()
+    };
+    let now = (members, invited);
+    {
+        let mut s = ui.state.borrow_mut();
+        let Some(open) = s.app_members_open.as_mut() else {
+            return;
+        };
+        if open.drawn.as_ref() == Some(&now) {
+            return;
+        }
+        open.drawn = Some(now.clone());
+    }
+    clear_unfocused(ui, &list);
+    let members = now.0;
+    let named = named_members(ui, &name, &members);
+    for (m, n) in members
+        .iter()
+        .zip(&named)
+        .filter(|(m, _)| model::still_in(m))
+    {
+        let line = row(8);
+        line.append(&face(&initial_of(&n.lead.name), m.picture.as_deref(), 28));
+        let mut shown = n.lead.markup();
+        if let Some(role) = model::role_label(&m.role) {
+            shown = format!("{shown} · {role}");
+        }
+        let words = column(0);
+        words.set_hexpand(true);
+        words.set_valign(gtk::Align::Center);
+        let top = row(6);
+        let lead = one_line(&n.lead.text(), &[]);
+        lead.set_markup(&shown);
+        lead.set_selectable(true);
+        top.append(&lead);
+        if n.contact {
+            top.append(&contact_mark());
+        }
+        words.append(&top);
+        if let Some(b) = &n.beneath {
+            let l = one_line(&b.whole(), &["dim-label", "caption"]);
+            l.set_markup(&b.whole_markup());
+            words.append(&l);
+        }
+        if let Some(same) = &n.same {
+            words.append(&label(same, &["warning", "caption"]));
+        }
+        for untrusted in model::member_untrusted_lines(m) {
+            words.append(&label(&untrusted, &["warning", "caption"]));
+        }
+        let invite = invite_button(ui, &space, m, &n.lead.name, true, &words);
+        line.append(&words);
+        if let Some(b) = invite {
+            line.append(&b);
+        }
+        list.append(&line);
+    }
+    if let Some(left) = model::left_line(&members) {
+        list.append(&label(&left, &["dim-label", "small"]));
+    }
+}
+
+/// Who is in an application's space the person took, every page of them.
+pub(crate) fn app_members(space: &[u8; 32]) -> iface::AppMembersArgs {
+    iface::AppMembersArgs {
+        space: Some(records::id(space)),
+        ..iface::AppMembersArgs::new()
     }
 }
 
@@ -12041,11 +12280,14 @@ fn ask_leave_app(ui: &Rc<Ui>, space: [u8; 32], name: &str) {
 
 /// `app-leave`, and what it asks back as `group-leave` does (D89): whom
 /// to make admins, ticked of those it names, or whether to leave anyway;
-/// each sent again with the answer.
-fn leave_app(ui: &Rc<Ui>, space: [u8; 32], name: String, admins: Vec<String>, anyway: bool) {
+/// each sent again with the answer. Whom to make admins goes by their ids,
+/// as the refusal gives them (`choose_admins`): a member who is not a
+/// contact is named by the name they gave themselves, which another may
+/// give too.
+fn leave_app(ui: &Rc<Ui>, space: [u8; 32], name: String, admins: Vec<[u8; 8]>, anyway: bool) {
     let u = ui.clone();
     glib::spawn_future_local(async move {
-        match service::asked(app_leave(&space, &admins, anyway)).await {
+        match service::refused_typed(app_leave(&space, &admins, anyway)).await {
             Ok(v) => {
                 u.settings
                     .taken_left
@@ -12055,17 +12297,17 @@ fn leave_app(ui: &Rc<Ui>, space: [u8; 32], name: String, admins: Vec<String>, an
                 say(&u, &programs::left_line(&name, &v.admins), None);
                 refresh(&u);
             }
-            Err(e) => match programs::leave_asks(&e) {
-                programs::LeaveAsks::Admins { title, says, names } => {
+            Err(r) => match programs::leave_asks(&r.why) {
+                programs::LeaveAsks::Admins { title, says, .. } if !r.choose_admins.is_empty() => {
                     let d = adw::AlertDialog::new(Some(&title), Some(&says));
                     let list = gtk::ListBox::new();
                     list.add_css_class("boxed-list");
                     list.set_selection_mode(gtk::SelectionMode::None);
-                    let ticks: Ticked<(gtk::CheckButton, String)> = Rc::default();
-                    for n in &names {
+                    let ticks: Ticked<(gtk::CheckButton, [u8; 8])> = Rc::default();
+                    for (id, n) in &r.choose_admins {
                         let tick = gtk::CheckButton::with_label(n);
                         list.append(&tick);
-                        ticks.borrow_mut().push((tick, n.clone()));
+                        ticks.borrow_mut().push((tick, *id));
                     }
                     d.set_extra_child(Some(&list));
                     d.add_response("cancel", "Cancel");
@@ -12082,11 +12324,11 @@ fn leave_app(ui: &Rc<Ui>, space: [u8; 32], name: String, admins: Vec<String>, an
                     }
                     let (w, name) = (u.clone(), name.clone());
                     d.connect_response(Some("leave"), move |_, _| {
-                        let chosen: Vec<String> = ticks
+                        let chosen: Vec<[u8; 8]> = ticks
                             .borrow()
                             .iter()
                             .filter(|(t, _)| t.is_active())
-                            .map(|(_, n)| n.clone())
+                            .map(|(_, id)| *id)
                             .collect();
                         leave_app(&w, space, name.clone(), chosen, anyway);
                     });
@@ -12105,6 +12347,7 @@ fn leave_app(ui: &Rc<Ui>, space: [u8; 32], name: String, admins: Vec<String>, an
                     });
                     d.present(Some(&u.window));
                 }
+                programs::LeaveAsks::Admins { .. } => say(&u, &r.why, None),
                 programs::LeaveAsks::No(why) => say(&u, &why, None),
             },
         }
@@ -12287,60 +12530,10 @@ fn draw_members(ui: &Rc<Ui>, c: &Conversation, members: &[iface::Member]) {
             words.append(&one_line(&reach, &["dim-label", "caption"]));
         }
         // Someone in it who is not a contact (D324): Add as a contact, or,
-        // once invited, that it waits, with Withdraw. Not to someone this
-        // device knows to be contested or frozen.
-        let stranger = !m.you && !m.contact && c.open();
-        let trusted = m.contested != Some(true) && m.frozen != Some(true);
-        let waiting = {
-            let listed = &ui.state.borrow().space_invitations;
-            crate::invited::mine_for(listed, &group, &m.id).map(|i| i.id)
-        };
-        if stranger && trusted && waiting.is_some() {
-            // Whole, on two lines if need be: the row is narrow beside
-            // Withdraw.
-            words.append(&label(
-                crate::invited::INVITED_MARK,
-                &["dim-label", "caption"],
-            ));
-        }
+        // once invited, that it waits, with Withdraw.
+        let invite = invite_button(ui, &group, m, &n.lead.name, c.open(), &words);
         line.append(&words);
-        if stranger && trusted {
-            let shown = n.lead.name.clone();
-            let b = match waiting {
-                Some(id) => {
-                    let b = gtk::Button::with_label(crate::invited::WITHDRAW);
-                    let says = format!("{} the invitation for {shown}", crate::invited::WITHDRAW);
-                    b.update_property(&[Property::Label(&says)]);
-                    note_words(&b, &says);
-                    let (u, name) = (ui.clone(), shown.clone());
-                    b.connect_clicked(move |b| {
-                        b.set_sensitive(false);
-                        withdraw_space_invitation(&u, id, name.clone());
-                    });
-                    b
-                }
-                None => {
-                    let b = gtk::Button::with_label(crate::invited::ADD_AS_CONTACT);
-                    let says = format!("{} {shown}", crate::invited::ADD_AS_CONTACT);
-                    b.update_property(&[Property::Label(&says)]);
-                    note_words(&b, &says);
-                    let (u, req, name) = (ui.clone(), space_invite(&group, &m.id), shown.clone());
-                    b.connect_clicked(move |b| {
-                        b.set_sensitive(false);
-                        let (u, req, name) = (u.clone(), req.clone(), name.clone());
-                        glib::spawn_future_local(async move {
-                            match service::asked(req).await {
-                                Ok(_) => say(&u, &crate::invited::invited_line(&name), None),
-                                Err(e) => say(&u, &e, None),
-                            }
-                            refresh(&u);
-                        });
-                    });
-                    b
-                }
-            };
-            b.add_css_class("flat");
-            b.set_valign(gtk::Align::Center);
+        if let Some(b) = invite {
             line.append(&b);
         }
         // Make admin is its own item; Change role… offers the rest.
@@ -12381,6 +12574,81 @@ fn draw_members(ui: &Rc<Ui>, c: &Conversation, members: &[iface::Member]) {
     if let Some(out) = model::taken_out_members_line(members) {
         list.append(&label(&out, &["dim-label", "small"]));
     }
+}
+
+/// Beside a member of a shared space, a group or an application's space,
+/// who is not a contact (D324): Add as a contact, which asks `space-invite`
+/// with the space's id and the member's (never a name: one who is not a
+/// contact is named by the name they gave themselves, which another may
+/// give too); or, once invited, that it waits, said beneath their name in
+/// `words`, with Withdraw. None for the person, a contact, someone this
+/// device knows to be contested or frozen, or where the space is not
+/// `open` for them. A refusal is said as the service words it (the
+/// short-lived "this space needs a new key…" among them), and the button
+/// can be pressed again.
+fn invite_button(
+    ui: &Rc<Ui>,
+    space: &[u8; 32],
+    m: &iface::Member,
+    shown: &str,
+    open: bool,
+    words: &gtk::Box,
+) -> Option<gtk::Button> {
+    let stranger = !m.you && !m.contact && open;
+    let trusted = m.contested != Some(true) && m.frozen != Some(true);
+    if !(stranger && trusted) {
+        return None;
+    }
+    let waiting = {
+        let listed = &ui.state.borrow().space_invitations;
+        crate::invited::mine_for(listed, space, &m.id).map(|i| i.id)
+    };
+    let shown = shown.to_owned();
+    let b = match waiting {
+        Some(id) => {
+            // Whole, on two lines if need be: the row is narrow beside
+            // Withdraw.
+            words.append(&label(
+                crate::invited::INVITED_MARK,
+                &["dim-label", "caption"],
+            ));
+            let b = gtk::Button::with_label(crate::invited::WITHDRAW);
+            let says = format!("{} the invitation for {shown}", crate::invited::WITHDRAW);
+            b.update_property(&[Property::Label(&says)]);
+            note_words(&b, &says);
+            let u = ui.clone();
+            b.connect_clicked(move |b| {
+                b.set_sensitive(false);
+                withdraw_space_invitation(&u, id, shown.clone());
+            });
+            b
+        }
+        None => {
+            let b = gtk::Button::with_label(crate::invited::ADD_AS_CONTACT);
+            let says = format!("{} {shown}", crate::invited::ADD_AS_CONTACT);
+            b.update_property(&[Property::Label(&says)]);
+            note_words(&b, &says);
+            let (u, req) = (ui.clone(), space_invite(space, &m.id));
+            b.connect_clicked(move |b| {
+                b.set_sensitive(false);
+                let (u, req, name, b) = (u.clone(), req.clone(), shown.clone(), b.clone());
+                glib::spawn_future_local(async move {
+                    match service::asked(req).await {
+                        Ok(_) => say(&u, &crate::invited::invited_line(&name), None),
+                        Err(e) => {
+                            b.set_sensitive(true);
+                            say(&u, &e, None)
+                        }
+                    }
+                    refresh(&u);
+                });
+            });
+            b
+        }
+    };
+    b.add_css_class("flat");
+    b.set_valign(gtk::Align::Center);
+    Some(b)
 }
 
 /// What this person may do about one member of a group: take them out of
@@ -16906,16 +17174,13 @@ pub(crate) fn app_taken_revoke(id: &[u8; 16]) -> iface::AppTakenRevokeArgs {
 }
 
 /// Leaving an application's space (D321): with whom to make admins, by
-/// the names the service gave, and whether anyway.
-pub(crate) fn app_leave(space: &[u8; 32], admins: &[String], anyway: bool) -> iface::AppLeaveArgs {
+/// the ids the service gave (`choose_admins`), never by name: a member who
+/// is not a contact may share a name with another (round 1220d, "Found on
+/// the way" 1); and whether anyway.
+pub(crate) fn app_leave(space: &[u8; 32], admins: &[[u8; 8]], anyway: bool) -> iface::AppLeaveArgs {
     iface::AppLeaveArgs {
         space: Some(records::id(space)),
-        admins: (!admins.is_empty()).then(|| {
-            admins
-                .iter()
-                .map(|n| iface::typed::Reference::Typed(n.clone()))
-                .collect()
-        }),
+        admins: (!admins.is_empty()).then(|| admins.iter().map(|a| records::id(a)).collect()),
         anyway: anyway.then_some(true),
     }
 }

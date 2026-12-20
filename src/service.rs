@@ -1626,6 +1626,12 @@ pub fn refusal(name: &str, failed: Failed) -> api::Refused {
         why,
         at: failed.at,
         id: failed.id,
+        choose_admins: failed
+            .choose_admins
+            .unwrap_or_default()
+            .into_iter()
+            .map(|s| (s.id, s.name))
+            .collect(),
     }
 }
 

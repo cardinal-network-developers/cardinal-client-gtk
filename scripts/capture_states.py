@@ -147,6 +147,12 @@ given, two of CARDINAL_OLD_BIN (a release the later ones cannot read; the
   and Oars with Sue and Val and asks to hand each on (`hand-on`); Sue takes
   Boats on (`take_on_from`, `owner_leaves`, `app-take-on`), Val is offered
   it handed on (`handed_on`), says no to Oars and leaves it (`left`).
+- an application's members and a replaced invitation (round 1220d): Tom's
+  program shares Deck with Uma and Wes, not each other's contacts; Uma
+  lists its members (`app-members`), invites Wes by id, and again; Wes uses
+  the first, refused at once as no longer taken, then the newer; Tom
+  leaves Deck, asked whom to make its admin (`choose_admins`), and names
+  Uma by her id.
 
 After each step every request the window makes that only reads is asked
 of each, as it is and with pages small enough to need `next` (`limit`);
@@ -246,6 +252,12 @@ class Kept:
                 if not m.get("you"):
                     ask(cmd="names", who=bytes.fromhex(m["id"]), group=group)
             ask(cmd="group-leaving", group=group)
+        # Who is in each application's space taken here, and not left
+        # (`app-members`, node 7bfa902).
+        for t in ask(cmd="app-taken").get("taken") or []:
+            if not t.get("left"):
+                ask(cmd="app-members", space=bytes.fromhex(t["space"]))
+                ask(cmd="app-members", space=bytes.fromhex(t["space"]), limit=1)
         top = ask(cmd="files", path="")
         ask(cmd="files", path="", limit=1)
         for f in (top.get("files") or [])[:6]:
@@ -2002,6 +2014,78 @@ def main():
             for p in (rex, sue, val):
                 kept.look(p)
         step("handing on and stepping out", handing_on_and_stepping_out)
+
+        def application_members_and_a_replaced_invitation():
+            # Node round-1220d (7bfa902): Tom's program starts Deck and
+            # shares it with Uma and Wes, his contacts, who are not each
+            # other's; both join. Uma lists Deck's members (`app-members`,
+            # 236, pages and all): Wes is no contact of hers. She invites
+            # him by his id (`space-invite`), and again, which replaces the
+            # first; Wes uses the first, refused at once as no longer taken,
+            # then the newer one. Tom leaves Deck, asked whom to make its
+            # admin (`choose_admins`, by id and name), and names Uma by her
+            # id. A space taken by nobody here is no application's.
+            import program
+            tom, uma, wes = (fresh(root, n) for n in ("Tom", "Uma", "Wes"))
+            people.extend([tom, uma, wes])
+            meet(kept, tom, uma)
+            meet(kept, tom, wes)
+            prog = program.Program(tom)
+            deck = program.start(tom, prog, "Deck")
+            prog.send({0: program.SHARE, 1: deck})
+            q = program.question(tom, "share")
+            kept.ask(tom, {"cmd": "app-answer", "id": q["id"], "yes": True,
+                           "people": [ident(tom, uma), ident(tom, wes)], "role": "writer"})
+            prog.recv()
+            spaces = {}
+            for p in (uma, wes):
+                offers = []
+
+                def offered():
+                    offers[:] = [o for o in p.ask({"cmd": "app-offers"}).get("offers") or []
+                                 if o["name"] == "Deck"]
+                    return offers
+                until(offered, f"{p.name} is offered Deck", 60)
+                spaces[p.name] = bytes.fromhex(offers[0]["space"])
+                kept.ask(p, {"cmd": "app-join", "space": spaces[p.name]})
+            space = spaces["Uma"]
+            wes_id = []
+
+            def wes_seen():
+                wes_id[:] = [m["id"] for m in uma.ask({"cmd": "app-members", "space": space}).get("members") or []
+                             if m["name"].strip("“”") == "Wes"]
+                return wes_id
+            until(wes_seen, "Uma sees Wes in Deck", 90)
+            kept.ask(uma, {"cmd": "app-members", "space": space})
+            kept.ask(uma, {"cmd": "app-members", "space": space, "limit": 1})
+            kept.ask(uma, {"cmd": "app-members", "space": bytes(32)})
+            who = bytes.fromhex(wes_id[0])
+            first = kept.ask(uma, {"cmd": "space-invite", "space": space, "who": who})
+            listed = []
+
+            def found(want):
+                listed[:] = [i for i in wes.ask({"cmd": "space-invitations"}).get("invitations") or []
+                             if not i.get("mine") and i["id"] == want]
+                return listed
+            until(lambda: found(first["id"]), "Wes finds Uma's invitation", 90)
+            newer = kept.ask(uma, {"cmd": "space-invite", "space": space, "who": who})
+            kept.ask(wes, {"cmd": "space-invitation-accept", "id": bytes.fromhex(first["id"])})
+            until(lambda: found(newer["id"]), "Wes finds the newer one", 90)
+            kept.ask(wes, {"cmd": "space-invitations"})
+            kept.ask(wes, {"cmd": "space-invitation-accept", "id": bytes.fromhex(newer["id"])})
+            until(lambda: contact(uma, wes), "Uma lists Wes", 60)
+            kept.ask(uma, {"cmd": "app-members", "space": space})
+            mine = next(u["space"] for u in tom.ask({"cmd": "space-usage"})["spaces"] if u["name"] == "Deck")
+            uma_id = next(bytes.fromhex(m["id"]) for m in
+                          tom.ask({"cmd": "app-members", "space": bytes.fromhex(mine)}).get("members") or []
+                          if not m.get("you") and m["name"].lower().startswith("uma"))
+            kept.ask(tom, {"cmd": "app-leave", "space": bytes.fromhex(mine)})
+            kept.ask(tom, {"cmd": "app-leave", "space": bytes.fromhex(mine), "admins": [uma_id]})
+            prog.close()
+            for p in (tom, uma, wes):
+                kept.look(p)
+        step("an application's members and a replaced invitation",
+             application_members_and_a_replaced_invitation)
     finally:
         for p in people:
             p.stop()

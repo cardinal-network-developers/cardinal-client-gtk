@@ -6,7 +6,7 @@
 //!
 //! Decides nothing: what to draw from what the service gave.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use cardinal_interface as iface;
 
@@ -134,6 +134,21 @@ pub fn mine_for<'a>(
         .find(|i| i.mine && &i.space == space && i.identity.starts_with(member))
 }
 
+/// What the service says when the inviter's device no longer takes an
+/// invitation (node round 1220d): they withdrew it, or a newer one from
+/// them takes its place. Its start, as the reply's words may carry more.
+pub const NO_LONGER_TAKEN: &str = "they no longer take that invitation";
+
+/// Whether a refusal of `space-invitation-accept` is that one.
+pub fn no_longer_taken(why: &str) -> bool {
+    why.contains(NO_LONGER_TAKEN)
+}
+
+/// How long the window waits, after an invitation was no longer taken,
+/// for a newer one from the same inviter before it says why nothing
+/// happened. It still answers a newer one that comes later.
+pub const NEWER_WITHIN_MS: u64 = 30_000;
+
 /// What `watch` event 8 told: who invited the person, by the start of
 /// their identity and the name they give themselves, and where.
 #[derive(Clone, Debug, PartialEq)]
@@ -160,6 +175,14 @@ pub struct Notice {
 pub struct Notices {
     told: HashSet<[u8; 8]>,
     waiting: Vec<Told>,
+    /// Invitations their inviter no longer takes, by id: never answered
+    /// again, and not shown, while the service still lists them.
+    gone: HashSet<[u8; 16]>,
+    /// Inviters whose invitation the person accepted here, which they no
+    /// longer took: the newer one from them is accepted as it is listed,
+    /// with no notice of it (D324: one notice per inviter). With whether
+    /// the person was told why nothing happened yet.
+    accepting: HashMap<[u8; 8], bool>,
 }
 
 impl Notices {
@@ -176,6 +199,60 @@ impl Notices {
     /// Answered, here: the inviter's notice goes.
     pub fn answered(&mut self, identity: &[u8; 8]) {
         self.waiting.retain(|t| &t.identity != identity);
+        self.accepting.remove(identity);
+    }
+
+    /// The person accepted `id`, from `identity`, and their device no
+    /// longer takes it ([`NO_LONGER_TAKEN`]): its notice is hidden, and the
+    /// newer one from them is accepted once it is listed
+    /// ([`Notices::newer_to_accept`]).
+    pub fn no_longer_taken(&mut self, identity: [u8; 8], id: [u8; 16]) {
+        self.gone.insert(id);
+        self.accepting.entry(identity).or_insert(false);
+    }
+
+    /// Whether this invitation is one its inviter no longer takes: not
+    /// offered in the Invitations list either.
+    pub fn is_gone(&self, id: &[u8; 16]) -> bool {
+        self.gone.contains(id)
+    }
+
+    /// The newer invitations to accept now, for the person who accepted
+    /// one their inviter no longer took: the newest listed from each such
+    /// inviter that is not gone, nor declined. Each is given once; if its
+    /// accepting fails as no longer taken too, [`Notices::no_longer_taken`]
+    /// is told again.
+    pub fn newer_to_accept(
+        &mut self,
+        listed: &[iface::SpaceInvitation],
+    ) -> Vec<([u8; 8], [u8; 16])> {
+        let mut out = Vec::new();
+        for who in self.accepting.keys() {
+            let newest = listed
+                .iter()
+                .filter(|i| !i.mine && i.identity.starts_with(who) && !self.gone.contains(&i.id))
+                .max_by_key(|i| i.told.unwrap_or(0));
+            if let Some(i) = newest.filter(|i| i.declined != Some(true)) {
+                out.push((*who, i.id));
+            }
+        }
+        for (who, _) in &out {
+            self.accepting.remove(who);
+        }
+        out
+    }
+
+    /// Of those the person accepted and that were no longer taken, whether
+    /// `identity`'s is still waiting for a newer one, not yet said: said
+    /// once, after [`NEWER_WITHIN_MS`].
+    pub fn still_waiting(&mut self, identity: &[u8; 8]) -> bool {
+        match self.accepting.get_mut(identity) {
+            Some(said @ false) => {
+                *said = true;
+                true
+            }
+            _ => false,
+        }
     }
 
     /// The notices that stand, against what `space-invitations` lists:
@@ -185,16 +262,21 @@ impl Notices {
     /// or taken up on another device) is not shown, and is again if the
     /// inviter writes another: it is still the one notice.
     pub fn standing(&mut self, listed: &[iface::SpaceInvitation]) -> Vec<Notice> {
+        let gone = &self.gone;
         let from = |who: &[u8; 8]| {
             listed
                 .iter()
-                .filter(|i| !i.mine && i.identity.starts_with(who))
+                .filter(|i| !i.mine && i.identity.starts_with(who) && !gone.contains(&i.id))
                 .max_by_key(|i| i.told.unwrap_or(0))
         };
         self.waiting
             .retain(|t| from(&t.identity).is_none_or(|i| i.declined != Some(true)));
         let mut out = Vec::new();
         for t in &self.waiting {
+            // Accepted here: the newer one is answered, not noticed again.
+            if self.accepting.contains_key(&t.identity) {
+                continue;
+            }
             let Some(i) = from(&t.identity) else {
                 continue;
             };
@@ -340,5 +422,61 @@ mod tests {
             notice_line(" Bo ", ""),
             "“Bo” would like to be a contact (as they call themselves)."
         );
+    }
+
+    /// Round 1220d: Accept on an invitation the inviter no longer takes
+    /// (a newer one replaced it) hides its notice at once, whatever the
+    /// service still lists; the newer one, once listed, is accepted with
+    /// no second notice; one declined is not; and the words are said once.
+    #[test]
+    fn an_invitation_no_longer_taken_is_hidden_and_the_newer_one_answered() {
+        let why = "could not use it: they no longer take that invitation: they withdrew it, or a \
+            newer one from them takes its place";
+        assert!(no_longer_taken(why));
+        assert!(!no_longer_taken("they stopped answering"));
+        let mut n = Notices::default();
+        n.invited(told(2));
+        let old = listed(2, false, "Club");
+        assert_eq!(n.standing(std::slice::from_ref(&old))[0].id, [2; 16]);
+        n.no_longer_taken([2; 8], old.id);
+        assert!(n.is_gone(&old.id) && !n.is_gone(&[7; 16]));
+        assert!(
+            n.standing(std::slice::from_ref(&old)).is_empty(),
+            "hidden, though still listed"
+        );
+        assert!(
+            n.newer_to_accept(std::slice::from_ref(&old)).is_empty(),
+            "nothing newer yet"
+        );
+        assert!(n.still_waiting(&[2; 8]), "said once");
+        assert!(!n.still_waiting(&[2; 8]));
+        let mut newer = old.clone();
+        newer.id = [7; 16];
+        let both = [old.clone(), newer.clone()];
+        assert!(
+            n.standing(&both).is_empty(),
+            "no second notice for the newer one"
+        );
+        assert_eq!(n.newer_to_accept(&both), [([2; 8], [7; 16])]);
+        assert!(n.newer_to_accept(&both).is_empty(), "given once");
+        assert!(
+            !n.still_waiting(&[2; 8]),
+            "nothing more to say once answered"
+        );
+        // Accepted: the notice goes for good.
+        n.answered(&[2; 8]);
+        assert!(n.standing(&both).is_empty());
+        // From the list, with no notice: the newer is answered all the same,
+        // but not one declined.
+        let mut m = Notices::default();
+        let cy = listed(4, false, "Choir");
+        m.no_longer_taken([4; 8], cy.id);
+        let mut declined = cy.clone();
+        declined.id = [8; 16];
+        declined.declined = Some(true);
+        assert!(m.newer_to_accept(&[cy.clone(), declined]).is_empty());
+        let mut again = cy.clone();
+        again.id = [9; 16];
+        assert_eq!(m.newer_to_accept(&[cy, again]), [([4; 8], [9; 16])]);
     }
 }

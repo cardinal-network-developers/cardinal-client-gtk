@@ -296,6 +296,18 @@ pub const TAKEN_WHY: &str = "What you joined when someone shared it with you. Yo
 pub const TAKEN_NONE: &str = "You have joined nothing shared with you for a program.";
 pub const TAKEN_REVOKE: &str = "Revoke";
 pub const TAKEN_LEAVE: &str = "Leave…";
+/// Who is in a space taken for programs, with Add as a contact (D324).
+pub const TAKEN_MEMBERS: &str = "Members";
+
+/// The members dialog's title, and its button's whole name.
+pub fn members_title(name: &str) -> String {
+    format!("Members of {}", name.trim())
+}
+
+/// Under the members dialog's title.
+pub const MEMBERS_SAYS: &str = "Everyone in it, by the names you see them by. Add as a contact \
+    asks someone who is not your contact whether they would like to be one. If they say no, \
+    you are not told.";
 
 /// What a space taken for programs is, and which programs here have it.
 pub fn taken_line(t: &iface::AppTaken) -> String {

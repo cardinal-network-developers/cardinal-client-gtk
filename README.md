@@ -456,8 +456,25 @@ from the same inviter tells nothing more: the window shows one notice for
 each inviter while it is open, answering the newest. Invitations, in the
 menu, lists those for the person, declined ones included, each with
 Accept, and the person's own, each with Withdraw (`space-invitations`).
-An application space's members are not listed in the window, so Add as a
-contact is offered in groups only.
+An application's space the person joined has Members, in Preferences ›
+Programs, beside Revoke and Leave…: a dialog of who is in it
+(`app-members`, 236), by the names the person sees them by, with Add as a
+contact and Withdraw beside those who are not contacts, as in a group.
+Every request that names a member who is not a contact names them by the
+start of their id, never by a name, which another may give too: Add as a
+contact, and whom leaving an application's space makes its admins (the
+ids its refusal gives, `choose_admins`). Where Accept meets an invitation
+its inviter no longer takes (a newer one took its place: "they no longer
+take that invitation…"), the notice goes with nothing said, and the
+newer one is accepted as soon as `space-invitations` lists it, with no
+second notice; if none is listed within 30 seconds, the service's words
+are said, and a newer one that comes later is still accepted.
+
+A note at the foot of the window (a toast) says all the service said, on
+as many lines as it takes, no wider than about forty characters: what a
+refusal says is often longer than libadwaita's own one line, which cut it
+short ("this space needs a new key, and this device does not yet know one
+of its members…", a short-lived refusal, is shown as it is).
 
 A message with a link under it (`basics/links.md`) shows as a card: what
 it is (field 1), what opens it on this computer, and Open, which hands

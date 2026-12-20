@@ -72,6 +72,7 @@ PARTS = [
     ("adding", ("groups", "apps"), 300, ()),
     ("programs", ("apps",), 300, ()),
     ("invited", ("contacts", "groups"), 300, ()),
+    ("app_members", ("apps", "contacts"), 420, ()),
     ("taking_on", ("apps",), 400, ()),
     ("moving", ("contacts", "groups"), 360, ()),
     ("guardians", ("recovery",), 300, ("read_qr",)),
