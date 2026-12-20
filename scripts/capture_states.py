@@ -2049,17 +2049,15 @@ def main():
                 spaces[p.name] = bytes.fromhex(offers[0]["space"])
                 kept.ask(p, {"cmd": "app-join", "space": spaces[p.name]})
             space = spaces["Uma"]
-            wes_id = []
-
-            def wes_seen():
-                wes_id[:] = [m["id"] for m in uma.ask({"cmd": "app-members", "space": space}).get("members") or []
-                             if m["name"].strip("“”") == "Wes"]
-                return wes_id
-            until(wes_seen, "Uma sees Wes in Deck", 90)
+            # Wes is no contact of Uma's, and gives no name in Deck: she
+            # sees him as "Someone", known by his id alone.
+            who = ident(tom, wes)[:8]
+            until(lambda: any(bytes.fromhex(m["id"]) == who for m in
+                              uma.ask({"cmd": "app-members", "space": space}).get("members") or []),
+                  "Uma sees Wes in Deck", 90)
             kept.ask(uma, {"cmd": "app-members", "space": space})
             kept.ask(uma, {"cmd": "app-members", "space": space, "limit": 1})
             kept.ask(uma, {"cmd": "app-members", "space": bytes(32)})
-            who = bytes.fromhex(wes_id[0])
             first = kept.ask(uma, {"cmd": "space-invite", "space": space, "who": who})
             listed = []
 
@@ -2076,9 +2074,7 @@ def main():
             until(lambda: contact(uma, wes), "Uma lists Wes", 60)
             kept.ask(uma, {"cmd": "app-members", "space": space})
             mine = next(u["space"] for u in tom.ask({"cmd": "space-usage"})["spaces"] if u["name"] == "Deck")
-            uma_id = next(bytes.fromhex(m["id"]) for m in
-                          tom.ask({"cmd": "app-members", "space": bytes.fromhex(mine)}).get("members") or []
-                          if not m.get("you") and m["name"].lower().startswith("uma"))
+            uma_id = ident(tom, uma)[:8]
             kept.ask(tom, {"cmd": "app-leave", "space": bytes.fromhex(mine)})
             kept.ask(tom, {"cmd": "app-leave", "space": bytes.fromhex(mine), "admins": [uma_id]})
             prog.close()

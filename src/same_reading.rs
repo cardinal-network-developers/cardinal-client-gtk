@@ -3711,10 +3711,19 @@ fn what_programs_ask_and_send_reads_the_same() {
     for c in captured("app-leave") {
         let new = iface::typed::read_reply::<iface::AppLeaveArgs>(&c.reply);
         match (api::decode_reply(leave, &c.reply), new) {
-            (Err(why), Ok(Err(_))) => {
+            (Err(why), Ok(Err(failed))) => {
+                // Whom to choose, by id and name, the same both ways.
+                assert_eq!(why, service::refusal("app-leave", failed), "{}", c.at);
                 if let programs::LeaveAsks::Admins { names, .. } = programs::leave_asks(&why.why) {
-                    assert_eq!(names, ["Lia"], "{}", c.at);
-                    seen[4] += 1;
+                    if names == ["Lia"] {
+                        seen[4] += 1;
+                    }
+                    // The ids to name them by, since node 3213299; before
+                    // it (2717543) only the words, which the window says
+                    // as they are, never sending a name back.
+                    let chosen: Vec<&str> =
+                        why.choose_admins.iter().map(|(_, n)| n.as_str()).collect();
+                    assert!(chosen.is_empty() || chosen == names, "{}", c.at);
                 }
             }
             (Ok(v), Ok(Ok(r))) => {
@@ -3728,6 +3737,65 @@ fn what_programs_ask_and_send_reads_the_same() {
         }
     }
     assert!(seen.iter().all(|n| *n > 0), "{seen:?}");
+}
+
+/// An application's space's members (`app-members`, 236; node 7bfa902),
+/// read both ways: Wes, no contact of Uma's, whom the window adds by his
+/// id; Tom, her contact; and Uma herself; a space no one here took is
+/// refused. An invitation a newer one replaced, used: refused at once, in
+/// words the window knows (round 1220d). Leaving an application's space
+/// asks whom to make its admins by id and name (`choose_admins`), which
+/// the window sends back by id.
+#[test]
+fn an_application_s_members_and_a_replaced_invitation_read_the_same() {
+    use crate::invited;
+    // not contacts, contacts, the person
+    let mut seen = [0usize; 3];
+    let (_, refused) = both_ways::<iface::AppMembersArgs>(|c, v, r| {
+        let old = v["members"].as_array().cloned().unwrap_or_default();
+        assert_eq!(old.len(), r.members.len(), "{}", c.at);
+        for (o, m) in old.iter().zip(&r.members) {
+            assert_eq!(o["id"].as_str(), Some(hex(&m.id).as_str()), "{}", c.at);
+            assert_eq!(o["contact"].as_bool(), Some(m.contact), "{}", c.at);
+            assert_eq!(o["you"].as_bool(), Some(m.you), "{}", c.at);
+            assert_eq!(o["name"].as_str(), Some(m.name.as_str()), "{}", c.at);
+            if m.you {
+                seen[2] += 1;
+            } else if m.contact {
+                seen[1] += 1;
+            } else {
+                seen[0] += 1;
+                let ask = crate::ui::space_invite(&r.space, &m.id);
+                assert_eq!(ask.who, Some(records::id(&m.id)), "{}", c.at);
+            }
+        }
+    });
+    assert!(refused > 0, "a space no one here took");
+    assert!(seen.iter().all(|n| *n > 0), "{seen:?}");
+    let accept = api::request("space-invitation-accept").unwrap();
+    let no_longer = captured("space-invitation-accept")
+        .filter(|c| {
+            matches!(api::decode_reply(accept, &c.reply),
+                     Err(r) if invited::no_longer_taken(&r.why))
+        })
+        .count();
+    assert!(no_longer > 0, "no replaced invitation used");
+    let chose: Vec<api::Refused> = captured("app-leave")
+        .filter_map(
+            |c| match iface::typed::read_reply::<iface::AppLeaveArgs>(&c.reply) {
+                Ok(Err(f)) => Some(service::refusal("app-leave", f)),
+                _ => None,
+            },
+        )
+        .filter(|r| r.choose_admins.iter().any(|(_, n)| n.starts_with("Uma")))
+        .collect();
+    assert!(!chose.is_empty(), "Tom asked whom to make Deck's admin");
+    for r in chose {
+        let ids: Vec<[u8; 8]> = r.choose_admins.iter().map(|(id, _)| *id).collect();
+        let ask = crate::ui::app_leave(&[1; 32], &ids, false);
+        let named: Vec<iface::typed::Reference> = ids.iter().map(|id| records::id(id)).collect();
+        assert_eq!(ask.admins, Some(named));
+    }
 }
 
 /// Contacts from a shared space (D324) and handing an application's space
@@ -3991,6 +4059,7 @@ const READ_TYPED: &[&str] = &[
     "space-invitation-decline",
     "space-invitation-withdraw",
     "app-take-on",
+    "app-members",
 ];
 
 /// Optional fields no real service sends in what [`READ_TYPED`] asks, with

@@ -5,10 +5,11 @@ a newer one replaced (node round 1220d), by real clicks. Ben's program
 who are not each other's:
 
 - Preferences › Programs lists Deck, joined, with Members: its dialog
-  lists Ben, her contact, the owner, and Carl, with Add as a contact
-  beside him alone; Add as a contact writes an invitation for Carl, by his
-  id, in Deck, and says so in a note shown whole, never cut short; his
-  row then says he is invited, with Withdraw;
+  lists Ben, her contact, the owner, and Carl, who gives no name in Deck
+  and so is "Someone", with Add as a contact beside him alone; Add as a
+  contact writes an invitation for Carl, by his id, in Deck, and says so
+  in a note shown whole, never cut short; his row then says he is
+  invited, with Withdraw;
 - Carl's window gives the one notice. With Ben's device stopped, Ana
   writes a newer invitation, which Carl's device cannot hear of; Accept on
   the older is refused at once ("they no longer take that invitation…"):
@@ -41,7 +42,9 @@ from guardians import finish, found, lines, meet, shown, tap, until_true, window
 OUT = Path(out_arg or scene.HERE / "shots")
 call.OUT = OUT
 NOTICE = "“Ana” would like to be a contact (as they call themselves), from Deck."
-INVITED = "You invited Carl to be a contact. They are told once, and can say yes when they like."
+# Carl gives no name in Deck, and is no contact of Ana's: she sees him as
+# "Someone", told apart by his id alone, which is what the window sends.
+INVITED = "You invited Someone to be a contact. They are told once, and can say yes when they like."
 
 
 def ident(p, name):
@@ -63,9 +66,10 @@ def deck(p):
                  if t["name"] == "Deck"), None)
 
 
-def member(p, space, name):
+def member(p, space, who):
+    """The member of `space` whose id starts with `who`'s first bytes."""
     for m in p.ask({"cmd": "app-members", "space": space}).get("members") or []:
-        if m["name"].strip("“”") == name:
+        if bytes.fromhex(m["id"]) == who[:8]:
             return m
     return None
 
@@ -121,10 +125,11 @@ def main():
             until(offered, f"{p.name} is offered Deck", 60)
             p.ask({"cmd": "app-join", "space": bytes.fromhex(offers[0]["space"])})
         ana_deck = deck(ana)
-        until(lambda: member(ana, ana_deck, "Carl"), "Ana sees Carl in Deck", 120)
-        carl_id = bytes.fromhex(member(ana, ana_deck, "Carl")["id"])
         carl_whole = ident(ben, "Carl")
-        check("app-members: Carl is no contact of Ana's", not member(ana, ana_deck, "Carl")["contact"])
+        until(lambda: member(ana, ana_deck, carl_whole), "Ana sees Carl in Deck", 120)
+        carl_id = carl_whole[:8]
+        check("app-members: Carl is no contact of Ana's, shown as Someone",
+              (lambda m: not m["contact"] and m["name"] == "Someone")(member(ana, ana_deck, carl_whole)))
 
         a = window(":186", ana, root, "")
         c = window(":187", carl, root, "")
@@ -138,26 +143,27 @@ def main():
               until_true(lambda: "Deck" in lines(a) and found(a, "Members of Deck"), 20)
               or print("  ", lines(a)))
         tap(a, "Members of Deck")
-        check("Members lists Carl, with Add as a contact",
-              until_true(lambda: found(a, "Add as a contact Carl"), 20) or print("  ", lines(a)))
+        check("Members lists Carl, as Someone, with Add as a contact",
+              until_true(lambda: found(a, "Add as a contact Someone"), 20) or print("  ", lines(a)))
         check("and Ben, her contact, with nothing to add",
               any(l.startswith("Ben") for l in lines(a)) and not found(a, "Add as a contact Ben"))
         check("nor beside herself", [p["words"] for p in shown(a) if p["words"].startswith("Add as a contact")]
-              == ["Add as a contact Carl"])
+              == ["Add as a contact Someone"])
         time.sleep(0.5)
         a.shot("gtk2-21-app-members.png")
-        tap(a, "Add as a contact Carl")
-        check("Add as a contact writes an invitation for Carl, by his id, in Deck",
-              until_true(lambda: [i for i in listed(ana, True)
-                                  if bytes.fromhex(i["identity"]) == carl_whole
-                                  and bytes.fromhex(i["space"]) == ana_deck], 20))
-        first = listed(ana, True)[0]["id"]
+        tap(a, "Add as a contact Someone")
         check("the note says so whole, not cut short",
               until_true(lambda: note_whole(a, INVITED), 6) or print("  ", [
                   p for p in shown(a) if p.get("toast")]))
+        check("Add as a contact writes an invitation for Carl, by his id, in Deck",
+              until_true(lambda: [i for i in listed(ana, True)
+                                  if bytes.fromhex(i["identity"]).startswith(carl_id)
+                                  and bytes.fromhex(i["space"]) == ana_deck], 20)
+              or print("  ", listed(ana, True), carl_whole.hex()))
+        first = listed(ana, True)[0]["id"]
         check("his row says he is invited, with Withdraw",
               until_true(lambda: "Invited to be your contact" in lines(a)
-                         and found(a, "Withdraw the invitation for Carl"), 20))
+                         and found(a, "Withdraw the invitation for Someone"), 20))
         time.sleep(0.5)
         a.shot("gtk2-21-app-member-invited.png")
 
@@ -196,8 +202,8 @@ def main():
         check("with no second notice", not second)
         check("nothing waits on either side", until_true(lambda: not listed(ana) and not listed(carl), 30))
         check("Ana's Members offer nothing more for Carl",
-              until_true(lambda: not found(a, "Add as a contact Carl")
-                         and not found(a, "Withdraw the invitation for Carl"), 30))
+              until_true(lambda: not found(a, "Add as a contact Someone")
+                         and not found(a, "Withdraw the invitation for Someone"), 30))
         check("neither window stopped", a.client.poll() is None and c.client.poll() is None)
     except SystemExit as stopped:
         check(f"stopped: {stopped.code}", False)
