@@ -120,7 +120,7 @@ def main():
               until_true(lambda: q["what"] in lines(a), 20) or print("  ", lines(a)))
         check("asked by Guests, the name the program gave itself (G34)", "Asked by Guests" in lines(a))
         check("never by its path", not any(l.startswith("Asked by /") for l in lines(a)))
-        check("which waits under Details", found(a, "Details"))
+        check("which waits under its Details", found(a, "Details of Guests"))
         check("its yes says what it does: Hand Oars to Ben", found(a, "Hand Oars to Ben"))
         a.shot("gtk2-20-hand-on.png")
         tap(a, "Hand Oars to Ben")

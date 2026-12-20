@@ -11250,6 +11250,11 @@ fn program_details(q: &iface::AppQuestion) -> Option<gtk::Expander> {
     let d = gtk::Expander::new(Some(programs::DETAILS));
     d.add_css_class("caption");
     d.set_child(Some(&l));
+    // Told apart from a conversation's Details, to a screen reader and a
+    // test, by whose they are.
+    let says = programs::details_of(q);
+    d.update_property(&[Property::Label(&says)]);
+    note_words(&d, &says);
     Some(d)
 }
 

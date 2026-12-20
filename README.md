@@ -430,7 +430,8 @@ listed; Don't send is the no; closing the window leaves the question
 waiting. The window keeps its width whatever it carries: a long link
 wraps, and what is taller than it scrolls. Every question names the
 program by the name it gave itself (`hello`), "Asked by Guests", never by
-its file's path, which is under a closed Details (G34).
+its file's path, which is under a closed Details ("Details of Guests" to a
+screen reader, apart from a conversation's Details; G34).
 
 A program may ask to hand a space it may change, which the person owns,
 to a member and step out of it (`hand-on`, round 1220c): the card says it

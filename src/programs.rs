@@ -85,6 +85,15 @@ pub fn program_details(q: &iface::AppQuestion) -> Option<String> {
 
 pub const DETAILS: &str = "Details";
 
+/// What the Details under a question are called, to a screen reader: whose
+/// they are, so that they are not taken for a conversation's Details.
+pub fn details_of(q: &iface::AppQuestion) -> String {
+    format!(
+        "{DETAILS} of {}",
+        asked_by(q).trim_start_matches("Asked by ")
+    )
+}
+
 /// The no of a program's question.
 pub fn no_words(q: &iface::AppQuestion) -> &'static str {
     match &*q.asks {
@@ -711,6 +720,7 @@ mod tests {
         nameless.name = " ".into();
         assert_eq!(asked_by(&nameless), "Asked by /usr/bin/cardinal-calendar");
         assert_eq!(program_details(&nameless), None);
+        assert_eq!(details_of(&q), "Details of Calendar");
     }
 
     /// Round 1220c: a program asks to hand a space on and step out; the
