@@ -19,6 +19,7 @@ mod glossary;
 mod model;
 mod notices;
 mod notify;
+mod programs;
 mod qr;
 mod records;
 mod same_bytes;

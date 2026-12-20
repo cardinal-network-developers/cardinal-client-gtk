@@ -18,6 +18,7 @@ use crate::call::CallAudio;
 use crate::camera;
 use crate::model::{self, Conversation, FileEntry, Heed, Message};
 use crate::notices::{self, Notices};
+use crate::programs;
 use crate::qr::{self, Qr};
 use crate::records::{self, hex, ChatId};
 use crate::service::{self, News};
@@ -102,6 +103,9 @@ struct State {
     /// id, so that news drawing its card again keeps it: the space (D105),
     /// whom to share with, and what they may do.
     app_space: std::collections::HashMap<u64, [u8; 32]>,
+    /// The window of each message a program proposes that is open, by the
+    /// question's id: asked again, it is shown, not opened twice (D318).
+    proposing: std::collections::HashMap<u64, gtk::Window>,
     app_people: std::collections::HashMap<u64, Vec<[u8; 8]>>,
     app_role: std::collections::HashMap<u64, u32>,
     /// Whom this person hosts and who hosts them, and which of their
@@ -429,6 +433,10 @@ struct Chat {
     /// the conversation on show, by its key, and those after its last
     /// message.
     dividers: RefCell<(String, Vec<model::PartDivider>)>,
+    /// The cards drawn under messages of the conversation shown, by the
+    /// message: a letter's subject and a link, with what opens it here
+    /// (`basics/links.md`, `basics/mail.md`).
+    cards: RefCell<(String, Cards)>,
     moved_end: gtk::Box,
     /// Back to the name they gave themselves.
     clear_name: gtk::Button,
@@ -628,6 +636,14 @@ struct SettingsPage {
     approvals: adw::PreferencesGroup,
     approvals_list: gtk::Box,
     approvals_drawn: RefCell<Option<Vec<iface::ApprovalShown>>>,
+    /// Beside them, what the person joined for their programs (D320), with
+    /// Revoke and Leave (D321).
+    taken: adw::PreferencesGroup,
+    taken_list: gtk::Box,
+    taken_drawn: RefCell<Option<Vec<iface::AppTaken>>>,
+    /// Those left from here while the window is open: `app-taken` lists a
+    /// space left as revoked, and says nothing of leaving.
+    taken_left: RefCell<std::collections::HashMap<[u8; 32], String>>,
     /// Text size in conversations, with its preview.
     text_size: Option<gtk::Scale>,
 }
@@ -1309,8 +1325,21 @@ fn message_widget(
         quote.set_ellipsize(gtk::pango::EllipsizeMode::End);
         bubble.append(&quote);
     }
+    // A letter's subject over its text; a link that opens here as its
+    // card, in place of the text that says the same in plain words.
+    let cards = cards_under(ui, m);
+    if let Some(subject) = cards.as_ref().and_then(|c| c.0.subject.as_deref()) {
+        let s = label(subject, &["heading"]);
+        s.set_xalign(0.0);
+        s.set_wrap(true);
+        s.set_selectable(true);
+        bubble.append(&s);
+    }
+    let link = cards
+        .as_ref()
+        .and_then(|(c, by)| c.link.as_ref().zip(by.as_deref()));
     let text = label(&m.text, &["bubble"]);
-    text.set_visible(!m.text.is_empty() || m.attachments.is_empty());
+    text.set_visible((!m.text.is_empty() || m.attachments.is_empty()) && link.is_none());
     text.set_wrap(true);
     text.set_natural_wrap_mode(gtk::NaturalWrapMode::Word);
     // The least width of a long text is otherwise found by breaking it at
@@ -1319,6 +1348,9 @@ fn message_widget(
         text.set_width_chars(LEAST_CHARS as i32);
     }
     bubble.append(&text);
+    if let Some((l, by)) = link {
+        bubble.append(&link_card(ui, l, Some(by), true));
+    }
     for (i, a) in m.attachments.iter().enumerate() {
         let tile = row(8);
         tile.add_css_class("file-tile");
@@ -1572,11 +1604,118 @@ fn divider_above(ui: &Rc<Ui>, m: &Message) -> Option<model::PartDivider> {
 fn message_row_key(ui: &Rc<Ui>, all: &[Message], i: usize, name: &str, size: u32) -> String {
     let marked = ui.state.borrow().after_loss.marked.contains_key(&all[i].id);
     format!(
-        "{}{:?}{:?}{marked}",
+        "{}{:?}{:?}{marked}{:?}",
         message_key(all, i, name, size),
         writer_of(ui, &all[i]),
-        divider_above(ui, &all[i])
+        divider_above(ui, &all[i]),
+        cards_under(ui, &all[i])
     )
+}
+
+/// The cards of a message (`basics/links.md`, `basics/mail.md`): a
+/// letter's subject, and a link with what opens it on this computer.
+type Cards = std::collections::HashMap<[u8; 16], (programs::Cards, Option<String>)>;
+
+/// The cards drawn under `m`, of the conversation shown.
+fn cards_under(ui: &Ui, m: &Message) -> Option<(programs::Cards, Option<String>)> {
+    let cards = ui.chat.cards.borrow();
+    (who(ui).as_deref() == Some(cards.0.as_str()))
+        .then(|| cards.1.get(&m.id).cloned())
+        .flatten()
+}
+
+/// The cards of a conversation's messages: the nodes of a link's kind and
+/// of a letter's heading's in its space (`basic-nodes`, D297), those the
+/// message's own author made, and for a link what opens it here. A
+/// service that answers none draws none: the messages show as their text.
+async fn cards_of(c: &Conversation, said: &[Message]) -> Cards {
+    let space = c.chat.who().or_else(|| c.chat.group());
+    let nodes = |kind: [u8; 32]| iface::BasicNodesArgs {
+        space: space.clone(),
+        kind: Some(kind.to_vec().into()),
+        ..iface::BasicNodesArgs::new()
+    };
+    let links = service::asked(nodes(programs::link_kind())).await;
+    let headings = service::asked(nodes(programs::letter_kind())).await;
+    let (links, headings) = (
+        links.map(|v| v.nodes).unwrap_or_default(),
+        headings.map(|v| v.nodes).unwrap_or_default(),
+    );
+    if links.is_empty() && headings.is_empty() {
+        return Cards::new();
+    }
+    programs::cards(said, &links, &headings, c.chat.person())
+        .into_iter()
+        .map(|(id, cards)| {
+            let by = cards
+                .link
+                .as_ref()
+                .and_then(|l| link_handler(&l.uri))
+                .map(|a| a.display_name().to_string());
+            (id, (cards, by))
+        })
+        .collect()
+}
+
+/// What opens a link's URI on this computer: the desktop's handler of
+/// its scheme (`x-scheme-handler/<scheme>`, as the suite's programs
+/// register, apps `docs/SUITE.md`), never this window, and never for a
+/// scheme that opens this computer's own files.
+fn link_handler(uri: &str) -> Option<gio::AppInfo> {
+    let scheme = programs::scheme_of(uri).filter(|s| programs::may_open(s))?;
+    gio::AppInfo::default_for_uri_scheme(&scheme)
+        .filter(|a| a.id().is_none_or(|id| !id.starts_with(crate::APP_ID)))
+}
+
+/// A link's card: what it is, what opens it here, and Open, where
+/// `open`; drawn the same where a program proposes it (D318).
+fn link_card(ui: &Rc<Ui>, link: &programs::Link, by: Option<&str>, open: bool) -> gtk::Box {
+    let outer = column(0);
+    outer.add_css_class("card");
+    outer.add_css_class("link-card");
+    let card = column(4);
+    margins(&card, 8, 10);
+    outer.append(&card);
+    let title = if link.title.is_empty() {
+        link.uri.as_str()
+    } else {
+        link.title.as_str()
+    };
+    let t = label(title, &["heading"]);
+    t.set_xalign(0.0);
+    t.set_wrap(true);
+    card.append(&t);
+    if let Some(by) = by {
+        let app = label(&programs::opens_in(by), &["dim-label", "caption"]);
+        app.set_xalign(0.0);
+        app.set_selectable(true);
+        card.append(&app);
+    }
+    if open {
+        let b = gtk::Button::with_label(programs::LINK_OPEN);
+        b.set_halign(gtk::Align::Start);
+        // Told apart by what it opens, to a screen reader and a test.
+        let says = format!("{} {title}", programs::LINK_OPEN);
+        b.update_property(&[Property::Label(&says)]);
+        note_words(&b, &says);
+        let (u, uri) = (ui.clone(), link.uri.clone());
+        b.connect_clicked(move |_| open_link(&u, &uri));
+        card.append(&b);
+    }
+    outer
+}
+
+/// Hands a link to what opens it here; never on arrival, only on Open.
+fn open_link(ui: &Rc<Ui>, uri: &str) {
+    let opened = link_handler(uri).map(|a| a.launch_uris(&[uri], None::<&gio::AppLaunchContext>));
+    match opened {
+        Some(Ok(())) => {}
+        Some(Err(e)) => {
+            eprintln!("a link was not opened: {e}");
+            say(ui, programs::LINK_GONE, None);
+        }
+        None => say(ui, programs::LINK_GONE, None),
+    }
 }
 
 /// What a message widget was drawn from: drawn again only when it changes.
@@ -2681,6 +2820,7 @@ fn build_chat() -> (adw::OverlaySplitView, Chat) {
         group_suite_row,
         group_move_suite,
         dividers: RefCell::default(),
+        cards: RefCell::default(),
         moved_end,
         clear_name,
         picture,
@@ -3770,6 +3910,14 @@ fn build_settings(
     let approvals_list = column(8);
     approvals.add(&approvals_list);
     programs_page.add(&approvals);
+    let taken = adw::PreferencesGroup::builder()
+        .title(programs::TAKEN_TITLE)
+        .description(programs::TAKEN_WHY)
+        .build();
+    let taken_list = column(8);
+    taken.add(&taken_list);
+    taken.set_visible(false);
+    programs_page.add(&taken);
     for page in [
         &general,
         &recovery_page,
@@ -3814,6 +3962,10 @@ fn build_settings(
             approvals,
             approvals_list,
             approvals_drawn: RefCell::new(None),
+            taken,
+            taken_list,
+            taken_drawn: RefCell::new(None),
+            taken_left: RefCell::default(),
             text_size: Some(text_size),
         },
     )
@@ -4720,6 +4872,7 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
             ended: None,
             ticked: Default::default(),
             app_space: Default::default(),
+            proposing: Default::default(),
             app_people: Default::default(),
             app_role: Default::default(),
             hosting: None,
@@ -6436,6 +6589,8 @@ async fn load(ui: &Rc<Ui>) {
             draw_hosting_list(ui);
             let approvals = service::asked(iface::ApprovalsArgs::new()).await.ok();
             draw_approvals(ui, approvals.map(|a| a.approvals));
+            let taken = service::asked(iface::AppTakenArgs::new()).await.ok();
+            draw_taken(ui, taken.map(|t| t.taken));
         }
     }
 }
@@ -8684,6 +8839,7 @@ async fn load_messages(ui: &Rc<Ui>, id: &str) -> bool {
     };
     let parts = v.parts.unwrap_or_default();
     let said: Vec<Message> = v.messages;
+    let cards = cards_of(&c, &said).await;
     // In a group, who wrote each message is said by the name the group
     // shows them by, so its members are asked first (clients.md).
     if let Some(group) = c.group {
@@ -8726,6 +8882,7 @@ async fn load_messages(ui: &Rc<Ui>, id: &str) -> bool {
     ui.chat.kept.borrow_mut().insert(id.to_owned(), page);
     let now = glib::DateTime::now_local().expect("the time");
     *ui.chat.dividers.borrow_mut() = (id.to_owned(), model::part_dividers(&parts, &now));
+    *ui.chat.cards.borrow_mut() = (id.to_owned(), cards);
     let (drawing, n) = (times::start(), said.len());
     draw_chat(ui, &c, said);
     drawing.done(|| format!("draw-chat {n}"));
@@ -10872,12 +11029,14 @@ fn draw_app_questions(ui: &Rc<Ui>, list: &[Conversation], questions: Vec<iface::
         let by = label(&by, &["dim-label", "small"]);
         by.set_selectable(true);
         card.append(&by);
-        let share = &*q.asks == "share";
-        let allow = gtk::Button::with_label(if share {
-            model::APP_SHARE
-        } else {
-            model::APP_ALLOW
-        });
+        // What taking someone out or lowering them does beyond the
+        // service's sentence (D321).
+        if let Some(n) = programs::change_note(&q) {
+            let note = label(&n, &["dim-label", "small"]);
+            note.set_xalign(0.0);
+            card.append(&note);
+        }
+        let allow = gtk::Button::with_label(&programs::yes_words(&q));
         allow.add_css_class("suggested-action");
         // Yes only once what it needs is picked.
         let ready: Rc<dyn Fn()> = {
@@ -10992,7 +11151,17 @@ fn draw_app_questions(ui: &Rc<Ui>, list: &[Conversation], questions: Vec<iface::
         let buttons = row(8);
         let u = ui.clone();
         let asked = q.clone();
+        let proposed = &*q.asks == "propose";
+        // A message proposed is sent from its own dialog: where it goes
+        // first, then what goes (D318).
+        if proposed {
+            allow.set_sensitive(true);
+        }
         allow.connect_clicked(move |b| {
+            if proposed {
+                propose_dialog(&u, &asked);
+                return;
+            }
             b.set_sensitive(false);
             let args = {
                 let s = u.state.borrow();
@@ -11005,7 +11174,7 @@ fn draw_app_questions(ui: &Rc<Ui>, list: &[Conversation], questions: Vec<iface::
             };
             answer_app(&u, args);
         });
-        let no = gtk::Button::with_label(model::APP_NO);
+        let no = gtk::Button::with_label(programs::no_words(&q));
         let u = ui.clone();
         no.connect_clicked(move |b| {
             b.set_sensitive(false);
@@ -11016,6 +11185,171 @@ fn draw_app_questions(ui: &Rc<Ui>, list: &[Conversation], questions: Vec<iface::
         card.append(&buttons);
         ui.waiting.append(&card);
     }
+}
+
+/// A message a program proposes (D318), in a window of its own: first
+/// where it goes, of the conversations and groups the service lists (a
+/// group says so), then what goes there, its text, the files it attaches
+/// by name and the card its node will be drawn as, with Send. Don't send
+/// is the person's no; closing the window leaves the question waiting.
+/// Nothing is sent but on Send, to the one picked.
+fn propose_dialog(ui: &Rc<Ui>, q: &iface::AppQuestion) {
+    let id = q.id;
+    let open = ui.state.borrow().proposing.get(&id).cloned();
+    if let Some(w) = open {
+        w.present();
+        return;
+    }
+    let win = gtk::Window::builder()
+        .title(programs::PROPOSE_TITLE)
+        .transient_for(&ui.window)
+        .modal(true)
+        .default_width(460)
+        .build();
+    ui.state.borrow_mut().proposing.insert(id, win.clone());
+    let u = ui.clone();
+    win.connect_destroy(move |_| {
+        u.state.borrow_mut().proposing.remove(&id);
+    });
+    let col = column(10);
+    margins(&col, 16, 16);
+    let (what, by) = model::app_question_lines(q);
+    let asked = label(&what, &[]);
+    asked.set_selectable(true);
+    asked.set_focusable(false);
+    col.append(&asked);
+    let by = label(&by, &["dim-label", "small"]);
+    by.set_selectable(true);
+    by.set_focusable(false);
+    col.append(&by);
+    let pages = gtk::Stack::new();
+    pages.set_vhomogeneous(false);
+    col.append(&pages);
+
+    // Where it goes.
+    let picking = column(6);
+    picking.append(&label(programs::PROPOSE_WHERE, &["heading"]));
+    let listed = q.spaces.clone().unwrap_or_default();
+    let picked: Rc<Cell<Option<usize>>> = Rc::default();
+    let next = gtk::Button::with_label(programs::PROPOSE_NEXT);
+    next.add_css_class("suggested-action");
+    next.set_sensitive(false);
+    let mut first: Option<gtk::CheckButton> = None;
+    let choices = column(2);
+    for (i, sp) in listed.iter().enumerate() {
+        let pick = gtk::CheckButton::with_label(&programs::target_words(sp));
+        match &first {
+            Some(f) => pick.set_group(Some(f)),
+            None => first = Some(pick.clone()),
+        }
+        let (picked, next) = (picked.clone(), next.clone());
+        pick.connect_toggled(move |b| {
+            if b.is_active() {
+                picked.set(Some(i));
+                next.set_sensitive(true);
+            }
+        });
+        choices.append(&pick);
+    }
+    let scroll = gtk::ScrolledWindow::builder()
+        .child(&choices)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_height(true)
+        .max_content_height(320)
+        .build();
+    picking.append(&scroll);
+    let no = gtk::Button::with_label(programs::PROPOSE_NO);
+    let buttons = row(8);
+    buttons.set_halign(gtk::Align::End);
+    buttons.append(&no);
+    buttons.append(&next);
+    picking.append(&buttons);
+    pages.add_named(&picking, Some("where"));
+
+    // What goes, once where is picked.
+    let showing = column(8);
+    let to = label("", &["heading"]);
+    showing.append(&to);
+    let framed = column(0);
+    framed.add_css_class("card");
+    let message = column(6);
+    margins(&message, 8, 10);
+    framed.append(&message);
+    let cards = programs::proposed(q);
+    let link = cards.as_ref().and_then(|c| c.link.clone());
+    if let Some(subject) = cards.as_ref().and_then(|c| c.subject.as_deref()) {
+        let s = label(subject, &["heading"]);
+        s.set_selectable(true);
+        s.set_focusable(false);
+        message.append(&s);
+    }
+    let text = label(q.text.as_deref().unwrap_or_default(), &[]);
+    text.set_selectable(true);
+    text.set_focusable(false);
+    message.append(&text);
+    for f in q.files.iter().flatten() {
+        let tile = row(8);
+        tile.add_css_class("file-tile");
+        tile.append(&gtk::Image::from_icon_name(model::file_icon("")));
+        let name = one_line(f, &[]);
+        name.set_selectable(true);
+        name.set_focusable(false);
+        tile.append(&name);
+        message.append(&tile);
+    }
+    if let Some(l) = &link {
+        let by = link_handler(&l.uri).map(|a| a.display_name().to_string());
+        message.append(&link_card(ui, l, by.as_deref(), false));
+    } else if q.kind.is_some() && cards.is_none() {
+        let n = label(programs::PROPOSE_UNKNOWN, &["dim-label", "small"]);
+        n.set_selectable(true);
+        n.set_focusable(false);
+        message.append(&n);
+    }
+    showing.append(&framed);
+    let back = gtk::Button::with_label(programs::PROPOSE_BACK);
+    let no2 = gtk::Button::with_label(programs::PROPOSE_NO);
+    let send = gtk::Button::with_label(programs::PROPOSE_SEND);
+    send.add_css_class("suggested-action");
+    let buttons = row(8);
+    back.set_hexpand(true);
+    back.set_halign(gtk::Align::Start);
+    buttons.append(&back);
+    buttons.append(&no2);
+    buttons.append(&send);
+    showing.append(&buttons);
+    pages.add_named(&showing, Some("what"));
+    pages.set_visible_child_name("where");
+
+    let (p, l, picked2, to2) = (pages.clone(), listed.clone(), picked.clone(), to.clone());
+    next.connect_clicked(move |_| {
+        if let Some(sp) = picked2.get().and_then(|i| l.get(i)) {
+            to2.set_text(&programs::propose_to(sp));
+            p.set_visible_child_name("what");
+        }
+    });
+    let p = pages.clone();
+    back.connect_clicked(move |_| p.set_visible_child_name("where"));
+    for b in [&no, &no2] {
+        let (u, w) = (ui.clone(), win.clone());
+        b.connect_clicked(move |b| {
+            b.set_sensitive(false);
+            answer_app(&u, app_answer(id, false, None, &[], None));
+            w.close();
+        });
+    }
+    let (u, w) = (ui.clone(), win.clone());
+    send.connect_clicked(move |b| {
+        let Some(sp) = picked.get().and_then(|i| listed.get(i)) else {
+            return;
+        };
+        b.set_sensitive(false);
+        answer_app(&u, app_answer(id, true, Some(&sp.space), &[], None));
+        w.close();
+    });
+    win.set_child(Some(&col));
+    closes_on_escape(&win);
+    win.present();
 }
 
 /// What an answer on a card does when its button is pressed.
@@ -11243,6 +11577,169 @@ fn draw_approvals(ui: &Rc<Ui>, all: Option<Vec<iface::ApprovalShown>>) {
             p.approvals_list.append(&line);
         }
     }
+}
+
+/// Preferences › Programs, beside the approvals: each space the person
+/// joined for their programs (`app-taken`, D320), what it is and which
+/// programs on this device have it, with Revoke while it stands and
+/// Leave… (D321). A service that cannot list them shows nothing.
+fn draw_taken(ui: &Rc<Ui>, all: Option<Vec<iface::AppTaken>>) {
+    let p = &ui.settings;
+    p.taken.set_visible(all.is_some());
+    let all = all.unwrap_or_default();
+    if p.taken_drawn.borrow().as_ref() == Some(&all) {
+        return;
+    }
+    *p.taken_drawn.borrow_mut() = Some(all.clone());
+    clear_unfocused(ui, &p.taken_list);
+    if all.is_empty() {
+        let none = label(programs::TAKEN_NONE, &["dim-label"]);
+        none.set_selectable(true);
+        p.taken_list.append(&none);
+    }
+    for t in all {
+        let line = row(8);
+        let words = column(2);
+        words.set_hexpand(true);
+        let left_as = p.taken_left.borrow().get(&t.space).cloned();
+        let named = programs::taken_name(&t, left_as.as_deref());
+        let name = one_line(&named, &["heading"]);
+        name.set_selectable(true);
+        words.append(&name);
+        let left = left_as.is_some();
+        let what = if left {
+            format!("You left {named}.")
+        } else {
+            programs::taken_line(&t)
+        };
+        let says = label(&what, &["dim-label", "small"]);
+        says.set_selectable(true);
+        words.append(&says);
+        line.append(&words);
+        if !t.revoked {
+            let revoke = gtk::Button::with_label(programs::TAKEN_REVOKE);
+            revoke.add_css_class("flat");
+            revoke.set_valign(gtk::Align::Center);
+            let tells = format!("Revoke {named} for programs");
+            revoke.update_property(&[Property::Label(&tells)]);
+            note_words(&revoke, &tells);
+            let (u, id) = (ui.clone(), t.id);
+            revoke.connect_clicked(move |b| {
+                b.set_sensitive(false);
+                let u = u.clone();
+                glib::spawn_future_local(async move {
+                    if let Err(e) = service::asked(app_taken_revoke(&id)).await {
+                        say(&u, &e, None);
+                    }
+                    refresh(&u);
+                });
+            });
+            line.append(&revoke);
+        }
+        if !left {
+            let leave = gtk::Button::with_label(programs::TAKEN_LEAVE);
+            leave.add_css_class("flat");
+            leave.add_css_class("error");
+            leave.set_valign(gtk::Align::Center);
+            let tells = format!("Leave {named}");
+            leave.update_property(&[Property::Label(&tells)]);
+            note_words(&leave, &tells);
+            let (u, space, name) = (ui.clone(), t.space, named.clone());
+            leave.connect_clicked(move |_| ask_leave_app(&u, space, &name));
+            line.append(&leave);
+        }
+        p.taken_list.append(&line);
+    }
+}
+
+/// Leaving an application's space (D321), asked first.
+fn ask_leave_app(ui: &Rc<Ui>, space: [u8; 32], name: &str) {
+    let d = adw::AlertDialog::new(
+        Some(&programs::leave_title(name)),
+        Some(programs::LEAVE_SAYS),
+    );
+    d.add_response("cancel", "Cancel");
+    d.add_response("leave", programs::LEAVE);
+    d.set_response_appearance("leave", adw::ResponseAppearance::Destructive);
+    d.set_default_response(Some("cancel"));
+    d.set_close_response("cancel");
+    let (u, name) = (ui.clone(), name.to_owned());
+    d.connect_response(Some("leave"), move |_, _| {
+        leave_app(&u, space, name.clone(), Vec::new(), false)
+    });
+    d.present(Some(&ui.window));
+}
+
+/// `app-leave`, and what it asks back as `group-leave` does (D89): whom
+/// to make admins, ticked of those it names, or whether to leave anyway;
+/// each sent again with the answer.
+fn leave_app(ui: &Rc<Ui>, space: [u8; 32], name: String, admins: Vec<String>, anyway: bool) {
+    let u = ui.clone();
+    glib::spawn_future_local(async move {
+        match service::asked(app_leave(&space, &admins, anyway)).await {
+            Ok(v) => {
+                u.settings
+                    .taken_left
+                    .borrow_mut()
+                    .insert(space, name.clone());
+                *u.settings.taken_drawn.borrow_mut() = None;
+                say(&u, &programs::left_line(&name, &v.admins), None);
+                refresh(&u);
+            }
+            Err(e) => match programs::leave_asks(&e) {
+                programs::LeaveAsks::Admins { title, says, names } => {
+                    let d = adw::AlertDialog::new(Some(&title), Some(&says));
+                    let list = gtk::ListBox::new();
+                    list.add_css_class("boxed-list");
+                    list.set_selection_mode(gtk::SelectionMode::None);
+                    let ticks: Ticked<(gtk::CheckButton, String)> = Rc::default();
+                    for n in &names {
+                        let tick = gtk::CheckButton::with_label(n);
+                        list.append(&tick);
+                        ticks.borrow_mut().push((tick, n.clone()));
+                    }
+                    d.set_extra_child(Some(&list));
+                    d.add_response("cancel", "Cancel");
+                    d.add_response("leave", programs::LEAVE);
+                    d.set_response_appearance("leave", adw::ResponseAppearance::Destructive);
+                    d.set_close_response("cancel");
+                    d.set_response_enabled("leave", false);
+                    for (tick, _) in ticks.borrow().iter() {
+                        let (d, ticks) = (d.clone(), ticks.clone());
+                        tick.connect_toggled(move |_| {
+                            let any = ticks.borrow().iter().any(|(t, _)| t.is_active());
+                            d.set_response_enabled("leave", any);
+                        });
+                    }
+                    let (w, name) = (u.clone(), name.clone());
+                    d.connect_response(Some("leave"), move |_, _| {
+                        let chosen: Vec<String> = ticks
+                            .borrow()
+                            .iter()
+                            .filter(|(t, _)| t.is_active())
+                            .map(|(_, n)| n.clone())
+                            .collect();
+                        leave_app(&w, space, name.clone(), chosen, anyway);
+                    });
+                    d.present(Some(&u.window));
+                }
+                programs::LeaveAsks::Anyway(why) => {
+                    let d = adw::AlertDialog::new(Some(&programs::leave_title(&name)), Some(&why));
+                    d.add_response("cancel", "Cancel");
+                    d.add_response("leave", programs::LEAVE_ANYWAY);
+                    d.set_response_appearance("leave", adw::ResponseAppearance::Destructive);
+                    d.set_default_response(Some("cancel"));
+                    d.set_close_response("cancel");
+                    let (w, name) = (u.clone(), name.clone());
+                    d.connect_response(Some("leave"), move |_, _| {
+                        leave_app(&w, space, name.clone(), admins.clone(), true)
+                    });
+                    d.present(Some(&u.window));
+                }
+                programs::LeaveAsks::No(why) => say(&u, &why, None),
+            },
+        }
+    });
 }
 
 /// An always-on device that is new: which of the person's groups to share
@@ -15952,6 +16449,28 @@ pub(crate) fn app_answer(
         people: sharing.then(|| people.iter().map(|p| records::id(p)).collect()),
         role: role.filter(|_| sharing).map(str::to_owned),
         space: space.filter(|_| yes).map(|s| records::id(s)),
+    }
+}
+
+/// A space taken for programs withdrawn (D320), by its node's id.
+pub(crate) fn app_taken_revoke(id: &[u8; 16]) -> iface::AppTakenRevokeArgs {
+    iface::AppTakenRevokeArgs {
+        id: Some(records::id(id)),
+    }
+}
+
+/// Leaving an application's space (D321): with whom to make admins, by
+/// the names the service gave, and whether anyway.
+pub(crate) fn app_leave(space: &[u8; 32], admins: &[String], anyway: bool) -> iface::AppLeaveArgs {
+    iface::AppLeaveArgs {
+        space: Some(records::id(space)),
+        admins: (!admins.is_empty()).then(|| {
+            admins
+                .iter()
+                .map(|n| iface::typed::Reference::Typed(n.clone()))
+                .collect()
+        }),
+        anyway: anyway.then_some(true),
     }
 }
 

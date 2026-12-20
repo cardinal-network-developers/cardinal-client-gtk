@@ -3574,6 +3574,150 @@ fn the_steps_are_read_from_what_services_send() {
     );
 }
 
+/// What programs ask of the person since node round-1220a (D318-D321), and
+/// what they send through them, read both ways, as the window shows it: a
+/// change to a space, named by who and where, its yes in words; a message
+/// proposed, its text, files, kind and the conversations and groups to
+/// pick, and the card it is drawn as; the spaces taken for programs; the
+/// cards of nodes of a link's and a letter's kind under messages; and
+/// leaving an application's space, its question of whom to make admins.
+#[test]
+fn what_programs_ask_and_send_reads_the_same() {
+    use crate::programs;
+    // changes, proposals, taken, cards, leaving
+    let mut seen = [0usize; 5];
+    both_ways::<iface::AppQuestionsArgs>(|c, v, r| {
+        let old = v["questions"].as_array().cloned().unwrap_or_default();
+        assert_eq!(old.len(), r.questions.len(), "{}", c.at);
+        for (o, q) in old.iter().zip(&r.questions) {
+            match &*q.asks {
+                "unshare" | "set-role" => {
+                    assert_eq!(o["who"].as_str(), q.who.as_deref(), "{}", c.at);
+                    assert_eq!(
+                        o["space_name"].as_str(),
+                        q.space_name.as_deref(),
+                        "{}",
+                        c.at
+                    );
+                    let who = q.who.as_deref().unwrap_or_default();
+                    assert!(
+                        !who.is_empty() && programs::yes_words(q).contains(who),
+                        "{}",
+                        c.at
+                    );
+                    let note = programs::change_note(q);
+                    assert!(
+                        note.is_some() || q.role.as_deref() == Some("writer"),
+                        "{}",
+                        c.at
+                    );
+                    seen[0] += 1;
+                }
+                "propose" => {
+                    assert_eq!(o["text"].as_str(), q.text.as_deref(), "{}", c.at);
+                    let files: Vec<&str> = o["files"]
+                        .as_array()
+                        .map(|l| l.iter().filter_map(|f| f.as_str()).collect())
+                        .unwrap_or_default();
+                    let typed: Vec<&str> = q.files.iter().flatten().map(String::as_str).collect();
+                    assert_eq!(files, typed, "{}", c.at);
+                    assert_eq!(
+                        o["kind"].as_str(),
+                        q.kind.map(|k| hex(&k)).as_deref(),
+                        "{}",
+                        c.at
+                    );
+                    let groups: Vec<bool> = o["spaces"]
+                        .as_array()
+                        .map(|l| {
+                            l.iter()
+                                .map(|s| s["group"].as_bool() == Some(true))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let typed: Vec<bool> = q
+                        .spaces
+                        .iter()
+                        .flatten()
+                        .map(|s| s.group == Some(true))
+                        .collect();
+                    assert_eq!(groups, typed, "{}", c.at);
+                    assert!(typed.contains(&true) && typed.contains(&false), "{}", c.at);
+                    let cards = programs::proposed(q).expect("a link or a letter");
+                    assert!(cards.link.is_some() || cards.subject.is_some(), "{}", c.at);
+                    // Where it goes is always the person's pick.
+                    assert_eq!(model::app_space_picked(q, None), None, "{}", c.at);
+                    seen[1] += 1;
+                }
+                _ => {}
+            }
+        }
+    });
+    both_ways::<iface::AppTakenArgs>(|c, v, r| {
+        let old = v["taken"].as_array().cloned().unwrap_or_default();
+        assert_eq!(old.len(), r.taken.len(), "{}", c.at);
+        for (o, t) in old.iter().zip(&r.taken) {
+            assert_eq!(o["name"].as_str(), Some(t.name.as_str()), "{}", c.at);
+            assert_eq!(o["revoked"].as_bool(), Some(t.revoked), "{}", c.at);
+            assert_eq!(
+                o["application"].as_str(),
+                t.application.as_deref(),
+                "{}",
+                c.at
+            );
+            let line = programs::taken_line(t);
+            assert!(
+                line.ends_with('.') && line.contains(if t.revoked { "Revoked" } else { "device" })
+            );
+            seen[2] += 1;
+        }
+    });
+    both_ways::<iface::BasicNodesArgs>(|c, v, r| {
+        let old = v["nodes"].as_array().cloned().unwrap_or_default();
+        assert_eq!(old.len(), r.nodes.len(), "{}", c.at);
+        for (o, n) in old.iter().zip(&r.nodes) {
+            assert_eq!(
+                o["parent"].as_str(),
+                Some(hex(&n.parent).as_str()),
+                "{}",
+                c.at
+            );
+            let link = programs::link_of(&n.fields);
+            let subject = programs::subject_of(&n.fields);
+            assert!(link.is_some() || subject.is_some(), "{}", c.at);
+            if let Some(l) = link {
+                assert!(
+                    l.uri.starts_with("cardinal-guests:") && l.app.is_some(),
+                    "{}",
+                    c.at
+                );
+            }
+            seen[3] += 1;
+        }
+    });
+    let leave = api::request("app-leave").unwrap();
+    for c in captured("app-leave") {
+        let new = iface::typed::read_reply::<iface::AppLeaveArgs>(&c.reply);
+        match (api::decode_reply(leave, &c.reply), new) {
+            (Err(why), Ok(Err(_))) => {
+                if let programs::LeaveAsks::Admins { names, .. } = programs::leave_asks(&why.why) {
+                    assert_eq!(names, ["Lia"], "{}", c.at);
+                    seen[4] += 1;
+                }
+            }
+            (Ok(v), Ok(Ok(r))) => {
+                let names: Vec<&str> = v["admins"]
+                    .as_array()
+                    .map(|l| l.iter().filter_map(|n| n.as_str()).collect())
+                    .unwrap_or_default();
+                assert_eq!(names, r.admins, "{}", c.at);
+            }
+            (old, new) => panic!("{}: read one way, not the other: {old:?}, {new:?}", c.at),
+        }
+    }
+    assert!(seen.iter().all(|n| *n > 0), "{seen:?}");
+}
+
 /// The requests the window reads typed: every optional field of their
 /// replies, and of the records in them, is to be seen present in some
 /// reply captured from a real service (`scripts/capture_states.py` brings
@@ -3691,6 +3835,10 @@ const READ_TYPED: &[&str] = &[
     "recover-steps",
     "app-decline",
     "group-not-added-seen",
+    "app-taken",
+    "app-taken-revoke",
+    "app-leave",
+    "basic-nodes",
 ];
 
 /// Optional fields no real service sends in what [`READ_TYPED`] asks, with

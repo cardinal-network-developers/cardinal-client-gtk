@@ -412,6 +412,46 @@ with the person waits as a card, with Join (asking about the always-on
 device where there is one) and No thanks (`app-decline`, D282), after
 which it is listed no longer, offered again or not.
 
+A program may ask to take someone out of a space it may change
+(`unshare`) or to make them a reader or a writer (`set-role`, D321): the
+card says it in the service's words, by the person's name for them
+(`who`) and for the space (`space_name`), and, where it takes someone out
+or lets them only see it, that the space is made again for the others,
+with everything in it so far, since the base does that by succession. Its
+yes says what it does ("Take Ben out", "Only let Ben see it", "Let Ben
+change it"), and Don't allow is the no. A program may propose a message
+for a conversation or group of the person's (`propose`, D318): the card's
+Choose where… opens a window of its own, which first lists where it may
+go, the conversations and groups the service gives (a group says so:
+"Book club (group)"), then, after Next, what will be sent there: its text,
+the files it attaches by name, and the card its node will be drawn as.
+Send answers yes with the one picked (`space`), even where only one is
+listed; Don't send is the no; closing the window leaves the question
+waiting.
+
+A message with a link under it (`basics/links.md`) shows as a card: what
+it is (field 1), what opens it on this computer, and Open, which hands
+the URI (field 3) to that program, never on arrival. What opens it is
+the desktop's default handler of the URI's scheme
+(`x-scheme-handler/<scheme>`, which the application suite's programs
+register, apps `docs/SUITE.md`; never this window, nor a `file:` or
+`data:` link). Where nothing here handles it, the message shows as its
+text, which says the same in plain words; field 4 (content handed over)
+and field 5 (Get it) are not drawn yet. A letter (`basics/mail.md`)
+shows its heading's subject over its text. Only a node the message's own
+author made counts, the first of each kind. Since neither Basic is
+published, so named by its hash, the window reads the kinds as the hash
+of each draft's name, as the clipboard's is named: `cardinal basics
+links, draft 1` and `cardinal basics mail, draft 1` (`src/programs.rs`;
+`basic-nodes`, D297).
+
+Beside the approvals, Preferences › Programs lists what the person joined
+for their programs (`app-taken`, D320): each space, its application and
+the programs on this device given it (or none yet), or that it was
+revoked; Revoke (`app-taken-revoke`) and Leave… (`app-leave`, D321),
+which asks first and then, as the service asks back, whom to make admins
+of those it names, or whether to leave anyway, as leaving a group does.
+
 A request to introduce two people (`introductions`' `requests`) waits as
 a card with Introduce them, the request's own yes (`introduction-accept`
 of its id, D284), where the one it names is a contact, and No thanks. It
@@ -773,6 +813,14 @@ clients.md's step 7, and what comes with removing a lost device:
                            # typed in Your devices, told in the service's words (D313). The 2
                            # line has no earlier release yet and never meets 1 line software
                            # (D194): without them each says CROSS-VERSION SKIPPED
+    scripts/programs.py    # what programs ask and send (D318, D320, D321), by a program of
+                           # the drive's own (scripts/program.py): Ben made a reader, said
+                           # plainly, and taken out (Don't allow first); a message proposed,
+                           # the picker first (Don't send writes nothing), then what goes,
+                           # Back, Send; the link's card in the conversation, Open handing the
+                           # URI to a desktop entry of the drive's own; a link nothing here
+                           # opens as its text; a letter's subject; Picnic joined in the
+                           # window, listed beside the approvals, revoked, and left
     scripts/pairing.py     # pairing by address, two windows: the new device's addresses
                            # under a closed Advanced, one to a line; Ana's service, not
                            # looking on the local network, refuses the code with no address

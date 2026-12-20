@@ -1,0 +1,116 @@
+"""A program of the drives' own at the application interface (apps.md, "The
+application interface"): records by number, in the base encoding, over the
+service's application socket, beside its control socket (`s-apps` for
+`s`). It implements one small document, Guests, as the node's own tests do
+(`crates/cardinal/tests/applications.rs`, `guests`), so that it can start
+spaces, share them, and ask the person through their window: `share`,
+`unshare` (12) and `set-role` (13) (D321), and `propose` (14) (D318).
+
+A request that asks the person is sent with `send` and its reply read with
+`recv` once the person has answered, in the window or by the interface.
+"""
+from pathlib import Path
+
+import api
+
+# The kinds the window draws as cards: a link (`basics/links.md`) and a
+# letter's heading (`basics/mail.md`), named by the hash of each draft's
+# name until they are published (src/programs.rs `link_kind`, whose test
+# holds these values).
+LINK_KIND = bytes.fromhex("643e1cafbbec81ebadc4c443ca91aa38dab92e5f456d33d5060ef269a8bfc075")
+LETTER_KIND = bytes.fromhex("e57274eeb2d43d6d0713a99a035ab72c9b6b369ccb264602eced4840af727fe6")
+
+HELLO, APPROVE, NEW_SPACE, SPACES, MEMBERS, SHARE = 1, 3, 4, 5, 6, 11
+UNSHARE, SET_ROLE, PROPOSE = 12, 13, 14
+
+
+def guests():
+    """The Guests document: one kind, a guest, with a member field."""
+    field = {1: 1, 2: "who", 3: 7}
+    guest = {1: 1, 2: "guest", 3: [0], 5: [field]}
+    return api.encode({0: 14, 1: "Guests", 2: "Who comes to an event.", 4: {1: True, 2: 0},
+                       5: [guest], 6: "Guests.\n"})
+
+
+def socket_of(person):
+    return Path(person.sock).with_name(Path(person.sock).name + "-apps")
+
+
+class Program:
+    def __init__(self, person, name="Guests"):
+        self.person = person
+        self.s = api.connect(socket_of(person), 120)
+        r = self.ask({0: HELLO, 1: name, 2: [guests()]})
+        assert r.get(0) == 0, r
+        # The document's name, as the service hashed it.
+        self.app = r[4][0]
+
+    def send(self, rec):
+        self.s.send(api.encode(rec))
+
+    def recv(self):
+        got = self.s.recv(api.MAX_MESSAGE + 1)
+        if not got:
+            raise ConnectionError("the service closed the program's connection")
+        return api.decode(got)
+
+    def ask(self, rec):
+        self.send(rec)
+        return self.recv()
+
+    def close(self):
+        self.s.close()
+
+    def spaces(self):
+        return self.ask({0: SPACES}).get(2) or []
+
+    def space(self, name):
+        """The handle of the space the person calls `name`."""
+        return next(s[1] for s in self.spaces() if s.get(2) == name)
+
+    def members(self, space):
+        """Each member: (handle, name, role, left)."""
+        r = self.ask({0: MEMBERS, 1: space})
+        return [(m[1], m.get(2), m.get(3), bool(m.get(5))) for m in r.get(2) or []]
+
+    def member(self, space, name):
+        return next(m[0] for m in self.members(space) if m[1] == name)
+
+
+def question(p, asks=None, secs=40):
+    """The question waiting for `p`, of `asks` where given."""
+    from scene import until
+    found = []
+
+    def waiting():
+        qs = p.ask({"cmd": "app-questions"}).get("questions") or []
+        found[:] = [q for q in qs if asks in (None, q["asks"])]
+        return found
+    until(waiting, f"a question for {p.name}", secs)
+    return found[0]
+
+
+def start(p, prog, name, answer=None):
+    """A new space of the program's, which the person allows: by
+    `answer(question)`, or by the interface."""
+    prog.send({0: NEW_SPACE, 1: prog.app, 2: name})
+    q = question(p, "new-space")
+    if answer:
+        answer(q)
+    else:
+        p.ask({"cmd": "app-answer", "id": q["id"], "yes": True})
+    r = prog.recv()
+    assert r.get(0) == 0, r
+    return r[2]
+
+
+def share(p, prog, space, who, role="writer"):
+    """The program shares `space`; the person picks `who` (their identity,
+    as bytes), as `role`."""
+    prog.send({0: SHARE, 1: space})
+    q = question(p, "share")
+    p.ask({"cmd": "app-answer", "id": q["id"], "yes": True, "people": [who],
+           "role": role})
+    r = prog.recv()
+    assert r.get(0) == 0, r
+    return r

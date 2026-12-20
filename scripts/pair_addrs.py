@@ -104,6 +104,8 @@ def guardian_refused(root, N, away, bo, said_bo, windows):
     check("Away's recovery invitation for Bo is refused: no local network or VPN, no host",
           direct.get("ok") is False and "no local network or VPN" in why
           and "cardinal2" not in why and "--" not in why)
+    check("naming no address to give, which a guardian cannot know (node f902318)",
+          "address this device is reached at" not in why and why.rstrip(".").endswith("make one of your devices a host"))
     w = windows.pop()
     pairing.stop(w)
     os.environ["CARDINAL_UI_OPEN"] = "recovery"
@@ -119,6 +121,9 @@ def guardian_refused(root, N, away, bo, said_bo, windows):
           guardians.until_true(lambda: whole in guardians.lines(N, "Recovery invitation"), 10) or print("  ", lines(N)))
     check("under the heading the invitation would have had",
           "For Bo's new device" in guardians.lines(N, "Recovery invitation"))
+    others = [p["words"] for p in guardians.shown(N, "Recovery invitation") if not p.get("label")]
+    check("and the dialog offers no address to type: Done, and nothing else to click or type in",
+          "Done" in others and not [w for w in others if w not in ("Done", "Close")] or print("  ", others))
     time.sleep(0.4)
     N.shot("gtk2-18-guardian-refused.png")
     guardians.tap(N, "Done", "Recovery invitation")
