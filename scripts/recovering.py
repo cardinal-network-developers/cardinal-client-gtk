@@ -172,7 +172,9 @@ def main():
         check("step 1 is Ask your guardians", step_shown(n, 1) and "Ask your guardians" in lines(n))
         n.shot("recovering-2-asking.png")
         tap(n, "A guardian is here with me…")
-        time.sleep(1.5)
+        # The service makes the new keys first, which a busy machine is slow at.
+        until_true(lambda: found(n, "Done", "For a guardian here"), 20)
+        time.sleep(1)
         probe("here", n)
         n.shot("recovering-3-for-a-guardian-here.png")
         here = drive.read_qr(OUT / "recovering-3-for-a-guardian-here.png")

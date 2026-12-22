@@ -293,6 +293,13 @@ beside `CARDINAL_BIN`, as the 1 line named it, and v0.1.29 as
 `family`, the policy's fields) no longer sent, and the programs' questions
 saying "this device" and "a calendar".
 
+**After a loss, help and far away** (D334 to D348): asked and read typed
+from the start, with no way by name before them: invite's `from_afar`,
+help-back, cancel-invitation, restore-with-help, delete-message's `back`,
+recover-kept-seen's `members`, review-keep's changes in `not_me`. No capture
+brings the new optional fields about; `same_reading::NOT_CAPTURED` names the
+drive that does for each.
+
 ## What is left, and in what order
 
 Nothing is asked by name outside tests (2026-11-26, after the rest).

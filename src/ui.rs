@@ -4931,8 +4931,12 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
     let content_view = adw::ToolbarView::new();
     content_view.add_top_bar(&content_head);
     content_view.add_top_bar(&call_bar);
-    content_view.add_top_bar(&kept_bar);
-    content_view.set_content(Some(&stack));
+    // Not a top bar of the view: see the chats' foot.
+    stack.set_vexpand(true);
+    let under_head = column(0);
+    under_head.append(&kept_bar);
+    under_head.append(&stack);
+    content_view.set_content(Some(&under_head));
     let content = adw::NavigationPage::builder()
         .title(crate::NAME)
         .tag("content")
@@ -7103,14 +7107,18 @@ fn draw_kept(ui: &Rc<Ui>, kept: Kept) {
         }
         list.append(&line);
     }
-    // Many of them scroll, and leave the page its room.
-    let scroll = gtk::ScrolledWindow::builder()
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .propagate_natural_height(true)
-        .max_content_height(KEPT_TALL)
-        .child(&list)
-        .build();
-    bar.append(&scroll);
+    // Many of them scroll, and leave the page its room; a few are shown
+    // whole, however their lines wrap.
+    if changes.len() + members.len() > KEPT_WHOLE {
+        let scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .height_request(KEPT_TALL)
+            .child(&list)
+            .build();
+        bar.append(&scroll);
+    } else {
+        bar.append(&list);
+    }
     let seen = gtk::Button::with_label(model::KEPT_SEEN);
     seen.set_halign(gtk::Align::End);
     let u = ui.clone();
@@ -7138,8 +7146,10 @@ fn draw_kept(ui: &Rc<Ui>, kept: Kept) {
     bar.append(&seen);
 }
 
-/// How tall the list of what lost devices did grows before it scrolls.
-const KEPT_TALL: i32 = 220;
+/// How many things lost devices did are listed whole, and how tall the list
+/// is where there are more, which scroll.
+const KEPT_WHOLE: usize = 3;
+const KEPT_TALL: i32 = 180;
 
 /// One line of [`draw_kept`]: what was done, what is said under it, and
 /// its button, if it has one.
@@ -9925,11 +9935,15 @@ fn draw_moves(ui: &Rc<Ui>, c: &Conversation) {
     // keeps for every device of the person's.
     match (c.moved_line(), c.group) {
         (Some(line), Some(group)) if c.moved_note() => {
-            let note = row(8);
+            let confirm = c.confirm_move();
+            // A question's two answers stand under it: beside it they leave
+            // it no room on a narrow window.
+            let note = if confirm { column(2) } else { row(8) };
             let says = label(&line, &["dim-label", "small"]);
             says.set_hexpand(true);
             note.append(&says);
-            let confirm = c.confirm_move();
+            let answers = row(8);
+            note.append(&answers);
             // A group handed on by another of the person's devices is asked
             // about: Yes keeps it, and No says what undoes it (D334).
             let words = if confirm {
@@ -9968,7 +9982,7 @@ fn draw_moves(ui: &Rc<Ui>, c: &Conversation) {
                     refresh(&u);
                 });
             });
-            note.append(&ok);
+            answers.append(&ok);
             if confirm {
                 let no = gtk::Button::with_label(model::WAS_NOT_ME);
                 no.add_css_class("flat");
@@ -9988,7 +10002,7 @@ fn draw_moves(ui: &Rc<Ui>, c: &Conversation) {
                         move || show(&u2, View::Devices),
                     );
                 });
-                note.append(&no);
+                answers.append(&no);
             }
             moves.append(&note);
             any = true;
@@ -16250,14 +16264,14 @@ fn show_invitation(ui: &Rc<Ui>, title: &str, heading: &str, says: &str, code: &s
     show_code_for(ui, title, heading, says, code, None);
 }
 
-/// The same, with `under` beneath the code, and the window it is in.
+/// The same, with `more` said above the code, and the window it is in.
 fn show_code_for(
     ui: &Rc<Ui>,
     title: &str,
     heading: &str,
     says: &str,
     code: &str,
-    under: Option<&gtk::Widget>,
+    more: Option<&gtk::Widget>,
 ) -> gtk::Window {
     let win = gtk::Window::builder()
         .title(title)
@@ -16269,6 +16283,9 @@ fn show_code_for(
     margins(&col, 16, 16);
     col.append(&label(heading, &["heading"]));
     col.append(&label(says, &["dim-label"]));
+    if let Some(w) = more {
+        col.append(w);
+    }
     let qr = gtk::DrawingArea::new();
     qr.set_halign(gtk::Align::Center);
     draw_qr(&qr, code);
@@ -16280,18 +16297,26 @@ fn show_code_for(
     shown.set_wrap_mode(gtk::pango::WrapMode::Char);
     shown.add_css_class("monospace");
     col.append(&shown);
-    if let Some(w) = under {
-        col.append(w);
-    }
+    // Taller than the screen in large text, it scrolls, its buttons in
+    // view.
+    let scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_height(true)
+        .max_content_height(560)
+        .child(&col)
+        .build();
+    let whole = column(0);
+    whole.append(&scroll);
     let buttons = row(8);
+    margins(&buttons, 16, 16);
     buttons.set_halign(gtk::Align::End);
     let copy = gtk::Button::with_label("Copy");
     let done = gtk::Button::with_label("Done");
     done.add_css_class("suggested-action");
     buttons.append(&copy);
     buttons.append(&done);
-    col.append(&buttons);
-    win.set_child(Some(&col));
+    whole.append(&buttons);
+    win.set_child(Some(&whole));
     let c = code.to_owned();
     copy.connect_clicked(move |b| b.clipboard().set_text(&c));
     let w = win.clone();

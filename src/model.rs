@@ -6125,7 +6125,7 @@ pub const HELP_BACK_HOW: &str =
     "On their new device they choose “I lost my devices”, then “I have \
      my 24 words”, and scan or paste this code.";
 
-/// Under it: from where it works, and until when.
+/// And from where it works, and until when.
 pub fn help_back_reach(name: &str, through: Option<&str>) -> String {
     match through.map(str::trim).filter(|t| !t.is_empty()) {
         // A device of the person's own, by its name, or a friend's, by theirs.
