@@ -269,7 +269,9 @@ device (`group-not-added-seen`, D305).
 **A message the owner takes down** (D335). To the group's owner, the menu on
 someone else's message has Remove for everyone, which says first who will
 see what, and sends `delete-message`. Where it stood, in everyone's
-window: "Ana removed a message from Ben", or "Ana removed your message",
+window: "The group's owner removed a message from Ben", or "from you", and
+"You removed a message from Ben" to an owner of a group that never moved on
+(the service does not say who owned it then),
 with Put back (`back`) for the owner. It is no message any more: not the
 latest in the list, nor told of, and a reply to it says "Replying to a
 message that was removed".

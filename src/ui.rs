@@ -1671,16 +1671,10 @@ fn taken_down(ui: &Ui, m: &Message) -> (String, bool) {
     let mine = c
         .as_ref()
         .is_some_and(|c| c.role.as_deref() == Some("owner"));
-    let owner = ui
-        .chat
-        .writers
-        .borrow()
-        .iter()
-        .find(|(w, _)| w.role == "owner")
-        .map(|(w, _)| w.name.clone());
     let from = (!m.mine).then(|| m.from.as_deref().unwrap_or("someone"));
+    let you = c.as_ref().is_some_and(model::took_it_down);
     (
-        model::taken_down_line(owner.as_deref(), mine, from),
+        model::taken_down_line(you, from),
         mine && c.is_some_and(|c| c.open()),
     )
 }

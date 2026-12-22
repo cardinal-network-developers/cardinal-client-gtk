@@ -4615,19 +4615,21 @@ pub fn may_take_down(m: &Message, c: &Conversation) -> bool {
     c.is_group() && c.open() && c.role.as_deref() == Some("owner") && !m.mine && !is_taken_down(m)
 }
 
-/// Where a message taken down stood: who removed it, and whose it was.
-/// `owner` is the owner as the group shows them; `you` where that is this
-/// person; `from`, whose message it was, nothing where it was their own.
-pub fn taken_down_line(owner: Option<&str>, you: bool, from: Option<&str>) -> String {
-    let by = if you {
-        "You"
-    } else {
-        owner.unwrap_or("The group's owner")
-    };
-    match from {
-        Some(from) => format!("{by} removed a message from {from}"),
-        None => format!("{by} removed your message"),
-    }
+/// Where a message taken down stood: that the group's owner removed it, and
+/// whose it was, `from` them, or nothing where it was this person's own.
+/// The service does not say who the owner was then, and a group can change
+/// hands: so no name is given, and "You" only where `you`
+/// ([`took_it_down`]).
+pub fn taken_down_line(you: bool, from: Option<&str>) -> String {
+    let by = if you { "You" } else { "The group's owner" };
+    format!("{by} removed a message from {}", from.unwrap_or("you"))
+}
+
+/// Whether what was taken down in a group was for certain taken down by
+/// this person: they own it, and it never moved on, since what moved may
+/// have been another's.
+pub fn took_it_down(c: &Conversation) -> bool {
+    c.role.as_deref() == Some("owner") && c.was.is_none()
 }
 
 /// What a reply says of the message it answers.
@@ -8059,20 +8061,16 @@ mod tests {
     #[test]
     fn a_message_taken_down_says_who_removed_it() {
         assert_eq!(
-            taken_down_line(Some("Ana"), false, Some("Ben")),
-            "Ana removed a message from Ben"
+            taken_down_line(false, Some("Ben")),
+            "The group's owner removed a message from Ben"
         );
         assert_eq!(
-            taken_down_line(None, true, Some("Ben")),
+            taken_down_line(true, Some("Ben")),
             "You removed a message from Ben"
         );
         assert_eq!(
-            taken_down_line(Some("Ana"), false, None),
-            "Ana removed your message"
-        );
-        assert_eq!(
-            taken_down_line(None, false, Some("Ben")),
-            "The group's owner removed a message from Ben"
+            taken_down_line(false, None),
+            "The group's owner removed a message from you"
         );
         let mut m = iface::new!(iface::Message {
             attachments: Vec::new(),
@@ -8089,7 +8087,12 @@ mod tests {
             ..Conversation::from(&group_record("Choir"))
         };
         assert!(may_take_down(&m, &c));
+        assert!(took_it_down(&c));
+        c.was = Some([3; 32]);
+        assert!(!took_it_down(&c), "it may have been another's then");
+        c.was = None;
         c.role = Some("admin".into());
+        assert!(!took_it_down(&c));
         assert!(!may_take_down(&m, &c), "the owner's alone");
         c.role = Some("owner".into());
         m.mine = true;

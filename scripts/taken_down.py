@@ -110,8 +110,8 @@ def main():
               until_true(lambda: all(len(taken(p, g)) == 1 for p in everyone), 60))
         check("no service gives what it said any more", not any(message(p, g, RUDE) for p in everyone))
         for n, words, who in ((a, "You removed a message from Bo", "Ana"),
-                              (b, "Ana removed your message", "Bo"),
-                              (c, "Ana removed a message from Bo", "Cy")):
+                              (b, "The group's owner removed a message from you", "Bo"),
+                              (c, "The group's owner removed a message from Bo", "Cy")):
             check(f"{who}'s window says so where it stood, and shows what it said nowhere",
                   until_true(lambda: words in lines(n) and nowhere(n, RUDE), 30)
                   or print("  ", lines(n)))

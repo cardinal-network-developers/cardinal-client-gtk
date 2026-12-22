@@ -658,13 +658,12 @@ pub fn helped(r: &iface::RestoreWithHelpReply) -> Helped {
     // Asked again on a device that is the person's already, it says only
     // how reaching the one who helps went.
     if r.started || r.reached || r.why.is_some() {
+        // What went wrong is the service's to log: here only what to do.
         let why = (!r.reached).then(|| {
-            let who = name.unwrap_or("the one who helped you");
-            let why = r.why.as_deref().unwrap_or("it did not answer").trim();
             format!(
-                "But this device could not reach {who} again: {}. Ask them for an ordinary \
+                "But this device could not reach {} again. Ask them for an ordinary \
                  invitation, and use it under New chat.",
-                why.trim_end_matches('.')
+                name.unwrap_or("the one who helped you")
             )
         });
         return Helped::Started { why };
@@ -755,7 +754,7 @@ mod tests {
         let Helped::Started { why: Some(why) } = helped(&off) else {
             panic!("back, and Ben not reached")
         };
-        assert!(why.contains("could not reach Ben again: their device is off. Ask them"));
+        assert!(why.contains("could not reach Ben again. Ask them"));
         // Asked again on the device it already made the person's.
         let again = iface::RestoreWithHelpReply {
             started: false,
