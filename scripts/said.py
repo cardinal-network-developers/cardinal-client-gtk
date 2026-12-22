@@ -19,7 +19,9 @@ device of the person's on software it cannot sync with (D113), a
 program asking to see one of two calendars (D105), the approvals by what
 each covers, an old one covering nothing among them, and what `watch`
 tells of invitations (D109, D110), which the window is judged to say,
-and whose Open is judged to open the conversation the event names.
+and whose Open is judged to open the conversation the event names. Last,
+what is said after a service was stopped short: the files it was saving,
+and new recovery words it can no longer read, with I wrote them down.
 Same isolation as scene.py.
 
     scripts/said.py [shots-directory]
@@ -142,6 +144,18 @@ TOLD = [api.encode({0: 2, 1: bytes.fromhex(SAM["id"]), 2: "Sam"}),
         api.encode({0: 3, 1: bytes.fromhex(BEN_ID), 2: "Ben", 3: "Benny", 4: "Ben"})]
 
 
+# Files the service was saving as it stopped (`status` `recovered_files`),
+# and new recovery words whose key is gone (`recover` `words_unreadable`),
+# in the service's own words.
+UNREADABLE = "This device can no longer read your new recovery words"
+SAYS_AFTER = dict(
+    SAYS_4,
+    status=dict(SAYS_4["status"], recovered_files=2, not_saved=0, not_saved_undone=0),
+    recover={"under_way": False, "words_unreadable": UNREADABLE},
+)
+AFTER_FILES = "2 files were being saved when Cardinal stopped. What it had of them is in your "
+
+
 def serve(listener, says=SAYS, told=()):
     def one(conn):
         with conn:
@@ -212,6 +226,50 @@ def simplified(root, env):
                        opens_told(env, places)))
         return checks
     finally:
+        listener.close()
+
+
+def after_a_stop(root, env):
+    """What a service says after it was stopped short: the files it was
+    saving, at the foot of the chats, and new recovery words it can no
+    longer read, above them, until the person says they are on paper."""
+    asked = []
+
+    class Noting(dict):
+        def get(self, cmd, default=None):
+            asked.append(cmd)
+            return dict.get(self, cmd, default)
+
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+    listener.bind(str(root / "after"))
+    listener.listen()
+    threading.Thread(target=serve, args=(listener, Noting(SAYS_AFTER)), daemon=True).start()
+    places = root / "places-after.json"
+    client = subprocess.Popen([CLIENT], env={**env, "CARDINAL2_SOCKET": str(root / "after"),
+                                             "CARDINAL_UI_PLACES": str(places), "CARDINAL_UI_OPEN": ""},
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    w = Win(drive.DISPLAY, places, drive.xdo, OUT)
+    main = "Cardinal Contact"
+    try:
+        files = guardians.until_true(lambda: any(
+            x.startswith(AFTER_FILES) and "\u201c(recovered)\u201d in the name." in x
+            for x in guardians.lines(w, main)), 20)
+        words = guardians.until_true(lambda: UNREADABLE + "." in guardians.lines(w, main)
+                                     and guardians.found(w, "I wrote them down", main), 10)
+        time.sleep(0.5)
+        shot(OUT / "said-after-a-stop.png")
+        print(OUT / "said-after-a-stop.png")
+        if not (files and words):
+            print("  the window said:", guardians.lines(w, main))
+        if words:
+            guardians.tap(w, "I wrote them down", main)
+        told = guardians.until_true(lambda: "recover-words-written" in asked, 10)
+        return [("files being saved as the service stopped are said, and how to tell them", files),
+                ("new recovery words that cannot be read are said, with I wrote them down", words),
+                ("which tells the service they are on paper", told)]
+    finally:
+        client.terminate()
+        client.wait(5)
         listener.close()
 
 
@@ -344,6 +402,7 @@ def main():
         checks.append(("and one of interface 5 before 0.2.0",
                        told_not_read(root, env, {"api": 5, "version": "0.2.0-rc1"}, "rc")))
         checks.extend(simplified(root, env))
+        checks.extend(after_a_stop(root, env))
         for words, good in checks:
             print(f"{'ok  ' if good else 'FAIL'} {words}")
         failed = sum(1 for _, good in checks if not good)

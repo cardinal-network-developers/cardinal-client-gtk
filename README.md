@@ -218,13 +218,16 @@ it as it was.
 Under a group's name, quietly: who moved it on and what that changed
 ("Ana took Bo out of Choir", "Ana made you a reader in Choir"), from
 `moved`, with OK (`group-moved-seen`), until the person has seen it or the
-service drops it. Where another of the person's own devices moved it, and
-nothing of theirs keeps that move yet, the note asks about every such move
-(`to_confirm`), earliest first: "Your phone removed Cy from Garden club.
-OK?", naming the device of each (`device`), and OK is the person's word
-that those moves stand (`group-confirm-move` with `moves`, the groups they
-left, and `to`, where each went, exactly those shown; one that arrives
-after the note is drawn is asked about again); a service that gives no `moved` and no `role` gets a
+service drops it. The person's devices vouch for each other's moves by
+themselves, but for a group handed on (D334): that the note asks about
+(`to_confirm`), "Your phone handed Garden club to Bo. Was this you?",
+naming the device (`device`). Yes, it was me is the person's word that it
+stands (`group-confirm-move` with `moves`, the groups they left, and `to`,
+where each went, exactly those shown; one that arrives after the note is
+drawn is asked about again); No says that someone else may be using that
+device, and leads to Your devices. Once that device is lost, "Your lost
+phone handed Garden club to Bo. That was undone. Was it you?", with Yes, it
+was me. A service that gives no `moved` and no `role` gets a
 line that says only that it moved on (not to its owner). That it has
 ended here, with the service's reason (`ended`), when the person was taken
 out, and is then kept to read, with no field to write in and no call; a
@@ -262,6 +265,14 @@ just as the group moved on, whom it no longer holds, is said beneath the
 members, with Add *name* again, asked with the note on every add
 (`not_added`, `not_added_ids`), and OK, which puts the note aside on this
 device (`group-not-added-seen`, D305).
+
+**A message the owner takes down** (D335). To the group's owner, the menu on
+someone else's message has Remove for everyone, which says first who will
+see what, and sends `delete-message`. Where it stood, in everyone's
+window: "Ana removed a message from Ben", or "Ana removed your message",
+with Put back (`back`) for the owner. It is no message any more: not the
+latest in the list, nor told of, and a reply to it says "Replying to a
+message that was removed".
 
 ## Leaving a group, and coming back
 
@@ -391,7 +402,24 @@ of their identity, as `contacts` and `conversations` do, and its note has
 Open, which opens the conversation with them. They are said only while
 the window is shown: one no shown window was watching for is kept by the
 service and told to the next watch with `window`, after the reply, and
-the window says it then as it would have as it happened. Groups are no longer public (D102), and nothing is
+the window says it then as it would have as it happened.
+
+Under an invitation once it is made is from where it works (D348): "This
+works while you are near each other, or on the same network." (`nearby`),
+nothing where a device of the person's own can be reached. Where a
+friend's always-on device could pass whoever uses it on (`could_pass_on`),
+the page says so, and who sees its address, with Make it work from
+anywhere, which makes the invitation again (`from_afar`) and then says
+through whose device it works (`through`). It is asked for each invitation
+and never remembered.
+
+Where nobody at the other end is on (error 7), Use an invitation says so
+and goes on trying, every 20 seconds for as long as the page is open, with
+Stop; leaving the page or closing the window ends it too (`until_on`,
+`model::Waiting`: once it has waited, five failures of another kind in a
+row end it).
+
+Groups are no longer public (D102), and nothing is
 said of it: the service no longer sends `public`, nor an approval's
 `family` (D105).
 
@@ -510,8 +538,8 @@ Recovery is one guided sequence, step by step (clients.md), drawn from
 `recover`, `status` and `contacts` (`src/steps.rs`): each page says which of
 the seven steps it is, and the window lands on the step the service says
 the recovery has got to, closed and opened again or not. On a new device,
-"I lost my devices" offers "My guardians can help" and "I have my recovery
-sheet".
+"I lost my devices" offers "My guardians can help" and "I have my 24
+words".
 
 1. **Ask your guardians.** A guardian's invitation, or, for a guardian who
    is there, one made at once ("A guardian is here with me"): their
@@ -553,14 +581,39 @@ window notes in `recovery.json` in its config folder only the step looked
 at last, being away, the names `pair_again` gave, and the end, and stands
 in with its notes where a service holds nothing.
 
-Back in, a line above the page lists the group changes the person's old
-devices confirmed before they were lost (`recover`, `kept_changes`, D84),
-as the spaces arrive: "These changes were confirmed by your old devices
-before you lost them. Undo any you don't recognise.", each said as "Your
-phone made Bo a reader in Garden.", with what Undo does in the service's
-words (`undo`). Undo (`recover-undo`, `to`) is offered where the service
-can (`can_undo`; not for a group handed on); Dismiss (`recover-kept-seen`)
-names exactly those shown.
+**With a contact's help** (D341, D343). The words' page has two ways: the
+always-on device the sheet names, and "Get help from someone you know":
+the code a contact shows, pasted or, where there is a camera, scanned
+(`restore-with-help`). Every way it can go has its page
+(`steps::Helped`): the account came back, and it goes on as by the sheet;
+nobody who answered has it, and nothing was changed, with "One of them
+still works", which goes to adding this device from it, "All of them are
+gone", which asks once more, with the name people see (`all_gone`), and
+"Try again later"; and with a new account, step 6 says that the list of
+people did not come back, and lists the groups that did, each to join, with
+who in it is no contact yet, to invite or to ask to meet, until it is set
+aside. A contact who is not on is waited for, with Stop. The words and the
+code leave the fields as the page is left, and are in no note or log.
+
+The contact's side is under Details, Help *name* come back…: what is at
+stake first, then the code (`help-back`) as text and QR, from where it
+works, and that it ends as it is closed: by Done, the window closed, or
+Quit (`cancel-invitation`).
+
+After a loss, a card above the page lists what the lost devices did in the
+person's groups that stands (`recover`): the group changes
+(`kept_changes`, D334), "Your lost phone removed Cy from Garden club.",
+with what Undo does in the service's words (`undo`) and Undo
+(`recover-undo`, `to`) where the service can (`can_undo`; not for a group
+handed on); and the people they added (`kept_members`, D338), "Your lost
+phone added Cy to Allotment. Take them out, if this wasn't you.", with Take
+them out, asked first, where the person owns the group (`mine`), and else
+who to ask. OK (`recover-kept-seen`) names exactly those shown.
+
+New recovery words whose key is gone (`recover`, `words_unreadable`) are
+said above the chats in the service's words until I wrote them down
+(`recover-words-written`); files that were being saved as the service
+stopped (`status`, `recovered_files`) at the foot of the chats.
 
 ## As a messaging app
 
@@ -773,9 +826,14 @@ clients.md's step 7, and what comes with removing a lost device:
 - **Whom you guard:** after a lost device's removal, on the removing device
   only, the service's words, first under People you guard and as a card
   above the chats until OK (`lost_held_words`, D247, D259).
-- **What fell:** "Your lost Phone removed Cy from Garden club. That was
-  undone." (`did_not_stand_changes` with a `device` no longer the
-  person's, D252, D260).
+- **What waits:** a group change of a lost device that no other vouched for
+  (D334): "Your lost Phone removed Cy from Garden club, and the group waits
+  for you to say so.", in the group with Review (`did_not_stand_changes`,
+  `waits`), and first in its space of the review, with Keep and Not me
+  (`changes`, sent by `id` in `not_me`). After Not me: "That was undone."
+  (D252, D260). The dialog that removes a device says what it changed, and
+  what becomes of that if it was lost, and again after (`kept_changes`,
+  `waiting_changes`, `kept_members`).
 
 ## Tests
 
@@ -810,7 +868,10 @@ clients.md's step 7, and what comes with removing a lost device:
                            # added to a group told of, naming nobody, until OK (D179)
     scripts/succession.py  # the owner takes someone out by clicks: the others follow and keep
                            # talking, the one taken out sees it ended; a role lowered the same way;
-                           # the owner's second device asks for her OK, which keeps the move
+                           # the owner's second device says which moved it, and asks nothing (D334)
+    scripts/taken_down.py  # Bo's message in Choir removed by Ana, its owner, asked first: the
+                           # line where it stood in each window, nothing of what it said, only
+                           # hers with Put back; put back, for everyone (D335)
     scripts/handing.py     # Barn started fresh from About the group (deleted things left
                            # behind); the phone removed, what the fresh start carried of it
                            # said before and after and deleted; Bo told it was a fresh
@@ -830,7 +891,8 @@ clients.md's step 7, and what comes with removing a lost device:
                            # an identity it can't check, a device on other software, a space
                            # to pick, Programs with an old approval; screenshots, and what
                            # watch tells said; a service of interface 4, and one of 5 before
-                           # 0.2.0, said to speak something this window doesn't
+                           # 0.2.0, said to speak something this window doesn't; files being
+                           # saved as the service stopped, and recovery words it cannot read
     scripts/trust.py       # a stand-in service: what a window MUST tell that no request
                            # brings a real service to: writes that wait, spaces this device
                            # cannot read and members who cannot (refresh on Let everyone in
@@ -884,6 +946,11 @@ clients.md's step 7, and what comes with removing a lost device:
                            # without one; an invitation refused for no address, said on
                            # the page whole, Advanced opened, then made with the address
                            # typed, and used; three shots
+    scripts/far.py         # an invitation for someone far away (D348), Ana and Bo each behind a
+                           # router that lets nobody in (scripts/nat.py): what Daniel's device,
+                           # which hosts Ana, could do, Make it work from anywhere, not
+                           # remembered; Ana's device off, Bo's waits, Stop, leaving the page,
+                           # then connected as hers comes on; and an invitation for nearby alone
     scripts/names.py       # set up with a person's name, the device named after the machine;
                            # your name changed in Preferences' Profile; a contact's name cleared
                            # to theirs; a picture from the conversation, and one from Files,
@@ -926,6 +993,11 @@ clients.md's step 7, and what comes with removing a lost device:
                            # Eve refused, Bo asked to put her back in touch with Fay; the
                            # review; closed and opened again at steps 2, 4 and 6, the same
                            # step; Bo's window says the device he met Ana through was removed
+    scripts/helping.py     # both of Grandma's devices gone, nothing stored: Ben's Help Grandma
+                           # come back…, ended as it is closed; her new device, a slip in the
+                           # words, nobody with her account, Try again later, All of them are
+                           # gone, Start again; the groups joined, Cy asked to meet; the review;
+                           # her words in nothing her device wrote (D341)
     scripts/restoring.py   # back with the recovery sheet: the words, and the always-on device's
                            # address and key typed as copied (first with a slip, refused in the
                            # service's words); on at step 5, the nuc still had,
@@ -933,8 +1005,11 @@ clients.md's step 7, and what comes with removing a lost device:
     scripts/moving.py      # Details says Suite 1 and offers the move, asks first; Move moves
                            # Bo's conversation and Shore to suite 2, both services; the divider
                            # after the last message, then between the parts; Dock, Bo's, no move
+    scripts/kept.py        # what a lost phone did in three groups: said before it is removed and
+                           # after; Undo, Take them out and OK above the chats; Barn handed on,
+                           # asked about before and after the loss, and given to Bo on her word
     scripts/review.py      # a lost phone removed from Your devices; the count, whom she guards,
-                           # the change that fell, the phone's messages marked for Bo; Review
+                           # the group change that waits, answered Not me; the phone's messages marked for Bo; Review
                            # your spaces: Not me from here, Keep the rest, Keep all, to none
 
 The scripts run their own daemons in a temporary directory and never touch a

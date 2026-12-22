@@ -4837,8 +4837,13 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
     side_head.set_title_widget(Some(&adw::WindowTitle::new("Chats", "")));
     let side_view = adw::ToolbarView::new();
     side_view.add_top_bar(&side_head);
-    side_view.set_content(Some(&side));
-    side_view.add_bottom_bar(&foot);
+    // Not as the view's bottom bar, which gives a line that wraps the height
+    // of one that does not, and cuts it off at the window's edge.
+    side.set_vexpand(true);
+    let side_and_foot = column(0);
+    side_and_foot.append(&side);
+    side_and_foot.append(&foot);
+    side_view.set_content(Some(&side_and_foot));
     let sidebar = adw::NavigationPage::builder()
         .title("Chats")
         .tag("chats")
@@ -7146,6 +7151,7 @@ fn kept_line(
     let line = row(12);
     let words = column(2);
     words.set_hexpand(true);
+    words.set_valign(gtk::Align::Center);
     let said = label(says, &[]);
     said.set_selectable(true);
     said.set_focusable(false);
@@ -18980,7 +18986,9 @@ fn use_invitation(ui: &Rc<Ui>) {
         } else {
             // Stopped, and it was used all the same: said where they are.
             if let Ok(v) = &done {
-                say(&ui, &format!("Connected to {}.", v.name), None);
+                if v.recovery_of.is_none() {
+                    say(&ui, &format!("Connected to {}.", v.name), None);
+                }
                 refresh(&ui);
             }
             return;

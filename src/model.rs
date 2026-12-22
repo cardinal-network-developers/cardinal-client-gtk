@@ -2110,8 +2110,15 @@ pub fn review_shown(r: &iface::Review, journal: bool, now: &glib::DateTime) -> R
     let latest = if journal {
         Vec::new()
     } else {
+        // A change that waits is above, with its own two answers: not here
+        // once more, as what the device did last.
+        let above = |id: &[u8; 16]| {
+            let mut all = r.changes.iter().flatten().filter_map(|c| c.id);
+            all.any(|c| c.starts_with(id))
+        };
         r.latest
             .iter()
+            .filter(|m| !above(&m.id))
             .map(|m| {
                 let when = m.time.map(|t| when(t, now)).unwrap_or_default();
                 let text = if m.text.trim().is_empty() {
@@ -10927,6 +10934,18 @@ mod tests {
             )]
         );
         assert_eq!(shown.note, None, "the change says what there is");
+        // What the device did last is not said twice.
+        let last = |id: u8, text: &str| iface::Message {
+            id: [id; 16],
+            ..review_message(id, text, true)
+        };
+        let r = iface::Review {
+            latest: vec![last(1, "Moved it"), last(2, "see you there")],
+            ..r
+        };
+        let shown = review_shown(&r, false, &now);
+        assert_eq!(shown.latest.len(), 1);
+        assert!(shown.latest[0].1.ends_with("see you there"));
         let sent = review_keep(&r.space, &[[7; 16]], &[[1; 32]])
             .not_me
             .unwrap();

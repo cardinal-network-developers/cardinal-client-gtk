@@ -7,8 +7,8 @@ saying why, and he can write nothing more there. Then Ana lowers Cy to a
 reader in the same way, which moves the group on again, and Cy follows.
 Ana's window shows the group under its new id each time; Bo's shows it
 ended, kept to read; Cy's says quietly that it moved on. Ana's second
-device follows too, and since another of her devices moved the group, its
-window asks for her OK, which keeps the move (`group-confirm-move`). Judged
+device follows too, and vouches for the move by itself: its window says
+which of her devices moved it, and asks her nothing (D334). Judged
 by what the services hold. Same isolation as scene.py.
 
     scripts/succession.py [shots-directory]
@@ -17,8 +17,8 @@ SUCCESSION_PROBE stops it at a screenshot, for finding where things are:
 `members` at About the group, `menu` at what can be done about Bo,
 `dialog` at the dialog that asks first, `role` at the roles to choose from,
 `held` at what was not carried, to send again, `ok` at the note of how Choir
-moved on, in Cy's window, `confirm` at the same note, asking for an OK, in
-the window of Ana's second device.
+moved on, in Cy's window, `other` at the same note in the window of Ana's
+second device.
 
 SUCCESSION_HELD=1 adds what was not carried (D106): Cy writes in Band
 while nobody else's device runs, Ana takes Bo out and adds Dee, and what
@@ -49,8 +49,7 @@ OUT = Path(out_arg or scene.HERE / "shots")
 PROBE = os.environ.get("SUCCESSION_PROBE")
 # The role chosen, and the answer to a note of who moved a group.
 READER_CHOICE = "Reader: Can read, and cannot write"
-# The note's button says OK, whatever it does: its accessible name says
-# "OK: …" where it confirms a move and "Seen: …" where it is only seen.
+# The note's button: the note is seen.
 NOTE_OK = "OK"
 FIRST_ROW = (150, 140)
 SECOND_ROW = (150, 194)
@@ -411,33 +410,28 @@ def main():
         check("Cy's window shows the group carried on", window.close())
         window = None
 
-        # Ana's laptop: another of her devices moved Choir, so its window
-        # asks for her OK, which keeps the move whatever becomes of the phone.
+        # Ana's laptop: another of her devices moved Choir. It vouches for
+        # that by itself (D334): the window says which, and asks nothing.
         until(lambda: (choir(laptop) or {}).get("group") == third, "ana's laptop follows", 60)
         g = choir(laptop)
         phone = ana.ask({"cmd": "status"}).get("name")
-        check("the laptop lists the moves the phone made, to confirm",
-              set(g.get("confirm") or []) == {first, second} or print("  laptop's choir:", g))
+        check("the laptop has nothing to confirm of what the phone moved",
+              not g.get("confirm") and not g.get("to_confirm") or print("  laptop's choir:", g))
         check("and names the phone as the device that moved it",
               (g.get("moved") or {}).get("device") == phone or print("  moved:", g.get("moved"), phone))
-        check("each move to confirm is listed, with the device that made it",
-              {m.get("group") for m in g.get("to_confirm") or []} == {first, second}
-              and all(m.get("device") == phone for m in g["to_confirm"])
-              or print("  to_confirm:", g.get("to_confirm")))
-        check("the phone itself is asked nothing", not choir(ana).get("confirm"))
         window = Window(root, laptop, root / "laptop-said")
         tap("Choir")
         time.sleep(1.5)
-        shot(OUT / "succession-8c-confirm.png")
-        if PROBE == "confirm":
+        shot(OUT / "succession-8c-other.png")
+        if PROBE == "other":
             return 0
+        check("the window asks nothing about it",
+              not any("Was this you?" in x for x in guardians.lines(drive.W)))
         tap_note()
-        until(lambda: not (choir(laptop) or {}).get("confirm"), "the move is confirmed", 15)
-        check("OK confirms the move: nothing is left to confirm", True)
         until(lambda: (choir(laptop) or {}).get("moved") is None, "the note is cleared", 15)
-        check("and the note is cleared", True)
+        check("OK clears the note there too", True)
         time.sleep(1.5)
-        shot(OUT / "succession-8d-confirmed.png")
+        shot(OUT / "succession-8d-seen.png")
         check("the laptop's window stays up", window.close())
         window = None
         if os.environ.get("SUCCESSION_HELD") == "1":

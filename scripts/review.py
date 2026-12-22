@@ -15,7 +15,10 @@ before the laptop hears of what the phone wrote, and then:
   (D212, D230, D243);
 - tells her whom she guards whose keys the phone held, above the chats
   and under People you guard, only on this device (D247, D259);
-- says in Garden club that the phone's change was undone (D252, D260);
+- says in Garden club that the phone took Cy out, and that the group waits
+  for her to say so (D334), with Review, which leads to the review: there
+  she answers Not me, and Garden club stays as it was, Cy in it, and says
+  that the phone's change was undone (D252, D260);
 - Review your spaces lists her conversation with Bo with the latest of
   what the phone wrote, and leads to it (D281): each of her messages
   awaiting review offers Not me from here there; she marks "not mine",
@@ -220,18 +223,45 @@ def main():
         time.sleep(1)
         b.shot("review-3-bo-unconfirmed.png")
 
-        # Garden club: the phone's change fell, and she is told by which
-        # device (D252, D260).
-        fell = "Your lost Phone removed Cy from Garden club. That was undone."
-        check("the service says the phone's change to Garden club fell",
-              until_true(lambda: look(laptop, bo_at) or any(
-                  c.get("device") == "Phone" for x in laptop.ask({"cmd": "groups"})["groups"]
-                  if x["group"] == g for c in x.get("did_not_stand_changes") or []), 90))
+        # Garden club: nothing vouched for the phone's change, so it waits
+        # for her (D334), by which device it was.
+        did = "Your lost Phone removed Cy from Garden club"
+        waits = did + ", and the group waits for you to say so."
+
+        def change():
+            r = laptop.ask({"cmd": "groups"})["groups"]
+            return next((c for x in r if x["group"] == g for c in x.get("did_not_stand_changes") or []
+                         if c.get("device") == "Phone"), None)
+        check("the service says the phone's change to Garden club waits",
+              until_true(lambda: look(laptop, bo_at) or (change() or {}).get("waits") is True, 90))
         tap(n, "Garden club")
-        check("and the window says it as interface.md does",
-              until_true(lambda: fell in lines(n), 20))
+        check("and the window says it as clients.md does, with Review",
+              until_true(lambda: waits in lines(n, "Cardinal Contact")
+                         and found(n, "Review", "Cardinal Contact"), 20) or print("  ", lines(n)))
         time.sleep(1)
-        n.shot("review-4-fell.png")
+        n.shot("review-4-waits.png")
+        until(lambda: any(s["group"] and s.get("changes") for s in laptop.ask({"cmd": "review"})["spaces"]),
+              "the review lists the change", 60)
+        tap(n, "Review", "Cardinal Contact")
+        check("which leads to the review, with the change first, Keep and Not me",
+              until_true(lambda: waits in lines(n, REVIEW) and found(n, "Keep", REVIEW)
+                         and found(n, "Not me", REVIEW), 20) or print("  ", lines(n, REVIEW)))
+        time.sleep(1)
+        n.shot("review-4b-change.png")
+        tap(n, "Not me", REVIEW)
+        tap(n, "Keep the rest", REVIEW)
+        check("Not me leaves the group as it was, with Cy in it",
+              until_true(lambda: not (change() or {"waits": True})["waits"], 30)
+              and any(m["name"] == "Cy" for m in laptop.ask(
+                  {"cmd": "group-members", "group": bytes.fromhex(g)})["members"]))
+        until(lambda: not any(s["group"] for s in laptop.ask({"cmd": "review"})["spaces"]),
+              "the review is done with it", 30)
+        tap(n, "Close", REVIEW)
+        check("and the window says that was undone",
+              until_true(lambda: did + ". That was undone." in lines(n, "Cardinal Contact"), 20)
+              or print("  ", lines(n)))
+        time.sleep(1)
+        n.shot("review-4c-undone.png")
 
         # The review: Bo's conversation with the phone's latest, "not mine"
         # marked, the rest kept; every other space kept whole.

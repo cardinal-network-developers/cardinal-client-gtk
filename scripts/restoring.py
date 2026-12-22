@@ -6,7 +6,7 @@ Ana's laptop, her first device, knows Bo and writes to him; her nuc, paired
 to it, is her always-on device, which her recovery sheet names (`cardinal2
 recovery sheet`: its address and its key as the sheet writes it). The laptop
 is lost. A new device's window, from its welcome page ("I lost my devices",
-"I have my recovery sheet"), takes the 24 words and the nuc's address and
+"I have my 24 words"), takes the 24 words and the nuc's address and
 key, typed as a person copies them off the sheet (spaced, in capitals; first
 with a slip, which the service refuses in its own words, D312), and
 restores (`restore-from-host`): the device is Ana's, and the window goes on
@@ -20,6 +20,7 @@ hold and the window shows. Same isolation as scene.py.
 
     scripts/restoring.py [shots-directory]
 """
+import os
 import re
 import subprocess
 import sys
@@ -30,6 +31,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 out_arg = sys.argv[1] if len(sys.argv) > 1 else None
 sys.argv = sys.argv[:1]
+# A stand-in for the camera, never a real one, which the page looks for.
+os.environ["CARDINAL_UI_CAMERA"] = "test"
 import scene
 from scene import Person, until
 import call
@@ -91,7 +94,7 @@ def main():
         n = window(":97", new, root, "")
         screens.append(n)
         tap(n, "I lost my devices")
-        tap(n, "I have my recovery sheet")
+        tap(n, "I have my 24 words")
         check("the sheet's way asks for the words, the address and the key",
               until_true(lambda: found(n, "Your 24 recovery words") and found(n, "192.168.1.20:7171")
                          and found(n, "Its key, as the sheet writes it"), 10))

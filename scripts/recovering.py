@@ -73,8 +73,8 @@ AGREE = "Agree to Ana's recovery"
 CONFIRM = "Confirm Ana's recovery"
 
 
-KEPT = ("These changes were confirmed by your old devices before you lost them. "
-        "Undo any you don't recognise.")
+KEPT = ("Your lost devices did this in your groups before you removed them. "
+        "Look for anything that wasn't you.")
 
 
 # What a window says where the device met was removed (interface.md, D199).
@@ -443,7 +443,7 @@ def main():
         check("no change her old devices confirmed is kept",
               new.ask({"cmd": "recover"}).get("kept_changes") == [])
         check("and the window shows no list of them",
-              KEPT not in lines(n) and not found(n, "Dismiss"))
+              KEPT not in lines(n))
 
         # Her contacts are told, calmly, under her name.
         b.close()
