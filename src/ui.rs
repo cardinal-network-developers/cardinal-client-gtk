@@ -164,6 +164,9 @@ struct State {
     /// The new recovery words this device can no longer read, as the
     /// service words it, until the person says they have them on paper.
     words_unreadable: Option<String>,
+    /// The code to help someone come back that is on show: its window, and
+    /// what ends it.
+    helping: Option<(gtk::Window, [u8; 16])>,
     /// The spaces this device cannot read what is new in, and the members
     /// who say they cannot (`locked-out`), as last asked; and when it was
     /// asked, so that it is not asked on every refresh.
@@ -517,6 +520,8 @@ struct Chat {
     /// How the two met.
     met: gtk::Label,
     introduce: adw::ActionRow,
+    /// A code for them to come back with, having lost every device (D341).
+    help_back: gtk::Button,
     /// The view follows the newest message.
     pinned: Cell<bool>,
     /// The messages the list was drawn from; none where it is to be drawn
@@ -2233,7 +2238,25 @@ fn take_photo(ui: &Rc<Ui>) {
         });
     });
     win.present();
-    let (seen, said, take) = (seen.downgrade(), said.downgrade(), take.downgrade());
+    let take = take.downgrade();
+    watch_camera(&seen, &said, running, move |f| {
+        if let Some(take) = take.upgrade() {
+            take.set_sensitive(true);
+        }
+        *last.borrow_mut() = Some(f);
+    });
+}
+
+/// Starts this computer's camera and shows in `seen` what it sees, handing
+/// `got` each frame; `said` says that it starts, or why it cannot.
+/// `running` holds it: taken out, or `seen` gone, it stops.
+fn watch_camera(
+    seen: &gtk::Picture,
+    said: &gtk::Label,
+    running: Rc<RefCell<Option<camera::Camera>>>,
+    got: impl Fn(camera::Frame) + 'static,
+) {
+    let (seen, said) = (seen.downgrade(), said.downgrade());
     glib::spawn_future_local(async move {
         let started = gio::spawn_blocking(camera::Camera::start)
             .await
@@ -2252,7 +2275,7 @@ fn take_photo(ui: &Rc<Ui>) {
         }
         *running.borrow_mut() = Some(cam);
         glib::timeout_add_local(std::time::Duration::from_millis(66), move || {
-            let (Some(pic), Some(take)) = (seen.upgrade(), take.upgrade()) else {
+            let Some(pic) = seen.upgrade() else {
                 return glib::ControlFlow::Break;
             };
             let frame = match running.borrow().as_ref() {
@@ -2269,10 +2292,68 @@ fn take_photo(ui: &Rc<Ui>) {
                     f.stride,
                 );
                 pic.set_paintable(Some(&shown));
-                take.set_sensitive(true);
-                *last.borrow_mut() = Some(f);
+                got(f);
             }
             glib::ControlFlow::Continue
+        });
+    });
+}
+
+/// Reads a code off someone else's screen with this computer's camera, and
+/// hands `then` its text; closed without one, nothing.
+fn scan_code(ui: &Rc<Ui>, then: impl Fn(&str) + 'static) {
+    let win = gtk::Window::builder()
+        .title("Scan the code")
+        .transient_for(&ui.window)
+        .modal(true)
+        .default_width(560)
+        .default_height(420)
+        .build();
+    let col = column(12);
+    margins(&col, 12, 12);
+    col.append(&label("Hold their code up to the camera", &["heading"]));
+    let seen = gtk::Picture::new();
+    seen.set_can_shrink(true);
+    seen.set_content_fit(gtk::ContentFit::Contain);
+    seen.set_vexpand(true);
+    seen.update_property(&[Property::Label("What the camera sees")]);
+    let said = label("Starting the camera…", &["dim-label"]);
+    col.append(&seen);
+    col.append(&said);
+    let cancel = gtk::Button::with_label("Cancel");
+    cancel.set_halign(gtk::Align::End);
+    col.append(&cancel);
+    win.set_child(Some(&col));
+    let w = win.clone();
+    cancel.connect_clicked(move |_| w.close());
+    let running: Rc<RefCell<Option<camera::Camera>>> = Rc::default();
+    let r = running.clone();
+    win.connect_close_request(move |_| {
+        r.borrow_mut().take();
+        glib::Propagation::Proceed
+    });
+    closes_on_escape(&win);
+    win.present();
+    // One frame at a time is read, off the window's own thread; those that
+    // come meanwhile are only shown.
+    let (reading, w, then) = (Rc::new(Cell::new(false)), win.downgrade(), Rc::new(then));
+    watch_camera(&seen, &said, running, move |f| {
+        if reading.replace(true) {
+            return;
+        }
+        let (reading, w, then) = (reading.clone(), w.clone(), then.clone());
+        glib::spawn_future_local(async move {
+            let read = gio::spawn_blocking(move || {
+                crate::qr::read(&f.data, f.width as usize, f.height as usize, f.stride)
+            })
+            .await;
+            reading.set(false);
+            let text = read.ok().flatten();
+            // Closed meanwhile, or read already: nothing more.
+            if let (Some(text), Some(w)) = (text, w.upgrade().filter(|w| w.is_visible())) {
+                w.close();
+                then(&text);
+            }
         });
     });
 }
@@ -2727,6 +2808,11 @@ fn build_chat() -> (adw::OverlaySplitView, Chat) {
     person.append(&more);
     person.append(&move_suite);
 
+    // Someone who lost every device comes back with a code shown here.
+    let help_back = gtk::Button::with_label("Help them come back…");
+    help_back.add_css_class("flat");
+    person.append(&help_back);
+
     // Refuse, last, in red, confirmed.
     let refuse = gtk::Button::with_label("Refuse…");
     refuse.add_css_class("flat");
@@ -2993,6 +3079,7 @@ fn build_chat() -> (adw::OverlaySplitView, Chat) {
         start_fresh,
         met,
         introduce,
+        help_back,
         pinned: Cell::new(true),
         shown: RefCell::new(None),
         wanted: RefCell::new((String::new(), MESSAGES_PAGE)),
@@ -4940,6 +5027,11 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
         w.set_visible(false);
         if let Some(ui) = WINDOW.with(|x| x.borrow().clone()) {
             stop_waiting(&ui);
+            steps_ui::window_closed(&ui);
+            let helping = ui.state.borrow().helping.as_ref().map(|(w, _)| w.clone());
+            if let Some(w) = helping {
+                w.close();
+            }
             if failure_on_show(&ui) {
                 leave_pairing(&ui, false);
             }
@@ -5050,6 +5142,7 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
             locked_you: Vec::new(),
             trust_lines: Vec::new(),
             words_unreadable: None,
+            helping: None,
             locked: None,
             locked_asked: None,
             locked_notices: None,
@@ -5179,17 +5272,25 @@ fn app_actions(ui: &Rc<Ui>) {
     let quit = gio::SimpleAction::new("quit", None);
     let (a, u) = (app.clone(), ui.clone());
     quit.connect_activate(move |_, _| {
-        if !failure_on_show(&u) {
+        let helping = end_help(&u);
+        let failed = failure_on_show(&u);
+        if !failed && helping.is_none() {
             a.quit();
             return;
         }
         // A pairing that failed, left by quitting: cleared first (D317),
-        // as by closing; a service that does not answer is not waited for.
+        // as by closing; and a code to come back with, ended. A service
+        // that does not answer is not waited for.
         let a2 = a.clone();
         glib::timeout_add_local_once(std::time::Duration::from_secs(3), move || a2.quit());
         let a = a.clone();
         glib::spawn_future_local(async move {
-            let _ = service::refused_typed(iface::PairStopArgs::new()).await;
+            if let Some(end) = helping {
+                let _ = end.await;
+            }
+            if failed {
+                let _ = service::refused_typed(iface::PairStopArgs::new()).await;
+            }
             a.quit();
         });
     });
@@ -9354,6 +9455,8 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
         chat.reach_through
             .set_title(&format!("Let others reach you through {}", c.name));
         chat.refuse.set_label(&format!("Refuse {}…", c.name));
+        chat.help_back
+            .set_label(&format!("Help {} come back…", c.name));
         chat.introduce
             .set_title(&format!("Introduce {} to…", c.name));
     }
@@ -17737,6 +17840,37 @@ pub(crate) fn restore_from_host(words: &str, at: &str, key: &str) -> iface::Rest
     }
 }
 
+/// Coming back with the words and a contact's code (D341); `gone` on the
+/// person's word that none of their other devices is left, with what they
+/// call themselves, where they said.
+pub(crate) fn restore_with_help(
+    words: &str,
+    code: &str,
+    gone: Option<&str>,
+) -> iface::RestoreWithHelpArgs {
+    iface::RestoreWithHelpArgs {
+        words: Some(words.to_owned()),
+        code: Some(code.to_owned()),
+        all_gone: gone.map(|_| true),
+        name: gone.filter(|n| !n.is_empty()).map(str::to_owned),
+    }
+}
+
+/// A code for a contact who lost every device to come back with, by their
+/// id (D341); and what ends it, once it is no longer shown.
+pub(crate) fn help_back(who: &[u8; 8]) -> iface::HelpBackArgs {
+    iface::HelpBackArgs {
+        who: Some(records::id(who)),
+        at: None,
+    }
+}
+
+pub(crate) fn cancel_invitation(id: &[u8; 16]) -> iface::CancelInvitationArgs {
+    iface::CancelInvitationArgs {
+        id: Some(records::id(id)),
+    }
+}
+
 /// Asking a contact already reached to put the person back in touch with
 /// another, after a recovery (`group-connect` `via`, D244, D256): both by
 /// id; a note where the person wrote one.
@@ -18493,6 +18627,77 @@ fn set_public_name(ui: &Rc<Ui>) {
         }
         refresh(&ui);
     });
+}
+
+/// Helping a contact who lost every device come back (`help-back`, D341):
+/// what is at stake, said first; then the code, for as long as it is shown.
+fn ask_help_back(ui: &Rc<Ui>) {
+    let Some(c) = who(ui).and_then(|id| person(ui, &id)) else {
+        return;
+    };
+    let Some(id) = c.chat.person() else { return };
+    let (u, name) = (ui.clone(), c.name.clone());
+    asking(
+        ui,
+        &format!("Help {name} come back?"),
+        &model::help_back_says(&name),
+        None,
+        "Show the code",
+        false,
+        move || show_help_back(&u, id, &name),
+    );
+}
+
+fn show_help_back(ui: &Rc<Ui>, who: [u8; 8], name: &str) {
+    let (u, name) = (ui.clone(), name.to_owned());
+    glib::spawn_future_local(async move {
+        say(&u, "Making the code…", None);
+        let done = service::asked(help_back(&who)).await;
+        if let Some(t) = u.toast.take() {
+            t.dismiss();
+        }
+        let v = match done {
+            Ok(v) => v,
+            Err(e) => {
+                show_refused(
+                    &u,
+                    &format!("Help {name} come back"),
+                    "There is no code to show",
+                    &model::sentence(e.trim()),
+                );
+                return;
+            }
+        };
+        let reach = label(&model::help_back_reach(&name, v.through.as_deref()), &[]);
+        let win = show_code_for(
+            &u,
+            &format!("Help {name} come back"),
+            &format!("For {name}'s new device"),
+            model::HELP_BACK_HOW,
+            &v.code,
+            Some(reach.upcast_ref()),
+        );
+        // Closed in any way, the code is no more; the window hidden or the
+        // program ended closes this too.
+        let w = u.clone();
+        win.connect_close_request(move |_| {
+            if let Some(end) = end_help(&w) {
+                glib::spawn_future_local(async move {
+                    if let Err(e) = end.await {
+                        eprintln!("the code to come back with was not ended: {e}");
+                    }
+                });
+            }
+            glib::Propagation::Proceed
+        });
+        u.state.borrow_mut().helping = Some((win, v.id));
+    });
+}
+
+/// What ends the code to come back with that is on show, if one is.
+fn end_help(ui: &Ui) -> Option<impl std::future::Future<Output = Result<(), String>>> {
+    let (_, id) = ui.state.borrow_mut().helping.take()?;
+    Some(async move { service::asked(cancel_invitation(&id)).await.map(drop) })
 }
 
 /// Refuse, confirmed (design language §3): what it does, said before.
@@ -19639,6 +19844,8 @@ fn connect(ui: &Rc<Ui>) {
         .connect_clicked(move |_| ask_start_fresh(&u));
     let u = ui.clone();
     chat.introduce.connect_activated(move |_| introduce(&u));
+    let u = ui.clone();
+    chat.help_back.connect_clicked(move |_| ask_help_back(&u));
     let u = ui.clone();
     chat.connection_row
         .connect_activated(move |_| u.chat.details_nav.push_by_tag("connection"));

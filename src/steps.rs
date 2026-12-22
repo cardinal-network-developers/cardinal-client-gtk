@@ -65,6 +65,10 @@ pub struct Notes {
     pub names: BTreeMap<String, String>,
     /// The sequence ended: steps 5 to 7 are not shown again.
     pub over: bool,
+    /// Back with a contact's help and a new account, as nobody had the old
+    /// one (D341): the other devices were removed with it, and there is no
+    /// list of contacts.
+    pub started: bool,
 }
 
 /// The window's notes of every identity recovered on this device, by the
@@ -134,6 +138,8 @@ pub struct Seen {
     pub still_had: Option<Vec<String>>,
     /// The way back was the recovery sheet, on whichever device.
     pub restored: bool,
+    /// Devices were removed as lost on the way back.
+    pub lost: bool,
     /// Step 3: how long until the guardians may confirm, in ms, by this
     /// device's clock (`confirm_from_ms` less `now_ms`); none before
     /// enough endorsed.
@@ -196,6 +202,7 @@ impl Seen {
             s.no_longer_had = keys(&r.no_longer_had);
             s.still_had = keys(&r.still_had);
             s.restored = r.restored == Some(true);
+            s.lost = !r.lost_devices.as_deref().unwrap_or_default().is_empty();
             s.confirm_in = r
                 .confirm_from_ms
                 .zip(r.now_ms)
@@ -224,6 +231,9 @@ impl Seen {
 pub fn held(notes: &Notes, s: &Seen) -> Notes {
     let mut n = notes.clone();
     n.sheet |= s.restored;
+    // Only a new account removes them on the way back with the words: so it
+    // was, though this window keeps no note of it.
+    n.started |= !notes.sheet && s.restored && s.lost && s.devices.is_empty();
     if let Some(aside) = &s.set_aside {
         n.aside = aside.clone();
     }
@@ -405,7 +415,7 @@ pub fn step(s: &Seen, words: Option<&str>, notes: &Notes) -> Step {
     // After the sheet, the account, which lists the person's devices,
     // comes from the always-on device, itself one of them: until it is
     // here, step 5 waits for it, and is not done.
-    let arriving = notes.sheet && s.devices.is_empty();
+    let arriving = notes.sheet && !notes.started && s.devices.is_empty();
     let a = After {
         shown: 5,
         pair: if arriving {
@@ -413,7 +423,13 @@ pub fn step(s: &Seen, words: Option<&str>, notes: &Notes) -> Step {
         } else {
             left(5, pairing)
         },
-        reach: left(6, s.unreached.len()),
+        // With no list of contacts, only the person knows when everyone is
+        // back: until they set it aside.
+        reach: if notes.started && !notes.aside.contains(&6) {
+            Left::Some(s.unreached.len())
+        } else {
+            left(6, s.unreached.len())
+        },
         review: left(7, s.reviews as usize),
         away: notes.away,
     };
@@ -434,6 +450,7 @@ pub fn left_words(n: u8, left: Left) -> String {
             (5, 0) => "Arriving".to_owned(),
             (5, 1) => "1 device left".to_owned(),
             (5, k) => format!("{k} devices left"),
+            (6, 0) => "Whoever is missing".to_owned(),
             (6, 1) => "1 person left".to_owned(),
             (6, k) => format!("{k} people left"),
             (_, 1) => "1 space left".to_owned(),
@@ -502,8 +519,7 @@ pub fn pairing_words(p: Pairing, sheet: bool) -> &'static str {
 }
 
 /// Step 5 after the sheet, before the account arrived.
-pub const ARRIVING: &str = "Your devices are listed once your account arrives from your \
-     always-on device.";
+pub const ARRIVING: &str = "Your devices are listed once your account arrives.";
 
 /// Beneath a contact of step 6: the device that recorded them (D242).
 pub fn recorded_by(u: &Unreached) -> String {
@@ -565,6 +581,131 @@ pub fn says(n: u8, sheet: bool) -> &'static str {
     }
 }
 
+/// Each step's words where a new account was started (D341).
+pub fn says_started(n: u8) -> &'static str {
+    match n {
+        5 => {
+            "Your other devices were taken off as lost. One that turns up can be added again, \
+             as a new device, under Your devices."
+        }
+        6 => {
+            "Your list of people did not come back. Whoever you reach again brings back what \
+             you said to each other, and the groups you are both in. Here are the groups that \
+             came back, and who is in them; invite anyone else you knew."
+        }
+        _ => says(n, true),
+    }
+}
+
+/// A group that came back after a new account was started: offered, or
+/// joined, with those in it who are no contacts yet, by the start of their
+/// id.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CameBack {
+    pub group: [u8; 32],
+    pub name: String,
+    pub offered: bool,
+    pub people: Vec<([u8; 8], String)>,
+}
+
+/// Those of a group's members to reach: still in it, not the person, and no
+/// contact of theirs.
+pub fn not_contacts(
+    members: &[iface::Member],
+    contacts: &[iface::Contact],
+) -> Vec<([u8; 8], String)> {
+    members
+        .iter()
+        .filter(|m| !m.you && !m.left && !m.contact)
+        .filter(|m| !contacts.iter().any(|c| c.identity == m.id))
+        .map(|m| (m.id, m.name.clone()))
+        .collect()
+}
+
+/// Coming back with a contact's help, on the page where the words are
+/// typed.
+pub const HELP_TITLE: &str = "Get help from someone you know";
+pub const HELP_HOW: &str = "Ask them to open your name in Cardinal and choose “Help you come \
+     back”. Then scan their code, or paste it here.";
+
+/// How it went (`restore-with-help`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Helped {
+    /// The account came back: on as from any always-on device.
+    Account,
+    /// This device is the person's, with a new account; and where the one
+    /// who helped was not reached again, what to say of it.
+    Started { why: Option<String> },
+    /// Nobody who answered has the account, and nothing was changed.
+    Nobody(Nobody),
+}
+
+/// What is said where nobody has the account, and the two answers: `still`
+/// where the person had other devices.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Nobody {
+    pub says: String,
+    pub others: String,
+    pub still: Option<&'static str>,
+    pub gone: &'static str,
+}
+
+pub fn helped(r: &iface::RestoreWithHelpReply) -> Helped {
+    let name = r.name.as_deref().map(str::trim).filter(|n| !n.is_empty());
+    if r.account {
+        return Helped::Account;
+    }
+    // Asked again on a device that is the person's already, it says only
+    // how reaching the one who helps went.
+    if r.started || r.reached || r.why.is_some() {
+        let why = (!r.reached).then(|| {
+            let who = name.unwrap_or("the one who helped you");
+            let why = r.why.as_deref().unwrap_or("it did not answer").trim();
+            format!(
+                "But this device could not reach {who} again: {}. Ask them for an ordinary \
+                 invitation, and use it under New chat.",
+                why.trim_end_matches('.')
+            )
+        });
+        return Helped::Started { why };
+    }
+    let who = name.unwrap_or("the one who helps you");
+    let says = format!(
+        "{} device can bring back who you are, and what you and {who} share. Nobody who \
+         answered has your own files or your list of people.",
+        name.map_or("Their".to_owned(), |n| format!("{n}'s"))
+    );
+    Helped::Nobody(match r.others {
+        0 => Nobody {
+            says,
+            others: String::new(),
+            still: None,
+            gone: "Start again without them",
+        },
+        1 => Nobody {
+            says,
+            others: "You had 1 other device. If it still works, add this device from it, and \
+                     everything comes with it."
+                .to_owned(),
+            still: Some("It still works"),
+            gone: "It is gone",
+        },
+        n => Nobody {
+            says,
+            others: format!(
+                "You had {n} other devices. Do any of them still work? Then add this device \
+                 from that one, and everything comes with it."
+            ),
+            still: Some("One of them still works"),
+            gone: "All of them are gone",
+        },
+    })
+}
+
+/// Before every other device is removed and a new account started.
+pub const ALL_GONE_SAYS: &str = "Your other devices are taken off as lost, and cannot come back \
+     by themselves. Your own files and your list of people start empty.";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -586,6 +727,87 @@ mod tests {
             reached: vec![([2; 8], "Bo".into())],
             ..Seen::default()
         }
+    }
+
+    fn help(account: bool, started: bool, others: u64) -> iface::RestoreWithHelpReply {
+        iface::RestoreWithHelpReply {
+            account,
+            from: None,
+            others,
+            started,
+            name: Some("Ben".into()),
+            reached: started,
+            why: None,
+        }
+    }
+
+    /// D341: every way coming back with a contact's code can go has its
+    /// words, and only the person's word starts a new account.
+    #[test]
+    fn each_way_a_contacts_help_goes_has_its_screen() {
+        assert_eq!(helped(&help(true, false, 2)), Helped::Account);
+        assert_eq!(helped(&help(false, true, 2)), Helped::Started { why: None });
+        let off = iface::RestoreWithHelpReply {
+            reached: false,
+            why: Some("their device is off".into()),
+            ..help(false, true, 0)
+        };
+        let Helped::Started { why: Some(why) } = helped(&off) else {
+            panic!("back, and Ben not reached")
+        };
+        assert!(why.contains("could not reach Ben again: their device is off. Ask them"));
+        // Asked again on the device it already made the person's.
+        let again = iface::RestoreWithHelpReply {
+            started: false,
+            reached: true,
+            ..help(false, false, 0)
+        };
+        assert_eq!(helped(&again), Helped::Started { why: None });
+        let nobody = |n| match helped(&help(false, false, n)) {
+            Helped::Nobody(n) => n,
+            other => panic!("{other:?}"),
+        };
+        assert!(nobody(0)
+            .says
+            .starts_with("Ben's device can bring back who you are, and what you and Ben share."));
+        assert_eq!((nobody(0).still, nobody(0).others), (None, String::new()));
+        assert_eq!(nobody(1).gone, "It is gone");
+        assert!(nobody(3).others.starts_with("You had 3 other devices."));
+        assert_eq!(nobody(3).still, Some("One of them still works"));
+    }
+
+    /// With a new account there is nothing to wait for at step 5, and
+    /// step 6 stays until the person sets it aside.
+    #[test]
+    fn with_a_new_account_only_the_person_ends_step_six() {
+        let s = Seen {
+            identity: true,
+            restored: true,
+            lost: true,
+            ..Seen::default()
+        };
+        let n = held(&Notes::default(), &s);
+        assert!(n.sheet && n.started, "though no note was kept");
+        let Step::After(a) = step(&s, None, &n) else {
+            panic!("steps left")
+        };
+        assert_eq!((a.shown, a.pair), (6, Left::Done));
+        assert_eq!(left_words(6, a.reach), "Whoever is missing");
+        let aside = Notes {
+            aside: vec![6],
+            ..n
+        };
+        assert_eq!(step(&s, None, &aside), Step::None);
+        // One other device took it over: the sheet's way, as ever.
+        let other = Seen {
+            devices: vec![Remembered {
+                key: "01".into(),
+                name: Some("laptop".into()),
+                back: false,
+            }],
+            ..s
+        };
+        assert!(!held(&Notes::default(), &other).started);
     }
 
     #[test]

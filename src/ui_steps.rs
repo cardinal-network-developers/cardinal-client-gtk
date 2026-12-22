@@ -15,17 +15,38 @@ use crate::steps::{self, After, Left, Notes, Pairing, Seen, Step};
 /// The pages this module adds to first setup's, and what it keeps between
 /// one look and the next.
 pub(super) struct Pages {
-    /// "I lost my devices": my guardians can help, or I have my sheet.
+    /// "I lost my devices": my guardians can help, or I have my words.
     guardians: gtk::Button,
     sheet: gtk::Button,
     lost_back: gtk::Button,
-    /// The sheet's way (`restore-from-host`).
+    /// The words' way: with the always-on device the recovery sheet names
+    /// (`restore-from-host`), or with a contact's help
+    /// (`restore-with-help`, D341).
     sheet_words: gtk::Entry,
     sheet_at: gtk::Entry,
     sheet_key: gtk::Entry,
     restore: gtk::Button,
     sheet_said: gtk::Label,
     sheet_back: gtk::Button,
+    help_code: gtk::Entry,
+    scan: gtk::Button,
+    help: gtk::Button,
+    /// Ends waiting for a contact whose device is not on.
+    stop: gtk::Button,
+    /// Which try with a contact's code is under way, by a number: one
+    /// whose number has gone ends.
+    helping: Cell<u64>,
+    /// Nobody who answered has the account: what is missing, and what to
+    /// do about it.
+    nobody_says: gtk::Label,
+    nobody_others: gtk::Label,
+    still: gtk::Button,
+    gone: gtk::Button,
+    later: gtk::Button,
+    nobody_said: gtk::Label,
+    /// Back, and the one who helped not reached again.
+    back_says: gtk::Label,
+    go_on: gtk::Button,
     /// Step 4's proof: two of the words asked back.
     first_asks: gtk::Label,
     first: gtk::Entry,
@@ -81,6 +102,11 @@ struct Kept {
     pairing_again: Option<String>,
     /// The person said Not now to pairing again, until the window closes.
     not_now: bool,
+    /// A page says how coming back went, until the person goes on.
+    hold: bool,
+    /// The groups offered and joined, after a new account was started, and
+    /// who in them is no contact yet.
+    came_back: Vec<steps::CameBack>,
     /// What the replies said at the last look.
     seen: Option<Seen>,
 }
@@ -162,8 +188,8 @@ pub(super) fn build(steps_: &gtk::Stack) -> Pages {
     let lost = column(14);
     lost.append(&label("I lost my devices", &["title-2"]));
     let how = label(
-        "Your guardians can bring you back, or your recovery sheet can, with its 24 words and \
-         the always-on device written on it.",
+        "Your guardians can bring you back. Or your 24 recovery words can, with the help of \
+         someone you know, or of the always-on device your recovery sheet names.",
         &["dim-label"],
     );
     wide(&how);
@@ -171,7 +197,7 @@ pub(super) fn build(steps_: &gtk::Stack) -> Pages {
     let guardians = gtk::Button::with_label("My guardians can help");
     guardians.add_css_class("suggested-action");
     lost.append(&guardians);
-    let sheet = gtk::Button::with_label("I have my recovery sheet");
+    let sheet = gtk::Button::with_label("I have my 24 words");
     lost.append(&sheet);
     let lost_back = gtk::Button::with_label("Back");
     lost_back.add_css_class("flat");
@@ -179,13 +205,12 @@ pub(super) fn build(steps_: &gtk::Stack) -> Pages {
     lost.append(&lost_back);
     steps_.add_named(&lost, Some("lost"));
 
-    // The sheet's way.
+    // The words' way.
     let restoring = column(10);
-    restoring.append(&label("Back with your recovery sheet", &["title-2"]));
+    restoring.append(&label("Back with your 24 words", &["title-2"]));
     let how = label(
-        "Type the 24 words, and the address and key of the always-on device your sheet names. \
-         This device then becomes one of yours, and you carry on from pairing your devices \
-         again.",
+        "Type the 24 words, in order. Then either your always-on device brings you back, or \
+         someone you know does.",
         &["dim-label"],
     );
     wide(&how);
@@ -194,10 +219,19 @@ pub(super) fn build(steps_: &gtk::Stack) -> Pages {
         let e = gtk::Entry::new();
         e.set_placeholder_text(Some(placeholder));
         e.update_property(&[Property::Label(name)]);
+        // Neither learned by an input method nor checked by one.
+        e.set_input_hints(gtk::InputHints::PRIVATE | gtk::InputHints::NO_SPELLCHECK);
         e
     };
     let sheet_words = entry("Your 24 recovery words", "Your 24 recovery words");
     restoring.append(&sheet_words);
+    restoring.append(&label("With your always-on device", &["heading"]));
+    let how = label(
+        "Its address and its key, as your recovery sheet has them.",
+        &["dim-label"],
+    );
+    wide(&how);
+    restoring.append(&how);
     let sheet_at = entry("192.168.1.20:7171", "The always-on device's address");
     restoring.append(&sheet_at);
     let sheet_key = entry(
@@ -206,16 +240,70 @@ pub(super) fn build(steps_: &gtk::Stack) -> Pages {
     );
     restoring.append(&sheet_key);
     let restore = gtk::Button::with_label("Restore");
-    restore.add_css_class("suggested-action");
+    restore.set_halign(gtk::Align::Start);
     restoring.append(&restore);
-    let sheet_said = label("", &["dim-label"]);
+    restoring.append(&label(steps::HELP_TITLE, &["heading"]));
+    let how = label(steps::HELP_HOW, &["dim-label"]);
+    wide(&how);
+    restoring.append(&how);
+    let line = row(8);
+    let help_code = entry("cardinal:…", "The code they show you");
+    help_code.set_hexpand(true);
+    let scan = gtk::Button::with_label("Scan…");
+    scan.set_tooltip_text(Some("Scan the code with this computer's camera"));
+    scan.set_visible(false);
+    line.append(&help_code);
+    line.append(&scan);
+    restoring.append(&line);
+    let help = gtk::Button::with_label("Come back");
+    help.set_halign(gtk::Align::Start);
+    restoring.append(&help);
+    let sheet_said = label("", &[]);
     wide(&sheet_said);
     restoring.append(&sheet_said);
+    let stop = gtk::Button::with_label(model::STOP_WAITING);
+    stop.set_halign(gtk::Align::Start);
+    stop.set_visible(false);
+    restoring.append(&stop);
     let sheet_back = gtk::Button::with_label("Back");
     sheet_back.add_css_class("flat");
     sheet_back.set_halign(gtk::Align::Start);
     restoring.append(&sheet_back);
     steps_.add_named(&restoring, Some("sheet"));
+
+    // Nobody who answered has the account.
+    let nobody = column(12);
+    nobody.append(&label("Your own things were not found", &["title-2"]));
+    let nobody_says = label("", &[]);
+    wide(&nobody_says);
+    nobody.append(&nobody_says);
+    let nobody_others = label("", &[]);
+    wide(&nobody_others);
+    nobody.append(&nobody_others);
+    let still = gtk::Button::with_label("");
+    still.add_css_class("suggested-action");
+    nobody.append(&still);
+    let gone = gtk::Button::with_label("");
+    nobody.append(&gone);
+    let later = gtk::Button::with_label("Try again later");
+    later.add_css_class("flat");
+    nobody.append(&later);
+    let nobody_said = label("", &["dim-label"]);
+    wide(&nobody_said);
+    nobody.append(&nobody_said);
+    steps_.add_named(&nobody, Some("nobody"));
+
+    // Back, but the one who helped was not reached again.
+    let back = column(12);
+    back.append(&label("You are back", &["title-2"]));
+    let back_says = label("", &[]);
+    wide(&back_says);
+    back.append(&back_says);
+    let go_on = gtk::Button::with_label("Go on");
+    go_on.add_css_class("suggested-action");
+    go_on.set_halign(gtk::Align::Start);
+    back.append(&go_on);
+    steps_.add_named(&back, Some("back"));
 
     // Step 4, the proof.
     let prove = column(10);
@@ -314,6 +402,19 @@ pub(super) fn build(steps_: &gtk::Stack) -> Pages {
         restore,
         sheet_said,
         sheet_back,
+        help_code,
+        scan,
+        help,
+        stop,
+        helping: Cell::new(0),
+        nobody_says,
+        nobody_others,
+        still,
+        gone,
+        later,
+        nobody_said,
+        back_says,
+        go_on,
         first_asks,
         first,
         second_asks,
@@ -372,7 +473,7 @@ pub(super) async fn land(ui: &Rc<Ui>, status: &iface::StatusReply) -> bool {
         ui.setup.steps.set_visible_child_name("removed");
         return true;
     }
-    if ui.setup.busy.get() {
+    if ui.setup.busy.get() || p.state.borrow().hold {
         return true;
     }
     let r = service::asked(iface::RecoverArgs::new()).await.ok();
@@ -402,6 +503,11 @@ pub(super) async fn land(ui: &Rc<Ui>, status: &iface::StatusReply) -> bool {
     // What the account holds of steps 5 to 7 stands in for the notes
     // (D296), read the same on every device of the person's.
     let mut notes = steps::held(&notes(ui), &seen);
+    // After a new account, whom step 6 is about comes from the groups.
+    if notes.started && !notes.over {
+        let came_back = came_back(&contacts).await;
+        p.state.borrow_mut().came_back = came_back;
+    }
     // The new words, kept by the service until the person says they wrote
     // them down (D199), asked for once a start after a recovery here.
     let ask_words = {
@@ -579,7 +685,8 @@ fn draw_after(ui: &Rc<Ui>, a: &After, seen: &Seen, notes: &Notes) {
         .as_ref()
         .map(|r| model::recovered(r).set_aside)
         .unwrap_or_default();
-    let key = format!("{a:?}{seen:?}{notes:?}{asked:?}{lost:?}");
+    let came_back = p.state.borrow().came_back.clone();
+    let key = format!("{a:?}{seen:?}{notes:?}{asked:?}{lost:?}{came_back:?}");
     if p.state.borrow().drawn.as_deref() == Some(key.as_str()) {
         return;
     }
@@ -610,7 +717,10 @@ fn draw_after(ui: &Rc<Ui>, a: &After, seen: &Seen, notes: &Notes) {
         p.tabs.append(&b);
     }
     p.after_title.set_text(steps::title(n));
-    p.after_says.set_text(steps::says(n, notes.sheet));
+    p.after_says.set_text(match notes.started {
+        true => steps::says_started(n),
+        false => steps::says(n, notes.sheet),
+    });
     p.pair_line.set_visible(n == 5 && !notes.sheet);
     p.pair_more.set_visible(n == 5 && !notes.sheet);
     if n != 5 {
@@ -619,6 +729,7 @@ fn draw_after(ui: &Rc<Ui>, a: &After, seen: &Seen, notes: &Notes) {
     clear(&p.list);
     match n {
         5 => draw_pairing(ui, seen, notes),
+        6 if notes.started => draw_came_back(ui, &came_back),
         6 => draw_reach(ui, seen, &asked),
         _ => draw_reviews(ui, seen, &lost),
     }
@@ -633,7 +744,7 @@ fn draw_after(ui: &Rc<Ui>, a: &After, seen: &Seen, notes: &Notes) {
 /// Step 5: each device the account remembers, as it stands.
 fn draw_pairing(ui: &Rc<Ui>, seen: &Seen, notes: &Notes) {
     let p = &ui.setup.more;
-    if notes.sheet && seen.devices.is_empty() {
+    if notes.sheet && !notes.started && seen.devices.is_empty() {
         p.list.append(&label(steps::ARRIVING, &["dim-label"]));
     }
     for (d, state) in steps::to_pair(seen, notes) {
@@ -754,6 +865,107 @@ fn draw_reach(ui: &Rc<Ui>, seen: &Seen, asked: &BTreeMap<[u8; 8], String>) {
     }
 }
 
+/// The groups the people reached again offer, and those joined since, each
+/// with who in it is no contact of the person's yet: with a new account,
+/// the only list of people there is.
+async fn came_back(contacts: &[iface::Contact]) -> Vec<steps::CameBack> {
+    let Ok(all) = service::asked(iface::GroupsArgs::new()).await else {
+        return Vec::new();
+    };
+    let mut out: Vec<steps::CameBack> = all
+        .offers
+        .iter()
+        .map(|o| steps::CameBack {
+            group: o.group,
+            name: o.name.clone(),
+            offered: true,
+            people: Vec::new(),
+        })
+        .collect();
+    for g in &all.groups {
+        let members = members_of(&g.group).await.unwrap_or_default();
+        out.push(steps::CameBack {
+            group: g.group,
+            name: g.name.clone(),
+            offered: false,
+            people: steps::not_contacts(&members, contacts),
+        });
+    }
+    out
+}
+
+/// Step 6 with a new account: each group that came back, to join, and who
+/// is in it, with an invitation or an introduction beside each; and room
+/// to invite anyone else.
+fn draw_came_back(ui: &Rc<Ui>, all: &[steps::CameBack]) {
+    let p = &ui.setup.more;
+    for g in all.iter().filter(|g| g.offered || !g.people.is_empty()) {
+        let line = row(10);
+        line.add_css_class("rule");
+        let name = one_line(&g.name, &["heading"]);
+        name.set_hexpand(true);
+        line.append(&name);
+        if g.offered {
+            let join = gtk::Button::with_label("Join");
+            called(&join, &format!("Join {}", g.name));
+            let (u, req) = (ui.clone(), group_join(&g.group, None));
+            join.connect_clicked(move |b| {
+                b.set_sensitive(false);
+                let (u, b, req) = (u.clone(), b.clone(), req.clone());
+                glib::spawn_future_local(async move {
+                    if let Err(e) = service::asked(req).await {
+                        u.setup.more.after_said.set_text(&e);
+                        b.set_sensitive(true);
+                    }
+                    refresh(&u);
+                });
+            });
+            line.append(&join);
+        }
+        p.list.append(&line);
+        for (id, who) in &g.people {
+            let line = row(10);
+            line.set_margin_start(18);
+            let words = one_line(who, &[]);
+            words.set_hexpand(true);
+            line.append(&words);
+            let invite = gtk::Button::with_label("Invite…");
+            called(&invite, &format!("Invite {who}"));
+            let (u, name) = (ui.clone(), who.clone());
+            invite.connect_clicked(move |_| invite_again(&u, &name));
+            line.append(&invite);
+            let meet = gtk::Button::with_label("Ask to meet");
+            called(&meet, &format!("Ask to meet {who}"));
+            let (u, name, req) = (ui.clone(), who.clone(), ask_to_meet(&g.group, id));
+            meet.connect_clicked(move |b| {
+                b.set_sensitive(false);
+                let (u, b, name, req) = (u.clone(), b.clone(), name.clone(), req.clone());
+                glib::spawn_future_local(async move {
+                    let said = match service::asked(req).await {
+                        Ok(_) => format!("Asked to meet {name}."),
+                        Err(e) => {
+                            b.set_sensitive(true);
+                            e
+                        }
+                    };
+                    u.setup.more.after_said.set_text(&said);
+                });
+            });
+            line.append(&meet);
+            p.list.append(&line);
+        }
+    }
+    let other = gtk::Button::with_label("Invite someone else…");
+    other.set_halign(gtk::Align::Start);
+    let u = ui.clone();
+    other.connect_clicked(move |_| {
+        note(&u, |x| x.away = true);
+        show(&u, View::Add);
+        refresh(&u);
+    });
+    p.list.append(&other);
+}
+
 /// Step 7: how many spaces wait, and the review (piece 3's).
 fn draw_reviews(ui: &Rc<Ui>, seen: &Seen, lost: &[String]) {
     let p = &ui.setup.more;
@@ -811,6 +1023,8 @@ fn invite_so(ui: &Rc<Ui>, name: &str, over: Option<gtk::Window>) {
                     &v.code,
                     Some(reach.upcast_ref()),
                 );
+                let w = shown.clone();
+                win.connect_destroy(move |_| drop(w.take()));
                 shown.replace(Some(win));
             }
             Err(e) => {
@@ -963,6 +1177,7 @@ fn restore_typed(ui: &Rc<Ui>) {
     let words = p.sheet_words.text().trim().to_owned();
     let at = p.sheet_at.text().trim().to_owned();
     let key = p.sheet_key.text().trim().to_owned();
+    stop_helping(ui);
     if words.split_whitespace().count() != 24 || at.is_empty() || key.is_empty() {
         p.sheet_said
             .set_text("Type all 24 words, the address and the key, as the sheet has them.");
@@ -977,20 +1192,177 @@ fn restore_typed(ui: &Rc<Ui>) {
         p.restore.set_sensitive(true);
         match done {
             Ok(_) => {
-                p.sheet_words.set_text("");
-                p.sheet_said.set_text("");
-                // Whose this device now is, for the notes.
-                if let Ok(s) = service::asked(iface::StatusArgs::new()).await {
-                    if let Some(i) = s.identity {
-                        p.state.borrow_mut().me = Some(hex(&i));
-                        note(&u, |n| n.sheet = true);
-                    }
-                }
+                forget_words(&u);
+                note_restored(&u, false).await;
                 refresh(&u);
             }
             Err(e) => p.sheet_said.set_text(&e),
         }
     });
+}
+
+/// Whose this device now is, for the notes: back with the words, and
+/// whether with a new account.
+async fn note_restored(ui: &Rc<Ui>, started: bool) {
+    if let Ok(s) = service::asked(iface::StatusArgs::new()).await {
+        if let Some(i) = s.identity {
+            ui.setup.more.state.borrow_mut().me = Some(hex(&i));
+            note(ui, |n| {
+                n.sheet = true;
+                n.started |= started;
+            });
+        }
+    }
+}
+
+/// The words and the code typed go from the fields: the page was left, or
+/// they did what they were for.
+fn forget_words(ui: &Ui) {
+    let p = &ui.setup.more;
+    stop_helping(ui);
+    p.sheet_words.set_text("");
+    p.help_code.set_text("");
+    p.sheet_said.set_text("");
+}
+
+/// A contact's device is not waited for any more, nor asked again.
+fn stop_helping(ui: &Ui) {
+    let p = &ui.setup.more;
+    p.helping.set(p.helping.get() + 1);
+    if p.stop.get_visible() {
+        p.stop.set_visible(false);
+        p.sheet_said.set_text("");
+    }
+    ui.setup.busy.set(false);
+    for b in [&p.help, &p.restore, &p.gone] {
+        b.set_sensitive(true);
+    }
+}
+
+/// The window closed: what was typed on the words' way is not kept behind
+/// it, and nobody is waited for.
+pub(super) fn window_closed(ui: &Ui) {
+    let page = ui.setup.steps.visible_child_name();
+    if matches!(page.as_deref(), Some("sheet" | "nobody")) {
+        forget_words(ui);
+        ui.setup.steps.set_visible_child_name("lost");
+    }
+}
+
+/// Coming back with the words and a contact's code (`restore-with-help`,
+/// D341). `gone`, on the person's word alone, is that none of their other
+/// devices is left, with what they call themselves for the new account.
+fn help_typed(ui: &Rc<Ui>, gone: Option<String>) {
+    let p = &ui.setup.more;
+    let words = p.sheet_words.text().trim().to_owned();
+    let code = p.help_code.text().trim().to_owned();
+    if words.split_whitespace().count() != 24 || code.is_empty() {
+        p.sheet_said
+            .set_text("Type all 24 words, and scan or paste the code they show you.");
+        in_view(&p.sheet_said);
+        return;
+    }
+    stop_helping(ui);
+    let run = p.helping.get();
+    let started = gone.is_some();
+    let said = if started {
+        &p.nobody_said
+    } else {
+        &p.sheet_said
+    };
+    said.set_text("Reaching the device that shows the code…");
+    for b in [&p.help, &p.restore, &p.gone] {
+        b.set_sensitive(false);
+    }
+    // No look at the service takes the page away meanwhile.
+    ui.setup.busy.set(true);
+    let req = restore_with_help(&words, &code, gone.as_deref());
+    let (u, said) = (ui.clone(), said.clone());
+    glib::spawn_future_local(async move {
+        let done = until_on(
+            req,
+            || u.setup.more.helping.get() == run,
+            || {
+                said.set_text(model::NOBODY_ON);
+                if !started && !u.setup.more.stop.get_visible() {
+                    u.setup.more.stop.set_visible(true);
+                    in_view(&u.setup.more.stop);
+                }
+            },
+        )
+        .await;
+        let p = &u.setup.more;
+        let left = p.helping.get() != run;
+        let Some(done) = done else { return };
+        if !left {
+            stop_helping(&u);
+        }
+        said.set_text("");
+        match done.map(|r| steps::helped(&r)) {
+            Ok(steps::Helped::Account) => {
+                forget_words(&u);
+                note_restored(&u, false).await;
+                refresh(&u);
+            }
+            Ok(steps::Helped::Started { why }) => {
+                forget_words(&u);
+                note_restored(&u, true).await;
+                if let Some(why) = why {
+                    p.state.borrow_mut().hold = true;
+                    p.back_says.set_text(&why);
+                    u.setup.steps.set_visible_child_name("back");
+                } else {
+                    refresh(&u);
+                }
+            }
+            // Left meanwhile, with nothing changed: nothing to say.
+            Ok(steps::Helped::Nobody(_)) if left => {}
+            Ok(steps::Helped::Nobody(n)) => {
+                p.nobody_says.set_text(&n.says);
+                p.nobody_others.set_text(&n.others);
+                p.nobody_others.set_visible(!n.others.is_empty());
+                p.still.set_visible(n.still.is_some());
+                p.still.set_label(n.still.unwrap_or_default());
+                p.gone.set_label(n.gone);
+                u.setup.steps.set_visible_child_name("nobody");
+            }
+            Err(_) if left => {}
+            Err(e) => {
+                said.set_text(&model::sentence(e.why.trim()));
+                in_view(&said);
+            }
+        }
+    });
+}
+
+/// Brings something on a page of first setup into view.
+fn in_view(w: &impl IsA<gtk::Widget>) {
+    let page = w.as_ref().ancestor(gtk::ScrolledWindow::static_type());
+    if let Some(page) = page.and_downcast::<gtk::ScrolledWindow>() {
+        scroll_to(&page, w);
+    }
+}
+
+/// All the person's other devices are gone, they say: what starting again
+/// without them means, asked first, with the name people see.
+fn ask_all_gone(ui: &Rc<Ui>) {
+    let name = gtk::Entry::new();
+    name.set_placeholder_text(Some("Your name"));
+    name.update_property(&[Property::Label("What people call you")]);
+    name.set_text(&ui.setup.name.text());
+    let under = column(6);
+    under.append(&label("What should people call you?", &[]));
+    under.append(&name);
+    let u = ui.clone();
+    asking(
+        ui,
+        "Start again without them?",
+        steps::ALL_GONE_SAYS,
+        Some(under.upcast_ref()),
+        "Start again",
+        true,
+        move || help_typed(&u, Some(name.text().trim().to_owned())),
+    );
 }
 
 /// This device removed: it pairs again, keeping what it holds (D268); the
@@ -1081,12 +1453,49 @@ pub(super) fn connect(ui: &Rc<Ui>) {
     p.sheet.connect_clicked(move |_| {
         u.setup.more.sheet_said.set_text("");
         u.setup.steps.set_visible_child_name("sheet");
+        u.setup.more.sheet_words.grab_focus();
+        // The code is scanned only where this computer has a camera.
+        let u = u.clone();
+        glib::spawn_future_local(async move {
+            let there = gio::spawn_blocking(camera::present).await.unwrap_or(false);
+            u.setup.more.scan.set_visible(there);
+        });
     });
-    for b in [&p.lost_back, &p.sheet_back] {
+    let u = ui.clone();
+    p.lost_back
+        .connect_clicked(move |_| u.setup.steps.set_visible_child_name("start"));
+    for b in [&p.sheet_back, &p.later] {
         let u = ui.clone();
-        let to = if b == &p.lost_back { "start" } else { "lost" };
-        b.connect_clicked(move |_| u.setup.steps.set_visible_child_name(to));
+        b.connect_clicked(move |_| {
+            forget_words(&u);
+            u.setup.steps.set_visible_child_name("lost");
+        });
     }
+    let u = ui.clone();
+    p.scan.connect_clicked(move |_| {
+        let u2 = u.clone();
+        scan_code(&u, move |code| u2.setup.more.help_code.set_text(code));
+    });
+    let u = ui.clone();
+    p.help.connect_clicked(move |_| help_typed(&u, None));
+    let u = ui.clone();
+    p.help_code.connect_activate(move |_| help_typed(&u, None));
+    let u = ui.clone();
+    p.stop.connect_clicked(move |_| stop_helping(&u));
+    // One of the others still works: this device is added from it, and
+    // everything comes with it.
+    let u = ui.clone();
+    p.still.connect_clicked(move |_| {
+        forget_words(&u);
+        name_this_device(&u);
+    });
+    let u = ui.clone();
+    p.gone.connect_clicked(move |_| ask_all_gone(&u));
+    let u = ui.clone();
+    p.go_on.connect_clicked(move |_| {
+        u.setup.more.state.borrow_mut().hold = false;
+        refresh(&u);
+    });
     let u = ui.clone();
     p.restore.connect_clicked(move |_| restore_typed(&u));
     let u = ui.clone();

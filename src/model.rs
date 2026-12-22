@@ -6105,6 +6105,33 @@ pub fn from_anywhere(friend: &str) -> String {
     format!("This works from anywhere, through {friend}'s always-on device.")
 }
 
+/// Before a code to help `name` come back is shown (D341).
+pub fn help_back_says(name: &str) -> String {
+    format!(
+        "Do this only if you are sure it is {name}, in person or by voice. Whoever uses this \
+         code with {name}'s 24 words becomes {name} here."
+    )
+}
+
+/// Above the code: what they do with it.
+pub const HELP_BACK_HOW: &str =
+    "On their new device they choose “I lost my devices”, then “I have \
+     my 24 words”, and scan or paste this code.";
+
+/// Under it: from where it works, and until when.
+pub fn help_back_reach(name: &str, through: Option<&str>) -> String {
+    match through.map(str::trim).filter(|t| !t.is_empty()) {
+        // A device of the person's own, by its name, or a friend's, by theirs.
+        Some(host) => {
+            format!("This works from anywhere, through {host}. It ends when you close this.")
+        }
+        None => format!(
+            "{NEARBY_ONLY} If {name} is far away, someone else they know may be able to help. It \
+             ends when you close this."
+        ),
+    }
+}
+
 /// While nobody at the other end is on (error 7): not a failure.
 pub const NOBODY_ON: &str = "Nobody at the other end is on right now. Keep this open, and it goes \
      on trying.";
@@ -10718,6 +10745,16 @@ mod tests {
             Some("This works from anywhere, through Ana's always-on device.")
         );
         assert_eq!(through.offer, None);
+    }
+
+    #[test]
+    fn a_code_to_come_back_with_says_from_where_and_until_when() {
+        assert!(help_back_says("Ana").ends_with("with Ana's 24 words becomes Ana here."));
+        assert_eq!(
+            help_back_reach("Ana", Some("Ben")),
+            "This works from anywhere, through Ben. It ends when you close this."
+        );
+        assert!(help_back_reach("Ana", None).starts_with(NEARBY_ONLY));
     }
 
     /// Error 7 waits; any other ends it, but for a few once it has waited.
