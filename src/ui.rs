@@ -829,6 +829,8 @@ struct Ui {
     sync: gtk::Label,
     /// Changes in the folder that could not be saved, where there are any.
     not_saved: gtk::Label,
+    /// Files put back after Cardinal stopped while they were being saved.
+    recovered_files: gtk::Label,
     /// How many spaces wait for the person's review, until none (D243).
     review: gtk::Button,
     /// After a recovery, while steps 5 to 7 are left and the person went to
@@ -1229,7 +1231,9 @@ const RUN_GAP: u64 = 5 * 60 * 1000;
 fn place_of(all: &[Message], i: usize, now: &glib::DateTime) -> Place {
     let m = &all[i];
     let same = |a: &Message, b: &Message| {
-        a.mine == b.mine
+        !model::is_taken_down(a)
+            && !model::is_taken_down(b)
+            && a.mine == b.mine
             && a.from == b.from
             && a.author == b.author
             && match (a.time, b.time) {
@@ -1291,6 +1295,9 @@ fn message_widget(
         outer.set_margin_top(8);
     } else if !at.first {
         outer.set_margin_top(3);
+    }
+    if model::is_taken_down(m) {
+        return taken_down_row(ui, m, &outer);
     }
     let side = if m.mine {
         gtk::Align::End
@@ -1574,6 +1581,59 @@ fn message_widget(
     r
 }
 
+/// Where a message its group's owner took down stood (D335): who removed
+/// it and whose it was, across the conversation, not in a bubble; and, for
+/// the owner, Put back.
+fn taken_down_row(ui: &Rc<Ui>, m: &Message, outer: &gtk::Box) -> gtk::ListBoxRow {
+    let (says, puts_back) = taken_down(ui, m);
+    let line = label(&says, &["dim-label", "small"]);
+    line.set_xalign(0.5);
+    line.set_justify(gtk::Justification::Center);
+    line.set_halign(gtk::Align::Center);
+    line.set_selectable(true);
+    line.set_focusable(false);
+    outer.append(&line);
+    if puts_back {
+        let b = gtk::Button::with_label(model::PUT_BACK);
+        b.add_css_class("flat");
+        b.set_halign(gtk::Align::Center);
+        b.update_property(&[Property::Label(&format!("{}: {says}", model::PUT_BACK))]);
+        note_words(&b, model::PUT_BACK);
+        let (u, id) = (ui.clone(), m.id);
+        b.connect_clicked(move |b| {
+            b.set_sensitive(false);
+            change_message(&u, |of| put_back(of, &id));
+        });
+        outer.append(&b);
+    }
+    outer.set_margin_bottom(6);
+    let r = card_row(outer.upcast_ref());
+    r.set_widget_name(&hex(&m.id));
+    r.update_property(&[Property::Label(&says)]);
+    r
+}
+
+/// What stands where a message was taken down, and whether this person,
+/// who owns the group, can put it back.
+fn taken_down(ui: &Ui, m: &Message) -> (String, bool) {
+    let c = who(ui).and_then(|id| person(ui, &id));
+    let mine = c
+        .as_ref()
+        .is_some_and(|c| c.role.as_deref() == Some("owner"));
+    let owner = ui
+        .chat
+        .writers
+        .borrow()
+        .iter()
+        .find(|(w, _)| w.role == "owner")
+        .map(|(w, _)| w.name.clone());
+    let from = (!m.mine).then(|| m.from.as_deref().unwrap_or("someone"));
+    (
+        model::taken_down_line(owner.as_deref(), mine, from),
+        mine && c.is_some_and(|c| c.open()),
+    )
+}
+
 /// A card among the messages, in a row of its own that does not take the
 /// keyboard itself: its buttons do.
 fn card_row(w: &gtk::Widget) -> gtk::ListBoxRow {
@@ -1620,8 +1680,9 @@ fn divider_above(ui: &Rc<Ui>, m: &Message) -> Option<model::PartDivider> {
 /// them, and the divider above it.
 fn message_row_key(ui: &Rc<Ui>, all: &[Message], i: usize, name: &str, size: u32) -> String {
     let marked = ui.state.borrow().after_loss.marked.contains_key(&all[i].id);
+    let down = model::is_taken_down(&all[i]).then(|| taken_down(ui, &all[i]));
     format!(
-        "{}{:?}{:?}{marked}{:?}",
+        "{}{:?}{:?}{marked}{:?}{down:?}",
         message_key(all, i, name, size),
         writer_of(ui, &all[i]),
         divider_above(ui, &all[i]),
@@ -1739,7 +1800,12 @@ fn open_link(ui: &Rc<Ui>, uri: &str) {
 fn message_key(all: &[Message], i: usize, name: &str, size: u32) -> String {
     let near = |j: Option<usize>| {
         j.and_then(|j| all.get(j))
-            .map(|o| format!("{}{:?}{:?}{:?}", o.mine, o.from, o.author, o.time))
+            .map(|o| {
+                format!(
+                    "{}{:?}{:?}{:?}{:?}",
+                    o.mine, o.from, o.author, o.time, o.taken_down
+                )
+            })
             .unwrap_or_default()
     };
     format!(
@@ -1998,6 +2064,30 @@ fn act_on(ui: &Rc<Ui>, at: &gtk::Widget, m: &Message, file: Option<(usize, Strin
                 ),
                 None,
                 "Delete",
+                true,
+                move || take_back(&u2, &id),
+            );
+        });
+    }
+    // Another's, in a group this person owns: taken down for everyone,
+    // asked first (D335).
+    let owned = who(ui)
+        .and_then(|w| person(ui, &w))
+        .filter(|c| model::may_take_down(m, c));
+    if let Some(c) = owned {
+        let gone = item(model::TAKE_DOWN);
+        gone.add_css_class("destructive-text");
+        let (u, p, id) = (ui.clone(), pop.clone(), m.id);
+        let from = m.from.clone().unwrap_or_else(|| "Its writer".to_owned());
+        gone.connect_clicked(move |_| {
+            p.popdown();
+            let u2 = u.clone();
+            asking(
+                &u,
+                &format!("{}?", model::TAKE_DOWN),
+                &model::take_down_says(&c.name, &from),
+                None,
+                "Remove",
                 true,
                 move || take_back(&u2, &id),
             );
@@ -2288,10 +2378,20 @@ fn select_text(ui: &Rc<Ui>, text: &str) {
     l.grab_focus();
 }
 
+/// One's own message deleted for everyone, or, by a group's owner,
+/// another's taken down.
 fn take_back(ui: &Rc<Ui>, id: &[u8; 16]) {
+    change_message(ui, |of| delete_message(of, id));
+}
+
+/// Sends what `req` makes of a message of the conversation on show.
+fn change_message(
+    ui: &Rc<Ui>,
+    req: impl FnOnce((Option<Reference>, Option<Reference>)) -> iface::DeleteMessageArgs,
+) {
     let Some(who) = who(ui) else { return };
     ui.chat.entry.grab_focus_without_selecting();
-    let req = delete_message(whose(ui, &who), id);
+    let req = req(whose(ui, &who));
     let ui = ui.clone();
     glib::spawn_future_local(async move {
         if let Err(e) = service::asked(req).await {
@@ -4583,6 +4683,11 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
     not_saved.set_margin_bottom(8);
     not_saved.set_visible(false);
     foot.append(&not_saved);
+    let recovered_files = label("", &["caption"]);
+    margins(&recovered_files, 0, 18);
+    recovered_files.set_margin_bottom(8);
+    recovered_files.set_visible(false);
+    foot.append(&recovered_files);
     let review = gtk::Button::with_label("");
     review.add_css_class("flat");
     margins(&review, 0, 12);
@@ -4852,6 +4957,7 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
         places,
         sync,
         not_saved,
+        recovered_files,
         review,
         getting_back,
         stack,
@@ -6441,13 +6547,14 @@ async fn load(ui: &Rc<Ui>) {
         status.progress.files_pending,
         status.pending_changes,
     ));
-    let not_saved = model::not_saved_line(
-        status.not_saved,
-        status.not_saved_undone,
-        &model::folder_name(status.mounted.as_deref()),
-    );
+    let folder = model::folder_name(status.mounted.as_deref());
+    let not_saved = model::not_saved_line(status.not_saved, status.not_saved_undone, &folder);
     ui.not_saved.set_text(not_saved.as_deref().unwrap_or(""));
     ui.not_saved.set_visible(not_saved.is_some());
+    let recovered = model::recovered_files_line(status.recovered_files.unwrap_or(0), &folder);
+    ui.recovered_files
+        .set_text(recovered.as_deref().unwrap_or(""));
+    ui.recovered_files.set_visible(recovered.is_some());
     draw_trust(ui, &status);
     draw_after_loss(ui, &status).await;
     look_for_new_devices(ui, &status).await;
@@ -17443,6 +17550,7 @@ pub(crate) fn kept_seen(to: &[[u8; 32]]) -> iface::RecoverKeptSeenArgs {
                 .map(|t| iface::Bytes::copy_from_slice(t))
                 .collect(),
         ),
+        members: None,
     }
 }
 
@@ -17606,7 +17714,8 @@ pub(crate) fn start_fresh(group: &[u8; 32]) -> iface::GroupStartFreshArgs {
     }
 }
 
-/// One of this person's messages taken back, for everyone.
+/// One of this person's messages taken back, for everyone; or another's
+/// taken down, in a group they own.
 pub(crate) fn delete_message(
     (who, group): (Option<Reference>, Option<Reference>),
     id: &[u8; 16],
@@ -17615,6 +17724,18 @@ pub(crate) fn delete_message(
         who,
         id: Some(records::id(id)),
         group,
+        back: None,
+    }
+}
+
+/// A message this person took down in a group they own, put back.
+pub(crate) fn put_back(
+    of: (Option<Reference>, Option<Reference>),
+    id: &[u8; 16],
+) -> iface::DeleteMessageArgs {
+    iface::DeleteMessageArgs {
+        back: Some(true),
+        ..delete_message(of, id)
     }
 }
 

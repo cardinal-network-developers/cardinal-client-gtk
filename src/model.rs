@@ -991,6 +991,21 @@ pub fn folder_line(folder: &str) -> String {
     format!("Your {folder} folder, the same on every device you own")
 }
 
+/// Files that were being saved when Cardinal stopped, and what it had of
+/// them put in the folder (`status`, `recovered_files`): how many, and how
+/// to tell them; nothing where there are none.
+pub fn recovered_files_line(n: u64, folder: &str) -> Option<String> {
+    let (files, them, name) = match n {
+        0 => return None,
+        1 => ("1 file was".to_owned(), "it", "its name"),
+        n => (format!("{n} files were"), "them", "the name"),
+    };
+    Some(format!(
+        "{files} being saved when Cardinal stopped. What it had of {them} is in your {folder} \
+         folder, with “(recovered)” in {name}."
+    ))
+}
+
 /// What is said of changes in the folder (named `folder`) that could not
 /// be saved, or nothing where every change was. Of them, deletions and
 /// choices between two versions are undone, not kept (`not_saved_undone`),
@@ -4313,9 +4328,50 @@ pub use iface::Reaction as Reactions;
 /// The reactions a window offers.
 pub const REACTIONS: [&str; 6] = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
 
+/// The action on someone else's message, for the owner of its group (D335).
+pub const TAKE_DOWN: &str = "Remove for everyone";
+/// And what puts it back, where it stood.
+pub const PUT_BACK: &str = "Put back";
+
+/// Asked before a message of `from`'s is taken down, in clients.md's words.
+pub fn take_down_says(group: &str, from: &str) -> String {
+    format!(
+        "Nobody will see this in {group} any more, and {from} will see that you removed it. \
+         Anyone who has already seen it may have kept it."
+    )
+}
+
+/// Whether the group's owner has taken a message down: nothing of it is
+/// left to show but whose it was.
+pub fn is_taken_down(m: &Message) -> bool {
+    m.taken_down == Some(true)
+}
+
+/// Whether a message can be taken down by this person: another's, in a
+/// group they own.
+pub fn may_take_down(m: &Message, c: &Conversation) -> bool {
+    c.is_group() && c.open() && c.role.as_deref() == Some("owner") && !m.mine && !is_taken_down(m)
+}
+
+/// Where a message taken down stood: who removed it, and whose it was.
+/// `owner` is the owner as the group shows them; `you` where that is this
+/// person; `from`, whose message it was, nothing where it was their own.
+pub fn taken_down_line(owner: Option<&str>, you: bool, from: Option<&str>) -> String {
+    let by = if you {
+        "You"
+    } else {
+        owner.unwrap_or("The group's owner")
+    };
+    match from {
+        Some(from) => format!("{by} removed a message from {from}"),
+        None => format!("{by} removed your message"),
+    }
+}
+
 /// What a reply says of the message it answers.
 pub fn replying_to(original: Option<&Message>, name: &str) -> String {
     match original {
+        Some(m) if is_taken_down(m) => "Replying to a message that was removed".to_owned(),
         Some(m) => {
             let who = if m.mine { "you" } else { name };
             let mut text: String = m.text.chars().take(60).collect();
@@ -7481,6 +7537,71 @@ mod tests {
         assert_eq!(
             carried_line(None),
             "Put here by someone; your devices could not check it"
+        );
+    }
+
+    /// D335: a message the group's owner took down says who removed it and
+    /// whose it was, to everyone, and is never an empty bubble's text.
+    #[test]
+    fn a_message_taken_down_says_who_removed_it() {
+        assert_eq!(
+            taken_down_line(Some("Ana"), false, Some("Ben")),
+            "Ana removed a message from Ben"
+        );
+        assert_eq!(
+            taken_down_line(None, true, Some("Ben")),
+            "You removed a message from Ben"
+        );
+        assert_eq!(
+            taken_down_line(Some("Ana"), false, None),
+            "Ana removed your message"
+        );
+        assert_eq!(
+            taken_down_line(None, false, Some("Ben")),
+            "The group's owner removed a message from Ben"
+        );
+        let mut m = iface::new!(iface::Message {
+            attachments: Vec::new(),
+            edited: false,
+            id: [1; 16],
+            mine: false,
+            reactions: Vec::new(),
+            text: "hello".into()
+        });
+        let mut c = Conversation {
+            chat: ChatId::Group([2; 32]),
+            group: Some([2; 32]),
+            role: Some("owner".into()),
+            ..Conversation::from(&group_record("Choir"))
+        };
+        assert!(may_take_down(&m, &c));
+        c.role = Some("admin".into());
+        assert!(!may_take_down(&m, &c), "the owner's alone");
+        c.role = Some("owner".into());
+        m.mine = true;
+        assert!(!may_take_down(&m, &c), "one's own is deleted");
+        m.mine = false;
+        m.taken_down = Some(true);
+        assert!(!may_take_down(&m, &c), "once");
+        m.text = String::new();
+        assert_eq!(
+            replying_to(Some(&m), "Ben"),
+            "Replying to a message that was removed"
+        );
+    }
+
+    #[test]
+    fn files_recovered_are_said_with_where_they_are() {
+        assert_eq!(recovered_files_line(0, "Cardinal"), None);
+        assert_eq!(
+            recovered_files_line(1, "Cardinal").unwrap(),
+            "1 file was being saved when Cardinal stopped. What it had of it is in your Cardinal \
+             folder, with “(recovered)” in its name."
+        );
+        assert_eq!(
+            recovered_files_line(3, "Home").unwrap(),
+            "3 files were being saved when Cardinal stopped. What it had of them is in your Home \
+             folder, with “(recovered)” in the name."
         );
     }
 
@@ -10673,6 +10794,7 @@ mod tests {
         let now = glib::DateTime::now_local().unwrap();
         let bo = iface::Review {
             space: [7; 32],
+            changes: None,
             name: "Bo".into(),
             group: false,
             latest: vec![
@@ -10706,6 +10828,7 @@ mod tests {
         // The journal is one line, whatever it holds.
         let journal = iface::Review {
             space: [8; 32],
+            changes: None,
             name: "Your journal".into(),
             group: false,
             latest: vec![review_message(3, "Changed something", true)],
@@ -10845,6 +10968,9 @@ mod tests {
                 space: [1; 32],
             }]),
             carried: None,
+            kept_changes: None,
+            waiting_changes: None,
+            kept_members: None,
         };
         let lines = removed_lines(&r, true);
         assert!(
@@ -12002,6 +12128,9 @@ mod tests {
             keys_added: None,
             members_added: None,
             carried: Some(vec![work(0, 3)]),
+            kept_changes: None,
+            waiting_changes: None,
+            kept_members: None,
         };
         let lines = removed_lines(&r, true);
         assert_eq!(lines.len(), 2);
@@ -12065,6 +12194,9 @@ mod tests {
                 messages: vec![[1; 16]],
                 other: 0,
             }]),
+            kept_changes: None,
+            waiting_changes: None,
+            kept_members: None,
         };
         assert_eq!(
             remove_device_body("phone", None),

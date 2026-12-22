@@ -48,6 +48,17 @@ pub fn said_from(m: &Message) -> Said {
     }
 }
 
+/// What is told of in a conversation: every message but those its group's
+/// owner took down (D335), which the service does not count as unread
+/// either.
+pub fn told_of(messages: &[Message]) -> Vec<Said> {
+    messages
+        .iter()
+        .filter(|m| !crate::model::is_taken_down(m))
+        .map(said_from)
+        .collect()
+}
+
 /// One conversation, as the list of people has it: `seen` changes whenever
 /// something in it does, so that a conversation the same as last time is
 /// not asked for its messages again.
@@ -537,6 +548,28 @@ mod tests {
 
     fn ended(id: u8, how: &'static str) -> iface::CallEnded {
         crate::records::test::ended([id; 16], how)
+    }
+
+    /// D335: one taken down is not told of, and does not take the place of
+    /// the message before it, which is the one unread.
+    #[test]
+    fn a_message_taken_down_is_not_told_of() {
+        let m = |n: u8, text: &str| {
+            iface::new!(iface::Message {
+                attachments: Vec::new(),
+                edited: false,
+                id: [n; 16],
+                mine: false,
+                reactions: Vec::new(),
+                text: text.into()
+            })
+        };
+        let mut down = m(2, "");
+        down.taken_down = Some(true);
+        let told = told_of(&[m(1, "hello"), down]);
+        let unread = unread_of(&told, 1);
+        assert_eq!(unread.len(), 1);
+        assert_eq!(unread[0].text, "hello");
     }
 
     #[test]

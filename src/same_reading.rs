@@ -4219,6 +4219,30 @@ const NOT_CAPTURED: &[(&str, &str)] = &[
          themselves only in an invitation's session (`hello`) or its invitation, which make them a \
          contact, so only someone since forgotten, or noted by old devices (D258), has one",
     ),
+    // Newer than the captures (node 0.2.5): shown, and driven.
+    ("group change.handed_to", "a group handed on by another device (D334); scripts/handing.py"),
+    ("group change.id", "what a review names a group change by (D334); scripts/review.py"),
+    ("group change.waits", "a lost device's change awaiting the review (D334); scripts/review.py"),
+    ("review.changes", "as group change.waits"),
+    ("invite reply.could_pass_on", "a friend's device that could pass someone on; scripts/far.py"),
+    ("invite reply.through", "the same, once it does"),
+    ("invite reply.nearby", "no way in from afar; scripts/far.py"),
+    ("kept member.device", "whom a lost device added (D338); scripts/review.py"),
+    ("kept member.owner", "the same, in a group of someone else's"),
+    ("recover reply.kept_members", "as kept member.device"),
+    ("recover-kept-seen reply.kept_members", "as kept member.device"),
+    ("remove-device reply.kept_changes", "what a lost device changed (D334); scripts/review.py"),
+    ("remove-device reply.kept_members", "as kept member.device"),
+    ("remove-device reply.waiting_changes", "as group change.waits"),
+    ("message.taken_down", "removed by the group's owner (D335); scripts/taken_down.py"),
+    (
+        "recover reply.words_unreadable",
+        "new recovery words whose key is gone; scripts/said.py, from a stand-in",
+    ),
+    (
+        "status reply.recovered_files",
+        "files being saved as the service stopped; scripts/said.py, from a stand-in",
+    ),
 ];
 
 /// Optional fields of the 2 line (cardinal2, node 984613c) that no
@@ -4262,6 +4286,43 @@ const KNOWN_UNREAD: &[(&str, &str)] = &[
     (
         "guarding-never reply.lost_held_words",
         "piece 3 (after a loss: the review): shown from `guarding`, not read from this reply",
+    ),
+    // D329 to D333, a round of their own.
+    (
+        "copies.partly",
+        "storage and copies, which no screen here shows yet",
+    ),
+    (
+        "copies.tally",
+        "storage and copies, which no screen here shows yet",
+    ),
+    (
+        "copies.wanted",
+        "storage and copies, which no screen here shows yet",
+    ),
+    (
+        "copies.wanted_away",
+        "storage and copies, which no screen here shows yet",
+    ),
+    (
+        "keeper.contact",
+        "storage and copies, which no screen here shows yet",
+    ),
+    (
+        "keeper.last_fail",
+        "storage and copies, which no screen here shows yet",
+    ),
+    (
+        "keeper.last_heard",
+        "storage and copies, which no screen here shows yet",
+    ),
+    (
+        "keeper.last_pass",
+        "storage and copies, which no screen here shows yet",
+    ),
+    (
+        "keeper.reason",
+        "storage and copies, which no screen here shows yet",
     ),
 ];
 

@@ -260,11 +260,13 @@ pub async fn look(
                 ..cardinal_interface::MessagesArgs::new()
             };
             let unread = t.unread as usize;
-            let theirs = move |m: &[Message]| m.iter().filter(|m| !m.mine).count() >= unread;
+            let theirs = move |m: &[Message]| {
+                notify::told_of(m).iter().filter(|m| !m.mine).count() >= unread
+            };
             let Ok((v, _)) = crate::service::newest_typed(req, t.unread + 10, theirs).await else {
                 continue;
             };
-            v.messages.iter().map(notify::said_from).collect()
+            notify::told_of(&v.messages)
         };
         let mut n = notices.borrow_mut();
         let key = Told::key(me, &t.id);
