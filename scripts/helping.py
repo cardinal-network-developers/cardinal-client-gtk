@@ -142,7 +142,7 @@ def main():
         until(lambda: not lines(b, HELP), "it is closed", 10)
         time.sleep(1)
         check("closed, it has ended: her new device does not reach it",
-              "could not reach" in restore(new, first, words))
+              "could not reach" in restore(new, first, words).lower())
         tap(b, HELP + "…")
         tap(b, "Show the code")
         until(lambda: code_shown(b), "a code is shown again", 20)
@@ -173,7 +173,15 @@ def main():
                                      for x in lines(n)), 30)
               and not new.ask({"cmd": "status"}).get("identity"))
         n.shot("helping-3c-refused.png")
+        # The code he closed, with her words right.
         typed(n, WORDS, words)
+        typed(n, CODE, first)
+        tap(n, "Come back")
+        check("a code nobody answers says what to do, and nothing technical",
+              until_true(lambda: "Could not reach them. Ask them to keep the code open on their screen, then "
+                                 "try again." in lines(n), 60) or print("  ", lines(n)))
+        n.shot("helping-3d-no-answer.png")
+        typed(n, CODE, code)
         tap(n, "Come back")
         gone = "All of them are gone"
         check("nobody has her account, and that is said, with her other devices asked about",
