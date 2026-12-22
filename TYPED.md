@@ -300,6 +300,13 @@ recover-kept-seen's `members`, review-keep's changes in `not_me`. No capture
 brings the new optional fields about; `same_reading::NOT_CAPTURED` names the
 drive that does for each.
 
+**Copies and storing** (D329 to D333, D353): asked and read typed from the
+start too: copies, storing, store-offer, -accept, -end, -sheet, free-space,
+and what `status` says under `copies` (`partly`, `tally`) and `old`
+(`only_here`, `unchecked`). Their words are `storing.rs`'s, their widgets
+`ui_storing.rs`'s; `scripts/storage.py` and `scripts/full.py` bring them
+about.
+
 ## What is left, and in what order
 
 Nothing is asked by name outside tests (2026-11-26, after the rest).

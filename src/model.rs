@@ -2423,9 +2423,12 @@ pub fn removed_lines(
     out
 }
 
-/// What the person calls the group a change was made in: the one listed
-/// here that it left, or moved to.
+/// What the person calls the group a change was made in: as the service
+/// names it, or else the one listed here that it left, or moved to.
 fn group_of_change(c: &iface::GroupChange, list: &[Conversation]) -> String {
+    if let Some(name) = c.name.as_ref().filter(|n| !n.trim().is_empty()) {
+        return name.clone();
+    }
     list.iter()
         .find(|g| {
             let is = |id: Option<[u8; 32]>| id.is_some() && (g.group == id || g.was == id);
@@ -11004,6 +11007,12 @@ mod tests {
             ["Your lost phone removed Cy from Garden club, and the group waits for you to say so."]
         );
         assert!(there.change_waits());
+        // Named by the service, it needs no list here.
+        let named = iface::GroupChange {
+            name: Some("Garden club".into()),
+            ..waiting(1, &["Cy"], None)
+        };
+        assert_eq!(group_of_change(&named, &[]), "Garden club");
         assert_eq!(
             there.hand_ons_fell(),
             [HandOnFell {

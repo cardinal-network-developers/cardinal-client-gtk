@@ -66,6 +66,8 @@ PARTS = [
     ("files", ("files",), 300, ()),
     ("share_from_files", ("files",), 180, ()),
     ("copies", ("files",), 180, ()),
+    ("storage", ("files", "contacts"), 400, ()),
+    ("full", ("files",), 300, ()),
     ("groups", ("groups",), 400, ()),
     ("succession", ("groups",), 240, ()),
     ("handing", ("groups",), 300, ()),

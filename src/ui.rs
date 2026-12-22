@@ -5932,7 +5932,9 @@ fn follow_dark_preference() {
 
 /// How often Your devices is asked again while it is shown. The service
 /// sends no news when a check of a copy comes back, so what it says of
-/// the copies would otherwise stand until something else changed.
+/// the copies would otherwise stand until something else changed. So too
+/// Preferences, and the page of someone one keeps a copy for, or who keeps
+/// one: how much is there grows with no news of it.
 const DEVICES_AGAIN: u32 = 5;
 
 fn listen(ui: Rc<Ui>) {
@@ -5941,7 +5943,8 @@ fn listen(ui: Rc<Ui>) {
     glib::timeout_add_seconds_local(DEVICES_AGAIN, move || {
         let shown = u.state.borrow().view == View::Devices
             && u.stack.visible_child_name().as_deref() == Some("devices");
-        if shown || u.state.borrow().prefs_open {
+        let shown = shown || u.state.borrow().prefs_open || storing_ui::on_show(&u);
+        if shown {
             refresh(&u);
         }
         glib::ControlFlow::Continue
@@ -13540,7 +13543,9 @@ fn pick_people_with(
         // Each by the name the list leads with, whose it is (D141).
         let lead = model::list_lead(&c).text();
         if one {
-            r.set_child(Some(&label(&lead, &[])));
+            let l = label(&lead, &[]);
+            margins(&l, 10, 12);
+            r.set_child(Some(&l));
         } else {
             let b = gtk::CheckButton::with_label(&lead);
             r.set_child(Some(&b));

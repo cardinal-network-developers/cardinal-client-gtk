@@ -884,6 +884,14 @@ clients.md's step 7, and what comes with removing a lost device:
     scripts/copies.py      # a second device still copying, counted, then missing pieces, as
                            # Your devices says it (screenshots to read); and how its secrets
                            # are kept, with whether their disk is encrypted (D147)
+    scripts/storage.py     # Ana's three files, one copy; three wanted, then Cardinal's choice;
+                           # Ben asked in her words, his offer (keeps, sees, a size with no unit
+                           # refused), her yes on the card, how much is there, a new file, more
+                           # room with no new yes, how to restore, Stop from each side, Delete it
+                           # now, and No thanks (D329-D333)
+    scripts/full.py        # Ana's full Laptop with the only copy of two films: the Desktop off,
+                           # then on without room, then with room, which Look again finds; no
+                           # button removes them anyway (D353)
     scripts/said.py        # a stand-in service: changes that could not be saved, and a yes
                            # that waits for the always-on device; someone nearby, with an
                            # always-on device named to them; settings with read markers off;

@@ -332,12 +332,13 @@ pub const WANTED_AWAY: &str = "Of those, with other people";
 pub const CHOSEN: &str = "Cardinal chose this";
 pub const LET_CHOOSE: &str = "Let Cardinal choose";
 
-/// What stands under a number: that Cardinal chose it, or `otherwise`.
-pub fn chosen_line(chosen: bool, otherwise: &str) -> String {
-    match (chosen, otherwise) {
-        (true, _) => otherwise.to_owned(),
-        (false, "") => CHOSEN.to_owned(),
-        (false, o) => format!("{o}. {CHOSEN}"),
+/// What stands under a number: what it is of, and, where the person has
+/// given none (`copies_chosen`, `away_chosen`), that Cardinal chose it.
+pub fn chosen_line(by_cardinal: bool, of: &str) -> String {
+    match (by_cardinal, of) {
+        (false, _) => of.to_owned(),
+        (true, "") => CHOSEN.to_owned(),
+        (true, o) => format!("{o}. {CHOSEN}"),
     }
 }
 
@@ -494,7 +495,13 @@ pub struct KeeperShown {
 
 /// Who keeps the person's files: the devices meant to keep everything, then
 /// those that keep some, contacts' among them.
-pub fn keepers(c: Option<&iface::Copies>) -> Vec<KeeperShown> {
+///
+/// Of a contact's device `storing` says how much it holds, which it can tell
+/// where it cannot tell whole files, holding them locked.
+pub fn keepers(
+    c: Option<&iface::Copies>,
+    storing: Option<&iface::StoringReply>,
+) -> Vec<KeeperShown> {
     let Some(c) = c else { return Vec::new() };
     let heard = |t: Option<u64>| t.map(|t| format!("heard from {}", ago(c.now.saturating_sub(t))));
     let one = |name: String, whose: &str, keeps: &str, heard: Option<String>, failed: bool| {
@@ -534,8 +541,12 @@ pub fn keepers(c: Option<&iface::Copies>) -> Vec<KeeperShown> {
     }
     let all = c.tally.as_ref().map(|t| t.files);
     for k in c.partly.iter().flatten() {
+        let locked = |who: [u8; 32]| {
+            let s = standing(storing?, &hex(&who), false)?;
+            held(s).filter(|n| *n > 0)
+        };
         let keeps = match k.files {
-            0 => "nothing yet".to_owned(),
+            0 => (k.contact.and_then(locked)).map_or_else(|| "nothing yet".to_owned(), size),
             n if Some(n) >= all && all.is_some() => "everything".to_owned(),
             n => files(n),
         };
@@ -872,7 +883,7 @@ mod tests {
             vec![holder(true, "passed"), holder(false, "copying")],
             vec![keeper(4, false), failed, keeper(10, true)],
         );
-        let k = keepers(Some(&c));
+        let k = keepers(Some(&c), None);
         let says: Vec<&str> = k.iter().map(|k| k.says.as_str()).collect();
         assert_eq!(
             says,

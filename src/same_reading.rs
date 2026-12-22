@@ -4269,6 +4269,15 @@ const NOT_CAPTURED: &[(&str, &str)] = &[
         "keeper.reason",
         "who keeps the person's files, and how many copies; scripts/storage.py",
     ),
+    (
+        "tally.young",
+        "files too new to judge, absent where there are none; scripts/storage.py",
+    ),
+    (
+        "group change.name",
+        "what a group is called whose change waits, from a service newer than the capture; \
+         scripts/kept.py",
+    ),
 ];
 
 /// Optional fields of the 2 line (cardinal2, node 984613c) that no

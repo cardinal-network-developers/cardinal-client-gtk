@@ -65,6 +65,10 @@ fn number(name: &str, least: f64) -> (adw::ActionRow, gtk::SpinButton) {
     let n = gtk::SpinButton::with_range(least, 20.0, 1.0);
     n.set_valign(gtk::Align::Center);
     n.update_property(&[Property::Label(name)]);
+    // Where it is typed in, not the middle of it, which is a button.
+    if let Some(typed) = n.first_child() {
+        note_words(&typed, &format!("{name} (number)"));
+    }
     let r = adw::ActionRow::builder().title(name).build();
     r.set_title_lines(0);
     r.set_subtitle_lines(0);
@@ -199,6 +203,8 @@ pub(super) fn connect(ui: &Rc<Ui>) {
             };
             let p = &u.settings.storing;
             p.look_again.set_sensitive(true);
+            // Greyed, it lost the keyboard: Escape would go nowhere.
+            p.look_again.grab_focus();
             p.full_said.set_text(&said);
             p.full_said.set_visible(true);
             refresh(&u);
@@ -273,7 +279,7 @@ fn draw_wanted(ui: &Rc<Ui>, now: Option<iface::CopiesReply>) {
         .set_subtitle(&storing::chosen_line(r.copies_chosen, storing::WANTED_WHY));
     p.away_row
         .set_subtitle(&storing::chosen_line(r.away_chosen, ""));
-    p.choose_row.set_visible(r.copies_chosen || r.away_chosen);
+    p.choose_row.set_visible(!r.copies_chosen || !r.away_chosen);
 }
 
 /// Draws the page from what `status`, `copies` and `storing` say, while
@@ -299,7 +305,7 @@ pub(super) async fn draw_page(ui: &Rc<Ui>) {
     p.more.set_visible(!more.is_empty());
     // Said once where the device is full: the same two ways are there.
     p.ways.set_visible(short && full.is_none());
-    let keepers = storing::keepers(copies.as_ref());
+    let keepers = storing::keepers(copies.as_ref(), list.as_ref());
     let same = {
         let d = p.drawn.borrow();
         (d.0 == keepers, d.1 == list)
@@ -407,11 +413,26 @@ pub(super) fn person_rows(ui: &Rc<Ui>, c: &Conversation) -> Vec<gtk::ListBoxRow>
         r.set_title_lines(0);
         r.set_subtitle_lines(0);
         r.set_sensitive(why.is_none());
+        note_words(&r, &storing::offer_button(&c.name));
         let (u, id, name) = (ui.clone(), c.id.clone(), c.name.clone());
         r.connect_activated(move |_| offer_dialog(&u, &id, &name, None));
         out.push(r.upcast());
     }
     out
+}
+
+/// Whether the page about someone is shown that says how much one of the two
+/// keeps of the other's.
+pub(super) fn on_show(ui: &Ui) -> bool {
+    let s = ui.state.borrow();
+    let View::Chat(who) = &s.view else {
+        return false;
+    };
+    let kept = |l: &iface::StoringReply| {
+        let one = |mine| storing::standing(l, who, mine).is_some_and(|s| s.accepted);
+        one(true) || one(false)
+    };
+    ui.chat.panel.shows_sidebar() && s.storing.as_ref().is_some_and(kept)
 }
 
 /// Offers to keep a copy of someone's things, or changes what stands: what
@@ -452,6 +473,7 @@ fn offer_dialog(ui: &Rc<Ui>, who: &str, name: &str, standing: Option<iface::Stor
     let much = gtk::Entry::new();
     much.set_width_chars(10);
     much.update_property(&[Property::Label(storing::UP_TO)]);
+    note_words(&much, &format!("{} (size)", storing::UP_TO));
     let first = standing.as_ref().and_then(|s| s.bytes);
     much.set_text(&first.map_or_else(|| storing::SIZE_FIRST.to_owned(), storing::size_field));
     line.append(&much);
@@ -757,7 +779,7 @@ fn show_sheet(ui: &Rc<Ui>, who: &str, name: &str) {
             .title(&title)
             .transient_for(&u.window)
             .modal(true)
-            .default_width(460)
+            .default_width(420)
             .build();
         closes_on_escape(&win);
         let col = column(10);

@@ -169,7 +169,8 @@ def main():
         typed(n, CODE, code)
         tap(n, "Come back")
         check("words with a slip are refused, and nothing is changed",
-              until_true(lambda: any("check for a mistyped word" in x for x in lines(n)), 30)
+              until_true(lambda: any(x.startswith("One of the words is not right. Check each one against your sheet.")
+                                     for x in lines(n)), 30)
               and not new.ask({"cmd": "status"}).get("identity"))
         n.shot("helping-3c-refused.png")
         typed(n, WORDS, words)

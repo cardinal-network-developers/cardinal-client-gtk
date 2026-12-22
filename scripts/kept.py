@@ -224,7 +224,9 @@ def main():
               until_true(lambda: FELL not in lines(n) and not found(n, WAS_ME), 20) or print("  ", lines(n)))
         time.sleep(3)
         n.shot("kept-8-handed-on.png")
-        print("  then:", lines(n), laptop.ask({"cmd": "recover"}).get("kept_changes"), flush=True)
+        check("nor does the list at the top put to her what she said was her",
+              KEPT not in lines(n) and not laptop.ask({"cmd": "recover"}).get("kept_changes")
+              or print("  ", lines(n), laptop.ask({"cmd": "recover"}).get("kept_changes")))
     except SystemExit as stopped:
         check(f"stopped: {stopped.code}", False)
     finally:
