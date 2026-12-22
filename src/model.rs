@@ -6050,6 +6050,94 @@ pub fn invitation_ready(meant_for: Option<&str>) -> String {
     }
 }
 
+/// Under an invitation, or a code to help someone come back, that works
+/// only where the two are near.
+pub const NEARBY_ONLY: &str = "This works while you are near each other, or on the same network.";
+/// The answer that has a friend's always-on device pass them on.
+pub const FROM_ANYWHERE: &str = "Make it work from anywhere";
+
+/// Under an invitation once it is made: from where it works, and what a
+/// friend's device could do for it (D348).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct InviteReach {
+    pub line: Option<String>,
+    /// What the yes gives, and who sees what for it; asked for each
+    /// invitation, never remembered.
+    pub offer: Option<String>,
+}
+
+/// [`InviteReach`] of the reply; `asked` where the person said yes to it
+/// already, and the friend's device was not there to be asked. Nothing is
+/// said where a device of the person's own can be reached.
+pub fn invite_reach(r: &iface::InviteReply, asked: bool) -> InviteReach {
+    let friend = |f: &Option<String>| f.clone().filter(|f| !f.trim().is_empty());
+    if let Some(friend) = friend(&r.through) {
+        return InviteReach {
+            line: Some(from_anywhere(&friend)),
+            offer: None,
+        };
+    }
+    let near = r.nearby == Some(true);
+    let could = friend(&r.could_pass_on);
+    InviteReach {
+        line: match (&could, asked) {
+            (Some(friend), true) => Some(format!(
+                "{friend}'s always-on device could not be reached just now. {}",
+                if near {
+                    NEARBY_ONLY
+                } else {
+                    "Try again later."
+                }
+            )),
+            _ => near.then(|| NEARBY_ONLY.to_owned()),
+        },
+        offer: could.map(|friend| {
+            format!(
+                "{friend}'s always-on device can bring them to you from anywhere. Whoever you \
+                 send this to can see its address."
+            )
+        }),
+    }
+}
+
+/// That what is shown works from far away, by whose device.
+pub fn from_anywhere(friend: &str) -> String {
+    format!("This works from anywhere, through {friend}'s always-on device.")
+}
+
+/// While nobody at the other end is on (error 7): not a failure.
+pub const NOBODY_ON: &str = "Nobody at the other end is on right now. Keep this open, and it goes \
+     on trying.";
+pub const STOP_WAITING: &str = "Stop";
+/// How long until it is asked again.
+pub const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_secs(20);
+/// Once it has waited, how many failures of another kind in a row end it:
+/// a network that comes and goes is no reason to stop.
+const FAILED_LOOKS: u32 = 5;
+
+/// Waiting for someone who is not on, as the command does: whether to ask
+/// again after each error.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Waiting {
+    waited: bool,
+    failed: u32,
+}
+
+impl Waiting {
+    /// An error came, by its number: whether to wait and ask again.
+    pub fn again(&mut self, status: u64) -> bool {
+        if status == iface::status::NOBODY_ON {
+            self.waited = true;
+            self.failed = 0;
+            return true;
+        }
+        self.failed += 1;
+        // What the person has to answer is not waited out.
+        let theirs = [iface::status::NEEDS_WORDS, iface::status::NEEDS_FOR].contains(&status);
+        self.waited && !theirs && self.failed < FAILED_LOOKS
+    }
+}
+
 /// What a program asks of the person (`app-questions`), as a card shows
 /// it: the service's sentence, then which program asks, by the name it
 /// gave itself (G34).
@@ -10589,6 +10677,65 @@ mod tests {
             ..r
         };
         assert_eq!(kept_changes(&r), [garden]);
+    }
+
+    /// D348: where an invitation works from is said under it, and a
+    /// friend's device is offered with who sees its address.
+    #[test]
+    fn an_invitation_says_from_where_it_works() {
+        let r = |through: Option<&str>, could: Option<&str>, nearby: bool| iface::InviteReply {
+            through: through.map(str::to_owned),
+            could_pass_on: could.map(str::to_owned),
+            nearby: nearby.then_some(true),
+            ..iface::new!(iface::InviteReply { code: "x".into() })
+        };
+        assert_eq!(
+            invite_reach(&r(None, None, false), false),
+            InviteReach::default(),
+            "their own device can be reached"
+        );
+        let near = invite_reach(&r(None, None, true), false);
+        assert_eq!(near.line.as_deref(), Some(NEARBY_ONLY));
+        assert_eq!(near.offer, None);
+        let could = invite_reach(&r(None, Some("Ana"), true), false);
+        assert_eq!(could.line.as_deref(), Some(NEARBY_ONLY));
+        assert_eq!(
+            could.offer.as_deref(),
+            Some(
+                "Ana's always-on device can bring them to you from anywhere. Whoever you send \
+                 this to can see its address."
+            )
+        );
+        let off = invite_reach(&r(None, Some("Ana"), true), true);
+        assert!(off
+            .line
+            .unwrap()
+            .starts_with("Ana's always-on device could not be reached"));
+        assert!(off.offer.is_some(), "to try again");
+        let through = invite_reach(&r(Some("Ana"), None, false), true);
+        assert_eq!(
+            through.line.as_deref(),
+            Some("This works from anywhere, through Ana's always-on device.")
+        );
+        assert_eq!(through.offer, None);
+    }
+
+    /// Error 7 waits; any other ends it, but for a few once it has waited.
+    #[test]
+    fn someone_not_on_is_waited_for() {
+        use iface::status::{FAILED, NEEDS_FOR, NOBODY_ON as OFF};
+        let mut w = Waiting::default();
+        assert!(!w.again(FAILED), "nothing waited for yet");
+        let mut w = Waiting::default();
+        assert!(w.again(OFF));
+        for _ in 1..FAILED_LOOKS {
+            assert!(w.again(FAILED));
+        }
+        assert!(w.again(OFF), "on and off again starts the count afresh");
+        assert!(!w.again(NEEDS_FOR), "a question is asked");
+        let mut w = Waiting::default();
+        assert!(w.again(OFF));
+        assert_eq!((1..=5).map(|_| w.again(FAILED)).filter(|a| *a).count(), 4);
     }
 
     fn kept_member(role: &str, mine: bool, owner: Option<&str>) -> iface::KeptMember {

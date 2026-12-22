@@ -776,21 +776,49 @@ fn draw_reviews(ui: &Rc<Ui>, seen: &Seen, lost: &[String]) {
 /// An invitation for a contact to reach again: sent by whatever way the
 /// person shares; it reaches them in the same conversation.
 fn invite_again(ui: &Rc<Ui>, name: &str) {
-    let req = invite_for(false, "", name);
+    invite_so(ui, name, None);
+}
+
+/// The same; `over` is the window that shows the one made before, where
+/// the person said yes to a friend's device passing this one on (D348).
+fn invite_so(ui: &Rc<Ui>, name: &str, over: Option<gtk::Window>) {
+    let far = over.is_some();
+    let req = iface::InviteArgs {
+        from_afar: far.then_some(true),
+        ..invite_for(false, "", name)
+    };
     let (u, name) = (ui.clone(), name.to_owned());
     glib::spawn_future_local(async move {
         match service::asked(req).await {
-            Ok(v) => show_invitation(
-                &u,
-                &format!("An invitation for {name}"),
-                &format!("For {name}"),
-                &format!(
-                    "Send it to {name} by whatever way you share. Once they take it up, you \
-                     are back in touch, in the same conversation."
-                ),
-                &v.code,
-            ),
-            Err(e) => u.setup.more.after_said.set_text(&e),
+            Ok(v) => {
+                let reach = column(8);
+                let shown: Rc<RefCell<Option<gtk::Window>>> = Rc::default();
+                let (n, w) = (name.clone(), shown.clone());
+                draw_reach_of(&u, &reach, &model::invite_reach(&v, far), move |u| {
+                    invite_so(u, &n, w.borrow().clone())
+                });
+                if let Some(w) = over {
+                    w.close();
+                }
+                let win = show_code_for(
+                    &u,
+                    &format!("An invitation for {name}"),
+                    &format!("For {name}"),
+                    &format!(
+                        "Send it to {name} by whatever way you share. Once they take it up, you \
+                         are back in touch, in the same conversation."
+                    ),
+                    &v.code,
+                    Some(reach.upcast_ref()),
+                );
+                shown.replace(Some(win));
+            }
+            Err(e) => {
+                if let Some(w) = over {
+                    w.close();
+                }
+                u.setup.more.after_said.set_text(&e)
+            }
         }
     });
 }

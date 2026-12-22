@@ -687,10 +687,19 @@ struct Add {
     /// The raw code, hidden until asked for.
     show_code: gtk::Button,
     qr: gtk::DrawingArea,
+    /// From where the invitation works, and what could make it work from
+    /// anywhere (D348); and what the one shown was made of, to make it
+    /// again.
+    reach: gtk::Box,
+    made_of: RefCell<(bool, String, String)>,
     page: gtk::ScrolledWindow,
     accept: gtk::Entry,
     connect: gtk::Button,
     said: gtk::Label,
+    /// Ends waiting for someone who is not on; and the wait itself, by a
+    /// number: one whose number has gone ends.
+    stop: gtk::Button,
+    using: Cell<u64>,
 }
 
 /// First-time setup, in steps.
@@ -4152,6 +4161,8 @@ fn build_add() -> (gtk::ScrolledWindow, Add) {
         "It works once, and stops working after 30 days.",
         &["dim-label", "small"],
     ));
+    let reach = column(8);
+    made.append(&reach);
     let buttons = row(8);
     let copy = gtk::Button::with_label("Copy");
     let show_qr = gtk::Button::with_label("Show QR code");
@@ -4187,6 +4198,10 @@ fn build_add() -> (gtk::ScrolledWindow, Add) {
     using.append(&line);
     let said = label("", &[]);
     using.append(&said);
+    let stop = gtk::Button::with_label(model::STOP_WAITING);
+    stop.set_halign(gtk::Align::Start);
+    stop.set_visible(false);
+    using.append(&stop);
     inner.append(&using);
     (
         s.clone(),
@@ -4204,10 +4219,14 @@ fn build_add() -> (gtk::ScrolledWindow, Add) {
             show_qr,
             show_code,
             qr,
+            reach,
+            made_of: RefCell::default(),
             page: s,
             accept,
             connect,
             said,
+            stop,
+            using: Cell::new(0),
         },
     )
 }
@@ -4920,6 +4939,7 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
     window.connect_close_request(|w| {
         w.set_visible(false);
         if let Some(ui) = WINDOW.with(|x| x.borrow().clone()) {
+            stop_waiting(&ui);
             if failure_on_show(&ui) {
                 leave_pairing(&ui, false);
             }
@@ -5996,6 +6016,9 @@ fn show(ui: &Rc<Ui>, view: View) {
         return;
     }
     leave_look(ui);
+    if view != View::Add {
+        stop_waiting(ui);
+    }
     // What was written and not sent stays with its conversation.
     let leaving = who(ui);
     let coming = match &view {
@@ -16115,6 +16138,18 @@ fn never_confirm(ui: &Rc<Ui>, (name, who): (&str, &[u8; 32]), print: &str) {
 /// An invitation to pass on, as text and as a QR code: a guardian's for
 /// the person's new device, or a new device's for a guardian there.
 fn show_invitation(ui: &Rc<Ui>, title: &str, heading: &str, says: &str, code: &str) {
+    show_code_for(ui, title, heading, says, code, None);
+}
+
+/// The same, with `under` beneath the code, and the window it is in.
+fn show_code_for(
+    ui: &Rc<Ui>,
+    title: &str,
+    heading: &str,
+    says: &str,
+    code: &str,
+    under: Option<&gtk::Widget>,
+) -> gtk::Window {
     let win = gtk::Window::builder()
         .title(title)
         .transient_for(&ui.window)
@@ -16136,6 +16171,9 @@ fn show_invitation(ui: &Rc<Ui>, title: &str, heading: &str, says: &str, code: &s
     shown.set_wrap_mode(gtk::pango::WrapMode::Char);
     shown.add_css_class("monospace");
     col.append(&shown);
+    if let Some(w) = under {
+        col.append(w);
+    }
     let buttons = row(8);
     buttons.set_halign(gtk::Align::End);
     let copy = gtk::Button::with_label("Copy");
@@ -16153,6 +16191,7 @@ fn show_invitation(ui: &Rc<Ui>, title: &str, heading: &str, says: &str, code: &s
     win.present();
     // Not the invitation, which would show all of it marked.
     done.grab_focus();
+    win
 }
 
 /// Where something asked for was not made: the service's refusal, whole,
@@ -18528,12 +18567,29 @@ fn make_invitation(ui: &Rc<Ui>) {
     let hosts_only = ui.add.hosts_only.is_active();
     let address = ui.add.address.text().trim().to_owned();
     let meant_for = ui.add.meant_for.text().trim().to_owned();
-    let req = invite_for(hosts_only, &address, &meant_for);
+    make_it(ui, (hosts_only, address, meant_for), false);
+}
+
+/// Makes an invitation and shows it; `far` where the person said yes to a
+/// friend's device passing on whoever uses this one (D348).
+fn make_it(ui: &Rc<Ui>, of: (bool, String, String), far: bool) {
+    let (hosts_only, address, meant_for) = of.clone();
+    let req = iface::InviteArgs {
+        from_afar: far.then_some(true),
+        ..invite_for(hosts_only, &address, &meant_for)
+    };
     let ui = ui.clone();
     ui.add.refused.set_visible(false);
     glib::spawn_future_local(async move {
         match service::asked(req).await {
             Ok(v) => {
+                draw_reach_of(
+                    &ui,
+                    &ui.add.reach,
+                    &model::invite_reach(&v, far),
+                    move |u| make_it(u, u.add.made_of.borrow().clone(), true),
+                );
+                *ui.add.made_of.borrow_mut() = of;
                 let code = v.code;
                 let meant = (!meant_for.is_empty()).then_some(meant_for.as_str());
                 ui.add.ready.set_text(&model::invitation_ready(meant));
@@ -18557,9 +18613,85 @@ fn make_invitation(ui: &Rc<Ui>) {
                 if open {
                     ui.add.advanced.set_expanded(true);
                 }
+                set_buttons(&ui.add.reach, true);
             }
         }
     });
+}
+
+/// Under an invitation: from where it works, and, where a friend's device
+/// could pass someone on, what that gives and who sees what, with the
+/// button that makes it again so.
+fn draw_reach_of(
+    ui: &Rc<Ui>,
+    into: &gtk::Box,
+    r: &model::InviteReach,
+    again: impl Fn(&Rc<Ui>) + 'static,
+) {
+    clear(into);
+    into.set_visible(r.line.is_some() || r.offer.is_some());
+    if let Some(line) = &r.line {
+        into.append(&label(line, &[]));
+    }
+    if let Some(offer) = &r.offer {
+        into.append(&label(offer, &[]));
+        let b = gtk::Button::with_label(model::FROM_ANYWHERE);
+        b.set_halign(gtk::Align::Start);
+        let u = ui.clone();
+        b.connect_clicked(move |b| {
+            b.set_sensitive(false);
+            again(&u);
+        });
+        into.append(&b);
+    }
+}
+
+/// The buttons among what is in `of`, on or off.
+fn set_buttons(of: &gtk::Box, on: bool) {
+    let mut child = of.first_child();
+    while let Some(w) = child {
+        child = w.next_sibling();
+        if w.is::<gtk::Button>() {
+            w.set_sensitive(on);
+        }
+    }
+}
+
+/// Asks, and while nobody at the other end is on (error 7) asks again
+/// every [`model::LOOK_AGAIN`], as long as `still` says the person waits:
+/// nothing where they stopped meanwhile, but for a yes that came anyway.
+/// `off` is called each time it is found so.
+async fn until_on<A: iface::typed::Ask + Clone + 'static>(
+    args: A,
+    still: impl Fn() -> bool,
+    off: impl Fn(),
+) -> Option<Result<A::Reply, api::Refused>>
+where
+    A::Reply: Send + 'static,
+{
+    let mut waiting = model::Waiting::default();
+    loop {
+        match service::refused_typed(args.clone()).await {
+            Ok(v) => return Some(Ok(v)),
+            Err(_) if !still() => return None,
+            Err(e) if waiting.again(e.status) => off(),
+            Err(e) => return Some(Err(e)),
+        }
+        glib::timeout_future(model::LOOK_AGAIN).await;
+        if !still() {
+            return None;
+        }
+    }
+}
+
+/// The person stopped waiting for whoever made an invitation, or left the
+/// page, or closed the window: nothing is asked again.
+fn stop_waiting(ui: &Ui) {
+    ui.add.using.set(ui.add.using.get() + 1);
+    if ui.add.stop.get_visible() {
+        ui.add.stop.set_visible(false);
+        ui.add.said.set_text("");
+    }
 }
 
 /// Draws the invitation dark on light whatever the theme, with the border a
@@ -18618,11 +18750,37 @@ fn use_invitation(ui: &Rc<Ui>) {
     if code.is_empty() {
         return;
     }
+    stop_waiting(ui);
+    let run = ui.add.using.get();
     ui.add.said.remove_css_class("error");
     ui.add.said.set_text("Connecting…");
     let ui = ui.clone();
     glib::spawn_future_local(async move {
-        match service::refused_typed(accept(&code, None)).await {
+        let done = until_on(
+            accept(&code, None),
+            || ui.add.using.get() == run,
+            || {
+                if !ui.add.stop.get_visible() {
+                    ui.add.said.set_text(model::NOBODY_ON);
+                    ui.add.stop.set_visible(true);
+                    scroll_to(&ui.add.page, &ui.add.stop);
+                    announce(&ui, model::NOBODY_ON);
+                }
+            },
+        )
+        .await;
+        let Some(done) = done else { return };
+        if ui.add.using.get() == run {
+            ui.add.stop.set_visible(false);
+        } else {
+            // Stopped, and it was used all the same: said where they are.
+            if let Ok(v) = &done {
+                say(&ui, &format!("Connected to {}.", v.name), None);
+                refresh(&ui);
+            }
+            return;
+        }
+        match done {
             // The new device of someone this person guards: a recovery, not
             // a contact, shown with the people they guard.
             Ok(v) if v.recovery_of.is_some() => {
@@ -19792,6 +19950,8 @@ fn connect(ui: &Rc<Ui>) {
     });
     let u = ui.clone();
     ui.add.connect.connect_clicked(move |_| use_invitation(&u));
+    let u = ui.clone();
+    ui.add.stop.connect_clicked(move |_| stop_waiting(&u));
     let u = ui.clone();
     ui.add.accept.connect_activate(move |_| use_invitation(&u));
 }
