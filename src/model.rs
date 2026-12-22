@@ -229,6 +229,14 @@ pub struct Change {
     pub lost: bool,
     /// It was a fresh start (D294, D305).
     pub fresh: bool,
+    /// Of a change that did not stand: it waits for the person's review,
+    /// and was not undone (D334).
+    pub waits: bool,
+    /// Whom the group was handed on to, where it was (D334).
+    pub handed_to: Option<String>,
+    /// The group it moved to.
+    #[cfg_attr(test, serde(deserialize_with = "crate::same_reading::ids::opt"))]
+    pub to: Option<[u8; 32]>,
 }
 
 /// One member's role before and after.
@@ -260,6 +268,8 @@ pub struct Moved {
     /// The move was a fresh start (D294, D305): what was deleted was left
     /// behind.
     pub fresh: bool,
+    /// Whom the group was handed on to, where it was (D334).
+    pub handed_to: Option<String>,
 }
 
 /// "Bo", "Bo and Cy", "Bo, Cy and Dee".
@@ -298,6 +308,57 @@ fn changes(taken_out: &[String], roles: &[RoleChange], group: &str, doing: bool)
         out.push(format!("{make} {} {}", named(&r.name), a_role(&r.to)));
     }
     out
+}
+
+/// What a device of the person's did to a group, each in words that follow
+/// the device: "removed Cy from Garden club", "handed Choir to Bo". Empty
+/// where the service says nothing of it but that the group moved on.
+fn did_to(
+    group: &str,
+    taken_out: &[String],
+    roles: &[(&str, &str)],
+    handed_to: Option<&str>,
+) -> Vec<String> {
+    let mut did = Vec::new();
+    if !taken_out.is_empty() {
+        let who: Vec<String> = taken_out.iter().map(|n| named(n)).collect();
+        did.push(format!("removed {} from {group}", and_list(&who)));
+    }
+    // Handed on, its owner's role changed with it: said once, as that.
+    match handed_to.map(str::trim).filter(|h| !h.is_empty()) {
+        Some(to) => did.push(format!("handed {group} to {}", named(to))),
+        None => did.extend(
+            roles
+                .iter()
+                .map(|(who, to)| format!("made {} {} in {group}", named(who), a_role(to))),
+        ),
+    }
+    did
+}
+
+impl Change {
+    /// [`did_to`] of this change, and what is said where the service says
+    /// no more than that the group moved on.
+    fn did(&self, group: &str) -> String {
+        let roles: Vec<(&str, &str)> = self.roles.iter().map(|r| (&*r.name, &*r.to)).collect();
+        let did = did_to(group, &self.taken_out, &roles, self.handed_to.as_deref());
+        if !did.is_empty() {
+            and_list(&did)
+        } else if self.fresh {
+            format!("started {}", fresh_name(group))
+        } else {
+            format!("moved {group} on")
+        }
+    }
+}
+
+/// Whose doing a lost device's is: "Your lost phone", or, where nothing
+/// says which, one of them.
+fn lost_device(device: Option<&str>) -> String {
+    match device.map(str::trim).filter(|d| !d.is_empty()) {
+        Some(d) => format!("Your lost {d}"),
+        None => "One of your lost devices".to_owned(),
+    }
 }
 
 /// What the people in a group are told of where this person's always-on
@@ -838,7 +899,7 @@ pub fn bluetooth_mode(nearby: bool, closed_too: bool) -> &'static str {
 }
 
 /// A message from the service as a sentence of its own.
-fn sentence(s: &str) -> String {
+pub fn sentence(s: &str) -> String {
     let mut c = s.chars();
     let mut out: String = match c.next() {
         Some(f) => f.to_uppercase().chain(c).collect(),
@@ -2017,6 +2078,9 @@ pub const REVIEW_WHY: &str = "A device of yours was removed. Here is each place 
 pub struct ReviewShown {
     pub space: [u8; 32],
     pub name: String,
+    /// The group changes the device made that wait here (D334), each by its
+    /// id, as `not_me` takes it too, with what it did.
+    pub changes: Vec<([u8; 32], String)>,
     pub latest: Vec<([u8; 16], String)>,
     /// Whether it can be kept here now: the space is on this device.
     pub held: bool,
@@ -2033,11 +2097,12 @@ pub const JOURNAL_NOTE: &str =
 /// knows it to be the person's journal.
 pub fn review_shown(r: &iface::Review, journal: bool, now: &glib::DateTime) -> ReviewShown {
     let journal = journal || r.name == "Your journal";
+    let waits = r.changes.as_ref().is_some_and(|c| !c.is_empty());
     let note = if !r.held {
         Some("Not on this device yet: it is reviewed here when it arrives.".to_owned())
     } else if journal {
         Some(JOURNAL_NOTE.to_owned())
-    } else if r.latest.is_empty() {
+    } else if r.latest.is_empty() && !waits {
         Some("Keep all keeps what the device wrote here.".to_owned())
     } else {
         None
@@ -2063,14 +2128,36 @@ pub fn review_shown(r: &iface::Review, journal: bool, now: &glib::DateTime) -> R
             })
             .collect()
     };
+    let changes = r
+        .changes
+        .iter()
+        .flatten()
+        .filter_map(|c| {
+            let line = format!(
+                "{} {}, and the group waits for you to say so.",
+                lost_device(c.device.as_deref()),
+                Change::from(c).did(&r.name)
+            );
+            Some((c.id?, line))
+        })
+        .collect();
     ReviewShown {
         space: r.space,
         name: r.name.clone(),
+        changes,
         latest,
         held: r.held,
         note,
     }
 }
+
+/// Beside a group change in the review: it was the person's own, or not.
+pub const KEEP_CHANGE: &str = "Keep";
+pub const NOT_ME_CHANGE: &str = "Not me";
+/// Under those: what each does.
+pub const CHANGE_SAYS: &str =
+    "Keep makes it so, and keeps what that device wrote there before it. \
+     Not me leaves the group as it was.";
 
 /// The keep button's words: Keep all, or, with some marked, the rest.
 pub fn keep_words(marked: usize) -> &'static str {
@@ -2081,14 +2168,20 @@ pub fn keep_words(marked: usize) -> &'static str {
     }
 }
 
-/// `review-keep` of `space`, leaving out each message marked.
-pub fn review_keep(space: &[u8; 32], not_me: &[[u8; 16]]) -> iface::ReviewKeepArgs {
+/// `review-keep` of `space`, leaving out each message marked, and each
+/// group change the person says was not them (D334).
+pub fn review_keep(
+    space: &[u8; 32],
+    not_me: &[[u8; 16]],
+    changes: &[[u8; 32]],
+) -> iface::ReviewKeepArgs {
     iface::ReviewKeepArgs {
         space: Some(crate::records::id(space)),
         not_me: Some(
             not_me
                 .iter()
                 .map(|m| iface::Bytes::copy_from_slice(m))
+                .chain(changes.iter().map(|c| iface::Bytes::copy_from_slice(c)))
                 .collect(),
         ),
     }
@@ -2267,10 +2360,15 @@ pub fn remove_device_says(name: &str) -> String {
 /// What the dialog that asks first says: what removing it means, and,
 /// from a preview of the removal (`remove-device` `preview`, D305), what
 /// it added and what of its work a successor carried, which stay.
-pub fn remove_device_body(name: &str, preview: Option<&iface::RemoveDeviceReply>) -> String {
+pub fn remove_device_body(
+    name: &str,
+    preview: Option<&iface::RemoveDeviceReply>,
+    list: &[Conversation],
+) -> String {
     let mut said = vec![remove_device_says(name)];
     if let Some(r) = preview {
         said.extend(removal_shown(name, r));
+        said.extend(changes_before(name, r, list));
     }
     said.join("\n\n")
 }
@@ -2288,7 +2386,11 @@ pub fn remove_words_says(why: &str) -> String {
 /// added that stays, which software MUST show (`identity.md`), what
 /// became of what it wrote, and what of it a successor carried, which
 /// stays there unless the person deletes it (D295).
-pub fn removed_lines(r: &iface::RemoveDeviceReply, lost: bool) -> Vec<String> {
+pub fn removed_lines(
+    r: &iface::RemoveDeviceReply,
+    lost: bool,
+    list: &[Conversation],
+) -> Vec<String> {
     let name = &r.name;
     let mut out = vec![if lost {
         format!(
@@ -2299,6 +2401,83 @@ pub fn removed_lines(r: &iface::RemoveDeviceReply, lost: bool) -> Vec<String> {
         format!("Removed {name}. What it wrote that reached your other devices is kept.")
     }];
     out.extend(removal_shown(name, r));
+    out.extend(changes_after(r, list));
+    out
+}
+
+/// What the person calls the group a change was made in: the one listed
+/// here that it left, or moved to.
+fn group_of_change(c: &iface::GroupChange, list: &[Conversation]) -> String {
+    list.iter()
+        .find(|g| {
+            let is = |id: Option<[u8; 32]>| id.is_some() && (g.group == id || g.was == id);
+            is(c.group) || is(c.to)
+        })
+        .map_or("a group".to_owned(), |g| g.name.clone())
+}
+
+/// Before a device is removed: what it changed in the person's groups, and
+/// what becomes of each if it was lost (D334). What was no doing of a
+/// thief's stays as it is.
+fn changes_before(name: &str, r: &iface::RemoveDeviceReply, list: &[Conversation]) -> Vec<String> {
+    let mut out: Vec<String> = r
+        .kept_changes
+        .iter()
+        .flatten()
+        .map(|k| {
+            let then = if kept_undoable(k) {
+                "That stays so; if it was lost, you can undo it after."
+            } else {
+                "That stays so."
+            };
+            format!("{name} {}. {then}", kept_did(k))
+        })
+        .collect();
+    out.extend(r.waiting_changes.iter().flatten().map(|c| {
+        let group = group_of_change(c, list);
+        let then = if c.handed_to.is_some() {
+            "If it was lost, that is undone, unless you say it was you."
+        } else {
+            "If it was lost, the group waits for you to say whether that was you."
+        };
+        format!("{name} {}. {then}", Change::from(c).did(&group))
+    }));
+    out
+}
+
+/// After a lost device was removed: what it changed in the person's groups
+/// and whom it added, each with where to undo it or say it was them.
+fn changes_after(r: &iface::RemoveDeviceReply, list: &[Conversation]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for k in r.kept_changes.iter().flatten() {
+        let then = if kept_undoable(k) {
+            "You can undo it, if this wasn't you."
+        } else {
+            &k.undo
+        };
+        out.push(format!("{} {then}", kept_change_line(k)));
+    }
+    for c in r.waiting_changes.iter().flatten() {
+        let group = group_of_change(c, list);
+        let did = format!(
+            "{} {}",
+            lost_device(c.device.as_deref().or(Some(&r.name))),
+            Change::from(c).did(&group)
+        );
+        out.push(if c.handed_to.is_some() {
+            format!("{did}. That was undone. If it was you, say so in {group}.")
+        } else {
+            format!("{did}, and the group waits for you to say so, in your review.")
+        });
+    }
+    for k in r.kept_members.iter().flatten() {
+        out.push(kept_member_line(k, true));
+    }
+    let kept = r.kept_changes.as_deref().unwrap_or_default().len()
+        + r.kept_members.as_deref().unwrap_or_default().len();
+    if kept > 0 {
+        out.push("You find these at the top of the window, until you press OK there.".to_owned());
+    }
     out
 }
 
@@ -2314,11 +2493,18 @@ fn removal_shown(name: &str, r: &iface::RemoveDeviceReply) -> Vec<String> {
         ));
     }
     for m in r.members_added.iter().flatten() {
-        out.push(format!(
-            "{name} added {} to {}; they stay until its owner takes them out.",
-            and_list(&m.members),
-            m.name
-        ));
+        // Those who stay only because this removal kept them are said by
+        // themselves, with who can take them out (D338).
+        let kept = r.kept_members.as_deref().unwrap_or_default();
+        let said = |who: &String| kept.iter().any(|k| k.space == m.space && k.member == *who);
+        let left: Vec<String> = m.members.iter().filter(|w| !said(w)).cloned().collect();
+        if !left.is_empty() {
+            out.push(format!(
+                "{name} added {} to {}; they stay until its owner takes them out.",
+                and_list(&left),
+                m.name
+            ));
+        }
     }
     out.extend(carried_lines(
         name,
@@ -2443,6 +2629,13 @@ impl Conversation {
                 return Some(format!(
                     "{by} started {}. {FRESH_LEFT}",
                     fresh_name(&self.name)
+                ));
+            }
+            if let Some(to) = m.handed_to.as_deref().filter(|h| !h.is_empty()) {
+                return Some(format!(
+                    "{by} handed {} to {}. It carries on here with what it had.",
+                    self.name,
+                    named(to)
                 ));
             }
             let did = changes(&m.taken_out, &m.roles, &self.name, false);
@@ -2575,7 +2768,8 @@ impl Conversation {
     }
 
     /// The question while a move another of this person's devices made
-    /// waits for their OK: "Your phone removed Cy from Garden club. OK?"
+    /// waits for their word, which only a group handed on does (D334):
+    /// "Your phone handed Garden club to Cy. Was this you?"
     fn confirm_line(&self) -> Option<String> {
         if !self.confirm_move() {
             return None;
@@ -2591,7 +2785,7 @@ impl Conversation {
                 .collect()
         };
         let said: Vec<String> = shown.iter().map(|m| self.move_said(m)).collect();
-        Some(format!("{} OK?", said.join(" ")))
+        Some(format!("{} Was this you?", said.join(" ")))
     }
 
     /// One move another of this person's devices made: "Your phone removed
@@ -2601,19 +2795,8 @@ impl Conversation {
             Some(d) if !d.is_empty() => format!("Your {d}"),
             _ => "Another of your devices".to_owned(),
         };
-        let mut did = Vec::new();
-        if !m.taken_out.is_empty() {
-            let who: Vec<String> = m.taken_out.iter().map(|n| named(n)).collect();
-            did.push(format!("removed {} from {}", and_list(&who), self.name));
-        }
-        for r in &m.roles {
-            did.push(format!(
-                "made {} {} in {}",
-                named(&r.name),
-                a_role(&r.to),
-                self.name
-            ));
-        }
+        let roles: Vec<(&str, &str)> = m.roles.iter().map(|r| (&*r.name, &*r.to)).collect();
+        let did = did_to(&self.name, &m.taken_out, &roles, m.handed_to.as_deref());
         let what = if m.fresh && did.is_empty() {
             format!(
                 "started {}, leaving behind what was deleted",
@@ -2637,13 +2820,15 @@ impl Conversation {
     /// [`Conversation::did_not_stand_line`]. One made by a device of theirs
     /// that `gone` says is no longer theirs fell with its removal, and is
     /// said as D260 says it: "Your lost phone removed Cy from Garden club.
-    /// That was undone."
+    /// That was undone."; or, where it waits for the person's review, that
+    /// it does (D334).
     pub fn did_not_stand_lines(&self, gone: &dyn Fn(&str) -> bool) -> Vec<String> {
         if self.did_not_stand_changes.is_empty() {
             return self.did_not_stand_line().into_iter().collect();
         }
         self.did_not_stand_changes
             .iter()
+            .filter(|c| !c.hand_on_fell())
             .map(|c| {
                 // The service says so (D282); before it did, the window
                 // looked for the device among the person's.
@@ -2696,26 +2881,83 @@ impl Conversation {
 }
 
 /// A succession a lost device of the person's made, which fell with its
-/// removal (D252, D260).
+/// removal (D252, D260), or waits for the person's review (D334).
 fn fell_line(device: &str, c: &Change, group: &str) -> String {
-    let mut did = Vec::new();
-    if !c.taken_out.is_empty() {
-        let who: Vec<String> = c.taken_out.iter().map(|n| named(n)).collect();
-        did.push(format!("removed {} from {group}", and_list(&who)));
+    let did = c.did(group);
+    if c.waits {
+        format!(
+            "{} {did}, and the group waits for you to say so.",
+            lost_device(Some(device))
+        )
+    } else {
+        format!("{} {did}. That was undone.", lost_device(Some(device)))
     }
-    for r in &c.roles {
-        did.push(format!(
-            "made {} {} in {group}",
-            named(&r.name),
-            a_role(&r.to)
-        ));
+}
+
+/// A group a lost device of the person's handed on, which was undone with
+/// it, until they say it was them (D334): the line, and what the yes
+/// names, the group it left and the one it moved to.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HandOnFell {
+    pub line: String,
+    pub to: [u8; 32],
+}
+
+impl Change {
+    /// Whether it handed the group on, and fell with the lost device that
+    /// did: its person may still say it was them.
+    fn hand_on_fell(&self) -> bool {
+        self.lost
+            && !self.waits
+            && self.to.or(self.group).is_some()
+            && self.handed_to.as_deref().is_some_and(|h| !h.is_empty())
     }
-    if did.is_empty() && c.fresh {
-        did.push(format!("started {}", fresh_name(group)));
-    } else if did.is_empty() {
-        did.push(format!("moved {group} on"));
+}
+
+impl Conversation {
+    /// Each hand-on that fell with a lost device, to be asked about.
+    pub fn hand_ons_fell(&self) -> Vec<HandOnFell> {
+        self.did_not_stand_changes
+            .iter()
+            .filter(|c| c.hand_on_fell())
+            .filter_map(|c| {
+                Some(HandOnFell {
+                    line: format!(
+                        "{} {}. That was undone. Was it you?",
+                        lost_device(c.device.as_deref()),
+                        c.did(&self.name)
+                    ),
+                    to: c.to.or(c.group)?,
+                })
+            })
+            .collect()
     }
-    format!("Your lost {device} {}. That was undone.", and_list(&did))
+
+    /// Whether a change here waits for the person's review.
+    pub fn change_waits(&self) -> bool {
+        self.did_not_stand_changes.iter().any(|c| c.waits)
+    }
+}
+
+/// The answers where a group was handed on by another device.
+pub const WAS_ME: &str = "Yes, it was me";
+pub const WAS_NOT_ME: &str = "No";
+/// Beside a change that waits for the review: the way to it.
+pub const REVIEW_IT: &str = "Review";
+
+/// After No: what it means, and what undoes it.
+pub fn not_me_handed_says(device: Option<&str>) -> String {
+    let (it, this) = match device.map(str::trim).filter(|d| !d.is_empty()) {
+        Some(d) => (format!("your {d}"), format!("your {d}")),
+        None => (
+            "that device".to_owned(),
+            "the device that did it".to_owned(),
+        ),
+    };
+    format!(
+        "Then someone else may be using {it}. Under Your devices, remove {this} and say it was \
+         lost or stolen: the group comes back to you."
+    )
 }
 
 /// The id under which a conversation is listed now, where `id` is a
@@ -4669,39 +4911,63 @@ pub fn when(ms: u64, now: &glib::DateTime) -> String {
     }
 }
 
-/// The heading over the group changes kept after a recovery (D84).
-pub const KEPT_HEADING: &str = "These changes were confirmed by your old devices before you lost \
-     them. Undo any you don't recognise.";
+/// Above what lost devices did in the person's groups that stands, after a
+/// recovery or after one was removed as lost (D84, D334, D338).
+pub const KEPT_HEADING: &str =
+    "Your lost devices did this in your groups before you removed them. \
+     Look for anything that wasn't you.";
+/// The person has seen those shown.
+pub const KEPT_SEEN: &str = "OK";
 
-/// What a group change kept after a recovery changed (`recover`,
-/// `kept_changes`): "Your phone removed Cy from Garden club."
-pub fn kept_change_line(k: &iface::KeptChange) -> String {
-    let by = match k.device.as_deref().map(str::trim) {
-        Some(d) if !d.is_empty() => format!("Your {d}"),
-        _ => "One of your old devices".to_owned(),
-    };
-    let mut did = Vec::new();
-    if !k.taken_out.is_empty() {
-        let who: Vec<String> = k.taken_out.iter().map(|n| named(n)).collect();
-        did.push(format!("removed {} from {}", and_list(&who), k.name));
-    }
-    for r in &k.roles {
-        did.push(format!(
-            "made {} {} in {}",
-            named(&r.name),
-            a_role(&r.to),
-            k.name
-        ));
-    }
-    if let Some(h) = k.handed_to.as_deref().filter(|h| !h.is_empty()) {
-        did.push(format!("handed {} on to {}", k.name, named(h)));
-    }
-    let what = if did.is_empty() {
+/// What a kept group change did, in words that follow the device.
+fn kept_did(k: &iface::KeptChange) -> String {
+    let roles: Vec<(&str, &str)> = k.roles.iter().map(|r| (&*r.name, &*r.to)).collect();
+    let did = did_to(&k.name, &k.taken_out, &roles, k.handed_to.as_deref());
+    if did.is_empty() {
         format!("moved {} on", k.name)
     } else {
         and_list(&did)
+    }
+}
+
+/// What a group change kept after a loss changed (`kept_changes`): "Your
+/// lost phone removed Cy from Garden club."
+pub fn kept_change_line(k: &iface::KeptChange) -> String {
+    format!("{} {}.", lost_device(k.device.as_deref()), kept_did(k))
+}
+
+/// Someone a lost device added who stays (*kept member*, D338): who, where
+/// and as what, and who can take them out where that is not this person.
+/// `group` is whether it is a group, which this window takes people out of;
+/// an application's space is its application's.
+pub fn kept_member_line(k: &iface::KeptMember, group: bool) -> String {
+    let role = match &*k.role {
+        "admin" | "owner" => format!(", as {}", a_role(&k.role)),
+        _ => String::new(),
     };
-    format!("{by} {what}.")
+    let then = match (k.mine, k.owner.as_deref().filter(|o| !o.is_empty())) {
+        (true, _) if group => "Take them out, if this wasn't you.".to_owned(),
+        (true, _) => format!(
+            "If this wasn't you, take them out in the app {} belongs to.",
+            k.name
+        ),
+        (false, Some(o)) => format!("If this wasn't you, ask {o} to take them out."),
+        (false, None) => "Nobody owns it, so nobody can take them out.".to_owned(),
+    };
+    format!(
+        "{} added {} to {}{role}. {then}",
+        lost_device(k.device.as_deref()),
+        named(&k.member),
+        k.name
+    )
+}
+
+/// A kept member as `recover-kept-seen` names one.
+pub fn kept_member_seen(k: &iface::KeptMember) -> iface::KeptMemberSeen {
+    iface::KeptMemberSeen {
+        space: k.space,
+        who: k.who,
+    }
 }
 
 /// Whether a kept change can be undone now: the service says so, and it
@@ -4715,6 +4981,15 @@ pub fn kept_undoable(k: &iface::KeptChange) -> bool {
 pub fn kept_changes(r: &iface::RecoverReply) -> Vec<iface::KeptChange> {
     r.kept_changes.clone().unwrap_or_default()
 }
+
+/// Those a lost device added who stay, as a `recover` reply lists them.
+pub fn kept_members(r: &iface::RecoverReply) -> Vec<iface::KeptMember> {
+    r.kept_members.clone().unwrap_or_default()
+}
+
+/// The answer to new recovery words this device can no longer read, once
+/// the person has them on paper.
+pub const WORDS_WRITTEN: &str = "I wrote them down";
 
 /// What this device holds of one space (`space-usage`).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -10203,11 +10478,11 @@ mod tests {
         assert!(garden.confirm_move());
         assert_eq!(
             garden.moved_line().unwrap(),
-            "Your phone removed Cy from Garden club. OK?"
+            "Your phone removed Cy from Garden club. Was this you?"
         );
         assert_eq!(
             choir.moved_line().unwrap(),
-            "Another of your devices made Bo a reader in Choir. OK?"
+            "Another of your devices made Bo a reader in Choir. Was this you?"
         );
         // Confirmed, or never to be: the OK only says it was seen.
         assert!(!band.confirm_move() && band.moved_note());
@@ -10236,7 +10511,7 @@ mod tests {
         assert_eq!(
             garden.moved_line().unwrap(),
             "Your phone removed Cy from Garden club. Your laptop made Bo a reader in Garden \
-             club. OK?"
+             club. Was this you?"
         );
         assert_eq!(garden.moves_to_confirm(), [[0xbb; 32], [0xaa; 32]]);
         // each named with where it went, in the same order
@@ -10293,17 +10568,17 @@ mod tests {
         };
         assert_eq!(
             kept_change_line(&garden),
-            "Your phone removed Cy from Garden club."
+            "Your lost phone removed Cy from Garden club."
         );
         assert!(kept_undoable(&garden));
         assert_eq!(
             kept_change_line(&choir),
-            "One of your old devices made Bo a reader in Choir."
+            "One of your lost devices made Bo a reader in Choir."
         );
         assert!(!kept_undoable(&choir), "undone already");
         assert_eq!(
             kept_change_line(&band),
-            "Your laptop handed Band on to Dee."
+            "Your lost laptop handed Band to Dee."
         );
         assert!(!kept_undoable(&band), "handed on");
         // a service before they were listed lists none
@@ -10314,6 +10589,165 @@ mod tests {
             ..r
         };
         assert_eq!(kept_changes(&r), [garden]);
+    }
+
+    fn kept_member(role: &str, mine: bool, owner: Option<&str>) -> iface::KeptMember {
+        iface::KeptMember {
+            space: [1; 32],
+            name: "Garden club".into(),
+            who: [2; 32],
+            member: "Eve".into(),
+            role: role.to_owned().into(),
+            mine,
+            owner: owner.map(str::to_owned),
+            device: Some("phone".into()),
+        }
+    }
+
+    /// D338: whom a lost device added stays, and is shown with who can take
+    /// them out: this person, the owner by name, the application the space
+    /// is of, or nobody.
+    #[test]
+    fn whom_a_lost_device_added_is_said_with_who_can_take_them_out() {
+        assert_eq!(
+            kept_member_line(&kept_member("member", true, None), true),
+            "Your lost phone added Eve to Garden club. Take them out, if this wasn't you."
+        );
+        assert_eq!(
+            kept_member_line(&kept_member("admin", false, Some("Ana")), true),
+            "Your lost phone added Eve to Garden club, as an admin. If this wasn't you, ask Ana \
+             to take them out."
+        );
+        assert_eq!(
+            kept_member_line(&kept_member("reader", false, None), true),
+            "Your lost phone added Eve to Garden club. Nobody owns it, so nobody can take them \
+             out."
+        );
+        assert_eq!(
+            kept_member_line(&kept_member("member", true, None), false),
+            "Your lost phone added Eve to Garden club. If this wasn't you, take them out in the \
+             app Garden club belongs to."
+        );
+        let k = kept_member("member", true, None);
+        let seen = kept_member_seen(&k);
+        assert_eq!((seen.space, seen.who), (k.space, k.who));
+    }
+
+    fn waiting(id: u8, taken_out: &[&str], handed_to: Option<&str>) -> iface::GroupChange {
+        iface::GroupChange {
+            group: Some([0xaa; 32]),
+            to: Some([id; 32]),
+            id: Some([id; 32]),
+            device: Some("phone".into()),
+            lost: Some(true),
+            waits: Some(handed_to.is_none()),
+            handed_to: handed_to.map(str::to_owned),
+            ..iface::new!(iface::GroupChange {
+                roles: Vec::new(),
+                taken_out: taken_out.iter().map(|n| n.to_string()).collect()
+            })
+        }
+    }
+
+    /// D334: removing a device says what it changed in the person's
+    /// groups, before and after; a change that waits is not said to be
+    /// undone; and a hand-on that fell asks whether it was them.
+    #[test]
+    fn a_lost_devices_group_changes_are_said_before_and_after() {
+        let garden = Conversation {
+            name: "Garden club".into(),
+            group: Some([0xaa; 32]),
+            ..Conversation::default()
+        };
+        let list = [garden.clone()];
+        let r = iface::RemoveDeviceReply {
+            dropped: 0,
+            name: "phone".into(),
+            keys_added: None,
+            members_added: Some(vec![iface::MembersAdded {
+                members: vec!["Eve".into(), "Fay".into()],
+                name: "Garden club".into(),
+                space: [1; 32],
+            }]),
+            carried: None,
+            kept_changes: None,
+            waiting_changes: Some(vec![waiting(1, &["Cy"], None), waiting(2, &[], Some("Bo"))]),
+            kept_members: Some(vec![kept_member("member", true, None)]),
+        };
+        let before = remove_device_body("phone", Some(&r), &list);
+        for line in [
+            "phone removed Cy from Garden club. If it was lost, the group waits for you to say \
+             whether that was you.",
+            "phone handed Garden club to Bo. If it was lost, that is undone, unless you say it \
+             was you.",
+        ] {
+            assert!(before.contains(line), "{before}");
+        }
+        let after = removed_lines(&r, true, &list);
+        for line in [
+            "phone added Fay to Garden club; they stay until its owner takes them out.",
+            "Your lost phone removed Cy from Garden club, and the group waits for you to say so, \
+             in your review.",
+            "Your lost phone handed Garden club to Bo. That was undone. If it was you, say so in \
+             Garden club.",
+            "Your lost phone added Eve to Garden club. Take them out, if this wasn't you.",
+        ] {
+            assert!(after.iter().any(|l| l == line), "{line}\n{after:#?}");
+        }
+        // In the group itself.
+        let there = Conversation {
+            did_not_stand_changes: vec![
+                Change::from(&waiting(1, &["Cy"], None)),
+                Change::from(&waiting(2, &[], Some("Bo"))),
+            ],
+            ..garden
+        };
+        assert_eq!(
+            there.did_not_stand_lines(&|_| false),
+            ["Your lost phone removed Cy from Garden club, and the group waits for you to say so."]
+        );
+        assert!(there.change_waits());
+        assert_eq!(
+            there.hand_ons_fell(),
+            [HandOnFell {
+                line: "Your lost phone handed Garden club to Bo. That was undone. Was it you?"
+                    .into(),
+                to: [2; 32],
+            }]
+        );
+    }
+
+    /// D334: the review shows the group changes that wait, each by its id,
+    /// and Not me on one is sent beside the messages marked.
+    #[test]
+    fn a_group_change_waits_in_the_review() {
+        let now = glib::DateTime::from_unix_utc(1_700_000_000).unwrap();
+        let r = iface::Review {
+            changes: Some(vec![waiting(1, &["Cy"], None)]),
+            ..iface::new!(iface::Review {
+                space: [0xaa; 32],
+                name: "Garden club".into(),
+                group: true,
+                latest: Vec::new(),
+                held: true
+            })
+        };
+        let shown = review_shown(&r, false, &now);
+        assert_eq!(
+            shown.changes,
+            [(
+                [1; 32],
+                "Your lost phone removed Cy from Garden club, and the group waits for you to say \
+                 so."
+                .to_owned()
+            )]
+        );
+        assert_eq!(shown.note, None, "the change says what there is");
+        let sent = review_keep(&r.space, &[[7; 16]], &[[1; 32]])
+            .not_me
+            .unwrap();
+        assert_eq!(sent.len(), 2);
+        assert_eq!((sent[0].len(), sent[1].len()), (16, 32));
     }
 
     #[test]
@@ -10817,10 +11251,10 @@ mod tests {
         );
         assert_eq!(keep_words(0), "Keep all");
         assert_eq!(keep_words(1), "Keep the rest");
-        let keep = review_keep(&bo.space, &[[2; 16]]);
+        let keep = review_keep(&bo.space, &[[2; 16]], &[]);
         assert_eq!(keep.space, Some(crate::records::id(&[7; 32])));
         assert_eq!(keep.not_me.unwrap()[0].as_ref(), &[2; 16]);
-        assert_eq!(review_keep(&bo.space, &[]).not_me, Some(Vec::new()));
+        assert_eq!(review_keep(&bo.space, &[], &[]).not_me, Some(Vec::new()));
         assert_eq!(review_kept_line("Bo", 0), "Kept what was yours in Bo.");
         assert!(
             review_kept_line("Bo", 1).ends_with("but for what you marked and what came after it.")
@@ -10972,7 +11406,7 @@ mod tests {
             waiting_changes: None,
             kept_members: None,
         };
-        let lines = removed_lines(&r, true);
+        let lines = removed_lines(&r, true, &[]);
         assert!(
             lines[0].starts_with("Removed phone.") && lines[0].ends_with("waits for your review.")
         );
@@ -10989,7 +11423,7 @@ mod tests {
             members_added: None,
             ..r
         };
-        let lines = removed_lines(&quiet, false);
+        let lines = removed_lines(&quiet, false, &[]);
         assert_eq!(lines.len(), 1);
         assert_eq!(
             lines[0],
@@ -12132,7 +12566,7 @@ mod tests {
             waiting_changes: None,
             kept_members: None,
         };
-        let lines = removed_lines(&r, true);
+        let lines = removed_lines(&r, true, &[]);
         assert_eq!(lines.len(), 2);
         assert_eq!(
             lines[1],
@@ -12199,11 +12633,11 @@ mod tests {
             kept_members: None,
         };
         assert_eq!(
-            remove_device_body("phone", None),
+            remove_device_body("phone", None, &[]),
             remove_device_says("phone")
         );
         assert_eq!(
-            remove_device_body("phone", Some(&r)),
+            remove_device_body("phone", Some(&r), &[]),
             format!(
                 "{}\n\nphone added tablet, which stay your devices until you remove them too.\
                  \n\nWhat phone wrote in Garden club before the group moved on stays there: 1 \
@@ -12218,7 +12652,7 @@ mod tests {
             ..r
         };
         assert_eq!(
-            remove_device_body("phone", Some(&quiet)),
+            remove_device_body("phone", Some(&quiet), &[]),
             remove_device_says("phone")
         );
     }
@@ -12271,7 +12705,7 @@ mod tests {
         };
         assert_eq!(
             asked.moved_line().as_deref(),
-            Some("Your phone started Barn fresh, leaving behind what was deleted. OK?")
+            Some("Your phone started Barn fresh, leaving behind what was deleted. Was this you?")
         );
         // A lost device's fresh start that fell.
         let fell = Conversation {

@@ -1416,10 +1416,12 @@ pub mod old {
     }
 
     impl KeptChange {
+        /// In the words both ways say since node 0.2.5, whose list is of a
+        /// recovery's devices and of one removed as lost (D334).
         pub fn line(&self) -> String {
             let by = match self.device.as_deref().map(str::trim) {
-                Some(d) if !d.is_empty() => format!("Your {d}"),
-                _ => "One of your old devices".to_owned(),
+                Some(d) if !d.is_empty() => format!("Your lost {d}"),
+                _ => "One of your lost devices".to_owned(),
             };
             let mut did = Vec::new();
             if !self.taken_out.is_empty() {
@@ -1435,7 +1437,7 @@ pub mod old {
                 ));
             }
             if let Some(h) = self.handed_to.as_deref().filter(|h| !h.is_empty()) {
-                did.push(format!("handed {} on to {}", self.name, named(h)));
+                did.push(format!("handed {} to {}", self.name, named(h)));
             }
             let what = if did.is_empty() {
                 format!("moved {} on", self.name)
@@ -4806,7 +4808,7 @@ fn handing_on_alerts_and_carried_work_are_said_from_what_services_send() {
         assert!(
             lines
                 .iter()
-                .all(|l| model::removed_lines(&r, false).contains(l)),
+                .all(|l| model::removed_lines(&r, false, &[]).contains(l)),
             "{}",
             c.at
         );
@@ -4944,7 +4946,7 @@ fn a_changes_device_a_fresh_start_and_a_removal_previewed_are_said_from_what_ser
         match iface::typed::read_reply::<iface::RemoveDeviceArgs>(&c.reply).unwrap() {
             Ok(r) => {
                 assert_eq!(r.dropped, 0, "{}", c.at);
-                let body = model::remove_device_body(&r.name, Some(&r));
+                let body = model::remove_device_body(&r.name, Some(&r), &[]);
                 let work = r.carried.clone().unwrap_or_default();
                 for line in model::carried_lines(&r.name, &work) {
                     assert!(body.contains(&line), "{}", c.at);

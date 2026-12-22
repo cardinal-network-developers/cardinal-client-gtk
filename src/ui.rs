@@ -161,6 +161,9 @@ struct State {
     /// that what the person writes waits, and spaces they own with someone
     /// in them who can no longer be trusted.
     trust_lines: Vec<String>,
+    /// The new recovery words this device can no longer read, as the
+    /// service words it, until the person says they have them on paper.
+    words_unreadable: Option<String>,
     /// The spaces this device cannot read what is new in, and the members
     /// who say they cannot (`locked-out`), as last asked; and when it was
     /// asked, so that it is not asked on every refresh.
@@ -771,6 +774,10 @@ struct Setup {
     busy: Cell<bool>,
 }
 
+/// What a lost device did in the person's groups that stands: the changes,
+/// and those it added.
+type Kept = (Vec<iface::KeptChange>, Vec<iface::KeptMember>);
+
 struct Ui {
     app: gtk::Application,
     window: adw::ApplicationWindow,
@@ -813,11 +820,12 @@ struct Ui {
     network_bar: gtk::Box,
     network_yes: gtk::Button,
     network_no: gtk::Button,
-    /// Above the page after a recovery: the group changes the person's old
-    /// devices confirmed before they were lost, to undo (D84).
+    /// Above the page after a loss: the group changes the person's lost
+    /// devices made that stand, to undo (D84), and those they added who
+    /// stay (D338).
     kept_bar: gtk::Box,
     /// What the bar shows, as the service last listed it.
-    kept_shown: RefCell<Vec<iface::KeptChange>>,
+    kept_shown: RefCell<Kept>,
     search: gtk::SearchEntry,
     waiting: gtk::Box,
     people: gtk::ListBox,
@@ -4947,7 +4955,7 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
         network_yes,
         network_no,
         kept_bar,
-        kept_shown: RefCell::new(Vec::new()),
+        kept_shown: RefCell::default(),
         search,
         waiting,
         people,
@@ -5021,6 +5029,7 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
             app_members_open: None,
             locked_you: Vec::new(),
             trust_lines: Vec::new(),
+            words_unreadable: None,
             locked: None,
             locked_asked: None,
             locked_notices: None,
@@ -6560,11 +6569,16 @@ async fn load(ui: &Rc<Ui>) {
     look_for_new_devices(ui, &status).await;
     let view = ui.state.borrow().view.clone();
     draw_network(ui, &status, &view);
-    // After a recovery, what the old devices confirmed (a service that
-    // does not list them shows nothing).
-    if let Ok(r) = service::asked(iface::RecoverArgs::new()).await {
-        draw_kept(ui, &model::kept_changes(&r));
-    }
+    // After a loss, what the lost devices did that stands (a service that
+    // does not list it shows nothing).
+    let kept = match service::asked(iface::RecoverArgs::new()).await {
+        Ok(r) => {
+            let kept = (model::kept_changes(&r), model::kept_members(&r));
+            ui.state.borrow_mut().words_unreadable = r.words_unreadable;
+            Some(kept)
+        }
+        Err(_) => None,
+    };
     let shown = ui.whole.visible_child_name();
     if matches!(shown.as_deref(), Some("away" | "setup")) {
         ui.whole.set_visible_child_name("main");
@@ -6699,6 +6713,10 @@ async fn load(ui: &Rc<Ui>) {
             let open = focused(ui);
             notices::look(&ui.notices, me, &list, open.as_deref()).await;
         }
+    }
+    // Once the groups are known: whom to take out of which is among it.
+    if let Some(kept) = kept {
+        draw_kept(ui, kept);
     }
     if let Ok(mut v) = service::asked(iface::CallArgs::new()).await {
         // A group made for a call is shown by its people, here as anywhere.
@@ -6887,75 +6905,142 @@ fn network_dismissed_at(network: &str) -> std::path::PathBuf {
         .join(format!("network-not-now-{name}"))
 }
 
-/// The group changes kept after a recovery, above the page, each with what
-/// undo does and, where it can, Undo; Dismiss says the person saw those
-/// shown (`recover-kept-seen`). Drawn again only when the list changes.
-fn draw_kept(ui: &Rc<Ui>, kept: &[iface::KeptChange]) {
+/// What lost devices did in the person's groups that stands, above the
+/// page: each change with what undo does and, where it can, Undo; each
+/// person they added, with Take them out where that is this person's to do;
+/// and OK, which says the person saw those shown (`recover-kept-seen`).
+/// Drawn again only when the list changes.
+fn draw_kept(ui: &Rc<Ui>, kept: Kept) {
     if *ui.kept_shown.borrow() == kept {
         return;
     }
-    *ui.kept_shown.borrow_mut() = kept.to_vec();
+    *ui.kept_shown.borrow_mut() = kept.clone();
+    let (changes, members) = &kept;
     let bar = &ui.kept_bar;
     clear(bar);
-    bar.set_visible(!kept.is_empty());
-    if kept.is_empty() {
+    let none = changes.is_empty() && members.is_empty();
+    bar.set_visible(!none);
+    if none {
         return;
     }
     let heading = label(model::KEPT_HEADING, &["heading"]);
     heading.set_selectable(true);
     bar.append(&heading);
-    for k in kept {
-        let line = row(12);
-        let says = column(2);
-        says.set_hexpand(true);
-        says.append(&label(&model::kept_change_line(k), &[]));
+    let list = column(6);
+    for k in changes {
+        let says = model::kept_change_line(k);
         let undo = match &k.undone {
             Some(_) => "Undone.".to_owned(),
             None => k.undo.clone(),
         };
-        let undo = label(&undo, &["dim-label", "small"]);
-        undo.set_selectable(true);
-        says.append(&undo);
-        line.append(&says);
-        if model::kept_undoable(k) {
-            let b = gtk::Button::with_label("Undo");
-            b.set_valign(gtk::Align::Center);
-            b.update_property(&[Property::Label(&format!(
-                "Undo: {}",
-                model::kept_change_line(k)
-            ))]);
+        let button = model::kept_undoable(k).then_some("Undo");
+        let (line, b) = kept_line(&says, Some(&undo), button);
+        if let Some(b) = b {
             let (u, to) = (ui.clone(), k.to);
             b.connect_clicked(move |b| {
                 b.set_sensitive(false);
                 let u = u.clone();
                 glib::spawn_future_local(async move {
                     match service::asked(recover_undo(&to)).await {
-                        Ok(r) => draw_kept(&u, &r.kept_changes),
+                        Ok(r) => {
+                            let members = u.kept_shown.borrow().1.clone();
+                            draw_kept(&u, (r.kept_changes, members));
+                        }
                         Err(e) => say(&u, &e, None),
                     }
                     refresh(&u);
                 });
             });
-            line.append(&b);
         }
-        bar.append(&line);
+        list.append(&line);
     }
-    let dismiss = gtk::Button::with_label("Dismiss");
-    dismiss.set_halign(gtk::Align::End);
+    for k in members {
+        // Taken out here where it is a group; an application's space is
+        // its application's to change.
+        let group = {
+            let s = ui.state.borrow();
+            s.conversations.iter().any(|c| c.group == Some(k.space))
+        };
+        let button = (k.mine && group).then_some(model::TAKE_THEM_OUT);
+        let (line, b) = kept_line(&model::kept_member_line(k, group), None, button);
+        if let Some(b) = b {
+            let (u, k) = (ui.clone(), k.clone());
+            b.connect_clicked(move |_| {
+                let Some(id) = k.who.first_chunk::<8>() else {
+                    return;
+                };
+                take_out_of_group(&u, &k.space, &k.name, (&k.member, id));
+            });
+        }
+        list.append(&line);
+    }
+    // Many of them scroll, and leave the page its room.
+    let scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_height(true)
+        .max_content_height(KEPT_TALL)
+        .child(&list)
+        .build();
+    bar.append(&scroll);
+    let seen = gtk::Button::with_label(model::KEPT_SEEN);
+    seen.set_halign(gtk::Align::End);
     let u = ui.clone();
     // exactly those shown: one listed after the bar was drawn stays
-    let shown: Vec<[u8; 32]> = kept.iter().map(|k| k.to).collect();
-    dismiss.connect_clicked(move |b| {
+    let req = kept_seen(
+        &changes.iter().map(|k| k.to).collect::<Vec<_>>(),
+        &members
+            .iter()
+            .map(model::kept_member_seen)
+            .collect::<Vec<_>>(),
+    );
+    seen.connect_clicked(move |b| {
         b.set_sensitive(false);
-        let (u, shown) = (u.clone(), shown.clone());
+        let (u, b, req) = (u.clone(), b.clone(), req.clone());
         glib::spawn_future_local(async move {
-            match service::asked(kept_seen(&shown)).await {
-                Ok(r) => draw_kept(&u, &r.kept_changes),
-                Err(e) => say(&u, &e, None),
+            match service::asked(req).await {
+                Ok(r) => draw_kept(&u, (r.kept_changes, r.kept_members.unwrap_or_default())),
+                Err(e) => {
+                    say(&u, &e, None);
+                    b.set_sensitive(true);
+                }
             }
         });
     });
-    bar.append(&dismiss);
+    bar.append(&seen);
+}
+
+/// How tall the list of what lost devices did grows before it scrolls.
+const KEPT_TALL: i32 = 220;
+
+/// One line of [`draw_kept`]: what was done, what is said under it, and
+/// its button, if it has one.
+fn kept_line(
+    says: &str,
+    under: Option<&str>,
+    button: Option<&str>,
+) -> (gtk::Box, Option<gtk::Button>) {
+    let line = row(12);
+    let words = column(2);
+    words.set_hexpand(true);
+    let said = label(says, &[]);
+    said.set_selectable(true);
+    said.set_focusable(false);
+    words.append(&said);
+    if let Some(under) = under {
+        let l = label(under, &["dim-label", "small"]);
+        l.set_selectable(true);
+        l.set_focusable(false);
+        words.append(&l);
+    }
+    line.append(&words);
+    let b = button.map(|b| {
+        let b2 = gtk::Button::with_label(b);
+        b2.set_valign(gtk::Align::Center);
+        b2.update_property(&[Property::Label(&format!("{b}: {says}"))]);
+        line.append(&b2);
+        b2
+    });
+    (line, b)
 }
 
 /// Network settings, as the service says them, and whether others see what
@@ -9712,13 +9797,20 @@ fn draw_moves(ui: &Rc<Ui>, c: &Conversation) {
             let says = label(&line, &["dim-label", "small"]);
             says.set_hexpand(true);
             note.append(&says);
-            let ok = gtk::Button::with_label(model::MOVED_SEEN);
+            let confirm = c.confirm_move();
+            // A group handed on by another of the person's devices is asked
+            // about: Yes keeps it, and No says what undoes it (D334).
+            let words = if confirm {
+                model::WAS_ME
+            } else {
+                model::MOVED_SEEN
+            };
+            let ok = gtk::Button::with_label(words);
             ok.add_css_class("flat");
             ok.set_valign(gtk::Align::Center);
-            let what = if c.confirm_move() { "OK" } else { "Seen" };
+            let what = if confirm { model::WAS_ME } else { "Seen" };
             ok.update_property(&[Property::Label(&format!("{what}: {line}"))]);
             let u = ui.clone();
-            let confirm = c.confirm_move();
             // exactly the moves this note shows: one that comes after it
             // was drawn is not confirmed by this OK
             let shown = c.moves_to_confirm();
@@ -9745,6 +9837,27 @@ fn draw_moves(ui: &Rc<Ui>, c: &Conversation) {
                 });
             });
             note.append(&ok);
+            if confirm {
+                let no = gtk::Button::with_label(model::WAS_NOT_ME);
+                no.add_css_class("flat");
+                no.set_valign(gtk::Align::Center);
+                no.update_property(&[Property::Label(&format!("{}: {line}", model::WAS_NOT_ME))]);
+                let device = c.to_confirm.iter().find_map(|m| m.device.clone());
+                let u = ui.clone();
+                no.connect_clicked(move |_| {
+                    let u2 = u.clone();
+                    asking(
+                        &u,
+                        "That wasn't you?",
+                        &model::not_me_handed_says(device.as_deref()),
+                        None,
+                        "Your devices",
+                        false,
+                        move || show(&u2, View::Devices),
+                    );
+                });
+                note.append(&no);
+            }
             moves.append(&note);
             any = true;
         }
@@ -9760,6 +9873,44 @@ fn draw_moves(ui: &Rc<Ui>, c: &Conversation) {
         .chain(c.not_posted_line());
     for line in lines {
         moves.append(&label(&line, &["dim-label", "small"]));
+        any = true;
+    }
+    // One of them waits for the review, which keeps it or leaves it out.
+    if c.change_waits() {
+        let b = gtk::Button::with_label(model::REVIEW_IT);
+        b.set_halign(gtk::Align::Start);
+        let u = ui.clone();
+        b.connect_clicked(move |_| open_review(&u));
+        moves.append(&b);
+        any = true;
+    }
+    // A hand-on undone with the lost device that made it: theirs still, if
+    // the person says so (D334).
+    for f in c.hand_ons_fell() {
+        let Some(group) = c.group else { continue };
+        let note = row(8);
+        let says = label(&f.line, &["dim-label", "small"]);
+        says.set_hexpand(true);
+        note.append(&says);
+        let yes = gtk::Button::with_label(model::WAS_ME);
+        yes.add_css_class("flat");
+        yes.set_valign(gtk::Align::Center);
+        yes.update_property(&[Property::Label(&format!("{}: {}", model::WAS_ME, f.line))]);
+        let u = ui.clone();
+        yes.connect_clicked(move |b| {
+            b.set_sensitive(false);
+            let u = u.clone();
+            glib::spawn_future_local(async move {
+                let req = confirm_moves(&group, &[group], &[f.to]);
+                if let Err(e) = service::asked(req).await {
+                    say(&u, &e, None);
+                }
+                set_widget_key(u.chat.moves.upcast_ref(), String::new());
+                refresh(&u);
+            });
+        });
+        note.append(&yes);
+        moves.append(&note);
         any = true;
     }
     if let (Some(line), Some(group)) = (c.held_back_line(), c.group) {
@@ -10889,6 +11040,13 @@ fn draw_waiting(
         card.append(&label(line, &["warning"]));
         ui.waiting.append(&card);
     }
+    // New recovery words this device can no longer read: what the service
+    // says of them, until the person says they have them on paper.
+    let unreadable = ui.state.borrow().words_unreadable.clone();
+    if let Some(why) = unreadable {
+        let says = [model::sentence(why.trim())];
+        ask_one(&says, vec![(model::WORDS_WRITTEN, Answer::WordsWritten)]);
+    }
     let told = ui.state.borrow().told.clone();
     for t in told {
         let says = [t.clone()];
@@ -11133,6 +11291,9 @@ enum Answer {
     TakeOn(iface::GroupTakeOnArgs, String),
     /// A recovery of this person's under way is not them (D292).
     Object(iface::GuardiansObjectArgs),
+    /// The new recovery words are on paper, though this device can no
+    /// longer read them.
+    WordsWritten,
 }
 
 impl Answer {
@@ -11148,6 +11309,9 @@ impl Answer {
                 service::asked(args).await.map(|r| (r.waiting, r.name, g))
             }
             Answer::Decline(args) => service::asked(args).await.map(|_| (None, None, None)),
+            Answer::WordsWritten => service::asked(iface::RecoverWordsWrittenArgs::new())
+                .await
+                .map(|_| (None, None, None)),
             Answer::Reach(args) => {
                 let g = group(&args.group);
                 service::asked(args).await.map(|r| (r.waiting, None, g))
@@ -16822,6 +16986,30 @@ fn review_card(
             .filter(|id| !ticked.contains(id))
             .collect::<Vec<_>>()
     };
+    // The group changes that wait, first, each Keep or Not me (D334).
+    let mut changes: Vec<([u8; 32], gtk::CheckButton)> = Vec::new();
+    for (id, line) in &r.changes {
+        let says = label(line, &[]);
+        says.set_selectable(true);
+        says.set_focusable(false);
+        card.append(&says);
+        let answers = row(12);
+        let kept = gtk::CheckButton::with_label(model::KEEP_CHANGE);
+        let not_me = gtk::CheckButton::with_label(model::NOT_ME_CHANGE);
+        not_me.set_group(Some(&kept));
+        kept.set_active(true);
+        for (b, words) in [(&kept, model::KEEP_CHANGE), (&not_me, model::NOT_ME_CHANGE)] {
+            b.update_property(&[Property::Label(&format!("{words}: {line}"))]);
+            note_words(b, words);
+            answers.append(b);
+        }
+        card.append(&answers);
+        changes.push((*id, not_me));
+    }
+    if !changes.is_empty() {
+        card.append(&label(model::CHANGE_SAYS, &["dim-label", "small"]));
+    }
+    let changes = Rc::new(changes);
     for (id, line) in &r.latest {
         let one = row(8);
         let says = label(line, &[]);
@@ -16838,15 +17026,17 @@ fn review_card(
     // What Keep says: Keep the rest once any is marked, here or in the
     // conversation.
     let words_now = {
-        let (marks, keep, name, chat, u) = (
+        let (marks, changes, keep, name, chat, u) = (
             marks.clone(),
+            changes.clone(),
             keep.clone(),
             r.name.clone(),
             chat.clone(),
             ui.clone(),
         );
         move || {
-            let here = marks.borrow().iter().filter(|(_, c)| c.is_active()).count();
+            let here = marks.borrow().iter().filter(|(_, c)| c.is_active()).count()
+                + changes.iter().filter(|(_, c)| c.is_active()).count();
             let words = model::keep_words(here + elsewhere(&u, &marks, &chat).len());
             keep.set_label(words);
             keep.update_property(&[Property::Label(&format!("{words}: {name}"))]);
@@ -16868,6 +17058,10 @@ fn review_card(
             }
             words_now();
         });
+    }
+    for (_, c) in changes.iter() {
+        let words_now = words_now.clone();
+        c.connect_toggled(move |_| words_now());
     }
     let more = elsewhere(ui, &marks, &chat).len();
     if more > 0 {
@@ -16913,7 +17107,13 @@ fn review_card(
             };
             b.set_sensitive(false);
             let (u, b, name) = (u.clone(), b.clone(), name.clone());
-            let req = model::review_keep(&space, &not_me);
+            let changes_not_me: Vec<[u8; 32]> = changes
+                .iter()
+                .filter(|(_, c)| c.is_active())
+                .map(|(id, _)| *id)
+                .collect();
+            let req = model::review_keep(&space, &not_me, &changes_not_me);
+            let left_out = not_me.len() + changes_not_me.len();
             glib::spawn_future_local(async move {
                 match service::asked(req).await {
                     Ok(_) => {
@@ -16922,7 +17122,7 @@ fn review_card(
                             .after_loss
                             .marked
                             .retain(|id, _| !not_me.contains(id));
-                        say(&u, &model::review_kept_line(&name, not_me.len()), None)
+                        say(&u, &model::review_kept_line(&name, left_out), None)
                     }
                     Err(e) => {
                         say(&u, &e, None);
@@ -16940,14 +17140,15 @@ fn review_card(
 
 /// Removes another of the person's devices, asked first: lost or stolen,
 /// or no longer used (`spaces.md#authors`), each said plainly, with what
-/// the removal would leave, from the service's preview (D305). A preview
+/// the removal would leave, from the service's preview (D305), asked as of
+/// a lost one, which says what of its group changes would wait (D334). A preview
 /// refused as the removal would be is said instead; one the service cannot
 /// give (it needs the words first, or the service knows no preview) leaves
 /// the dialog as it was, and the removal says it after.
 fn remove_device(ui: &Rc<Ui>, key: &str, name: &str) {
     let (u, key, name) = (ui.clone(), key.to_owned(), name.to_owned());
     glib::spawn_future_local(async move {
-        let preview = match service::refused_typed(removal(&key, None, None, true)).await {
+        let preview = match service::refused_typed(removal(&key, Some(true), None, true)).await {
             Ok(r) => Some(r),
             Err(e) if e.status == iface::status::FAILED => return say(&u, &e.why, None),
             Err(_) => None,
@@ -16963,7 +17164,11 @@ fn ask_remove_device(
     preview: Option<&iface::RemoveDeviceReply>,
 ) {
     let d = adw::AlertDialog::new(Some(&model::remove_device_title(name)), None);
-    d.set_body(&model::remove_device_body(name, preview));
+    d.set_body(&model::remove_device_body(
+        name,
+        preview,
+        &ui.state.borrow().conversations,
+    ));
     d.add_response("cancel", "Cancel");
     d.add_response("retired", model::REMOVE_RETIRED);
     d.add_response("lost", model::REMOVE_LOST);
@@ -16990,7 +17195,7 @@ fn send_removal(ui: &Rc<Ui>, key: &str, lost: bool, words: Option<String>) {
     glib::spawn_future_local(async move {
         match service::refused_typed(req).await {
             Ok(r) => {
-                let lines = model::removed_lines(&r, lost);
+                let lines = model::removed_lines(&r, lost, &u.state.borrow().conversations);
                 if lines.len() > 1 {
                     let d = adw::AlertDialog::new(Some(&format!("Removed {}", r.name)), None);
                     d.set_body(&lines.join("\n\n"));
@@ -17542,15 +17747,19 @@ pub(crate) fn recover_undo(to: &[u8; 32]) -> iface::RecoverUndoArgs {
     }
 }
 
-/// The kept changes shown, seen: by the groups they moved to.
-pub(crate) fn kept_seen(to: &[[u8; 32]]) -> iface::RecoverKeptSeenArgs {
+/// The kept changes shown, seen: by the groups they moved to; and the kept
+/// members, as they were given (D338).
+pub(crate) fn kept_seen(
+    to: &[[u8; 32]],
+    members: &[iface::KeptMemberSeen],
+) -> iface::RecoverKeptSeenArgs {
     iface::RecoverKeptSeenArgs {
         to: Some(
             to.iter()
                 .map(|t| iface::Bytes::copy_from_slice(t))
                 .collect(),
         ),
-        members: None,
+        members: (!members.is_empty()).then(|| members.to_vec()),
     }
 }
 

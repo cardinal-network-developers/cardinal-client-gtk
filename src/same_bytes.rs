@@ -1163,7 +1163,7 @@ fn guardian_and_recovery_requests_say_what_they_said_by_name() {
         let to: Vec<_> = shown.iter().map(|t| api::id(&hex::encode(t))).collect();
         same(
             named!({"cmd": "recover-kept-seen", "to": to}),
-            ui::kept_seen(&shown),
+            ui::kept_seen(&shown, &[]),
         );
     }
     for (name, answers) in [("Ana", ["apple", "brick"]), ("", ["", ""])] {
