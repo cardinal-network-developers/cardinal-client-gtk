@@ -782,15 +782,6 @@ pub mod old {
         }
     }
 
-    pub fn copies_line(status: &Value) -> String {
-        let c = &status["copies"];
-        match c["count"].as_u64() {
-            Some(0) | None => "No copies of your files have been checked yet".to_owned(),
-            Some(1) => "Your files older than an hour are on one device".to_owned(),
-            Some(n) => format!("Your files older than an hour are on {n} devices"),
-        }
-    }
-
     /// A device as `draw_devices` drew it: its heading, its note, what is
     /// said of one unreadable, online or not, and the key Rename names.
     pub fn device_shown(d: &Value) -> model::DeviceShown {
@@ -2165,11 +2156,6 @@ fn status_shows_the_same() {
         let folder = model::folder_name(st.mounted.as_deref());
         let not_saved = model::not_saved_line(st.not_saved, st.not_saved_undone, &folder);
         assert_eq!(old::not_saved_line(v), not_saved, "{at}");
-        assert_eq!(
-            old::copies_line(v),
-            model::copies_line(st.copies.as_ref()),
-            "{at}"
-        );
         assert_eq!(
             old::holder_lines(v),
             model::holder_lines(st.copies.as_ref()),
@@ -4245,6 +4231,44 @@ const NOT_CAPTURED: &[(&str, &str)] = &[
         "status reply.recovered_files",
         "files being saved as the service stopped; scripts/said.py, from a stand-in",
     ),
+    // Storage and copies (D329 to D333): the service counts them with
+    // time, and with someone who keeps some, which no capture waits for.
+    (
+        "copies.partly",
+        "who keeps the person's files, and how many copies; scripts/storage.py",
+    ),
+    (
+        "copies.tally",
+        "who keeps the person's files, and how many copies; scripts/storage.py",
+    ),
+    (
+        "copies.wanted",
+        "who keeps the person's files, and how many copies; scripts/storage.py",
+    ),
+    (
+        "copies.wanted_away",
+        "who keeps the person's files, and how many copies; scripts/storage.py",
+    ),
+    (
+        "keeper.contact",
+        "who keeps the person's files, and how many copies; scripts/storage.py",
+    ),
+    (
+        "keeper.last_fail",
+        "who keeps the person's files, and how many copies; scripts/storage.py",
+    ),
+    (
+        "keeper.last_heard",
+        "who keeps the person's files, and how many copies; scripts/storage.py",
+    ),
+    (
+        "keeper.last_pass",
+        "who keeps the person's files, and how many copies; scripts/storage.py",
+    ),
+    (
+        "keeper.reason",
+        "who keeps the person's files, and how many copies; scripts/storage.py",
+    ),
 ];
 
 /// Optional fields of the 2 line (cardinal2, node 984613c) that no
@@ -4288,43 +4312,6 @@ const KNOWN_UNREAD: &[(&str, &str)] = &[
     (
         "guarding-never reply.lost_held_words",
         "piece 3 (after a loss: the review): shown from `guarding`, not read from this reply",
-    ),
-    // D329 to D333, a round of their own.
-    (
-        "copies.partly",
-        "storage and copies, which no screen here shows yet",
-    ),
-    (
-        "copies.tally",
-        "storage and copies, which no screen here shows yet",
-    ),
-    (
-        "copies.wanted",
-        "storage and copies, which no screen here shows yet",
-    ),
-    (
-        "copies.wanted_away",
-        "storage and copies, which no screen here shows yet",
-    ),
-    (
-        "keeper.contact",
-        "storage and copies, which no screen here shows yet",
-    ),
-    (
-        "keeper.last_fail",
-        "storage and copies, which no screen here shows yet",
-    ),
-    (
-        "keeper.last_heard",
-        "storage and copies, which no screen here shows yet",
-    ),
-    (
-        "keeper.last_pass",
-        "storage and copies, which no screen here shows yet",
-    ),
-    (
-        "keeper.reason",
-        "storage and copies, which no screen here shows yet",
     ),
 ];
 

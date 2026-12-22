@@ -947,14 +947,14 @@ pub struct AlwaysOn {
 
 /// The letters a recovery sheet writes a key in, and how many bytes of
 /// check follow the key's own (the service's `host::sheet_key`).
-const SHEET_LETTERS: &[u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz";
-const SHEET_CHECK: usize = 3;
+pub const SHEET_LETTERS: &[u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz";
+pub const SHEET_CHECK: usize = 3;
 
 /// A key as a recovery sheet writes it, however it was typed: its 32
 /// bytes, where its check holds (the service's `host::read_sheet_key`).
 /// Only for notes this window wrote before keys were bytes ([`seen_key`]):
 /// a restore sends the key as typed, and the service checks it (D312).
-fn read_sheet_key(typed: &str) -> Option<[u8; 32]> {
+pub fn read_sheet_key(typed: &str) -> Option<[u8; 32]> {
     let (mut acc, mut bits, mut bytes) = (0u32, 0, Vec::new());
     for c in typed.chars().filter(|c| !matches!(c, '-' | ' ')) {
         let c = match c.to_ascii_lowercase() {
@@ -3453,11 +3453,10 @@ pub const AVATAR_COLOURS: [&str; 8] = [
 /// What a chat's row in Chats shows, besides the name: the time of the
 /// last message, the preview, and how many are unread. A live offer is the
 /// row's preview and counts as unread (design language §2).
-pub fn row_preview(c: &Conversation, offer: bool) -> (String, u64) {
-    if offer {
-        ("Offers to keep your messages".to_owned(), c.unread + 1)
-    } else {
-        (c.preview(), c.unread)
+pub fn row_preview(c: &Conversation, offer: Option<(&str, u64)>) -> (String, u64) {
+    match offer {
+        Some((says, n)) => (says.to_owned(), c.unread + n),
+        None => (c.preview(), c.unread),
     }
 }
 
@@ -5288,15 +5287,6 @@ pub fn sync_line(files: u64, pending_changes: bool) -> String {
     }
 }
 
-/// What can be said of the copies of a person's files.
-pub fn copies_line(copies: Option<&iface::Copies>) -> String {
-    match copies.map(|c| c.count) {
-        Some(0) | None => "No copies of your files have been checked yet".to_owned(),
-        Some(1) => "Your files older than an hour are on one device".to_owned(),
-        Some(n) => format!("Your files older than an hour are on {n} devices"),
-    }
-}
-
 /// The path in the Cardinal folder of a file on this computer's disk, if
 /// it is in the folder mounted at `mount`: `People/Ana/beach.jpg`.
 pub fn in_folder(mount: &std::path::Path, file: &std::path::Path) -> Option<String> {
@@ -5596,7 +5586,7 @@ fn megabytes(bytes: u64) -> String {
 }
 
 /// "Ana, Bo and Cy".
-fn list_and(names: &[String]) -> String {
+pub fn list_and(names: &[String]) -> String {
     match names {
         [] => String::new(),
         [one] => one.clone(),
@@ -5740,6 +5730,19 @@ pub struct HostCard {
     /// every one where `after` is none.
     pub placed: bool,
     pub after: Option<String>,
+    /// It is of keeping a copy of all their things (D331), not of keeping
+    /// messages: what the offer says of it.
+    pub things: Option<Things>,
+}
+
+/// What an offer to keep a copy of someone's things says: how much at most
+/// on each device, on how many, and what the one stored for is told, in
+/// the service's words.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, Deserialize)]
+#[serde(default)]
+pub struct Things {
+    pub offer: String,
+    pub sees: String,
 }
 
 impl HostCard {
@@ -5756,9 +5759,33 @@ impl HostCard {
         matches!(self.state, CardState::Offered | CardState::Accepted)
     }
 
+    /// The same thing offered by the same side.
+    fn same_way(&self, other: &HostCard) -> bool {
+        self.mine == other.mine && self.things.is_some() == other.things.is_some()
+    }
+
+    /// What the notification of the offer says, and the person's row in
+    /// Chats while it waits for an answer.
+    pub fn told(&self) -> String {
+        match self.things {
+            Some(_) => format!("{} offers to keep a copy of your things", self.name),
+            None => host_offer_told(&self.name, self.mail),
+        }
+    }
+
+    fn preview(&self) -> &'static str {
+        match self.things {
+            Some(_) => "Offers to keep a copy of your things",
+            None => "Offers to keep your messages",
+        }
+    }
+
     /// What the card says, short and plain (design language §2).
     pub fn line(&self) -> String {
         let n = &self.name;
+        if let Some(t) = &self.things {
+            return self.things_line(t);
+        }
         match (self.mine, self.state, self.mail) {
             (false, CardState::Offered, true) => {
                 format!("{n} offers to keep your messages while you're offline.")
@@ -5789,6 +5816,35 @@ impl HostCard {
                 format!("You stopped keeping {n}'s messages")
             }
             (true, CardState::Ended, _) => format!("You no longer keep {n}'s messages"),
+        }
+    }
+
+    /// [`line`](Self::line), of keeping a copy of all their things.
+    fn things_line(&self, t: &Things) -> String {
+        let n = &self.name;
+        match (self.mine, self.state) {
+            (false, CardState::Offered) => t.offer.clone(),
+            (true, CardState::Offered) => {
+                format!("You offered to keep a copy of {n}'s things")
+            }
+            (false, CardState::Accepted) => format!("✓ {n} keeps a copy of your things"),
+            (true, CardState::Accepted) => format!("✓ You keep a copy of {n}'s things"),
+            (false, CardState::Declined) => {
+                format!("You declined {n}'s offer to keep a copy of your things")
+            }
+            (true, CardState::Declined) => {
+                format!("{n} declined your offer to keep a copy of their things")
+            }
+            (false, CardState::Ended) if !self.was_accepted => format!("{n}'s offer ended"),
+            (true, CardState::Ended) if !self.was_accepted => format!("Your offer to {n} ended"),
+            (false, CardState::Ended) if self.ended_here => {
+                format!("You stopped {n} keeping a copy of your things")
+            }
+            (false, CardState::Ended) => format!("{n} no longer keeps a copy of your things"),
+            (true, CardState::Ended) if self.ended_here => {
+                format!("You stopped keeping a copy of {n}'s things")
+            }
+            (true, CardState::Ended) => format!("You no longer keep a copy of {n}'s things"),
         }
     }
 
@@ -5927,10 +5983,52 @@ pub fn cards_from_service(list: &HostingList, me: &str) -> Option<Vec<HostCard>>
                     },
                     placed: true,
                     after: h.after.clone(),
+                    things: None,
                 }
             })
             .collect(),
     )
+}
+
+/// The cards of keeping a copy of someone's things, as `storing` gives
+/// them: each with its times and its place, as [`cards_from_service`]'s.
+pub fn cards_from_storing(list: &iface::StoringReply, me: &str) -> Vec<HostCard> {
+    let card = |s: &iface::Storing| {
+        let state = match (s.ended, s.declined, s.accepted) {
+            (true, true, _) => CardState::Declined,
+            (true, false, _) => CardState::Ended,
+            (false, _, true) => CardState::Accepted,
+            (false, _, false) => CardState::Offered,
+        };
+        HostCard {
+            who: crate::records::hex(&s.who),
+            name: s.name.clone(),
+            mine: s.mine,
+            at: s.offered_at.unwrap_or(0),
+            state,
+            mail: false,
+            ended_here: s
+                .ended_by
+                .is_some_and(|b| !me.is_empty() && crate::records::hex(&b).starts_with(me)),
+            was_accepted: s.accepted_at.is_some() || (s.accepted && !s.ended),
+            state_at: match state {
+                CardState::Accepted => s.accepted_at,
+                CardState::Declined | CardState::Ended => s.ended_at,
+                CardState::Offered => None,
+            },
+            placed: true,
+            after: s.after.map(|a| crate::records::hex(&a)),
+            // What stands is said as it is now; the rest is not told again.
+            things: Some(match state {
+                CardState::Offered => Things {
+                    offer: crate::storing::line(s),
+                    sees: s.sees.to_string(),
+                },
+                _ => Things::default(),
+            }),
+        }
+    };
+    list.storing.iter().map(card).collect()
 }
 
 /// The offers to this person in `now` that `known` did not have: told of,
@@ -5941,7 +6039,7 @@ pub fn new_offers(known: &[HostCard], now: &[HostCard]) -> Vec<HostCard> {
             c.asks()
                 && !known
                     .iter()
-                    .any(|k| k.mine == c.mine && k.at == c.at && k.is(&c.who))
+                    .any(|k| k.same_way(c) && k.at == c.at && k.is(&c.who))
         })
         .cloned()
         .collect()
@@ -5978,14 +6076,19 @@ pub fn host_cards_of<'a>(cards: &'a [HostCard], who: &str) -> Vec<&'a HostCard> 
 /// Every other card is a one-line system entry with its time.
 pub fn card_live(cards: &[&HostCard], i: usize) -> bool {
     let c = cards[i];
-    let newest = !cards[i + 1..].iter().any(|o| o.mine == c.mine);
+    let newest = !cards[i + 1..].iter().any(|o| o.same_way(c));
     newest && c.state == CardState::Offered
 }
 
-/// Whether `who` has a live offer to this person: the row's preview.
-pub fn live_offer(cards: &[HostCard], who: &str) -> bool {
+/// The live offers of `who` to this person: what the row's preview says of
+/// the newest, and how many.
+pub fn live_offer(cards: &[HostCard], who: &str) -> Option<(&'static str, u64)> {
     let of = host_cards_of(cards, who);
-    (0..of.len()).any(|i| of[i].asks() && card_live(&of, i))
+    let live: Vec<&&HostCard> = (0..of.len())
+        .filter(|i| of[*i].asks() && card_live(&of, *i))
+        .map(|i| &of[i])
+        .collect();
+    live.last().map(|c| (c.preview(), live.len() as u64))
 }
 
 /// When something happened, short, for a line in a conversation or the
@@ -9048,7 +9151,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            row_preview(&c, true),
+            row_preview(&c, Some(("Offers to keep your messages", 1))),
             ("Offers to keep your messages".to_owned(), 3)
         );
         assert_eq!(unread_words(4), "4 unread");
@@ -9810,14 +9913,6 @@ mod tests {
             ]
         );
         assert_eq!(holder_lines(None), Vec::<String>::new());
-        assert_eq!(
-            copies_line(None),
-            "No copies of your files have been checked yet"
-        );
-        assert_eq!(
-            copies_line(copies),
-            "Your files older than an hour are on one device"
-        );
         for l in holder_lines(copies) {
             for word in [
                 "host", "key", "session", "token", "identity", "space", "chunk", "lost", "fail",

@@ -29,6 +29,8 @@ use cardinal_interface::typed::Reference;
 
 #[path = "ui_steps.rs"]
 mod steps_ui;
+#[path = "ui_storing.rs"]
+pub(crate) mod storing_ui;
 
 /// How long a note stays up.
 const NOTE_FOR: u64 = 7;
@@ -114,6 +116,18 @@ struct State {
     /// devices can host someone (D87), as last listed; none from a service
     /// that cannot say.
     hosting: Option<model::HostingList>,
+    /// Who keeps a copy of whose things, and which of this person's
+    /// devices can (D331), as last listed.
+    storing: Option<iface::StoringReply>,
+    /// What `status` last said of the copies of the person's files, what
+    /// this device is called, and whether it is full with the only copy of
+    /// something (D353); and that the person has seen the last.
+    copies: Option<iface::Copies>,
+    this_device: Option<String>,
+    full: Option<crate::storing::Full>,
+    full_seen: bool,
+    /// How many copies the person wants, as `copies` last said.
+    copies_wanted: Option<iface::CopiesReply>,
     /// Each hosting as a card in the conversation, as this device saw it,
     /// and whose they are (kept under `cardinal2-gtk` in the data directory).
     host_cards: Vec<model::HostCard>,
@@ -318,7 +332,14 @@ struct FaceTile {
 
 /// What a person's hosting part was drawn from: who they are, what they
 /// are called, whether trusted, whether open, and the list.
-type HostingDrawn = (String, String, bool, bool, Option<model::HostingList>);
+type HostingDrawn = (
+    String,
+    String,
+    bool,
+    bool,
+    Option<model::HostingList>,
+    Option<iface::StoringReply>,
+);
 
 /// Whose members were drawn: the conversation, whether it is open, this
 /// person's role there, and who is in it.
@@ -643,6 +664,9 @@ struct SettingsPage {
     bluetooth_said: gtk::Label,
     /// What this device holds of each space (D85), where the service says.
     storage: adw::PreferencesGroup,
+    storage_page: adw::PreferencesPage,
+    /// Above it: how many copies there are, and for each other.
+    storing: storing_ui::Page,
     /// "Files X, history Y, log Z", in all.
     storage_total: gtk::Label,
     storage_spaces: gtk::Box,
@@ -1083,7 +1107,12 @@ fn clear(b: &gtk::Box) {
 /// A chat's row in Chats (design language §3, draft 2): the face, the name,
 /// the time of the last message, the preview, and the unread badge, named
 /// "4 unread"; the name and preview bold while unread.
-fn fill_person_row(r: &gtk::ListBoxRow, c: &Conversation, offer: bool, same: Option<&str>) {
+fn fill_person_row(
+    r: &gtk::ListBoxRow,
+    c: &Conversation,
+    offer: Option<(&str, u64)>,
+    same: Option<&str>,
+) {
     let (preview, unread) = model::row_preview(c, offer);
     let line = row(12);
     margins(&line, 6, 6);
@@ -4086,6 +4115,7 @@ fn build_settings(
         .title("Storage")
         .icon_name("drive-harddisk-symbolic")
         .build();
+    let storing = storing_ui::build(&storage_page);
     let storage = adw::PreferencesGroup::builder()
         .title("Storage on this device")
         .build();
@@ -4174,6 +4204,8 @@ fn build_settings(
             closed_too,
             bluetooth_said,
             storage,
+            storage_page,
+            storing,
             storage_total,
             storage_spaces,
             retention,
@@ -4452,6 +4484,7 @@ fn build_setup() -> (gtk::ScrolledWindow, Setup) {
          are asked next, and nothing goes on until they are right.",
         &[],
     ));
+    back.append(&label(crate::storing::WORDS_BRING, &["dim-label"]));
     let new_words = gtk::Grid::new();
     new_words.set_column_spacing(28);
     new_words.set_row_spacing(6);
@@ -4470,6 +4503,7 @@ fn build_setup() -> (gtk::ScrolledWindow, Setup) {
          them can become you. They will not be shown again.",
         &[],
     ));
+    words_page.append(&label(crate::storing::WORDS_BRING, &["dim-label"]));
     let words = gtk::Grid::new();
     words.set_column_spacing(28);
     words.set_row_spacing(6);
@@ -5132,6 +5166,12 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
             app_people: Default::default(),
             app_role: Default::default(),
             hosting: None,
+            storing: None,
+            copies: None,
+            this_device: None,
+            full: None,
+            full_seen: false,
+            copies_wanted: None,
             host_cards: Vec::new(),
             host_cards_whose: None,
             network: None,
@@ -5867,6 +5907,7 @@ fn opening_view(ui: &Rc<Ui>) {
             show(ui, View::Settings);
             ui.prefs.set_visible_page(&ui.settings.recovery_page);
         }
+        "storage" => storing_ui::open_page(ui),
         "add" => show(ui, View::Add),
         _ => {
             let about = open.strip_prefix("about:").map(|n| (n, true));
@@ -5898,8 +5939,9 @@ fn listen(ui: Rc<Ui>) {
     listen_late(&ui);
     let u = ui.clone();
     glib::timeout_add_seconds_local(DEVICES_AGAIN, move || {
-        let shown = u.state.borrow().view == View::Devices;
-        if shown && u.stack.visible_child_name().as_deref() == Some("devices") {
+        let shown = u.state.borrow().view == View::Devices
+            && u.stack.visible_child_name().as_deref() == Some("devices");
+        if shown || u.state.borrow().prefs_open {
             refresh(&u);
         }
         glib::ControlFlow::Continue
@@ -6698,6 +6740,7 @@ async fn load(ui: &Rc<Ui>) {
         .set_text(recovered.as_deref().unwrap_or(""));
     ui.recovered_files.set_visible(recovered.is_some());
     draw_trust(ui, &status);
+    storing_ui::note_status(ui, &status);
     draw_after_loss(ui, &status).await;
     look_for_new_devices(ui, &status).await;
     let view = ui.state.borrow().view.clone();
@@ -6809,10 +6852,16 @@ async fn load(ui: &Rc<Ui>) {
             .await
             .ok()
             .map(|v| model::HostingList::from(&v));
+        // Nor one that cannot store for anyone.
+        let storing = service::asked(iface::StoringArgs::new()).await.ok();
         if let (Some(h), Some(me)) = (&hosting, me.as_deref()) {
-            fold_host_cards(ui, me, h, &list);
+            fold_host_cards(ui, me, h, storing.as_ref(), &list);
         }
-        ui.state.borrow_mut().hosting = hosting;
+        {
+            let mut s = ui.state.borrow_mut();
+            s.hosting = hosting;
+            s.storing = storing;
+        }
         let rejoin: Vec<model::Rejoin> = groups
             .rejoin
             .as_ref()
@@ -6923,6 +6972,7 @@ async fn load(ui: &Rc<Ui>) {
                 .collect();
             let usage = service::asked(iface::SpaceUsageArgs::new()).await.ok();
             draw_storage(ui, usage.as_ref());
+            storing_ui::draw_page(ui).await;
             draw_hosting_list(ui);
             let approvals = service::asked(iface::ApprovalsArgs::new()).await.ok();
             draw_approvals(ui, approvals.map(|a| a.approvals));
@@ -9134,10 +9184,11 @@ fn draw_people(ui: &Rc<Ui>, list: Vec<Conversation>) {
     // reader stay where they were.
     // A group made for a call is listed with calls, not here.
     let rows: Vec<&Conversation> = list.iter().filter(|c| !c.for_call).collect();
-    let offers: Vec<bool> = {
+    let offers: Vec<Option<(&str, u64)>> = {
         let st = ui.state.borrow();
+        let of = |c: &&Conversation| model::live_offer(&st.host_cards, &c.id);
         rows.iter()
-            .map(|c| !c.is_group() && model::live_offer(&st.host_cards, &c.id))
+            .map(|c| (!c.is_group()).then(|| of(c)).flatten())
             .collect()
     };
     // Whose each matching name is, where the window knows them.
@@ -9148,7 +9199,7 @@ fn draw_people(ui: &Rc<Ui>, list: Vec<Conversation>) {
             .collect()
     };
     for (i, ((c, offer), warn)) in rows.iter().zip(&offers).zip(&sames).enumerate() {
-        let key = format!("{c:?}{offer}{warn:?}");
+        let key = format!("{c:?}{offer:?}{warn:?}");
         let at = ui.people.row_at_index(i as i32);
         let same = at.as_ref().is_some_and(|r| r.widget_name() == c.id);
         let r = match at {
@@ -10192,6 +10243,7 @@ fn draw_hosting_of(ui: &Rc<Ui>, c: &Conversation) {
         c.trusted,
         c.open(),
         list.clone(),
+        ui.state.borrow().storing.clone(),
     );
     if chat.hosting_drawn.borrow().as_ref() == Some(&key) {
         return;
@@ -10244,6 +10296,12 @@ fn draw_hosting_of(ui: &Rc<Ui>, c: &Conversation) {
         let (u, c) = (ui.clone(), c.clone());
         r.connect_activated(move |_| host_dialog(&u, &c.id, &c.name, None));
         chat.hosting_rows.insert(&r, at);
+        at += 1;
+    }
+    // Then copies of each other's things (D331).
+    for r in storing_ui::person_rows(ui, c) {
+        chat.hosting_rows.insert(&r, at);
+        at += 1;
     }
 }
 
@@ -10353,7 +10411,14 @@ fn keep_host_cards(whose: &str, cards: &[model::HostCard]) {
 
 /// Folds what `hosting` lists into the cards, kept; an offer to this person
 /// new here is told of, as a message is.
-fn fold_host_cards(ui: &Rc<Ui>, me: &str, list: &model::HostingList, people: &[Conversation]) {
+/// The same for what `storing` lists.
+fn fold_host_cards(
+    ui: &Rc<Ui>,
+    me: &str,
+    list: &model::HostingList,
+    storing: Option<&iface::StoringReply>,
+    people: &[Conversation],
+) {
     let known = {
         let mut st = ui.state.borrow_mut();
         if st.host_cards_whose.as_deref() != Some(me) {
@@ -10370,13 +10435,17 @@ fn fold_host_cards(ui: &Rc<Ui>, me: &str, list: &model::HostingList, people: &[C
         .unwrap_or(0);
     // From the service where it gives each hosting's times and place, the
     // same on every device; else as this device saw them.
-    let (cards, new) = match model::cards_from_service(list, me) {
+    let (things, mail): (Vec<_>, Vec<_>) = known.iter().cloned().partition(|c| c.things.is_some());
+    let (mut cards, mut new) = match model::cards_from_service(list, me) {
         Some(cards) => {
-            let new = model::new_offers(&known, &cards);
+            let new = model::new_offers(&mail, &cards);
             (cards, new)
         }
-        None => model::fold_host_cards(&known, list, now),
+        None => model::fold_host_cards(&mail, list, now),
     };
+    let stored = storing.map_or(things, |l| model::cards_from_storing(l, me));
+    new.extend(model::new_offers(&known, &stored));
+    cards.extend(stored);
     if cards != known {
         keep_host_cards(me, &cards);
         ui.state.borrow_mut().host_cards = cards;
@@ -10387,10 +10456,9 @@ fn fold_host_cards(ui: &Rc<Ui>, me: &str, list: &model::HostingList, people: &[C
             .find(|c| !c.is_group() && offer.is(&c.id))
             .map(|c| c.id.clone());
         if let Some(conversation) = conversation {
-            ui.notices.borrow_mut().host_offer(
-                &conversation,
-                &model::host_offer_told(&offer.name, offer.mail),
-            );
+            ui.notices
+                .borrow_mut()
+                .host_offer(&conversation, &offer.told());
         }
     }
 }
@@ -10487,7 +10555,7 @@ fn host_card_widget(ui: &Rc<Ui>, card: &model::HostCard, live: bool) -> gtk::Wid
             b.set_tooltip_text(Some("Details"));
             b.update_property(&[Property::Label(&says)]);
             let (u, card2) = (ui.clone(), card.clone());
-            b.connect_clicked(move |_| host_more_info(&u, &card2));
+            b.connect_clicked(move |_| more_info(&u, &card2));
             note_words(&b, &says);
             return b.upcast();
         }
@@ -10511,18 +10579,34 @@ fn host_card_widget(ui: &Rc<Ui>, card: &model::HostCard, live: bool) -> gtk::Wid
     line.set_hexpand(true);
     top.append(&line);
     b.append(&top);
+    // What their devices see of the person's things, before the yes.
+    if let Some(t) = &card.things {
+        icon.set_icon_name(Some("drive-multidisk-symbolic"));
+        let sees = label(&t.sees, &["dim-label", "small"]);
+        sees.set_max_width_chars(52);
+        sees.set_selectable(true);
+        sees.set_focusable(false);
+        b.append(&sees);
+    }
     let failed = label("", &["error", "small"]);
     failed.set_visible(false);
     // Small enough to sit in one row on a phone-sized window.
     let buttons = row(6);
     buttons.set_halign(gtk::Align::End);
-    let yes = gtk::Button::with_label(model::HOST_ACCEPT);
+    let things = card.things.is_some();
+    let (yes_says, no_says) = match things {
+        true => (crate::storing::YES, crate::storing::NO),
+        false => (model::HOST_ACCEPT, model::HOST_DECLINE),
+    };
+    let yes = gtk::Button::with_label(yes_says);
     yes.add_css_class("suggested-action");
     yes.update_property(&[Property::Label(&format!("Accept {}'s offer", card.name))]);
-    let no = gtk::Button::with_label(model::HOST_DECLINE);
+    let no = gtk::Button::with_label(no_says);
     no.update_property(&[Property::Label(&format!("Decline {}'s offer", card.name))]);
     let more = gtk::Button::with_label(model::HOST_MORE);
     more.add_css_class("flat");
+    // An offer to keep a copy says all of it already.
+    more.set_visible(!things);
     more.update_property(&[Property::Label(&format!(
         "More info about {}'s offer",
         card.name
@@ -10547,7 +10631,11 @@ fn host_card_widget(ui: &Rc<Ui>, card: &model::HostCard, live: bool) -> gtk::Wid
     );
     yes.connect_clicked(move |b| {
         busy(b, &a);
-        host_accept(&u, &who, &name, Some(Box::new(f.clone())));
+        let failed: Failed = Some(Box::new(f.clone()));
+        match things {
+            true => storing_ui::accept(&u, &who, &name, failed),
+            false => host_accept(&u, &who, &name, failed),
+        }
     });
     let (u, who, name, a, f) = (
         ui.clone(),
@@ -10558,15 +10646,14 @@ fn host_card_widget(ui: &Rc<Ui>, card: &model::HostCard, live: bool) -> gtk::Wid
     );
     no.connect_clicked(move |b| {
         busy(b, &a);
-        host_end(
-            &u,
-            &who,
-            model::host_declined(&name),
-            Some(Box::new(f.clone())),
-        );
+        let failed: Failed = Some(Box::new(f.clone()));
+        match things {
+            true => storing_ui::decline(&u, &who, &name, failed),
+            false => host_end(&u, &who, model::host_declined(&name), failed),
+        }
     });
     let (u, card2) = (ui.clone(), card.clone());
-    more.connect_clicked(move |_| host_more_info(&u, &card2));
+    more.connect_clicked(move |_| more_info(&u, &card2));
     for w in [&more, &no, &yes] {
         buttons.append(w);
     }
@@ -10616,6 +10703,14 @@ fn words_of(w: &gtk::Widget) -> Option<String> {
     unsafe {
         w.data::<String>("cardinal-words")
             .map(|p| p.as_ref().clone())
+    }
+}
+
+/// What a card tells of, in a dialog of its own.
+fn more_info(ui: &Rc<Ui>, card: &model::HostCard) {
+    match card.things {
+        Some(_) => storing_ui::agreement(ui, &card.who, card.mine),
+        None => host_more_info(ui, card),
     }
 }
 
@@ -11068,7 +11163,8 @@ fn host_end(ui: &Rc<Ui>, who: &str, done: String, failed: Failed) {
     // So that its card says who ended it.
     {
         let mut st = ui.state.borrow_mut();
-        for c in st.host_cards.iter_mut().filter(|c| c.stands() && c.is(who)) {
+        let theirs = |c: &&mut model::HostCard| c.stands() && c.is(who) && c.things.is_none();
+        for c in st.host_cards.iter_mut().filter(theirs) {
             c.ended_here = true;
         }
         if let Some(whose) = st.host_cards_whose.clone() {
@@ -11109,6 +11205,7 @@ fn draw_waiting(
     let ask_all = |says: &[String], answers: Vec<(&str, Vec<Answer>, Done)>| {
         let card = column(6);
         card.add_css_class("card");
+        card.add_css_class("roomy");
         margins(&card, 8, 10);
         for s in says {
             // A line given as markup says so first.
@@ -11153,6 +11250,7 @@ fn draw_waiting(
     for a in &alerts {
         let card = column(6);
         card.add_css_class("card");
+        card.add_css_class("roomy");
         margins(&card, 8, 10);
         for (i, line) in a.lines.iter().enumerate() {
             let l = label(line, &[if i == 0 { "warning" } else { "dim-label" }]);
@@ -11182,9 +11280,35 @@ fn draw_waiting(
     for line in &standing {
         let card = column(6);
         card.add_css_class("card");
+        card.add_css_class("roomy");
         margins(&card, 8, 10);
         card.append(&label(line, &["warning"]));
         ui.waiting.append(&card);
+    }
+    // This device is full and holds the only copy of something (D353): said
+    // once here, and as long as it is so in Preferences › Storage.
+    let full = {
+        let s = ui.state.borrow();
+        s.full.clone().filter(|_| !s.full_seen)
+    };
+    if let Some(f) = full {
+        let seen = |then: fn(&Rc<Ui>)| -> Done {
+            Some(Rc::new(move |u: &Rc<Ui>| {
+                u.state.borrow_mut().full_seen = true;
+                then(u);
+            }))
+        };
+        ask_all(
+            &[f.says],
+            vec![
+                (
+                    crate::storing::OPEN_STORAGE,
+                    Vec::new(),
+                    seen(storing_ui::open_page),
+                ),
+                (model::TOLD_SEEN, Vec::new(), seen(|_| {})),
+            ],
+        );
     }
     // New recovery words this device can no longer read: what the service
     // says of them, until the person says they have them on paper.
@@ -11261,6 +11385,7 @@ fn draw_waiting(
         } else {
             let card = column(6);
             card.add_css_class("card");
+            card.add_css_class("roomy");
             margins(&card, 8, 10);
             for s in &says {
                 card.append(&label(s, &[]));
@@ -11529,6 +11654,7 @@ fn draw_app_questions(ui: &Rc<Ui>, list: &[Conversation], questions: Vec<iface::
         let id = q.id;
         let card = column(6);
         card.add_css_class("card");
+        card.add_css_class("roomy");
         margins(&card, 8, 10);
         let (what, by) = model::app_question_lines(&q);
         card.append(&label(&what, &[]));
@@ -11918,6 +12044,7 @@ type CardAct = Rc<dyn Fn(&gtk::Button)>;
 fn waiting_card(ui: &Rc<Ui>, says: &[String], answers: Vec<(&str, CardAct)>) {
     let card = column(6);
     card.add_css_class("card");
+    card.add_css_class("roomy");
     margins(&card, 8, 10);
     for s in says {
         card.append(&label(s, &[]));
@@ -12806,6 +12933,7 @@ fn draw_new_devices(ui: &Rc<Ui>, groups: &[Conversation]) {
         }
         let card = column(6);
         card.add_css_class("card");
+        card.add_css_class("roomy");
         margins(&card, 8, 10);
         card.append(&label(&model::new_device_question(&d.name), &[]));
         let mut ticks: Vec<(gtk::CheckButton, [u8; 32], model::Reach)> = Vec::new();
@@ -16854,7 +16982,7 @@ fn connect_recovering(ui: &Rc<Ui>) {
 }
 
 fn draw_devices(ui: &Rc<Ui>, status: &iface::StatusReply) {
-    let mut copies = vec![model::copies_line(status.copies.as_ref())];
+    let mut copies = vec![crate::storing::enough(status.copies.as_ref()).says];
     copies.extend(model::holder_lines(status.copies.as_ref()));
     ui.devices.copies.set_text(&copies.join("\n"));
     clear(&ui.devices.list);
@@ -17137,6 +17265,7 @@ fn review_card(
 ) -> gtk::Box {
     let card = column(6);
     card.add_css_class("card");
+    card.add_css_class("roomy");
     margins(&card, 8, 10);
     card.append(&label(&r.name, &["heading"]));
     if let Some(note) = &r.note {
@@ -19848,6 +19977,7 @@ fn connect(ui: &Rc<Ui>) {
         let mode = model::bluetooth_mode(true, s.is_active());
         set_switch(&u, bluetooth_set(mode))
     });
+    storing_ui::connect(ui);
     // Storage (D85): emptying all history now, and how long it is kept.
     let u = ui.clone();
     ui.settings

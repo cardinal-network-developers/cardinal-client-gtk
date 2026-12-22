@@ -332,7 +332,8 @@ fn said(r: &api::Refused) -> String {
     if r.status == api::UNKNOWN_REQUEST {
         UNKNOWN_HERE.to_owned()
     } else {
-        r.why.clone()
+        // Wherever the 24 words are typed, a slip in them is said alike.
+        crate::storing::words_refused(&r.why)
     }
 }
 

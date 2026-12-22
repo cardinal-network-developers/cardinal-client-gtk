@@ -215,6 +215,9 @@ pub(super) fn build(steps_: &gtk::Stack) -> Pages {
     );
     wide(&how);
     restoring.append(&how);
+    let how = label(crate::storing::WORDS_BRING, &["dim-label"]);
+    wide(&how);
+    restoring.append(&how);
     let entry = |placeholder: &str, name: &str| {
         let e = gtk::Entry::new();
         e.set_placeholder_text(Some(placeholder));
