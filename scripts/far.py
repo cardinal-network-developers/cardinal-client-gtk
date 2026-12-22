@@ -3,19 +3,19 @@
 (D348, hosts.md "A helper who is far away", clients.md "Contacts").
 
 Ana's phone and Bo's are each behind a router that lets nobody in
-(scripts/nat.py), so neither reaches the other. Daniel, a friend whose
+(scripts/nat.py), so neither reaches the other. Dora, a friend whose
 always-on device hosts Ana, does not know Bo.
 
 - Ana makes an invitation in her window. It says that it works while they
-  are near each other, and what Daniel's device could do, with who sees its
+  are near each other, and what Dora's device could do, with who sees its
   address; Make it work from anywhere makes it again, and it says it works
-  from anywhere, through Daniel's. Made once more, it is asked again:
+  from anywhere, through Dora's. Made once more, it is asked again:
   nothing is remembered.
 - Ana's device goes off. Bo's window, given the invitation, says nobody at
   the other end is on, and keeps trying: with Stop, which ends it, and so
   does leaving the page; and it waits as long as the page is open: Ana's
   device comes on, and they are connected with nothing pressed, and talk.
-  Daniel knows nobody new.
+  Dora knows nobody new.
 
 Judged by what the services hold and by what the windows show. Same
 isolation as scene.py.
@@ -43,9 +43,9 @@ call.OUT = OUT
 MAIN = "Cardinal Contact"
 # model::NEARBY_ONLY, invite_reach, NOBODY_ON.
 NEARBY = "This works while you are near each other, or on the same network."
-OFFER = ("Daniel's always-on device can bring them to you from anywhere. Whoever you send this to can see "
+OFFER = ("Dora's always-on device can bring them to you from anywhere. Whoever you send this to can see "
          "its address.")
-THROUGH = "This works from anywhere, through Daniel's always-on device."
+THROUGH = "This works from anywhere, through Dora's always-on device."
 ANYWHERE = "Make it work from anywhere"
 NOBODY_ON = "Nobody at the other end is on right now. Keep this open, and it goes on trying."
 # Their interfaces: a local network and nothing else (debug builds only).
@@ -71,14 +71,14 @@ def texts(p, who):
     return [m["text"] for m in p.ask({"cmd": "messages", "who": who}).get("messages") or []]
 
 
-def hosted(daniel, ana):
-    """Daniel's device is always on, and hosts Ana."""
-    daniel.cli("host", "--address", f"127.0.0.1:{daniel.port}")
-    daniel.ask({"cmd": "conditions", "plugged_in": True, "metered": False})
-    meet(daniel, ana)
-    daniel.cli("hosting", "offer", ana.name)
+def hosted(dora, ana):
+    """Dora's device is always on, and hosts Ana."""
+    dora.cli("host", "--address", f"127.0.0.1:{dora.port}")
+    dora.ask({"cmd": "conditions", "plugged_in": True, "metered": False})
+    meet(dora, ana)
+    dora.cli("hosting", "offer", ana.name)
     until(lambda: ana.ask({"cmd": "hosting"})["hosting"], f"{ana.name} hears of the offer", 30)
-    ana.cli("hosting", "accept", "Daniel")
+    ana.cli("hosting", "accept", "Dora")
 
 
 def invited(n):
@@ -91,13 +91,13 @@ def main():
     root = tempfile.mkdtemp(prefix="cf", dir=scene.TMP)
     everyone, screens, nats = [], [], []
     try:
-        for name in ("Daniel", "Ana", "Bo"):
+        for name in ("Dora", "Ana", "Bo"):
             p = Person(root, name, env=QUICK)
             everyone.append(p)
             p.cli("init", "--yes", "--name", name)
             until(lambda: p.ask({"cmd": "status"}).get("mounted"), f"{name} mounts", 60)
-        daniel, ana, bo = everyone
-        hosted(daniel, ana)
+        dora, ana, bo = everyone
+        hosted(dora, ana)
         nats = [Nat(), Nat()]
         for p, nat in zip((ana, bo), nats):
             p.stop()
@@ -105,18 +105,18 @@ def main():
 
         a = window(":101", ana, root, "add")
         screens.append(a)
-        # Her device is in touch with Daniel's a moment after it starts.
+        # Her device is in touch with Dora's a moment after it starts.
         until(lambda: ana.ask({"cmd": "invite", "address": f"127.0.0.1:{ana.port}"}).get("could_pass_on"),
-              "Daniel's device can be asked", 60)
+              "Dora's device can be asked", 60)
         before = len(ana.ask({"cmd": "invitations"})["invitations"])
         # The address is typed, as this service listens on loopback alone.
         tap(a, "Invite someone", MAIN)
-        check("under the invitation: what Daniel's device could do, and who sees its address",
+        check("under the invitation: what Dora's device could do, and who sees its address",
               until_true(lambda: OFFER in lines(a) and found(a, ANYWHERE), 20) or print("  ", lines(a)))
         time.sleep(0.5)
         a.shot("far-1-offered.png")
         tap(a, ANYWHERE)
-        check("on her yes it works from anywhere, through Daniel's",
+        check("on her yes it works from anywhere, through Dora's",
               until_true(lambda: THROUGH in lines(a) and not found(a, ANYWHERE), 20) or print("  ", lines(a)))
         check("made again: another invitation",
               len(ana.ask({"cmd": "invitations"})["invitations"]) == before + 2)
@@ -169,7 +169,7 @@ def main():
         check("they talk, each behind their router",
               until_true(lambda: "hello from here" in texts(bo, "Ana")
                          and "hello from there" in texts(ana, "Bo"), 90))
-        check("Daniel, who passed Bo on, knows nobody new", not knows(daniel, "Bo"))
+        check("Dora, who passed Bo on, knows nobody new", not knows(dora, "Bo"))
 
         # With nobody to pass anyone on: only the two near each other.
         eve = Person(root, "Eve", listen="0.0.0.0", env={"CARDINAL2_TEST_INTERFACES": HOME})

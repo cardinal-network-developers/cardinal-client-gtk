@@ -246,6 +246,8 @@ def main():
         check("which leads to the review, with the change first, Keep and Not me",
               until_true(lambda: waits in lines(n, REVIEW) and found(n, "Keep", REVIEW)
                          and found(n, "Not me", REVIEW), 20) or print("  ", lines(n, REVIEW)))
+        check("and not a second time, as what the phone did last",
+              not any("Moved it" in x for x in lines(n, REVIEW)) or print("  ", lines(n, REVIEW)))
         time.sleep(1)
         n.shot("review-4b-change.png")
         tap(n, "Not me", REVIEW)

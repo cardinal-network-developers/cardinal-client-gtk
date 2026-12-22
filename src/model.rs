@@ -2093,6 +2093,17 @@ pub const JOURNAL_NOTE: &str =
     "The people your old devices noted, and how far you had read. Until \
      you keep them, the people only they noted are marked so.";
 
+/// The id by which `review` lists an entry that wrote no message: that of
+/// the first node it could make, the first 16 bytes of
+/// `BLAKE3(entry id || 0)`, and not the start of the entry's own id.
+fn first_made(entry: &[u8; 32]) -> [u8; 16] {
+    let mut h = blake3::Hasher::new();
+    h.update(entry).update(&[0]);
+    let mut id = [0; 16];
+    id.copy_from_slice(&h.finalize().as_bytes()[..16]);
+    id
+}
+
 /// [`ReviewShown`] of one space `review` lists; `journal` where this device
 /// knows it to be the person's journal.
 pub fn review_shown(r: &iface::Review, journal: bool, now: &glib::DateTime) -> ReviewShown {
@@ -2114,7 +2125,7 @@ pub fn review_shown(r: &iface::Review, journal: bool, now: &glib::DateTime) -> R
         // once more, as what the device did last.
         let above = |id: &[u8; 16]| {
             let mut all = r.changes.iter().flatten().filter_map(|c| c.id);
-            all.any(|c| c.starts_with(id))
+            all.any(|c| first_made(&c) == *id)
         };
         r.latest
             .iter()
@@ -10935,12 +10946,15 @@ mod tests {
         );
         assert_eq!(shown.note, None, "the change says what there is");
         // What the device did last is not said twice.
-        let last = |id: u8, text: &str| iface::Message {
-            id: [id; 16],
-            ..review_message(id, text, true)
+        let last = |id: [u8; 16], text: &str| iface::Message {
+            id,
+            ..review_message(1, text, true)
         };
         let r = iface::Review {
-            latest: vec![last(1, "Moved it"), last(2, "see you there")],
+            latest: vec![
+                last(first_made(&[1; 32]), "Moved it"),
+                last([1; 16], "see you there"),
+            ],
             ..r
         };
         let shown = review_shown(&r, false, &now);
