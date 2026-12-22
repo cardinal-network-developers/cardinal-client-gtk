@@ -410,7 +410,8 @@ def main():
         mark = server.mark()
         sam_says("After the restart")
         until(lambda: server.notes(mark), "a notification after the restart", 10)
-        check("while what is new is", server.notes(mark)[0]["body"] == "After the restart")
+        check("while what is new is", server.notes(mark)[0]["body"] == "After the restart"
+              or print("  told of:", server.notes(mark)))
     finally:
         for p in procs:
             if p.poll() is None:

@@ -272,8 +272,12 @@ fn draw_wanted(ui: &Rc<Ui>, now: Option<iface::CopiesReply>) {
         return;
     };
     p.drawing.set(true);
-    p.wanted.set_value(r.copies as f64);
-    p.away.set_value(r.away as f64);
+    for (n, now) in [(&p.wanted, r.copies), (&p.away, r.away)] {
+        // Set again to what it is, it would write over what is being typed.
+        if n.value() as u64 != now {
+            n.set_value(now as f64);
+        }
+    }
     p.drawing.set(false);
     p.wanted_row
         .set_subtitle(&storing::chosen_line(r.copies_chosen, storing::WANTED_WHY));
