@@ -5042,6 +5042,9 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
     ));
     one_pane.add_setter(&split, "collapsed", Some(&true.to_value()));
     one_pane.add_setter(&chat.panel, "collapsed", Some(&true.to_value()));
+    // Its least width is in sp: in large text it would be wider than a
+    // narrow window, and the page under it with it.
+    one_pane.add_setter(&chat.panel, "min-sidebar-width", Some(&230f64.to_value()));
     one_pane.add_setter(&files.by_time, "visible", Some(&false.to_value()));
     one_pane.add_setter(&head_actions, "visible", Some(&false.to_value()));
     window.add_breakpoint(one_pane.clone());
@@ -16996,7 +16999,10 @@ fn draw_devices(ui: &Rc<Ui>, status: &iface::StatusReply) {
         let words = column(0);
         words.set_hexpand(true);
         words.append(&one_line(&d.name, &["heading"]));
-        words.append(&one_line(d.note, &["dim-label", "small"]));
+        let seen = if d.online { "Online" } else { "Offline" };
+        let note = [d.note, seen].into_iter().filter(|s| !s.is_empty());
+        let note = note.collect::<Vec<_>>().join(" · ");
+        words.append(&one_line(&note, &["dim-label", "small"]));
         if let Some(says) = &d.unreadable {
             words.append(&label(says, &["warning", "small"]));
         }
@@ -17012,36 +17018,35 @@ fn draw_devices(ui: &Rc<Ui>, status: &iface::StatusReply) {
                 words.append(&label(&says, &[class, "small"]));
             }
         }
+        // Under the words, which keep the whole width in large text and on
+        // a narrow window.
+        let buttons = row(4);
+        words.append(&buttons);
         inner.append(&words);
-        let seen = if d.online { "Online" } else { "Offline" };
-        inner.append(&one_line(seen, &["dim-label", "small"]));
         let name = d.name.clone();
         let rename = gtk::Button::with_label("Rename");
         rename.add_css_class("flat");
-        rename.set_valign(gtk::Align::Center);
         rename.update_property(&[Property::Label(&format!("Rename {name}"))]);
         let (u, key) = (ui.clone(), d.key.clone());
         rename.connect_clicked(move |_| rename_device(&u, &key, &name));
-        inner.append(&rename);
+        buttons.append(&rename);
         // This device, removed by a recovery it has not heard of, pairs
         // again on the person's word (D268).
         if d.this {
             let again = gtk::Button::with_label(steps_ui::PAIR_AGAIN);
             again.add_css_class("flat");
-            again.set_valign(gtk::Align::Center);
             let u = ui.clone();
             again.connect_clicked(move |_| steps_ui::ask_pair_again(&u));
-            inner.append(&again);
+            buttons.append(&again);
         }
         // Another of the person's devices can be removed from here.
         if !d.this {
             let remove = gtk::Button::with_label(model::REMOVE_DEVICE);
             remove.add_css_class("flat");
-            remove.set_valign(gtk::Align::Center);
             remove.update_property(&[Property::Label(&format!("Remove {}", d.name))]);
             let (u, key, name) = (ui.clone(), d.key.clone(), d.name.clone());
             remove.connect_clicked(move |_| remove_device(&u, &key, &name));
-            inner.append(&remove);
+            buttons.append(&remove);
         }
         line.append(&inner);
         ui.devices.list.append(&line);
