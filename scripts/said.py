@@ -111,7 +111,7 @@ PHONE = {"key": "9405" * 4, "name": "phone", "online": True, "power": "admin", "
          "old_software": True}
 CHOIR_DATES, SHIFTS = "c401" * 16, "5417" * 16
 QUESTION = {"asks": "space", "id": 7, "name": "Calendar", "program": "/usr/bin/cardinal-calendar",
-            "what": "Calendar wants to see a calendar: Choir dates, Ben's shifts. Only the one you "
+            "what": "Calendar wants to see something of yours: Choir dates, Ben's shifts. Only the one you "
                     "pick. Any program on this device could read all of your Cardinal data.",
             "spaces": [{"name": "Choir dates", "space": CHOIR_DATES},
                        {"name": "Ben's shifts", "space": SHIFTS}]}

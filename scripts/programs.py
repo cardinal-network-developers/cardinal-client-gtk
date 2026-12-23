@@ -25,7 +25,11 @@ own (scripts/program.py), at Ana's application interface:
 - Ben's program shares Picnic with Ana, who joins it in the window: it is
   given to her program with no second question, and Preferences › Programs
   lists it beside the approvals (`app-taken`), with Revoke and Leave…;
-  Revoke withdraws it, and Leave takes her out of it (`app-leave`).
+  Revoke withdraws it, and Leave takes her out of it (`app-leave`), saying
+  what happens for Ben; one her own program started is left from what is
+  allowed, where nobody else is in it;
+- first of all, with no contacts yet, a share says why nobody can be
+  picked, with Invite someone.
 
 Same isolation as scene.py.
 
@@ -329,7 +333,7 @@ def long_link(ana, prog):
     check("Don't send: nothing sent", r.get(0) == 0 and r.get(2) is None)
 
 
-def taken(ana, ben, log):
+def taken(ana, ben, log, prog):
     """D320, D321: Ben's program shares Picnic; Ana joins it in the window."""
     bprog = program.Program(ben)
     picnic = program.start(ben, bprog, "Picnic")
@@ -359,7 +363,8 @@ def taken(ana, ben, log):
     check("Revoke withdraws it: no program is given it", listed[0]["programs"] == [])
     check("and the list says so", says("Guests. Revoked: no program is given it.", None))
     tap("Leave Picnic", window=None)
-    check("Leave… asks first", says("Leave Picnic?", None, 10))
+    check("Leave… asks first, and says what happens for Ben", says("Leave Picnic?", None, 10)
+          and any(l.endswith("Ben keeps it and sees that you left.") for l in guardians.lines(W)))
     tap("Leave", window=None)
     check("and Leave takes Ana out of Picnic, as Ben's program sees",
           guardians.until_true(lambda: any(m[1] == "Ana" and m[3] for m in bprog.members(picnic)), 60))
@@ -375,8 +380,41 @@ def taken(ana, ben, log):
     if any(t["space"] == listed[0]["space"] and not t["name"]
            for t in ana.ask({"cmd": "app-taken"})["taken"] or []):
         print("KNOWN node 2717543: app-taken gives a space left no name", flush=True)
+    # One her own program started, which no one else is in: under what is
+    # allowed, by its name, with Leave… too.
+    check("one her own program started has Leave…, over what is allowed", shows("Leave Diary", None))
+    tap("Leave Diary", window=None)
+    check("and says that nobody else is in it", says("Leave Diary?", None, 10)
+          and any(l.startswith("Nobody else is in it.") for l in guardians.lines(W)))
+    shot("gtk2-19-leave-own.png")
+    tap("Leave", window=None)
+    check("and is left: no program is given it",
+          guardians.until_true(lambda: "Diary" not in [s.get(2) for s in prog.spaces()], 15))
+    check("its approval says that she is no longer in it", says("Something you are no longer in", None))
     key("Escape")
     bprog.close()
+
+
+def nobody_yet(ana, prog):
+    """A share with no contacts: why nobody can be picked, and Invite
+    someone, in place of a Share that cannot be pressed."""
+    diary = program.start(ana, prog, "Diary", answer=lambda q: (
+        check("a question to start something names it, in a sentence that holds for any application",
+              says(q["what"]) and "wants to start" in q["what"] and "Diary" in q["what"]),
+        tap("Allow")))
+    prog.send({0: program.SHARE, 1: diary})
+    program.question(ana, "share")
+    check("with no contacts, a share says why there is nobody to pick",
+          says("You have no contacts yet, so there is nobody to share it with. Invite someone, and share it once "
+               "they are here."))
+    check("and offers no Share", not guardians.found(W, "Share", MAIN, sensitive=False) and shows("Not now"))
+    shot("gtk2-19-nobody.png")
+    tap("Invite someone")
+    check("Invite someone answers it, and opens the invitation",
+          prog.recv().get(0) == 0
+          and says("There are no usernames here. You meet by passing an invitation."))
+    shot("gtk2-19-nobody-invite.png")
+    key("Escape")
 
 
 def main():
@@ -386,11 +424,6 @@ def main():
     try:
         ana, ben = fresh(root, "Ana"), fresh(root, "Ben")
         people = [ana, ben]
-        code = ben.ask({"cmd": "invite", "address": f"127.0.0.1:{ben.port}", "name": "Ben"})["code"]
-        ana.cli("accept", code, "--name", "Ben")
-        until(lambda: any(c["name"] == "Ana" for c in ben.ask({"cmd": "contacts"})["contacts"]),
-              "Ben lists Ana", 30)
-        ben.ask({"cmd": "contact", "who": "Ana", "name": "Ana"})
         opened = handler(root)
 
         xvfb = subprocess.Popen(["Xvfb", DISPLAY, "-screen", "0", "1120x720x24", "-nolisten", "tcp"],
@@ -402,9 +435,16 @@ def main():
         client = window(root, ana.sock, log)
         prog = program.Program(ana)
         progs.append(prog)
+        nobody_yet(ana, prog)
+        code = ben.ask({"cmd": "invite", "address": f"127.0.0.1:{ben.port}", "name": "Ben"})["code"]
+        ana.cli("accept", code, "--name", "Ben")
+        until(lambda: any(c["name"] == "Ana" for c in ben.ask({"cmd": "contacts"})["contacts"]),
+              "Ben lists Ana", 30)
+        ben.ask({"cmd": "contact", "who": "Ana", "name": "Ana"})
+        tap("Ben")
         changes(ana, ben, prog)
         proposals(root, ana, ben, prog, opened)
-        taken(ana, ben, log)
+        taken(ana, ben, log, prog)
         check("the window stays up", client.poll() is None)
     finally:
         for p in progs:

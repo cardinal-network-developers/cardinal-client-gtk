@@ -373,8 +373,41 @@ pub fn leave_title(name: &str) -> String {
     format!("Leave {name}?")
 }
 
-pub const LEAVE_SAYS: &str = "What is changed in it stops coming to you, and the others see \
-    that you left. Your programs are no longer given it.";
+/// What leaving does, for this person and for whoever else is in it,
+/// `others` by the names they are seen by.
+pub fn leave_says(others: &[String]) -> String {
+    match others {
+        [] => "Nobody else is in it. Once you leave, no program of yours is given it, on any of \
+               your devices, and you cannot get it back."
+            .to_owned(),
+        _ => format!(
+            "What is changed in it stops coming to you, and your programs are no longer given \
+             it, on any of your devices. {} {} it and {} that you left.",
+            model::and_list(others),
+            if others.len() == 1 { "keeps" } else { "keep" },
+            if others.len() == 1 { "sees" } else { "see" },
+        ),
+    }
+}
+
+/// Over the approvals of a space the person is in no more, which has no
+/// name of theirs then: the service gives the start of its id.
+pub const NOT_IN_IT: &str = "Something you are no longer in";
+
+/// Over the approvals of a space: `covers`, the person's name for it.
+pub fn approved_heading(covers: &str, space: Option<[u8; 32]>, mine: bool) -> &str {
+    match space {
+        Some(s) if !mine && !covers.is_empty() && hex::encode(s).starts_with(covers) => NOT_IN_IT,
+        _ => covers,
+    }
+}
+
+/// Of a share, where the person has no contacts: why there is nobody to
+/// pick, and what to do.
+pub const NOBODY_TO_SHARE_WITH: &str = "You have no contacts yet, so there is nobody to share it \
+    with. Invite someone, and share it once they are here.";
+pub const INVITE_SOMEONE: &str = "Invite someone";
+pub const NOT_NOW: &str = "Not now";
 
 /// Said once it is left: whom leaving made admins, where any.
 pub fn left_line(name: &str, admins: &[String]) -> String {
@@ -478,6 +511,25 @@ mod tests {
         assert_eq!(yes_words(&question("share")), model::APP_SHARE);
         assert_eq!(yes_words(&question("propose")), PROPOSE_CHOOSE);
         assert_eq!(no_words(&question("propose")), PROPOSE_NO);
+    }
+
+    #[test]
+    fn leaving_says_what_happens_for_the_others() {
+        assert!(leave_says(&[]).starts_with("Nobody else is in it."));
+        assert!(leave_says(&["Ben".into()]).ends_with("Ben keeps it and sees that you left."));
+        assert!(leave_says(&["Ben".into(), "Cy".into()])
+            .ends_with("Ben and Cy keep it and see that you left."));
+        let start = hex::encode([7; 8]);
+        assert_eq!(approved_heading(&start, Some([7; 32]), false), NOT_IN_IT);
+        assert_eq!(
+            approved_heading("Shopping", Some([7; 32]), false),
+            "Shopping"
+        );
+        assert_eq!(
+            approved_heading("Shopping", Some([7; 32]), true),
+            "Shopping"
+        );
+        assert_eq!(approved_heading("old", None, false), "old");
     }
 
     /// D318: a group is said to be one where it is listed to pick.

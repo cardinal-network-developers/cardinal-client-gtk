@@ -639,6 +639,9 @@ struct Devices {
     drawn: RefCell<String>,
 }
 
+/// The approvals last drawn, and which of their spaces the person may leave.
+type ApprovalsDrawn = (Vec<iface::ApprovalShown>, Vec<[u8; 32]>);
+
 /// Network settings and the read-marker setting.
 struct SettingsPage {
     /// The page of guardians, for a test or a link to open on.
@@ -686,7 +689,7 @@ struct SettingsPage {
     /// The programs the person allowed, by what each may see (D105).
     approvals: adw::PreferencesGroup,
     approvals_list: gtk::Box,
-    approvals_drawn: RefCell<Option<Vec<iface::ApprovalShown>>>,
+    approvals_drawn: RefCell<Option<ApprovalsDrawn>>,
     /// Beside them, what the person joined for their programs (D320), with
     /// Revoke and Leave (D321).
     taken: adw::PreferencesGroup,
@@ -6979,9 +6982,24 @@ async fn load(ui: &Rc<Ui>) {
             storing_ui::draw_page(ui).await;
             draw_hosting_list(ui);
             let approvals = service::asked(iface::ApprovalsArgs::new()).await.ok();
-            draw_approvals(ui, approvals.map(|a| a.approvals));
+            let approvals = approvals.map(|a| a.approvals);
             let taken = service::asked(iface::AppTakenArgs::new()).await.ok();
-            draw_taken(ui, taken.map(|t| t.taken));
+            let taken = taken.map(|t| t.taken);
+            // Leave… stands over what a program started or was given here,
+            // where the person is in it still, and once: what they joined
+            // has its own.
+            let mut mine: Vec<[u8; 32]> = Vec::new();
+            for space in approvals.iter().flatten().filter_map(|a| a.space) {
+                let joined = |t: &iface::AppTaken| t.space == space && t.left != Some(true);
+                if !mine.contains(&space)
+                    && !taken.iter().flatten().any(joined)
+                    && service::asked(app_members(&space)).await.is_ok()
+                {
+                    mine.push(space);
+                }
+            }
+            draw_approvals(ui, approvals, mine);
+            draw_taken(ui, taken);
             load_app_members(ui).await;
         }
     }
@@ -11654,8 +11672,14 @@ fn draw_app_questions(ui: &Rc<Ui>, list: &[Conversation], questions: Vec<iface::
         s.app_people.retain(|q, _| ids.contains(q));
         s.app_role.retain(|q, _| ids.contains(q));
     }
+    // Nobody to share with: said, with Invite someone in place of a
+    // Share that could not be pressed.
+    let nobody = !list
+        .iter()
+        .any(|c| !c.is_group() && c.open() && c.chat.person().is_some());
     for q in questions {
         let id = q.id;
+        let nobody = nobody && &*q.asks == "share";
         let card = column(6);
         card.add_css_class("card");
         card.add_css_class("roomy");
@@ -11709,6 +11733,9 @@ fn draw_app_questions(ui: &Rc<Ui>, list: &[Conversation], questions: Vec<iface::
                     });
                     card.append(&pick);
                 }
+            }
+            "share" if nobody => {
+                card.append(&label(programs::NOBODY_TO_SHARE_WITH, &[]));
             }
             "share" => {
                 card.append(&label(model::APP_WITH, &["heading"]));
@@ -11813,13 +11840,29 @@ fn draw_app_questions(ui: &Rc<Ui>, list: &[Conversation], questions: Vec<iface::
             };
             answer_app(&u, args);
         });
-        let no = gtk::Button::with_label(programs::no_words(&q));
+        let no = gtk::Button::with_label(if nobody {
+            programs::NOT_NOW
+        } else {
+            programs::no_words(&q)
+        });
         let u = ui.clone();
         no.connect_clicked(move |b| {
             b.set_sensitive(false);
             answer_app(&u, app_answer(id, false, None, &[], None));
         });
-        buttons.append(&allow);
+        if nobody {
+            let invite = gtk::Button::with_label(programs::INVITE_SOMEONE);
+            invite.add_css_class("suggested-action");
+            let u = ui.clone();
+            invite.connect_clicked(move |b| {
+                b.set_sensitive(false);
+                answer_app(&u, app_answer(id, false, None, &[], None));
+                gio::prelude::ActionGroupExt::activate_action(&u.app, "invite", None);
+            });
+            buttons.append(&invite);
+        } else {
+            buttons.append(&allow);
+        }
         buttons.append(&no);
         card.append(&buttons);
         ui.waiting.append(&card);
@@ -12522,15 +12565,16 @@ fn answer_app(ui: &Rc<Ui>, args: iface::AppAnswerArgs) {
 /// Preferences › Programs: every approval of the person's, on every
 /// device, under what it covers (D105), each with Revoke while it stands.
 /// Drawn again only when it changes. A service that cannot list them
-/// shows nothing.
-fn draw_approvals(ui: &Rc<Ui>, all: Option<Vec<iface::ApprovalShown>>) {
+/// shows nothing. Those `mine` the person may leave from here.
+fn draw_approvals(ui: &Rc<Ui>, all: Option<Vec<iface::ApprovalShown>>, mine: Vec<[u8; 32]>) {
     let p = &ui.settings;
     p.approvals.set_visible(all.is_some());
-    let all = all.unwrap_or_default();
-    if p.approvals_drawn.borrow().as_ref() == Some(&all) {
+    let now = (all.unwrap_or_default(), mine);
+    if p.approvals_drawn.borrow().as_ref() == Some(&now) {
         return;
     }
-    *p.approvals_drawn.borrow_mut() = Some(all.clone());
+    *p.approvals_drawn.borrow_mut() = Some(now.clone());
+    let (all, mine) = now;
     clear_unfocused(ui, &p.approvals_list);
     if all.is_empty() {
         let none = label(model::APPROVALS_NONE, &["dim-label"]);
@@ -12538,9 +12582,26 @@ fn draw_approvals(ui: &Rc<Ui>, all: Option<Vec<iface::ApprovalShown>>) {
         p.approvals_list.append(&none);
     }
     for (covers, approvals) in model::approvals_by_space(&all) {
-        let head = label(&covers, &["heading"]);
+        let space = approvals.first().and_then(|a| a.space);
+        let leaves = space.filter(|s| mine.contains(s));
+        let top = row(8);
+        let joined = p
+            .taken_drawn
+            .borrow()
+            .iter()
+            .flatten()
+            .any(|t| Some(t.space) == space && t.left != Some(true));
+        let head = label(
+            programs::approved_heading(&covers, space, leaves.is_some() || joined),
+            &["heading"],
+        );
         head.set_selectable(true);
-        p.approvals_list.append(&head);
+        head.set_hexpand(true);
+        top.append(&head);
+        if let Some(space) = leaves {
+            top.append(&leave_button(ui, space, &covers));
+        }
+        p.approvals_list.append(&top);
         for a in approvals {
             let line = row(8);
             let words = column(2);
@@ -12646,16 +12707,7 @@ fn draw_taken(ui: &Rc<Ui>, all: Option<Vec<iface::AppTaken>>) {
             let (u, space, name) = (ui.clone(), t.space, named.clone());
             members.connect_clicked(move |_| app_members_dialog(&u, space, &name));
             line.append(&members);
-            let leave = gtk::Button::with_label(programs::TAKEN_LEAVE);
-            leave.add_css_class("flat");
-            leave.add_css_class("error");
-            leave.set_valign(gtk::Align::Center);
-            let tells = format!("Leave {named}");
-            leave.update_property(&[Property::Label(&tells)]);
-            note_words(&leave, &tells);
-            let (u, space, name) = (ui.clone(), t.space, named.clone());
-            leave.connect_clicked(move |_| ask_leave_app(&u, space, &name));
-            line.append(&leave);
+            line.append(&leave_button(ui, t.space, &named));
         }
         p.taken_list.append(&line);
     }
@@ -12828,11 +12880,43 @@ pub(crate) fn app_members(space: &[u8; 32]) -> iface::AppMembersArgs {
     }
 }
 
-/// Leaving an application's space (D321), asked first.
-fn ask_leave_app(ui: &Rc<Ui>, space: [u8; 32], name: &str) {
+/// Leave…, beside an application's space the person is in.
+fn leave_button(ui: &Rc<Ui>, space: [u8; 32], name: &str) -> gtk::Button {
+    let leave = gtk::Button::with_label(programs::TAKEN_LEAVE);
+    leave.add_css_class("flat");
+    leave.add_css_class("error");
+    leave.set_valign(gtk::Align::Center);
+    let tells = format!("Leave {name}");
+    leave.update_property(&[Property::Label(&tells)]);
+    note_words(&leave, &tells);
+    let (u, name) = (ui.clone(), name.to_owned());
+    leave.connect_clicked(move |_| {
+        let (u, name) = (u.clone(), name.clone());
+        glib::spawn_future_local(async move {
+            // Who else is in it: leaving means something else to each.
+            match service::asked(app_members(&space)).await {
+                Ok(r) => {
+                    let others: Vec<String> = r
+                        .members
+                        .iter()
+                        .filter(|m| !m.you && model::still_in(m))
+                        .map(|m| m.name.clone())
+                        .collect();
+                    ask_leave_app(&u, space, &name, &others);
+                }
+                Err(e) => say(&u, &e, None),
+            }
+        });
+    });
+    leave
+}
+
+/// Leaving an application's space (D321), asked first, with what it does
+/// for the `others` in it.
+fn ask_leave_app(ui: &Rc<Ui>, space: [u8; 32], name: &str, others: &[String]) {
     let d = adw::AlertDialog::new(
         Some(&programs::leave_title(name)),
-        Some(programs::LEAVE_SAYS),
+        Some(&programs::leave_says(others)),
     );
     d.add_response("cancel", "Cancel");
     d.add_response("leave", programs::LEAVE);
