@@ -170,6 +170,17 @@ def main():
         check("Join takes it: offered no longer",
               until_true(lambda: not any(o.get("handed_on") for o in
                                          ana.ask({"cmd": "app-offers"}).get("offers") or []), 60))
+        # What she joined and what her programs keep are told apart by the id
+        # a space has now (D366): the one taken on is in one of them.
+        a.xdo("mousemove", 400, 400, "click", 1)
+        a.xdo("key", "ctrl+comma")
+        tap(a, "Programs")
+        check("Preferences › Programs lists the one taken on once",
+              until_true(lambda: len(found(a, "Leave Boats")) == 1, 20)
+              or print("  ", [w["words"] for w in found(a, "Leave Boats")]))
+        time.sleep(1)
+        a.shot("gtk2-20-listed-once.png")
+        check("and once still", len(found(a, "Leave Boats")) == 1)
         check("the window stays up", a.client.poll() is None)
     except SystemExit as stopped:
         check(f"stopped: {stopped.code}", False)
