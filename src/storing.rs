@@ -337,8 +337,10 @@ fn have(n: u64) -> &'static str {
 
 /// The one sentence at the top of Storage, from the service's count. It
 /// never says all is well of what was not counted, nor that anything is
-/// safe: only what copies were seen.
-pub fn enough(c: Option<&iface::Copies>) -> Enough {
+/// safe: only what copies were seen. The service counts four times a minute:
+/// with an `other_device` of the person's listed that the count does not
+/// know yet, it is from before that one was added, and is not believed.
+pub fn enough(c: Option<&iface::Copies>, other_device: bool) -> Enough {
     let not_counted = Enough {
         says: "Not counted yet.".to_owned(),
         ..Enough::default()
@@ -356,6 +358,9 @@ pub fn enough(c: Option<&iface::Copies>) -> Enough {
                 says: "You have no large files to count yet.".to_owned(),
                 ..Enough::default()
             };
+        }
+        if other_device {
+            return not_counted;
         }
         let short = wanted > 1 || c.wanted_away.unwrap_or(0) > 0;
         return Enough {
@@ -794,60 +799,66 @@ mod tests {
 
     #[test]
     fn with_no_large_files_it_is_said_whether_anything_else_keeps_them() {
-        let none = |holders, partly| {
+        let none = |holders, partly, other| {
             let mut c = copies((0, 0, 0, 0, 0), holders, partly);
             c.tally.as_mut().unwrap().files = 0;
-            enough(Some(&c))
+            enough(Some(&c), other)
         };
         let me = || holder(true, "passed");
-        for e in [none(vec![me()], vec![]), none(vec![], vec![])] {
+        for e in [none(vec![me()], vec![], false), none(vec![], vec![], false)] {
             assert_eq!(e.says, "Your things are on this device only.");
             assert_eq!(e.more, [WORDS_ALONE]);
             assert!(e.short);
         }
         // Ben's device keeps the messages, which are not counted.
         for e in [
-            none(vec![me(), holder(false, "passed")], vec![]),
-            none(vec![me()], vec![keeper(0, true)]),
+            none(vec![me(), holder(false, "passed")], vec![], true),
+            none(vec![me()], vec![keeper(0, true)], false),
         ] {
             assert_eq!(e.says, "You have no large files to count yet.");
             assert!(!e.short && e.more.is_empty());
         }
+        // A device just added, which the count does not know yet.
+        let e = none(vec![me()], vec![], true);
+        assert_eq!((e.says.as_str(), e.short), ("Not counted yet.", false));
     }
 
     #[test]
     fn whether_there_are_enough_is_one_plain_sentence() {
-        assert_eq!(enough(None).says, "Not counted yet.");
+        assert_eq!(enough(None, false).says, "Not counted yet.");
         let away = "None of your files has a copy away from your own devices.";
         // One device: everything has one copy, however new it is.
         let me = || holder(true, "passed");
         for young in [0, 10] {
             let one = if young == 0 { 10 } else { 0 };
-            let e = enough(Some(&copies((one, one, 0, one, young), vec![me()], vec![])));
+            let e = enough(
+                Some(&copies((one, one, 0, one, young), vec![me()], vec![])),
+                false,
+            );
             assert_eq!(e.says, "10 files have only one copy, on this device.");
             assert_eq!(e.more, [away, WORDS_ALONE]);
             assert!(e.short);
         }
         // Two that keep everything, and nobody else.
         let two = || vec![me(), holder(false, "passed")];
-        let e = enough(Some(&copies((0, 0, 0, 10, 0), two(), vec![])));
+        let e = enough(Some(&copies((0, 0, 0, 10, 0), two(), vec![])), false);
         assert_eq!((e.says.as_str(), e.short), (away, true));
         // Ben has one too: all is as asked.
         let ben = || vec![keeper(10, true)];
-        let e = enough(Some(&copies((0, 0, 0, 0, 0), vec![me()], ben())));
+        let e = enough(Some(&copies((0, 0, 0, 0, 0), vec![me()], ben())), false);
         assert_eq!(e.says, "Everything you wrote has 2 copies or more.");
         assert!(!e.short && e.more.is_empty());
         // What is new is still being copied: never "everything".
-        let e = enough(Some(&copies((0, 0, 0, 0, 3), vec![me()], ben())));
+        let e = enough(Some(&copies((0, 0, 0, 0, 3), vec![me()], ben())), false);
         assert_eq!(e.says, "3 files are new, and still being copied.");
         assert_eq!(e.more, ["Everything else you wrote has 2 copies or more."]);
-        let e = enough(Some(&copies((0, 0, 0, 0, 10), vec![me()], ben())));
+        let e = enough(Some(&copies((0, 0, 0, 0, 10), vec![me()], ben())), false);
         assert_eq!(e.says, "10 files are new, and still being copied.");
         assert!(e.more.is_empty() && !e.short);
         // Some have one, somewhere; and none is worse.
-        let e = enough(Some(&copies((1, 1, 0, 0, 0), vec![me()], ben())));
+        let e = enough(Some(&copies((1, 1, 0, 0, 0), vec![me()], ben())), false);
         assert_eq!(e.says, "1 file has only one copy.");
-        let e = enough(Some(&copies((2, 1, 1, 0, 0), vec![me()], ben())));
+        let e = enough(Some(&copies((2, 1, 1, 0, 0), vec![me()], ben())), false);
         assert_eq!(
             e.says,
             "1 file has no copy on any device heard from lately."

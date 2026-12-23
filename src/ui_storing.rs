@@ -303,7 +303,8 @@ pub(super) async fn draw_page(ui: &Rc<Ui>) {
     } else {
         p.full_said.set_visible(false);
     }
-    let Enough { says, more, short } = storing::enough(copies.as_ref());
+    let other_device = ui.state.borrow().after_loss.devices.len() > 1;
+    let Enough { says, more, short } = storing::enough(copies.as_ref(), other_device);
     p.says.set_text(&says);
     p.more.set_text(&more.join("\n"));
     p.more.set_visible(!more.is_empty());

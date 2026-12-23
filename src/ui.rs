@@ -17133,7 +17133,8 @@ fn connect_recovering(ui: &Rc<Ui>) {
 }
 
 fn draw_devices(ui: &Rc<Ui>, status: &iface::StatusReply) {
-    let mut copies = vec![crate::storing::enough(status.copies.as_ref()).says];
+    let other_device = status.devices.len() > 1;
+    let mut copies = vec![crate::storing::enough(status.copies.as_ref(), other_device).says];
     copies.extend(model::holder_lines(status.copies.as_ref()));
     ui.devices.copies.set_text(&copies.join("\n"));
     let devices: Vec<_> = status
