@@ -602,6 +602,14 @@ struct Files {
     /// The whole page: files from this computer dropped anywhere on it go
     /// into the folder shown.
     page: gtk::ScrolledWindow,
+    /// What the steps and the rows were last drawn from. They are drawn
+    /// again only when that changes: a row taken away under the pointer
+    /// loses the click on it, and what is being dragged to it.
+    crumbs_drawn: RefCell<String>,
+    drawn: RefCell<String>,
+    /// Small pictures whose files could not be read yet, asked for again as
+    /// the folder is next looked at.
+    thumbs_wait: RefCell<Vec<Thumb>>,
 }
 
 struct Devices {
@@ -611,6 +619,9 @@ struct Devices {
     change_you: gtk::Button,
     copies: gtk::Label,
     list: gtk::Box,
+    /// What the list was last drawn from, so that its buttons stay under
+    /// the pointer until that changes.
+    list_drawn: RefCell<String>,
     code: gtk::Entry,
     add: gtk::Button,
     /// The power the device added joins at, chosen here, on the side that
@@ -3796,6 +3807,9 @@ fn build_files() -> (gtk::ScrolledWindow, Files) {
             talk,
             crumbs,
             crumbs_line,
+            crumbs_drawn: RefCell::default(),
+            drawn: RefCell::default(),
+            thumbs_wait: RefCell::default(),
             search,
             by_name,
             by_time,
@@ -3918,6 +3932,7 @@ fn build_devices() -> (
             changing,
             recovering,
             guarding,
+            list_drawn: RefCell::default(),
             drawn: RefCell::default(),
         },
         profile,
@@ -14375,6 +14390,7 @@ async fn load_files(ui: &Rc<Ui>, status: &iface::StatusReply) {
     ui.files.open.set_visible(mounted);
     let Ok(v) = listing else {
         ui.files.list.remove_all();
+        ui.files.drawn.borrow_mut().clear();
         ui.files.title.set_text("Files");
         ui.files
             .note
@@ -14413,6 +14429,10 @@ async fn load_files(ui: &Rc<Ui>, status: &iface::StatusReply) {
 /// Where the folder is: Files, then each folder down to this one. Each is a
 /// place to go, up to, and to drop something on to move it there.
 fn draw_crumbs(ui: &Rc<Ui>, path: &str) {
+    let from = format!("{path:?} {}", ui.state.borrow().place.category());
+    if ui.files.crumbs_drawn.replace(from.clone()) == from {
+        return;
+    }
     clear(&ui.files.crumbs);
     // At the top, the title says where it is.
     ui.files.crumbs_line.set_visible(!path.is_empty());
@@ -14716,12 +14736,35 @@ async fn shared_folder(who: &str) -> Option<String> {
 }
 
 /// The rows of the folder, as sorted and searched now, from what the
-/// service last said.
+/// service last said, where that is not what they show already.
 fn draw_files(ui: &Rc<Ui>) {
+    let now = glib::DateTime::now_local().expect("the time");
     let (path, place, entries, sort, mounted) = {
         let st = ui.state.borrow();
         let search = ui.files.search.text();
         let shown = model::shown_files(&st.listed, st.sort, &search);
+        // Who carried a file here is said by its group, and today's times
+        // without their day.
+        let carried: Vec<Option<String>> = shown
+            .iter()
+            .filter(|e| e.carried == Some(true))
+            .map(|e| carried_by(ui, e))
+            .collect();
+        let from = format!(
+            "{:?}",
+            (
+                (&st.path, &st.place, &shown, st.sort, st.mounted),
+                (st.files_narrow, &st.retention, search.trim().is_empty()),
+                (carried, now.ymd()),
+            )
+        );
+        if ui.files.drawn.replace(from.clone()) == from {
+            drop(st);
+            let waiting = ui.files.thumbs_wait.take();
+            ui.state.borrow_mut().thumbs_to_make.extend(waiting);
+            make_thumbs(ui);
+            return;
+        }
         (
             st.path.clone(),
             st.place.clone(),
@@ -14749,7 +14792,7 @@ fn draw_files(ui: &Rc<Ui>) {
     }
     ui.files.list.remove_all();
     ui.state.borrow_mut().thumbs_to_make.clear();
-    let now = glib::DateTime::now_local().expect("the time");
+    ui.files.thumbs_wait.borrow_mut().clear();
     for e in &entries {
         ui.files
             .list
@@ -14821,12 +14864,8 @@ fn file_row(
     // Put here on a state this person's devices could not check
     // (clients.md): by whom, as the group it is in says.
     if e.carried == Some(true) {
-        let by = e
-            .group
-            .and_then(|g| person(ui, &ChatId::Group(g).key()))
-            .and_then(|c| c.carried_by);
         words.append(&label(
-            &model::carried_line(by.as_deref()),
+            &model::carried_line(carried_by(ui, e).as_deref()),
             &["warning", "small"],
         ));
     }
@@ -14895,6 +14934,14 @@ fn file_row(
         thumb_for(ui, &full, e, &slot);
     }
     r
+}
+
+/// Who put a file here on a state this person's devices could not check, as
+/// the group it is in says.
+fn carried_by(ui: &Rc<Ui>, e: &FileEntry) -> Option<String> {
+    e.group
+        .and_then(|g| person(ui, &ChatId::Group(g).key()))
+        .and_then(|c| c.carried_by)
 }
 
 /// A small picture of a file to make, and the slot to show it in.
@@ -14970,6 +15017,9 @@ fn make_thumbs(ui: &Rc<Ui>) {
                 .await
                 .is_err()
             {
+                if job.slot.upgrade().is_some() {
+                    u.files.thumbs_wait.borrow_mut().push(job);
+                }
                 continue;
             }
             let (to, name) = (job.to.clone(), job.name.clone());
@@ -17086,8 +17136,17 @@ fn draw_devices(ui: &Rc<Ui>, status: &iface::StatusReply) {
     let mut copies = vec![crate::storing::enough(status.copies.as_ref()).says];
     copies.extend(model::holder_lines(status.copies.as_ref()));
     ui.devices.copies.set_text(&copies.join("\n"));
+    let devices: Vec<_> = status
+        .devices
+        .iter()
+        .map(model::DeviceShown::from)
+        .collect();
+    let from = format!("{devices:?} {:?}", status.secrets);
+    if ui.devices.list_drawn.replace(from.clone()) == from {
+        return;
+    }
     clear(&ui.devices.list);
-    for d in status.devices.iter().map(model::DeviceShown::from) {
+    for d in devices {
         let line = row(12);
         line.add_css_class("rule");
         line.set_margin_bottom(4);

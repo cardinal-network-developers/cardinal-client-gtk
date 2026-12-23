@@ -5,6 +5,7 @@ picture in a conversation shown in place of its name; a photo taken with
 GStreamer's test source standing in for a camera, and one picked; and a
 window that can find no camera, which does not offer one. By real clicks,
 drags and keys, judged by what the services hold, with screenshots to read.
+Presses in Files while messages come in are each taken.
 Same isolation as scene.py; nothing is opened in another application.
 
     scripts/polish.py [shots-directory]
@@ -17,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -26,7 +28,7 @@ sys.argv = sys.argv[:1]
 import copies
 import guardians
 import scene
-from scene import CLIENT, Person, until
+from scene import CLIENT, Person
 from words import Win
 
 TOOLS = scene.HERE.parent / ".tools/root"
@@ -38,6 +40,15 @@ results = []
 # The window says where its buttons and lines are, by their words
 # (scripts/words.py); a test clicks words, not places that move.
 W = None
+
+
+def until(f, what, secs=30):
+    """scene's, with a picture of where it stopped."""
+    try:
+        scene.until(f, what, secs)
+    except SystemExit:
+        shot("stopped-polish.png")
+        raise
 
 
 def tap(words, window="Cardinal Contact", nth=0, secs=20):
@@ -175,6 +186,49 @@ def stop(p):
             p.kill()
 
 
+def pressed(bo, times=20):
+    """In and out of a folder, each press as long as a hand's, while Bo
+    writes all the while: every one is taken, though the page is looked at
+    again as each message comes."""
+    row = place("Trip")
+    done = threading.Event()
+
+    def write():
+        n = 0
+        while not done.is_set() and n < 40 * times:
+            n += 1
+            bo.cli("say", "Ana", f"line {n}")
+
+    def comes(words):
+        end = time.time() + 4
+        while time.time() < end:
+            if guardians.found(W, words, "Cardinal Contact", sensitive=None, label=True):
+                return True
+            time.sleep(0.1)
+        return False
+
+    writer = threading.Thread(target=write)
+    writer.start()
+    lost = 0
+    try:
+        for _ in range(times):
+            for at, then in ((row, "todo.txt"), (None, "Trip")):
+                at = at or crumb_files()
+                xdo("mousemove", *at)
+                xdo("mousedown", 1)
+                time.sleep(0.12)
+                xdo("mouseup", 1)
+                if not comes(then):
+                    lost += 1
+                    click(at)
+                    comes(then)
+                time.sleep(0.3)
+    finally:
+        done.set()
+        writer.join(60)
+    check(f"each of {2 * times} presses in Files is taken while messages come in ({lost} lost)", lost == 0)
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix="cp", dir=scene.TMP))
@@ -310,9 +364,11 @@ def main():
         shot("polish-gtk-7b-dropped.png")
         check("the picture dropped is drawn small", True)
         how = drag_in([root / "outside/todo.txt"], place("Trip"))
-        until(lambda: "todo.txt" in names(ana, "Trip"), "todo.txt dropped into Trip", 15)
+        until(lambda: "todo.txt" in names(ana, "Trip"), f"todo.txt dropped into Trip ({how})", 15)
         check(f"a file dropped on a folder's row goes into that folder ({how})",
               how == "copied" and "todo.txt" not in names(ana))
+
+        pressed(bo)
 
         # Who added a file, where someone else did.
         click(place("People"))
@@ -331,7 +387,9 @@ def main():
         shot("polish-gtk-9-devices.png")
         for nth, now in ((1, "Desk"), (0, "Laptop")):
             tap("Rename", nth=nth)
-            time.sleep(0.8)
+            # typed only once its window stands
+            until(lambda: guardians.found(W, "Rename", "Rename device"), "the window to rename in", 20)
+            time.sleep(0.3)
             key("ctrl+a")
             type_text(now)
             key("Return")
