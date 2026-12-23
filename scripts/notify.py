@@ -397,6 +397,10 @@ def main():
         until(lambda: server.notes(mark), "the last notification", 10)
         again = start()
         until(shown, "shown to quit", 10)
+        # Shown, it reads what it shows: quit before that, the message would
+        # still be new, and rightly counted with the next.
+        until(lambda: not any(c["unread"] for c in ana.ask({"cmd": "conversations"})["conversations"]),
+              "read once shown", 20)
         xdo("windowfocus", xdo("search", "--onlyvisible", "--name", "^Cardinal Contact$").split()[0])
         xdo("key", "ctrl+q")
         check("Quit (Ctrl+Q) ends the program", client.wait(10) == 0)
