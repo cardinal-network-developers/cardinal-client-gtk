@@ -26,8 +26,8 @@ own (scripts/program.py), at Ana's application interface:
   given to her program with no second question, and Preferences › Programs
   lists it beside the approvals (`app-taken`), with Revoke and Leave…;
   Revoke withdraws it, and Leave takes her out of it (`app-leave`), saying
-  what happens for Ben; one her own program started is left from what is
-  allowed, where nobody else is in it;
+  what happens for Ben; one her own program started is left from what her
+  programs keep, where nobody else is in it;
 - first of all, with no contacts yet, a share says why nobody can be
   picked, with Invite someone.
 
@@ -380,9 +380,9 @@ def taken(ana, ben, log, prog):
     if any(t["space"] == listed[0]["space"] and not t["name"]
            for t in ana.ask({"cmd": "app-taken"})["taken"] or []):
         print("KNOWN node 2717543: app-taken gives a space left no name", flush=True)
-    # One her own program started, which no one else is in: under what is
-    # allowed, by its name, with Leave… too.
-    check("one her own program started has Leave…, over what is allowed", shows("Leave Diary", None))
+    # One her own program started, which no one else is in: under what her
+    # programs keep, by its name, with Leave… too.
+    check("one her own program started has Leave…, under what her programs keep", shows("Leave Diary", None))
     tap("Leave Diary", window=None)
     check("and says that nobody else is in it", says("Leave Diary?", None, 10)
           and any(l.startswith("Nobody else is in it.") for l in guardians.lines(W)))
@@ -390,7 +390,9 @@ def taken(ana, ben, log, prog):
     tap("Leave", window=None)
     check("and is left: no program is given it",
           guardians.until_true(lambda: "Diary" not in [s.get(2) for s in prog.spaces()], 15))
-    check("its approval says that she is no longer in it", says("Something you are no longer in", None))
+    check("and nothing is listed of it any more", guardians.until_true(
+        lambda: not guardians.found(W, "Leave Diary"), 15)
+        and "Something you are no longer in" not in guardians.lines(W))
     key("Escape")
     bprog.close()
 
@@ -398,10 +400,11 @@ def taken(ana, ben, log, prog):
 def nobody_yet(ana, prog):
     """A share with no contacts: why nobody can be picked, and Invite
     someone, in place of a Share that cannot be pressed."""
+    ask = "Allow Guests?"
     diary = program.start(ana, prog, "Diary", answer=lambda q: (
-        check("a question to start something names it, in a sentence that holds for any application",
-              says(q["what"]) and "wants to start" in q["what"] and "Diary" in q["what"]),
-        tap("Allow")))
+        check("a program is asked about before it starts anything (D366), in the service's sentence",
+              says(q["what"], ask) and "wants to keep your things" in q["what"]),
+        tap("Allow", ask)))
     prog.send({0: program.SHARE, 1: diary})
     program.question(ana, "share")
     check("with no contacts, a share says why there is nobody to pick",

@@ -6412,18 +6412,20 @@ pub fn approval_line(a: &iface::ApprovalShown) -> String {
         (true, true) => "May see and change it".to_owned(),
         (true, false) => "May see it".to_owned(),
     };
-    let on = if a.this_device {
-        "on this device".to_owned()
-    } else {
-        match a.device.as_deref().filter(|d| !d.is_empty()) {
-            Some(d) => format!("on {d}"),
-            None => "on another of your devices".to_owned(),
-        }
-    };
+    let on = on_device(a.this_device, a.device.as_deref());
     if a.revoked {
         format!("Revoked: {}, {on}", may.to_lowercase())
     } else {
         format!("{may}, {on}")
+    }
+}
+
+/// Where a program is, of the person's devices.
+pub fn on_device(this_device: bool, device: Option<&str>) -> String {
+    match device.filter(|d| !d.is_empty()) {
+        _ if this_device => "on this device".to_owned(),
+        Some(d) => format!("on {d}"),
+        None => "on another of your devices".to_owned(),
     }
 }
 

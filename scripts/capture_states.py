@@ -84,8 +84,8 @@ given, two of CARDINAL_OLD_BIN (a release the later ones cannot read; the
   meant for Evelyn, which Eve takes up, a new contact; programs asking:
   the calendar (`cardinal-calendar`, beside CARDINAL2_BIN) starts two
   calendars of Ana's, she shares both with Bo, who joins both and allows
-  his calendar program to see one he picks (a `space` question with its
-  `spaces`), says no to it once, and revokes an approval; and, with
+  his calendar program to see one he picks (`applications`, with the
+  `spaces` of each), says no to it once, and revokes an approval; and, with
   CARDINAL_OLD_BIN (v0.1.29 here), one of a person's devices on it after
   the other is updated, which cannot sync with it (`old_software`);
 - asked of the always-on device: Hana, who has one, makes Orchard sharing
@@ -157,6 +157,10 @@ given, two of CARDINAL_OLD_BIN (a release the later ones cannot read; the
   makes a group with him, each with nothing said in it (`since`); he keeps
   a copy of her things on a device reached from outside, which her
   recovery sheet names as his (`who`).
+- a program asked about once (D366): Nora's Lists, refused twice
+  (`refused`), then allowed (`approval-set`); on her laptop, let see one
+  (`app-answer` `spaces`), then change it (`given`), starting one of its
+  own (`under`), and turned to all, off and on again.
 
 After each step every request the window makes that only reads is asked
 of each, as it is and with pages small enough to need `next` (`limit`);
@@ -1297,21 +1301,22 @@ def main():
                     raise RuntimeError(f"cardinal-calendar: {out}")
                 return out
 
-            # Both started at once: two questions wait, more than a page
-            # of one.
+            # Both started at once: one question for the program (D366).
             started = [calendar(ana, "new", name) for name in ("Ana's calendar", "Choir dates")]
+            q = question(ana)
+            kept.ask(ana, {"cmd": "app-answer", "id": q["id"], "yes": True})
+            for s in started:
+                done(s)
+            # Both shared at once: two questions wait, more than a page of
+            # one.
+            both = [calendar(ana, "share", name) for name in ("Ana's calendar", "Choir dates")]
             until(lambda: len(kept.ask(ana, {"cmd": "app-questions"}).get("questions") or []) == 2,
                   "Ana is asked twice", 40)
             kept.ask(ana, {"cmd": "app-questions", "limit": 1})
             for q in kept.ask(ana, {"cmd": "app-questions"})["questions"]:
-                kept.ask(ana, {"cmd": "app-answer", "id": q["id"], "yes": True})
-            for s in started:
-                done(s)
-            for name in ("Ana's calendar", "Choir dates"):
-                sharing = calendar(ana, "share", name)
-                q = question(ana)
                 kept.ask(ana, {"cmd": "app-answer", "id": q["id"], "yes": True,
                                "people": [ident(ana, bo)], "role": "reader"})
+            for sharing in both:
                 done(sharing)
             offers = []
 
@@ -1321,15 +1326,15 @@ def main():
             until(both_offered, "Bo is offered both", 60)
             for o in offers:
                 bo.ask({"cmd": "app-join", "space": bytes.fromhex(o["space"])})
-            # His calendar program asks to see one: no, then the second.
+            # His calendar program asks for his: no, then the second alone.
             approving = calendar(bo, "approve")
             q = question(bo)
             kept.ask(bo, {"cmd": "app-answer", "id": q["id"], "yes": False})
             approving.communicate(timeout=60)  # told no, it ends unsuccessful
             approving = calendar(bo, "approve")
             q = question(bo)
-            picked = bytes.fromhex(q["spaces"][-1]["space"])
-            kept.ask(bo, {"cmd": "app-answer", "id": q["id"], "yes": True, "space": picked})
+            picked = bytes.fromhex(q["applications"][0]["spaces"][-1]["space"])
+            kept.ask(bo, {"cmd": "app-answer", "id": q["id"], "yes": True, "spaces": [picked]})
             done(approving)
             for p in (ana, bo):
                 kept.ask(p, {"cmd": "approvals"})
@@ -2110,6 +2115,68 @@ def main():
                 kept.ask(p, {"cmd": "recovery-sheet"})
         step("a chat newly here, and a contact's device on the sheet",
              newly_here_and_kept_by_a_contact)
+
+        def a_program_asked_about_once():
+            # Nora's program with two applications is refused, and refused
+            # again, then allowed as a window's Preferences do; on her
+            # laptop it is given one of the two it has there, starts one of
+            # its own, and is given more, turned off and on again.
+            import program
+            nora, laptop = fresh(root, "Nora"), person(root, "Nora's laptop")
+            people.extend([nora, laptop])
+            copies.pair(nora, laptop, admin=True)
+            until(lambda: laptop.ask({"cmd": "status"}).get("mounted"), "the laptop mounts", 60)
+            docs = [program.document(t, s) for t, s in (("Chores", "What is to be done."), ("Recipes", "To cook."))]
+            here, there = (program.Program(p, "Lists", docs) for p in (nora, laptop))
+            chores, recipes = here.apps
+
+            def asked(p, prog, app, change=True):
+                prog.send({0: program.APPROVE, 2: change, 3: app})
+                q = program.question(p, "applications")
+                kept.ask(p, {"cmd": "app-questions"})
+                return q
+
+            def looked():
+                for p in (nora, laptop):
+                    for cmd in ("approvals", "app-questions"):
+                        kept.ask(p, {"cmd": cmd})
+                    kept.ask(p, {"cmd": "approvals", "limit": 1})
+            for _ in range(2):
+                q = asked(nora, here, recipes)
+                kept.ask(nora, {"cmd": "app-answer", "id": q["id"], "yes": False})
+                here.recv()
+            looked()
+            for r in kept.ask(nora, {"cmd": "approvals"})["refused"]:
+                kept.ask(nora, {"cmd": "approval-set", "id": bytes.fromhex(r["id"]), "all": True})
+            for app, name in ((recipes, "Baking"), (recipes, "Soups"), (chores, "Garden")):
+                program.start(nora, here, name, app=app)
+            until(lambda: sum(len(a.get("spaces") or []) for a in
+                              laptop.ask({"cmd": "approvals"}).get("approvals") or []) == 3,
+                  "the laptop hears of all three", 60)
+            q = asked(laptop, there, recipes, change=False)
+            ours = next(a["spaces"] for a in q["applications"] if a["title"] == "Recipes")
+            one = [bytes.fromhex(s["space"]) for s in ours if s["name"] == "Baking"]
+            kept.ask(laptop, {"cmd": "app-answer", "id": q["id"], "yes": True, "spaces": one})
+            there.recv()
+            # It asks to change what it sees: those it has are `given`.
+            q = asked(laptop, there, recipes)
+            kept.ask(laptop, {"cmd": "app-answer", "id": q["id"], "yes": True})
+            there.recv()
+            there.ask({0: program.NEW_SPACE, 1: recipes, 2: "Stews"})
+            looked()
+            row = next(a for a in laptop.ask({"cmd": "approvals"})["approvals"]
+                       if a.get("this_device") and a.get("title") == "Recipes" and a.get("spaces") is not None)
+            kid = {"id": bytes.fromhex(row["id"])}
+            kept.ask(laptop, {"cmd": "approval-set", **kid, "spaces": []})
+            kept.ask(laptop, {"cmd": "approval-set", **kid, "all": True})
+            kept.ask(laptop, {"cmd": "approval-revoke", **kid})
+            looked()
+            kept.ask(laptop, {"cmd": "approval-set", **kid})
+            kept.ask(laptop, {"cmd": "approval-set", **kid, "all": True, "spaces": one})  # refused
+            looked()
+            here.close()
+            there.close()
+        step("a program asked about once", a_program_asked_about_once)
     finally:
         for p in people:
             p.stop()

@@ -73,6 +73,7 @@ PARTS = [
     ("handing", ("groups",), 300, ()),
     ("adding", ("groups", "apps"), 300, ()),
     ("programs", ("apps",), 300, ()),
+    ("one_question", ("apps", "settings"), 400, ()),
     ("taken_down", ("groups", "basics"), 240, ()),
     ("invited", ("contacts", "groups"), 300, ()),
     ("far", ("contacts", "reach"), 400, ()),

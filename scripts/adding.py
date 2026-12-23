@@ -337,7 +337,7 @@ def programs(ana, bo, root):
     # Ana's own, shared with Bo in the window: the note as he is ticked.
     started = calendar(ana, "new", "Kitchen")
     until(lambda: questions(ana), "Ana is asked to start one", 30)
-    tap("Allow")
+    tap("Allow", "Allow Calendar?")
     finished(started, "Allow lets the calendar start Kitchen")
     sharing = calendar(ana, "share", "Kitchen")
     until(lambda: questions(ana), "Ana is asked whom with", 30)
@@ -373,10 +373,8 @@ def programs(ana, bo, root):
           guardians.until_true(lambda: not ana.ask({"cmd": "app-offers"})["offers"], 30))
 
     # Another of Bo's, which Ana does not want: No thanks (D282).
-    started = calendar(bo, "new", "Mowing days")
-    until(lambda: questions(bo), "Bo is asked", 30)
-    bo.cli("approve", str(questions(bo)[0]["id"]))
-    finished(started, "Bo's calendar starts Mowing days")
+    # He said yes to his calendar once, and is not asked again (D366).
+    finished(calendar(bo, "new", "Mowing days"), "Bo's calendar starts Mowing days")
     sharing = calendar(bo, "share", "Mowing days")
     until(lambda: questions(bo), "Bo is asked whom with", 30)
     bo.cli("approve", str(questions(bo)[0]["id"]), "--with", "Ana")

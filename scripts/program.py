@@ -10,6 +10,8 @@ spaces, share them, and ask the person through their window: `share`,
 A request that asks the person is sent with `send` and its reply read with
 `recv` once the person has answered, in the window or by the interface.
 """
+import select
+import time
 from pathlib import Path
 
 import api
@@ -33,17 +35,26 @@ def guests():
                        5: [guest], 6: "Guests.\n"})
 
 
+def document(title, sentence):
+    """A document of one kind, a thing with its words, called `title`."""
+    field = {1: 1, 2: "what", 3: 1}
+    thing = {1: 1, 2: "thing", 3: [0], 5: [field]}
+    return api.encode({0: 14, 1: title, 2: sentence, 4: {1: True, 2: 0},
+                       5: [thing], 6: "A thing is one thing.\n"})
+
+
 def socket_of(person):
     return Path(person.sock).with_name(Path(person.sock).name + "-apps")
 
 
 class Program:
-    def __init__(self, person, name="Guests"):
+    def __init__(self, person, name="Guests", docs=None):
         self.person = person
         self.s = api.connect(socket_of(person), 120)
-        r = self.ask({0: HELLO, 1: name, 2: [guests()]})
+        r = self.ask({0: HELLO, 1: name, 2: docs or [guests()]})
         assert r.get(0) == 0, r
-        # The document's name, as the service hashed it.
+        # The documents' names, as the service hashed them.
+        self.apps = r[4]
         self.app = r[4][0]
 
     def send(self, rec):
@@ -91,16 +102,29 @@ def question(p, asks=None, secs=40):
     return found[0]
 
 
-def start(p, prog, name, answer=None):
-    """A new space of the program's, which the person allows: by
-    `answer(question)`, or by the interface."""
-    prog.send({0: NEW_SPACE, 1: prog.app, 2: name})
-    q = question(p, "new-space")
-    if answer:
-        answer(q)
-    else:
-        p.ask({"cmd": "app-answer", "id": q["id"], "yes": True})
-    r = prog.recv()
+def allowed(p, prog, answer=None, secs=40):
+    """The program's reply to what it asked, once the person has said yes to
+    the question it brought, if any: by `answer(question)`, or by the
+    interface. A service that asks for a program once (D366) asks the first
+    time alone; one from before, each time."""
+    end = time.time() + secs
+    while time.time() < end:
+        if select.select([prog.s], [], [], 0.1)[0]:
+            return prog.recv()
+        qs = [q for q in p.ask({"cmd": "app-questions"}).get("questions") or []
+              if q["asks"] in ("new-space", "applications")]
+        if qs and answer:
+            answer(qs[0])
+            answer = lambda q: None  # noqa: E731
+        elif qs:
+            p.ask({"cmd": "app-answer", "id": qs[0]["id"], "yes": True})
+    raise SystemExit(f"{p.name}'s program had no reply")
+
+
+def start(p, prog, name, answer=None, app=None):
+    """A new space of the program's, which the person allows."""
+    prog.send({0: NEW_SPACE, 1: app or prog.app, 2: name})
+    r = allowed(p, prog, answer)
     assert r.get(0) == 0, r
     return r[2]
 

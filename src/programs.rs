@@ -135,6 +135,291 @@ pub fn propose_to(s: &iface::AppSpace) -> String {
 pub const PROPOSE_UNKNOWN: &str =
     "It carries something for a program in a format this app doesn't read; the text says what it is.";
 
+// ---- One question for a program (D366) ----
+
+/// The question for all a program's applications at once, which this window
+/// asks in a small window of its own.
+pub fn asks_for_applications(q: &iface::AppQuestion) -> bool {
+    &*q.asks == "applications"
+}
+
+/// The small window's title.
+pub fn allow_title(q: &iface::AppQuestion) -> String {
+    format!("Allow {}?", program_named(&q.name, &q.program))
+}
+
+/// A program by the name it gave itself, or by its file where it gave none.
+fn program_named<'a>(name: &'a str, program: &'a str) -> &'a str {
+    match name.trim() {
+        "" => program.trim(),
+        n => n,
+    }
+}
+
+/// Under an application a program asks for: how many of the person's
+/// things it has there; nothing where they have none.
+pub fn have_already(n: usize) -> Option<String> {
+    (n > 0).then(|| format!("You have {n} already."))
+}
+
+/// Whether there is anything to choose from.
+pub fn may_choose(q: &iface::AppQuestion) -> bool {
+    q.applications
+        .iter()
+        .flatten()
+        .any(|a| !a.spaces.is_empty())
+}
+
+pub const CHOOSE_WHICH: &str = "Choose which…";
+pub const CHOOSE_BACK: &str = "Back";
+/// On the card of a question whose small window was closed unanswered.
+pub const ANSWER: &str = "Answer…";
+
+/// What is chosen from: a program's applications, each with the person's
+/// spaces of it, and whether each is ticked at first.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Choices {
+    pub title: String,
+    pub says: String,
+    pub of: Vec<(String, Vec<Tick>)>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tick {
+    pub space: [u8; 32],
+    pub name: String,
+    pub on: bool,
+}
+
+/// A space's name where a person picks from several.
+fn space_named(s: &iface::AppSpace) -> String {
+    match s.name.trim() {
+        "" => TAKEN_UNNAMED.to_owned(),
+        n => n.to_owned(),
+    }
+}
+
+fn ticks(spaces: &[iface::AppSpace], on: impl Fn(&iface::AppSpace) -> bool) -> Vec<Tick> {
+    let tick = |s: &iface::AppSpace| Tick {
+        space: s.space,
+        name: space_named(s),
+        on: on(s),
+    };
+    spaces.iter().map(tick).collect()
+}
+
+/// Which of the person's things a program that asks may have. All are
+/// ticked at first; where it has some already, those.
+pub fn choices_asked(q: &iface::AppQuestion) -> Choices {
+    let name = program_named(&q.name, &q.program);
+    let apps = q.applications.as_deref().unwrap_or_default();
+    let has_some = apps
+        .iter()
+        .flat_map(|a| &a.spaces)
+        .any(|s| s.given == Some(true));
+    Choices {
+        title: format!("What may {name} have?"),
+        says: format!("{name} gets what you tick here, and may start new ones."),
+        of: apps
+            .iter()
+            .filter(|a| !a.spaces.is_empty())
+            .map(|a| {
+                let on = |s: &iface::AppSpace| !has_some || s.given == Some(true);
+                (a.title.clone(), ticks(&a.spaces, on))
+            })
+            .collect(),
+    }
+}
+
+/// A program the person was asked about, on one device of theirs, with
+/// what it may do in each application: Preferences › Programs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProgramShown {
+    pub name: String,
+    pub program: String,
+    /// Where it is, in words.
+    pub on: String,
+    pub this_device: bool,
+    pub apps: Vec<AppAllowed>,
+}
+
+/// How much of an application a program has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Allowed {
+    /// Everything of the person's in it, now and later.
+    All,
+    /// Only what they chose, and what it started.
+    Chosen,
+    Off,
+    /// They said no until it asked no more.
+    Refused,
+}
+
+impl Allowed {
+    pub fn word(self) -> &'static str {
+        match self {
+            Allowed::All => "All",
+            Allowed::Chosen => "Only those chosen",
+            Allowed::Off => "Off",
+            Allowed::Refused => "Not allowed",
+        }
+    }
+}
+
+/// One application of a program's: what the person may change by its id
+/// (`approval-set`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AppAllowed {
+    pub id: [u8; 16],
+    pub title: String,
+    pub allowed: Allowed,
+    pub change: bool,
+    pub spaces: Vec<Tick>,
+}
+
+/// The choices of an application, as its button offers them.
+pub const SET_ALL: &str = "All, now and later";
+pub const SET_CHOSEN: &str = "Only those chosen…";
+pub const SET_OFF: &str = "Off";
+
+/// Every program the person was asked about, those of this device first,
+/// from the applications' rows of `approvals` and what is `refused`.
+/// Approvals from before (D105), for one space each, are not among them.
+pub fn programs_shown(
+    approvals: &[iface::ApprovalShown],
+    refused: &[iface::RefusedProgram],
+) -> Vec<ProgramShown> {
+    let mut all: Vec<ProgramShown> = Vec::new();
+    let mut add = |name: &str, program: &str, on: String, this_device: bool, a: AppAllowed| {
+        let name = program_named(name, program).to_owned();
+        let same = |p: &&mut ProgramShown| p.program == program && p.name == name && p.on == on;
+        match all.iter_mut().find(same) {
+            Some(p) => p.apps.push(a),
+            None => all.push(ProgramShown {
+                name,
+                program: program.to_owned(),
+                on,
+                this_device,
+                apps: vec![a],
+            }),
+        }
+    };
+    for a in approvals {
+        let (Some(every), Some(_)) = (a.all, a.application) else {
+            continue;
+        };
+        let app = AppAllowed {
+            id: a.id,
+            title: a.title.clone().unwrap_or_else(|| a.covers.clone()),
+            allowed: match (a.revoked, every) {
+                (true, _) => Allowed::Off,
+                (false, true) => Allowed::All,
+                (false, false) => Allowed::Chosen,
+            },
+            change: a.change,
+            spaces: ticks(a.spaces.as_deref().unwrap_or_default(), |s| {
+                s.given == Some(true)
+            }),
+        };
+        let on = model::on_device(a.this_device, a.device.as_deref());
+        add(&a.name, &a.program, on, a.this_device, app);
+    }
+    for r in refused {
+        let app = AppAllowed {
+            id: r.id,
+            title: r.title.clone(),
+            allowed: Allowed::Refused,
+            change: r.change,
+            // nothing is ticked until the person ticks it
+            spaces: ticks(&r.spaces, |s| s.given == Some(true)),
+        };
+        let on = model::on_device(true, None);
+        add(&r.name, &r.program, on, true, app);
+    }
+    for p in &mut all {
+        p.apps.sort_by_key(|a| a.title.to_lowercase());
+    }
+    all.sort_by_key(|p| (!p.this_device, p.name.to_lowercase(), p.on.clone()));
+    all
+}
+
+/// Under an application of a program's: what it may do there, in words.
+pub fn allowed_line(a: &AppAllowed) -> String {
+    let may = if a.change {
+        "Can see and change"
+    } else {
+        "Can see"
+    };
+    match a.allowed {
+        Allowed::All => format!("{may} everything of yours in it, now and later."),
+        Allowed::Chosen => {
+            let given: Vec<String> = a
+                .spaces
+                .iter()
+                .filter(|s| s.on)
+                .map(|s| s.name.clone())
+                .collect();
+            if given.is_empty() {
+                format!("{may} only what it starts itself.")
+            } else {
+                format!(
+                    "{may} {}, and what it starts itself.",
+                    model::and_list(&given)
+                )
+            }
+        }
+        Allowed::Off => "Has nothing of yours in it.".to_owned(),
+        Allowed::Refused => "You said no, and it does not ask any more.".to_owned(),
+    }
+}
+
+/// Which of an application's spaces a program may have, chosen in
+/// Preferences.
+pub fn choices_set(p: &ProgramShown, a: &AppAllowed) -> Choices {
+    let says = if a.spaces.is_empty() {
+        format!(
+            "You have nothing in {} yet. {} gets only what it starts itself.",
+            a.title, p.name
+        )
+    } else {
+        format!(
+            "{} gets what you tick here, and may start new ones.",
+            p.name
+        )
+    };
+    Choices {
+        title: format!("What may {} have?", p.name),
+        says,
+        of: if a.spaces.is_empty() {
+            Vec::new()
+        } else {
+            vec![(a.title.clone(), a.spaces.clone())]
+        },
+    }
+}
+
+/// The approvals that are listed one space at a time: those from before a
+/// program was asked about once (D366). An application's row is listed
+/// with its program, and the spaces that go with it (`under`) not apart.
+/// Nor is one for a space the person is in no more: it gives nothing, and
+/// has no name to tell it by.
+pub fn one_at_a_time(all: &[iface::ApprovalShown], mine: &[[u8; 32]]) -> Vec<iface::ApprovalShown> {
+    let left = |a: &iface::ApprovalShown| {
+        a.space
+            .is_some_and(|s| !mine.contains(&s) && hex::encode(s).starts_with(&a.covers))
+    };
+    all.iter()
+        .filter(|a| a.all.is_none() && a.under.is_none() && !left(a))
+        .cloned()
+        .collect()
+}
+
+pub const ALLOWED_WHY: &str = "What each program may have of yours. Change it here at any time.";
+pub const OLDER_TITLE: &str = "Allowed one at a time";
+pub const YOURS_TITLE: &str = "What your programs keep";
+pub const YOURS_WHY: &str = "Things of yours that programs started or were given, and that you \
+     can leave.";
+
 // ---- Cards under a message ----
 
 /// The kind of a link's node (`basics/links.md`), until the Basic is
@@ -530,6 +815,139 @@ mod tests {
             "Shopping"
         );
         assert_eq!(approved_heading("old", None, false), "old");
+    }
+
+    fn space(n: u8, name: &str, given: Option<bool>) -> iface::AppSpace {
+        iface::AppSpace {
+            given,
+            ..iface::new!(iface::AppSpace {
+                name: name.into(),
+                space: [n; 32]
+            })
+        }
+    }
+
+    /// D366: one question for all a program's applications; what is there
+    /// already is ticked where the person chooses, all of it at first.
+    #[test]
+    fn a_program_is_asked_about_once_with_what_is_there_to_choose_from() {
+        let app = |title: &str, spaces| {
+            iface::new!(iface::AskedApplication {
+                application: [1; 32],
+                title: title.into(),
+                sentence: "What is to be done.".into(),
+                spaces: spaces
+            })
+        };
+        let mut q = question("applications");
+        assert!(asks_for_applications(&q) && !asks_for_applications(&question("share")));
+        assert_eq!(allow_title(&q), "Allow Calendar?");
+        q.applications = Some(vec![app("Chores", vec![]), app("Recipes", vec![])]);
+        assert!(!may_choose(&q));
+        let two = vec![space(1, "Baking", None), space(2, " ", None)];
+        q.applications = Some(vec![app("Chores", vec![]), app("Recipes", two)]);
+        assert!(may_choose(&q));
+        let c = choices_asked(&q);
+        // Only where there is something, each ticked.
+        assert_eq!(c.of.len(), 1);
+        assert_eq!(c.of[0].0, "Recipes");
+        assert!(c.of[0].1.iter().all(|t| t.on));
+        assert_eq!(c.of[0].1[1].name, TAKEN_UNNAMED);
+        // One that has some already, and asks for more: those.
+        let some = vec![space(1, "Baking", Some(true)), space(2, "Soups", None)];
+        q.applications = Some(vec![app("Recipes", some)]);
+        let on: Vec<bool> = choices_asked(&q).of[0].1.iter().map(|t| t.on).collect();
+        assert_eq!(on, [true, false]);
+        assert_eq!(have_already(0), None);
+        assert_eq!(have_already(3).as_deref(), Some("You have 3 already."));
+    }
+
+    /// D366: Preferences lists each program once, by device, with how much
+    /// of each application it has; what was refused can be allowed there;
+    /// and approvals from before, for one space each, are apart.
+    #[test]
+    fn a_program_is_listed_once_with_how_much_of_each_application_it_has() {
+        let approval =
+            |title: &str, all: Option<bool>, revoked: bool, here: bool| iface::ApprovalShown {
+                device: Some("Laptop".into()),
+                application: all.map(|_| [1; 32]),
+                title: Some(title.into()),
+                all,
+                spaces: Some(vec![
+                    space(1, "Baking", Some(true)),
+                    space(2, "Soups", Some(false)),
+                ]),
+                ..iface::new!(iface::ApprovalShown {
+                    change: true,
+                    covers: "x".into(),
+                    id: [4; 16],
+                    name: "Lists".into(),
+                    program: "/usr/bin/lists".into(),
+                    revoked: revoked,
+                    this_device: here
+                })
+            };
+        let refused = iface::new!(iface::RefusedProgram {
+            id: [5; 16],
+            program: "/usr/bin/lists".into(),
+            name: "Lists".into(),
+            application: [2; 32],
+            title: "Chores".into(),
+            change: true,
+            spaces: vec![]
+        });
+        let all = [
+            approval("Recipes", Some(true), false, false),
+            approval("Recipes", Some(false), false, true),
+            approval("Shopping", Some(true), true, true),
+            // from before
+            approval("Old", None, false, true),
+        ];
+        let shown = programs_shown(&all, &[refused]);
+        assert_eq!(shown.len(), 2);
+        assert_eq!(
+            (shown[0].on.as_str(), shown[0].apps.len()),
+            ("on this device", 3)
+        );
+        assert_eq!(shown[1].on, "on Laptop");
+        let lines: Vec<(&str, &str, String)> = shown[0]
+            .apps
+            .iter()
+            .map(|a| (a.title.as_str(), a.allowed.word(), allowed_line(a)))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                (
+                    "Chores",
+                    "Not allowed",
+                    "You said no, and it does not ask any more.".to_owned()
+                ),
+                (
+                    "Recipes",
+                    "Only those chosen",
+                    "Can see and change Baking, and what it starts itself.".to_owned()
+                ),
+                ("Shopping", "Off", "Has nothing of yours in it.".to_owned()),
+            ]
+        );
+        assert_eq!(
+            allowed_line(&shown[1].apps[0]),
+            "Can see and change everything of yours in it, now and later."
+        );
+        let c = choices_set(&shown[0], &shown[0].apps[0]);
+        assert!(c.of.is_empty() && c.says.starts_with("You have nothing in Chores yet."));
+        // One space at a time: from before, of what the person is in still.
+        let mut old = approval("Old", None, false, true);
+        old.space = Some([7; 32]);
+        old.covers = "Kitchen".into();
+        let mut left = old.clone();
+        left.covers = hex::encode([7; 8]);
+        let mut under = old.clone();
+        under.under = Some([4; 16]);
+        let listed = one_at_a_time(&[all[0].clone(), old.clone(), left.clone(), under], &[]);
+        assert_eq!(listed, [old]);
+        assert_eq!(one_at_a_time(&[left], &[[7; 32]]).len(), 1);
     }
 
     /// D318: a group is said to be one where it is listed to pick.

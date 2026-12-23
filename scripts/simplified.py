@@ -10,12 +10,10 @@ by what the services hold, with screenshots to read:
 - Thunder's invitation, pasted in the window by Ana, his contact already
   (D109): "Reached Bob again.", and nothing new made; and one of hers
   that he takes up, which her window tells of as it happens;
-- what programs ask (D105), answered in the window: the calendar
-  (`cardinal-calendar`, beside CARDINAL2_BIN) asks to see one of the two
-  of Ben's she has joined, which she picks, and the other is then its
-  with no question (D320); it asks to start one she says no to, starts
-  one of Ana's, and shares it with Ben; Preferences › Programs lists what
-  each program may see by what it is, and Revoke revokes one;
+- what programs ask, answered in the window: the calendar
+  (`cardinal-calendar`, beside CARDINAL2_BIN) is asked about once (D366):
+  refused first, then let see one of the two of Ben's Ana has joined, and
+  it starts Garden and Orchard with no question; it shares Garden with Ben; Preferences › Programs says how much it has, and turns it off;
 - with CARDINAL_OLD_BIN, the release before, of the 2 line (0.2.0 on):
   Quinn's laptop, updated, and her phone left on it: what either writes
   reaches the other, and neither is said to run other software, by the
@@ -366,8 +364,9 @@ def programs(root, ana, ben):
     # Two of Ben's calendars, shared with Ana, who joins both.
     for name in ("Choir dates", "Ben's shifts"):
         started = calendar(ben, "new", name)
-        until(lambda: questions(ben), "Ben is asked", 30)
-        ben.cli("approve", str(questions(ben)[0]["id"]))
+        if name == "Choir dates":  # once for the program (D366)
+            until(lambda: questions(ben), "Ben is asked", 30)
+            ben.cli("approve", str(questions(ben)[0]["id"]))
         finished(started, f"Ben's calendar starts {name}")
         sharing = calendar(ben, "share", name)
         until(lambda: questions(ben), "Ben is asked whom with", 30)
@@ -382,53 +381,42 @@ def programs(root, ana, ben):
     for o in offers:
         ana.cli("apps", "join", o["space"])
 
-    # Ben's calendars: the program asks to see one, and Ana picks the
-    # second. Asked first, before the calendar may see any calendar of
-    # hers: once it may, a calendar she joined is given to it with no
-    # question (D320, node 2717543), and none is left to pick.
-    approving = calendar(ana, "approve")
-    until(lambda: questions(ana), "Ana is asked which", 30)
-    q = questions(ana)[0]
-    listed = [s["name"] for s in q.get("spaces") or []]
-    check("the program asks to see one, of the spaces it lists (D105)",
-          q["asks"] == "space" and sorted(listed) == ["Ben's shifts", "Choir dates"])
-    check("Allow waits for one to be picked",
-          guardians.until_true(lambda: guardians.found(W, "Allow", "Cardinal Contact", sensitive=False), 10))
-    time.sleep(0.5)
-    shot("simplified-6-which-one.png")
-    tap("Choir dates")
-    time.sleep(0.5)
-    shot("simplified-7-picked.png")
-    tap("Allow")
-    finished(approving, "Allow, with one picked, lets the program see it")
-    picked = next(s["space"] for s in q["spaces"] if s["name"] == "Choir dates")
-    approvals = ana.ask({"cmd": "approvals"})["approvals"]
-    check("the approval is for the one picked, and no other",
-          [a["covers"] for a in approvals if a.get("space") == picked] == ["Choir dates"]
-          and not any(a["covers"] == "Ben's shifts" for a in approvals))
-    taken = {t["name"]: t for t in ana.ask({"cmd": "app-taken"})["taken"] or []}
-    check("and Ben's shifts, joined too, is now the calendar's with no question (D320)",
-          set(taken) == {"Ben's shifts", "Choir dates"} and taken["Ben's shifts"]["programs"])
-
-    # Don't allow: the program is told no.
+    # The calendar asks once (D366). First no: it starts nothing.
+    ask, which = "Allow Calendar?", "What may Calendar have?"
     denied = calendar(ana, "new", "Allotment")
     until(lambda: questions(ana), "Ana is asked to start Allotment", 30)
-    tap("Don't allow")
+    time.sleep(1)
+    shot("simplified-4-first.png")
+    tap("Don't allow", ask)
     try:
         denied.communicate(timeout=60)
     except subprocess.TimeoutExpired:
         denied.kill()
-    check("Don't allow answers the program, and approves nothing more",
-          len(ana.ask({"cmd": "approvals"})["approvals"]) == len(approvals))
+    check("Don't allow answers the program, and approves nothing",
+          not ana.ask({"cmd": "approvals"})["approvals"])
     check("and the question is gone", guardians.until_true(lambda: not questions(ana), 10))
 
-    # A new one of Ana's: Allow in the window.
-    started = calendar(ana, "new", "Garden")
-    until(lambda: questions(ana), "Ana is asked to start one", 30)
-    time.sleep(1.5)
-    shot("simplified-4-new-space.png")
-    tap("Allow")
-    out = finished(started, "Allow in the window lets the calendar start Garden")
+    # Then to see hers, of which Ana gives it one.
+    approving = calendar(ana, "approve")
+    until(lambda: questions(ana), "Ana is asked again", 30)
+    q = questions(ana)[0]
+    listed = [s["name"] for a in q["applications"] for s in a["spaces"]]
+    check("the question lists those she has", q["asks"] == "applications"
+          and sorted(listed) == ["Ben's shifts", "Choir dates"])
+    tap("Choose which…", ask)
+    tap("Ben's shifts", which)
+    time.sleep(0.5)
+    shot("simplified-7-picked.png")
+    tap("Allow", which)
+    finished(approving, "Allow, with one of two ticked, lets the program see it")
+    row = next(a for a in ana.ask({"cmd": "approvals"})["approvals"] if a.get("application") and a.get("spaces"))
+    check("the approval is for the one ticked, and no other",
+          [s["name"] for s in row["spaces"] if s.get("given")] == ["Choir dates"] and not row.get("all"))
+
+    # New ones of Ana's: allowed, it starts what it likes.
+    out = finished(calendar(ana, "new", "Garden"), "allowed, the calendar starts Garden with no question")
+    finished(calendar(ana, "new", "Orchard"), "and Orchard")
+    check("nothing was asked", not questions(ana))
     garden = out.strip()
 
     # Shared with Ben, ticked in the window, to see and change it.
@@ -452,19 +440,20 @@ def programs(root, ana, ben):
     key("ctrl+comma")
     time.sleep(1)
     tap("Programs", window=None)
-    check("Programs lists what each program may see, under what it is",
-          guardians.until_true(lambda: {"Garden", "Choir dates"} <= set(lines()), 15))
-    check("and what it may do there, on which device",
-          guardians.until_true(lambda: "May see and change it, on this device" in lines()
-                               and "May see it, on this device" in lines(), 10))
+    row = "Calendar for Calendar on this device: "
+    check("Programs lists the calendar, with how much it has",
+          guardians.until_true(lambda: guardians.found(W, row + "Only those chosen"), 15))
+    check("by name", guardians.until_true(
+        lambda: any(l.startswith("Can see") and "Choir dates" in l and "Garden" in l
+                    for l in lines()), 10))
     time.sleep(0.5)
     shot("simplified-8-programs.png")
-    tap("Revoke", window=None)
+    tap(row + "Only those chosen", window=None)
+    tap("Off", window=None)
     until(lambda: any(a["revoked"] for a in ana.ask({"cmd": "approvals"})["approvals"]),
-          "an approval revoked", 15)
-    check("Revoke revokes it, on every device", True)
-    check("and the list says so", guardians.until_true(
-        lambda: any(l.startswith("Revoked: ") for l in lines()), 10))
+          "an approval turned off", 15)
+    check("Off turns it off, on every device", True)
+    check("and the list says so", guardians.until_true(lambda: guardians.found(W, row + "Off"), 10))
     time.sleep(0.5)
     shot("simplified-9-revoked.png")
     key("Escape")

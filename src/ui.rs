@@ -110,6 +110,11 @@ struct State {
     /// The window of each message a program proposes that is open, by the
     /// question's id: asked again, it is shown, not opened twice (D318).
     proposing: std::collections::HashMap<u64, gtk::Window>,
+    /// The small window of a program's one question that is open (D366),
+    /// by the question's id, and the questions whose window has been shown:
+    /// each comes up by itself once.
+    allowing: std::collections::HashMap<u64, adw::AlertDialog>,
+    allow_shown: std::collections::HashSet<u64>,
     app_people: std::collections::HashMap<u64, Vec<[u8; 8]>>,
     app_role: std::collections::HashMap<u64, u32>,
     /// Whom this person hosts and who hosts them, and which of their
@@ -698,6 +703,15 @@ struct SettingsPage {
     /// What the list was last drawn from.
     hosting_drawn: RefCell<Option<Option<model::HostingList>>>,
     /// The programs the person allowed, by what each may see (D105).
+    /// Each program and what it has of each application (D366), and what
+    /// that was last drawn from.
+    programs: adw::PreferencesGroup,
+    programs_list: gtk::Box,
+    programs_drawn: RefCell<Option<Vec<programs::ProgramShown>>>,
+    /// What programs keep of the person's, to leave, and as last drawn.
+    yours: adw::PreferencesGroup,
+    yours_list: gtk::Box,
+    yours_drawn: RefCell<Vec<([u8; 32], String)>>,
     approvals: adw::PreferencesGroup,
     approvals_list: gtk::Box,
     approvals_drawn: RefCell<Option<ApprovalsDrawn>>,
@@ -4183,6 +4197,21 @@ fn build_settings(
         .title("Programs")
         .icon_name("application-x-executable-symbolic")
         .build();
+    let programs_group = adw::PreferencesGroup::builder()
+        .title("Programs you allowed")
+        .description(programs::ALLOWED_WHY)
+        .visible(false)
+        .build();
+    let programs_list = column(18);
+    programs_group.add(&programs_list);
+    programs_page.add(&programs_group);
+    let yours = adw::PreferencesGroup::builder()
+        .title(programs::YOURS_TITLE)
+        .description(programs::YOURS_WHY)
+        .visible(false)
+        .build();
+    let yours_list = column(8);
+    yours.add(&yours_list);
     let approvals = adw::PreferencesGroup::builder()
         .title("Programs you allowed")
         .description(model::APPROVALS_WHY)
@@ -4198,6 +4227,7 @@ fn build_settings(
     taken.add(&taken_list);
     taken.set_visible(false);
     programs_page.add(&taken);
+    programs_page.add(&yours);
     for page in [
         &general,
         &recovery_page,
@@ -4243,6 +4273,12 @@ fn build_settings(
             hosting_drawn: RefCell::new(None),
             approvals,
             approvals_list,
+            programs: programs_group,
+            programs_list,
+            programs_drawn: RefCell::default(),
+            yours,
+            yours_list,
+            yours_drawn: RefCell::default(),
             approvals_drawn: RefCell::new(None),
             taken,
             taken_list,
@@ -5191,6 +5227,8 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
             ticked: Default::default(),
             app_space: Default::default(),
             proposing: Default::default(),
+            allowing: Default::default(),
+            allow_shown: Default::default(),
             app_people: Default::default(),
             app_role: Default::default(),
             hosting: None,
@@ -5955,6 +5993,15 @@ fn follow_dark_preference() {
         Ok("1") => manager.set_color_scheme(adw::ColorScheme::ForceDark),
         Ok("0") => manager.set_color_scheme(adw::ColorScheme::ForceLight),
         _ => manager.set_color_scheme(adw::ColorScheme::Default),
+    }
+    // For tests: a desktop's Large Text, as `CARDINAL_UI_TEXT=150` (per
+    // cent), which GTK otherwise takes from the desktop's settings.
+    let scale = std::env::var("CARDINAL_UI_TEXT").ok();
+    if let (Some(n), Some(s)) = (
+        scale.and_then(|n| n.parse::<i32>().ok()),
+        gtk::Settings::default(),
+    ) {
+        s.set_gtk_xft_dpi(96 * 1024 * n / 100);
     }
 }
 
@@ -7012,6 +7059,9 @@ async fn load(ui: &Rc<Ui>) {
             storing_ui::draw_page(ui).await;
             draw_hosting_list(ui);
             let approvals = service::asked(iface::ApprovalsArgs::new()).await.ok();
+            // Only a service that asks once for a program (D366) says what
+            // it was refused, even where that is nothing.
+            let refused = approvals.as_ref().and_then(|a| a.refused.clone());
             let approvals = approvals.map(|a| a.approvals);
             let taken = service::asked(iface::AppTakenArgs::new()).await.ok();
             let taken = taken.map(|t| t.taken);
@@ -7028,7 +7078,32 @@ async fn load(ui: &Rc<Ui>) {
                     mine.push(space);
                 }
             }
-            draw_approvals(ui, approvals, mine);
+            // By program, with a service that asks once for each.
+            let once = refused.is_some();
+            let listed = approvals.as_deref().unwrap_or_default();
+            let shown = programs::programs_shown(listed, refused.as_deref().unwrap_or_default());
+            let mut yours: Vec<([u8; 32], String)> = Vec::new();
+            if once {
+                let spaces = shown.iter().flat_map(|p| &p.apps).flat_map(|a| &a.spaces);
+                for s in spaces {
+                    let joined = |t: &iface::AppTaken| t.space == s.space && t.left != Some(true);
+                    if !yours.iter().any(|(x, _)| *x == s.space)
+                        && !taken.iter().flatten().any(joined)
+                    {
+                        yours.push((s.space, s.name.clone()));
+                    }
+                }
+            }
+            let any = !shown.is_empty();
+            draw_programs(ui, shown);
+            // Each has one Leave….
+            mine.retain(|m| !yours.iter().any(|(s, _)| s == m));
+            draw_yours(ui, yours);
+            let older = approvals.map(|a| programs::one_at_a_time(&a, &mine));
+            // "You have not allowed any" is not said over those from before.
+            let none = older.as_ref().is_none_or(|o| o.is_empty());
+            ui.settings.programs.set_visible(once && (any || none));
+            draw_approvals(ui, older, mine, once);
             draw_taken(ui, taken);
             load_app_members(ui).await;
         }
@@ -11700,7 +11775,9 @@ fn draw_app_questions(ui: &Rc<Ui>, list: &[Conversation], questions: Vec<iface::
         s.app_space.retain(|q, _| ids.contains(q));
         s.app_people.retain(|q, _| ids.contains(q));
         s.app_role.retain(|q, _| ids.contains(q));
+        s.allow_shown.retain(|q| ids.contains(q));
     }
+    close_answered(ui, &questions);
     // Nobody to share with: said, with Invite someone in place of a
     // Share that could not be pressed.
     let nobody = !list
@@ -11708,6 +11785,10 @@ fn draw_app_questions(ui: &Rc<Ui>, list: &[Conversation], questions: Vec<iface::
         .any(|c| !c.is_group() && c.open() && c.chat.person().is_some());
     for q in questions {
         let id = q.id;
+        if programs::asks_for_applications(&q) {
+            allow_or_card(ui, q);
+            continue;
+        }
         let nobody = nobody && &*q.asks == "share";
         let card = column(6);
         card.add_css_class("card");
@@ -11896,6 +11977,177 @@ fn draw_app_questions(ui: &Rc<Ui>, list: &[Conversation], questions: Vec<iface::
         card.append(&buttons);
         ui.waiting.append(&card);
     }
+}
+
+/// A program's one question for its applications (D366): its small window
+/// comes up by itself, once. Closed unanswered, the question waits, and a
+/// card says so, with Answer….
+fn allow_or_card(ui: &Rc<Ui>, q: iface::AppQuestion) {
+    let (open, first) = {
+        let mut s = ui.state.borrow_mut();
+        (s.allowing.contains_key(&q.id), s.allow_shown.insert(q.id))
+    };
+    if open {
+        return;
+    }
+    if first {
+        allow_dialog(ui, q);
+        return;
+    }
+    let (what, _) = model::app_question_lines(&q);
+    let u = ui.clone();
+    let answer: CardAct = Rc::new(move |_| allow_dialog(&u, q.clone()));
+    waiting_card(ui, &[what], vec![(programs::ANSWER, answer)]);
+}
+
+/// Closes the small window of a question that waits no more: answered on
+/// the command line, or its program gone.
+fn close_answered(ui: &Rc<Ui>, questions: &[iface::AppQuestion]) {
+    let gone: Vec<adw::AlertDialog> = {
+        let mut s = ui.state.borrow_mut();
+        let waits = |id: &u64| questions.iter().any(|q| q.id == *id);
+        let ids: Vec<u64> = s.allowing.keys().filter(|q| !waits(q)).copied().collect();
+        ids.iter().filter_map(|id| s.allowing.remove(id)).collect()
+    };
+    for d in gone {
+        d.force_close();
+    }
+}
+
+/// How long the yes of a window that came up by itself waits, so that a key
+/// meant for the program in front is not taken for it.
+const NOT_YET: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// The one question for a program, in a small window of its own, since the
+/// person is at the program that asks: the service's sentence as it is, each
+/// application with its own, and how much of theirs is there already. Allow
+/// gives all of it, now and later.
+fn allow_dialog(ui: &Rc<Ui>, q: iface::AppQuestion) {
+    let (what, _) = model::app_question_lines(&q);
+    let title = programs::allow_title(&q);
+    let d = adw::AlertDialog::new(Some(&title), Some(&what));
+    d.set_title(&title);
+    let col = column(10);
+    for a in q.applications.iter().flatten() {
+        let one = column(0);
+        one.append(&label(&a.title, &["heading"]));
+        if !a.sentence.trim().is_empty() {
+            one.append(&label(a.sentence.trim(), &["dim-label"]));
+        }
+        if let Some(n) = programs::have_already(a.spaces.len()) {
+            one.append(&label(&n, &["small"]));
+        }
+        col.append(&one);
+    }
+    if let Some(more) = program_details(&q) {
+        col.append(&more);
+    }
+    d.set_extra_child(Some(&col));
+    d.add_response("no", model::APP_NO);
+    if programs::may_choose(&q) {
+        d.add_response("choose", programs::CHOOSE_WHICH);
+    }
+    d.add_response("yes", model::APP_ALLOW);
+    d.set_response_appearance("yes", adw::ResponseAppearance::Suggested);
+    d.set_default_response(Some("yes"));
+    d.set_close_response("later");
+    d.set_response_enabled("yes", false);
+    let yes = d.downgrade();
+    glib::timeout_add_local_once(NOT_YET, move || {
+        if let Some(d) = yes.upgrade() {
+            d.set_response_enabled("yes", true);
+        }
+    });
+    let id = q.id;
+    let u = ui.clone();
+    d.connect_response(None, move |_, r| {
+        u.state.borrow_mut().allowing.remove(&id);
+        match r {
+            "yes" => answer_app(&u, app_answer_spaces(id, None)),
+            "no" => answer_app(&u, app_answer(id, false, None, &[], None)),
+            "choose" => {
+                let (u2, q2) = (u.clone(), q.clone());
+                let back = move || allow_dialog(&u2, q2.clone());
+                let u2 = u.clone();
+                let chosen = move |spaces: Vec<[u8; 32]>| {
+                    answer_app(&u2, app_answer_spaces(id, Some(&spaces)));
+                };
+                let words = (programs::CHOOSE_BACK, model::APP_ALLOW);
+                let d = choose_dialog(&programs::choices_asked(&q), words, back, chosen);
+                show_allowing(&u, id, &d);
+            }
+            _ => {}
+        }
+    });
+    show_allowing(ui, id, &d);
+}
+
+/// Shows a window of question `id`'s, and has the question's card come once
+/// it is gone unanswered. A dialog in a window of its own that is closed
+/// with Escape or by its window's button says neither `response` nor
+/// `closed` (libadwaita 1.5), so what is looked at is that it is no more
+/// shown.
+fn show_allowing(ui: &Rc<Ui>, id: u64, d: &adw::AlertDialog) {
+    let u = ui.clone();
+    d.connect_unmap(move |d| {
+        let (u, d) = (u.clone(), d.clone());
+        // After its answer, where it had one: Back has opened the first
+        // window again by then.
+        glib::idle_add_local_once(move || {
+            let mut s = u.state.borrow_mut();
+            if s.allowing.get(&id) == Some(&d) {
+                s.allowing.remove(&id);
+            }
+            drop(s);
+            refresh(&u);
+        });
+    });
+    ui.state.borrow_mut().allowing.insert(id, d.clone());
+    d.present(None::<&gtk::Widget>);
+}
+
+/// Which of the person's things a program gets: a tick for each, under its
+/// application. The first of `words` is the way out, which does `back`; the
+/// second gives what is ticked, which may be nothing.
+fn choose_dialog(
+    c: &programs::Choices,
+    words: (&str, &str),
+    back: impl Fn() + 'static,
+    chosen: impl Fn(Vec<[u8; 32]>) + 'static,
+) -> adw::AlertDialog {
+    let d = adw::AlertDialog::new(Some(&c.title), Some(&c.says));
+    d.set_title(&c.title);
+    let col = column(4);
+    let mut ticks: Vec<([u8; 32], gtk::CheckButton)> = Vec::new();
+    for (title, spaces) in &c.of {
+        let head = label(title, &["heading"]);
+        head.set_margin_top(6);
+        col.append(&head);
+        for s in spaces {
+            let words = label(&s.name, &[]);
+            let tick = gtk::CheckButton::builder()
+                .child(&words)
+                .active(s.on)
+                .build();
+            note_words(&tick, &s.name);
+            col.append(&tick);
+            ticks.push((s.space, tick));
+        }
+    }
+    if !ticks.is_empty() {
+        d.set_extra_child(Some(&col));
+    }
+    d.add_response("back", words.0);
+    d.add_response("give", words.1);
+    d.set_response_appearance("give", adw::ResponseAppearance::Suggested);
+    d.set_default_response(Some("give"));
+    d.set_close_response("close");
+    d.connect_response(Some("back"), move |_, _| back());
+    d.connect_response(Some("give"), move |_, _| {
+        let on = ticks.iter().filter(|(_, t)| t.is_active());
+        chosen(on.map(|(s, _)| *s).collect());
+    });
+    d
 }
 
 /// Under who asks, closed: the program's file, for whoever wants it
@@ -12613,13 +12865,169 @@ fn answer_app(ui: &Rc<Ui>, args: iface::AppAnswerArgs) {
     });
 }
 
-/// Preferences › Programs: every approval of the person's, on every
-/// device, under what it covers (D105), each with Revoke while it stands.
-/// Drawn again only when it changes. A service that cannot list them
-/// shows nothing. Those `mine` the person may leave from here.
-fn draw_approvals(ui: &Rc<Ui>, all: Option<Vec<iface::ApprovalShown>>, mine: Vec<[u8; 32]>) {
+/// Preferences › Programs: each program the person was asked about, on
+/// every device of theirs, and how much of each application it has (D366),
+/// changed from the button beside it. Drawn again only when it changes.
+fn draw_programs(ui: &Rc<Ui>, all: Vec<programs::ProgramShown>) {
     let p = &ui.settings;
-    p.approvals.set_visible(all.is_some());
+    if p.programs_drawn.borrow().as_ref() == Some(&all) {
+        return;
+    }
+    *p.programs_drawn.borrow_mut() = Some(all.clone());
+    // The button just used keeps the keyboard, drawn anew.
+    let used = gtk::prelude::GtkWindowExt::focus(&ui.window)
+        .and_then(|f| f.ancestor(gtk::MenuButton::static_type()))
+        .filter(|b| b.is_ancestor(&p.programs_list))
+        .map(|b| b.widget_name());
+    clear_unfocused(ui, &p.programs_list);
+    if all.is_empty() {
+        let none = label(model::APPROVALS_NONE, &["dim-label"]);
+        none.set_selectable(true);
+        p.programs_list.append(&none);
+    }
+    let mut again = None;
+    for shown in all {
+        let one = column(2);
+        one.append(&label(&shown.name, &["heading"]));
+        let on = format!("{}, {}", shown.on, shown.program);
+        one.append(&label(&on, &["dim-label", "caption"]));
+        for a in &shown.apps {
+            let line = row(8);
+            line.set_margin_top(6);
+            let words = column(2);
+            words.set_hexpand(true);
+            words.append(&label(&a.title, &[]));
+            words.append(&label(&programs::allowed_line(a), &["dim-label", "small"]));
+            line.append(&words);
+            let b = allowed_button(ui, &shown, a);
+            let name = format!("{} {} {}", shown.on, shown.program, a.title);
+            b.set_widget_name(&name);
+            line.append(&b);
+            one.append(&line);
+            if used.as_deref() == Some(&*name) {
+                again = Some(b);
+            }
+        }
+        p.programs_list.append(&one);
+    }
+    if let Some(b) = again {
+        b.grab_focus();
+    }
+}
+
+/// How much of one application a program has, and a menu to change it.
+fn allowed_button(
+    ui: &Rc<Ui>,
+    p: &programs::ProgramShown,
+    a: &programs::AppAllowed,
+) -> gtk::MenuButton {
+    let menu = gio::Menu::new();
+    menu.append(Some(programs::SET_ALL), Some("allow.all"));
+    menu.append(Some(programs::SET_CHOSEN), Some("allow.chosen"));
+    let may_stop = matches!(
+        a.allowed,
+        programs::Allowed::All | programs::Allowed::Chosen
+    );
+    if may_stop {
+        menu.append(Some(programs::SET_OFF), Some("allow.off"));
+    }
+    let b = gtk::MenuButton::builder()
+        .label(a.allowed.word())
+        .menu_model(&menu)
+        .valign(gtk::Align::Center)
+        .css_classes(["flat"])
+        .build();
+    let word = a.allowed.word();
+    let says = format!("{} for {} {}: {word}", a.title, p.name, p.on);
+    b.update_property(&[Property::Label(&says)]);
+    note_words(&b, &says);
+    let acts = gio::SimpleActionGroup::new();
+    let act = |name: &str, does: Box<dyn Fn()>| {
+        let one = gio::SimpleAction::new(name, None);
+        one.connect_activate(move |_, _| does());
+        acts.add_action(&one);
+    };
+    let (u, id) = (ui.clone(), a.id);
+    act(
+        "all",
+        Box::new(move || set_allowed(&u, approval_set(&id, None))),
+    );
+    let u = ui.clone();
+    act(
+        "off",
+        Box::new(move || set_allowed(&u, approval_revoke(&id))),
+    );
+    let (u, choices) = (ui.clone(), programs::choices_set(p, a));
+    act(
+        "chosen",
+        Box::new(move || {
+            let u2 = u.clone();
+            let chosen = move |spaces: Vec<[u8; 32]>| {
+                set_allowed(&u2, approval_set(&id, Some(&spaces)));
+            };
+            let d = choose_dialog(&choices, ("Cancel", "Save"), || {}, chosen);
+            storing_ui::present_over(&u, &d);
+        }),
+    );
+    b.insert_action_group("allow", Some(&acts));
+    b
+}
+
+/// Changes what a program has, and says what the service said against it.
+fn set_allowed<A: iface::typed::Ask + 'static>(ui: &Rc<Ui>, req: A)
+where
+    A::Reply: 'static,
+{
+    let u = ui.clone();
+    glib::spawn_future_local(async move {
+        if let Err(e) = service::asked(req).await {
+            say(&u, &e, None);
+        }
+        refresh(&u);
+    });
+}
+
+/// What programs of the person's keep: each space an application's row
+/// lists that the person is in and did not join from somebody, with Leave….
+fn draw_yours(ui: &Rc<Ui>, all: Vec<([u8; 32], String)>) {
+    let p = &ui.settings;
+    p.yours.set_visible(!all.is_empty());
+    if *p.yours_drawn.borrow() == all {
+        return;
+    }
+    *p.yours_drawn.borrow_mut() = all.clone();
+    clear_unfocused(ui, &p.yours_list);
+    for (space, name) in all {
+        let line = row(8);
+        let words = label(&name, &[]);
+        words.set_selectable(true);
+        words.set_hexpand(true);
+        line.append(&words);
+        line.append(&leave_button(ui, space, &name));
+        p.yours_list.append(&line);
+    }
+}
+
+/// Preferences › Programs: every approval for one space, from before a
+/// program was asked about once (D366), on every device, under what it
+/// covers (D105), each with Revoke while it stands. Shown where there are
+/// any, or where the service knows no other kind. Drawn again only when it
+/// changes. A service that cannot list them shows nothing. Those `mine` the
+/// person may leave from here.
+fn draw_approvals(
+    ui: &Rc<Ui>,
+    all: Option<Vec<iface::ApprovalShown>>,
+    mine: Vec<[u8; 32]>,
+    older: bool,
+) {
+    let p = &ui.settings;
+    let shown = all.as_ref().is_some_and(|a| !older || !a.is_empty());
+    p.approvals.set_visible(shown);
+    p.approvals.set_title(if older {
+        programs::OLDER_TITLE
+    } else {
+        "Programs you allowed"
+    });
     let now = (all.unwrap_or_default(), mine);
     if p.approvals_drawn.borrow().as_ref() == Some(&now) {
         return;
@@ -18001,6 +18409,29 @@ pub(crate) fn app_answer(
         people: sharing.then(|| people.iter().map(|p| records::id(p)).collect()),
         role: role.filter(|_| sharing).map(str::to_owned),
         space: space.filter(|_| yes).map(|s| records::id(s)),
+        ..iface::AppAnswerArgs::new()
+    }
+}
+
+/// The yes to a program's one question (D366): to everything, or to the
+/// `spaces` ticked. An empty list is said as one, for left out it would be
+/// a yes to everything.
+pub(crate) fn app_answer_spaces(id: u64, spaces: Option<&[[u8; 32]]>) -> iface::AppAnswerArgs {
+    iface::AppAnswerArgs {
+        id: Some(id),
+        yes: Some(true),
+        spaces: spaces.map(|all| all.iter().map(|s| records::id(s)).collect()),
+        ..iface::AppAnswerArgs::new()
+    }
+}
+
+/// What a program has of an application (D366), by its row's id: all, now
+/// and later, or the `spaces` ticked alone, which may be none.
+pub(crate) fn approval_set(id: &[u8; 16], spaces: Option<&[[u8; 32]]>) -> iface::ApprovalSetArgs {
+    iface::ApprovalSetArgs {
+        id: Some(records::id(id)),
+        all: spaces.is_none().then_some(true),
+        spaces: spaces.map(|all| all.iter().map(|s| records::id(s)).collect()),
     }
 }
 
