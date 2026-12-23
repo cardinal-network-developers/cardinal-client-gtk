@@ -6231,6 +6231,10 @@ pub fn from_anywhere(friend: &str) -> String {
     format!("This works from anywhere, through {friend}'s always-on device.")
 }
 
+pub fn help_back_title(name: &str) -> String {
+    format!("Help {name} come back")
+}
+
 /// Before a code to help `name` come back is shown (D341).
 pub fn help_back_says(name: &str) -> String {
     format!(

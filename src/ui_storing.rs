@@ -660,8 +660,11 @@ pub(super) fn agreement(ui: &Rc<Ui>, who: &str, mine: bool) {
             if s.accepted {
                 let (u, s2) = (ui.clone(), s.clone());
                 button(
-                    storing::SHOW_SHEET,
-                    Box::new(move || show_sheet(&u, &hex(&s2.who), &s2.name)),
+                    &format!("{}…", model::help_back_title(&s2.name)),
+                    Box::new(move || {
+                        let id = std::array::from_fn(|i| s2.who[i]);
+                        ask_help_of(&u, id, &s2.name);
+                    }),
                 );
             }
         }
@@ -684,7 +687,7 @@ pub(super) fn agreement(ui: &Rc<Ui>, who: &str, mine: bool) {
 }
 
 /// Over Preferences where it is open, which is a dialog itself.
-fn present_over(ui: &Ui, d: &impl IsA<adw::Dialog>) {
+pub(super) fn present_over(ui: &Ui, d: &impl IsA<adw::Dialog>) {
     if ui.state.borrow().prefs_open {
         d.present(Some(&ui.prefs));
     } else {
@@ -760,91 +763,6 @@ where
             (Err(e), None) => say(&u, &e, None),
         }
         refresh(&u);
-    });
-}
-
-/// The address and key of each device that keeps a copy for someone, to
-/// read out or show them (`store-sheet`, D333).
-fn show_sheet(ui: &Rc<Ui>, who: &str, name: &str) {
-    let (u, who, name) = (ui.clone(), who.to_owned(), name.to_owned());
-    glib::spawn_future_local(async move {
-        let req = iface::StoreSheetArgs {
-            who: Some(records::held(&who)),
-        };
-        let title = storing::sheet_title(&name);
-        let devices = match service::asked(req).await {
-            Ok(r) => storing::sheet_text(&r.devices),
-            Err(e) => {
-                show_refused(&u, &title, &title, &model::sentence(e.trim()));
-                return;
-            }
-        };
-        let win = gtk::Window::builder()
-            .title(&title)
-            .transient_for(&u.window)
-            .modal(true)
-            .default_width(420)
-            .build();
-        closes_on_escape(&win);
-        let col = column(10);
-        margins(&col, 16, 16);
-        col.append(&label(&title, &["heading"]));
-        col.append(&label(&storing::sheet_how(&name), &[]));
-        col.append(&label(storing::SHEET_WORDS, &[]));
-        let mono = |text: &str| {
-            let l = label(text, &["monospace"]);
-            l.set_wrap_mode(gtk::pango::WrapMode::Char);
-            l.set_selectable(true);
-            l.set_focusable(false);
-            l
-        };
-        let mut text = Vec::new();
-        for (device, addresses, key) in &devices {
-            let one = column(4);
-            one.add_css_class("card");
-            one.add_css_class("roomy");
-            one.append(&label(device, &["heading"]));
-            one.append(&label(storing::ADDRESS, &["dim-label", "small"]));
-            if addresses.is_empty() {
-                one.append(&label(storing::NO_ADDRESS, &[]));
-            }
-            for a in addresses {
-                one.append(&mono(a));
-            }
-            one.append(&label(storing::KEY, &["dim-label", "small"]));
-            one.append(&mono(key));
-            col.append(&one);
-            text.push(format!(
-                "{device}\n{}: {}\n{}: {key}",
-                storing::ADDRESS,
-                addresses.join(", "),
-                storing::KEY
-            ));
-        }
-        let scroll = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .propagate_natural_height(true)
-            .max_content_height(560)
-            .child(&col)
-            .build();
-        let whole = column(0);
-        whole.append(&scroll);
-        let buttons = row(8);
-        margins(&buttons, 12, 16);
-        buttons.set_halign(gtk::Align::End);
-        let copy = gtk::Button::with_label("Copy");
-        let close = gtk::Button::with_label("Done");
-        close.add_css_class("suggested-action");
-        buttons.append(&copy);
-        buttons.append(&close);
-        whole.append(&buttons);
-        win.set_child(Some(&whole));
-        let text = text.join("\n\n");
-        copy.connect_clicked(move |b| b.clipboard().set_text(&text));
-        let w = win.clone();
-        close.connect_clicked(move |_| w.close());
-        win.present();
-        close.grab_focus();
     });
 }
 

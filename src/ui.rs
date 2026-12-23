@@ -9520,7 +9520,7 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
             .set_title(&format!("Let others reach you through {}", c.name));
         chat.refuse.set_label(&format!("Refuse {}…", c.name));
         chat.help_back
-            .set_label(&format!("Help {} come back…", c.name));
+            .set_label(&format!("{}…", model::help_back_title(&c.name)));
         chat.introduce
             .set_title(&format!("Introduce {} to…", c.name));
     }
@@ -13343,7 +13343,7 @@ fn asking(
     d.set_default_response(Some(if destructive { "cancel" } else { "yes" }));
     d.set_close_response("cancel");
     d.connect_response(Some("yes"), move |_, _| act());
-    d.present(Some(&ui.window));
+    storing_ui::present_over(ui, &d);
 }
 
 /// Asks before taking someone out of a group, saying what it does, and
@@ -18795,16 +18795,33 @@ fn ask_help_back(ui: &Rc<Ui>) {
         return;
     };
     let Some(id) = c.chat.person() else { return };
-    let (u, name) = (ui.clone(), c.name.clone());
+    ask_help_of(ui, id, &c.name);
+}
+
+/// The same from what this person keeps for them, which comes back with it.
+fn ask_help_of(ui: &Rc<Ui>, id: [u8; 8], name: &str) {
+    let (u, name) = (ui.clone(), name.to_owned());
+    let mut says = model::help_back_says(&name);
+    if keeps_for(ui, &id) {
+        says = format!("{says}\n\n{}", crate::storing::kept_comes_back(&name));
+    }
     asking(
         ui,
-        &format!("Help {name} come back?"),
-        &model::help_back_says(&name),
+        &format!("{}?", model::help_back_title(&name)),
+        &says,
         None,
         "Show the code",
         false,
         move || show_help_back(&u, id, &name),
     );
+}
+
+/// Whether this person keeps a copy of their things.
+fn keeps_for(ui: &Ui, who: &[u8; 8]) -> bool {
+    let st = ui.state.borrow();
+    let list = st.storing.as_ref();
+    list.and_then(|l| crate::storing::standing(l, &records::hex(who), true))
+        .is_some_and(|s| s.accepted)
 }
 
 fn show_help_back(ui: &Rc<Ui>, who: [u8; 8], name: &str) {
@@ -18820,21 +18837,26 @@ fn show_help_back(ui: &Rc<Ui>, who: [u8; 8], name: &str) {
             Err(e) => {
                 show_refused(
                     &u,
-                    &format!("Help {name} come back"),
+                    &model::help_back_title(&name),
                     "There is no code to show",
                     &model::sentence(e.trim()),
                 );
                 return;
             }
         };
-        let reach = label(&model::help_back_reach(&name, v.through.as_deref()), &[]);
+        let under = column(10);
+        if keeps_for(&u, &who) {
+            under.append(&label(&crate::storing::kept_comes_back(&name), &[]));
+        }
+        let reach = model::help_back_reach(&name, v.through.as_deref());
+        under.append(&label(&reach, &[]));
         let win = show_code_for(
             &u,
-            &format!("Help {name} come back"),
+            &model::help_back_title(&name),
             &format!("For {name}'s new device"),
             model::HELP_BACK_HOW,
             &v.code,
-            Some(reach.upcast_ref()),
+            Some(under.upcast_ref()),
         );
         // Closed in any way, the code is no more; the window hidden or the
         // program ended closes this too.

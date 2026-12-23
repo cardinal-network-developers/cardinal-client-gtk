@@ -889,8 +889,9 @@ clients.md's step 7, and what comes with removing a lost device:
     scripts/storage.py     # Ana's three files, one copy; three wanted, then Cardinal's choice;
                            # Ben asked in her words, his offer (keeps, sees, a size with no unit
                            # refused), her yes on the card, how much is there, a new file, more
-                           # room with no new yes, how to restore, Stop from each side, Delete it
-                           # now, and No thanks (D329-D333)
+                           # room with no new yes, Stop from each side, Delete it now, and No
+                           # thanks (D329-D333); then Ana's laptop is lost, and Ben, who keeps
+                           # her things, shows the code that brings her and her files back (D341)
     scripts/full.py        # Ana's full Laptop with the only copy of two films: the Desktop off,
                            # then on without room, then with room, which Look again finds; no
                            # button removes them anyway (D353)

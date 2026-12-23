@@ -5,7 +5,7 @@
 
 use cardinal_interface as iface;
 
-use crate::model::{list_and, size, SHEET_CHECK, SHEET_LETTERS};
+use crate::model::{list_and, size};
 use crate::records::hex;
 
 // ---- Keeping a copy for someone, and theirs of the person's things ----
@@ -163,7 +163,6 @@ pub const NO: &str = "No thanks";
 pub const CHANGE: &str = "Change…";
 pub const STOP: &str = "Stop…";
 pub const STOP_YES: &str = "Stop";
-pub const SHOW_SHEET: &str = "Show how to restore…";
 pub const DELETE_NOW: &str = "Delete it now";
 pub const UP_TO: &str = "Keep up to";
 pub const ON_EACH: &str = "On";
@@ -253,52 +252,9 @@ pub fn left_line(name: &str, bytes: u64, days_kept: Option<u64>) -> String {
     )
 }
 
-/// Showing someone what to type on a new device (`store-sheet`, D333).
-pub fn sheet_title(name: &str) -> String {
-    format!("Bring {name} back")
-}
-
-pub fn sheet_how(name: &str) -> String {
-    format!(
-        "On a new device, {name} chooses “I lost my devices”, then “I have my 24 words”, and \
-         types this beside the words. Everything you keep for {name} comes back."
-    )
-}
-
-pub const ADDRESS: &str = "Address";
-pub const KEY: &str = "Key";
-pub const NO_ADDRESS: &str = "None now: it is not on a network.";
-pub const SHEET_WORDS: &str = "The words are theirs alone: do not ask for them.";
-
-/// A key as a recovery sheet writes it: in fours, with its check.
-pub fn sheet_key(key: &[u8; 32]) -> String {
-    let mut bytes = key.to_vec();
-    bytes.extend_from_slice(&blake3::hash(key).as_bytes()[..SHEET_CHECK]);
-    let (mut acc, mut bits, mut n) = (0u32, 0, 0);
-    let mut out = String::new();
-    for b in bytes {
-        acc = (acc << 8) | u32::from(b);
-        bits += 8;
-        while bits >= 5 {
-            bits -= 5;
-            if n > 0 && n % 4 == 0 {
-                out.push('-');
-            }
-            out.push(SHEET_LETTERS[((acc >> bits) & 31) as usize] as char);
-            n += 1;
-        }
-        acc &= (1 << bits) - 1;
-    }
-    out
-}
-
-/// The devices of a reply as text to copy or read out, each its name, its
-/// addresses and its key.
-pub fn sheet_text(devices: &[iface::Host]) -> Vec<(String, Vec<String>, String)> {
-    devices
-        .iter()
-        .map(|h| (h.name.clone(), h.addresses.clone(), sheet_key(&h.key)))
-        .collect()
+/// On Help *name* come back, where this person keeps a copy for them (D341).
+pub fn kept_comes_back(name: &str) -> String {
+    format!("Everything you keep for {name} comes back with it.")
 }
 
 /// A size as a person types one: "100 GB", "2MB", "1.5 TB", "1,5 TB". A
@@ -761,14 +717,6 @@ mod tests {
         }
         assert_eq!(size_field(100_000_000_000), "100 GB");
         assert_eq!(size_typed(&size_field(1_500_000_000)), Some(1_500_000_000));
-    }
-
-    #[test]
-    fn a_key_is_written_as_the_sheet_writes_it() {
-        let key: [u8; 32] = std::array::from_fn(|i| i as u8 * 7);
-        let s = sheet_key(&key);
-        assert_eq!(crate::model::read_sheet_key(&s), Some(key), "{s}");
-        assert!(s.split('-').all(|p| p.len() == 4), "{s}");
     }
 
     fn holder(this: bool, state: &'static str) -> iface::Holder {

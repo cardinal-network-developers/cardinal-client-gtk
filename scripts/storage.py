@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Keeping a copy of each other's things (D331 to D333), and how many
-copies there are (D329, D330), by real clicks.
+copies there are (D329, D330), and everything back from someone who keeps
+it, by real clicks.
 
 Ana has one device, with three files on it; Ben's, plugged in, can keep
 copies for others. Ana's Preferences › Storage says her files have only one
@@ -14,10 +15,13 @@ is refused beside the form, and he gives 50 MB. Her conversation shows it
 as a card with what his devices see, "Yes, thank you" and "No thanks"; she
 says yes, and both see how much is kept as it comes; a file she writes then
 is said to be new until it is judged. Ben changes the room
-to 60 MB with no new yes, and shows how to restore, the same as `cardinal2
-storing sheet`. Ana's Stop… says how many files would have one copy, and
+to 60 MB with no new yes. Ana's Stop… says how many files would have one copy, and
 she cancels; Ben stops, what he kept is still there, and he deletes it at
-once. He offers again and she says no thanks. Judged by what the services
+once. He offers again and she says no thanks. A last time she says yes, and then
+her device is lost: from what he keeps for her, Ben's window leads to Help
+Ana come back…, which says that everything he keeps comes back with the
+code; her new device's window takes the code with her 24 words, and her
+files are there, to the last byte (D341). Judged by what the services
 hold and what the windows say, with screenshots. Same isolation as
 scene.py.
 
@@ -27,7 +31,6 @@ STORAGE_DISPLAYS names the two displays (default :191,:192).
 """
 import os
 import re
-import subprocess
 import sys
 import tempfile
 import time
@@ -41,8 +44,8 @@ import scene
 import call
 from call import check
 from copies import content
-from guardians import finish, found, lines, meet, tap, until_true, window
-from helping import texts
+from guardians import finish, found, lines, meet, tap, until_true, window, words_of
+from helping import CODE, WORDS, texts, typed
 from host_card import on_screen, shows, tap_under, under
 from hosting import tap_line
 from settings import prefs
@@ -97,12 +100,12 @@ def says(screen, start, secs=20):
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     root = tempfile.mkdtemp(prefix="st", dir=scene.TMP)
-    everyone, screens = [], []
+    everyone, screens, said = [], [], {}
     try:
         for n in ("Ana", "Ben"):
             p = scene.Person(root, n, env=QUICK)
             everyone.append(p)
-            p.cli("init", "--yes", "--name", n)
+            said[n] = p.cli("init", "--yes", "--name", n)
             scene.until(lambda: p.ask({"cmd": "status"}).get("mounted"), f"{n} mounts")
         ana, ben = everyone
         ana.ask({"cmd": "conditions", "plugged_in": True, "metered": False})
@@ -231,7 +234,7 @@ def main():
         check("and once it is there, everything has two again",
               says(a, "Everything you wrote has 2 copies or more.", 60))
 
-        # Ben changes the room, and shows how to restore.
+        # Ben changes the room.
         mine = "You keep a copy of Ana's things"
         whole = lambda s, start: next(p["words"] for p in on_screen(s) if p["words"].startswith(start))
         tap(b, whole(b, mine), MAIN)
@@ -248,21 +251,6 @@ def main():
               until_true(lambda: storing(ana, False).get("bytes") == 60_000_000
                          and storing(ana, False)["accepted"], 20))
         time.sleep(1)
-        tap(b, whole(b, mine), MAIN)
-        tap(b, "Show how to restore…", MAIN)
-        sheet = "Bring Ana back"
-        check("Show how to restore opens", until_true(lambda: "Key" in lines(b, sheet), 10))
-        told = ben.cli("storing", "sheet", "Ana")
-        shown = lines(b, sheet)
-        key = next((l for l in shown if re.fullmatch(r"([0-9a-z]{4}-)+[0-9a-z]{1,4}", l)), "no key")
-        check("its key is the one the service writes", key in told)
-        check("and its address", any(l in told for l in shown if re.fullmatch(r"\S+:\d+", l)))
-        check("and that the words are Ana's alone",
-              "The words are theirs alone: do not ask for them." in shown)
-        time.sleep(0.5)
-        b.shot("storage-13-restore.png")
-        tap(b, "Done", sheet)
-
         # Ana's Stop says what it leaves; she thinks better of it.
         tap(a, whole(a, line), MAIN)
         tap(a, "Stop…", MAIN)
@@ -309,6 +297,62 @@ def main():
         time.sleep(4)
         a.shot("storage-17-declined.png")
         b.shot("storage-18-ben-declined.png")
+
+        # Kept again, and then her laptop is lost.
+        ben.ask({"cmd": "store-offer", "who": "Ana", "bytes": 50_000_000})
+        scene.until(lambda: not storing(ana, False)["ended"], "the offer is heard of", 30)
+        ana.ask({"cmd": "store-accept", "who": "Ben"})
+        scene.until(lambda: held(storing(ben, True)) > 1_400_000, "Ben's device holds her things", 60)
+        time.sleep(3)
+        had = {f.name: f.read_bytes() for f in ana.mount.iterdir() if f.is_file()}
+        check("Ana has four files", len(had) == 4 or print("  ", sorted(had)))
+        who = ana.ask({"cmd": "status"})["identity"]
+        a.close()
+        screens.remove(a)
+        ana.stop()
+        everyone.remove(ana)
+        scene.until(lambda: shows(b, mine), "his page says what he keeps", 20)
+        tap(b, whole(b, mine), MAIN)
+        tap_under(b, "Change…", "Help Ana come back…")
+        comes = "Everything you keep for Ana comes back with it."
+        check("Help Ana come back… says what is at stake, and that everything comes back with the code",
+              until_true(lambda: any("Do this only if you are sure it is Ana" in l for l in lines(b, MAIN))
+                         and any(comes in l for l in lines(b, MAIN)), 10) or print("  ", lines(b, MAIN)))
+        time.sleep(0.7)
+        b.shot("storage-19-help-asks.png")
+        tap(b, "Show the code", MAIN)
+        shown = "Help Ana come back"
+        check("and so does the page with the code",
+              until_true(lambda: any(l.startswith("cardinal:") for l in lines(b, shown))
+                         and comes in lines(b, shown), 20) or print("  ", lines(b, shown)))
+        time.sleep(0.7)
+        b.shot("storage-20-help-code.png")
+        code = next(l for l in lines(b, shown) if l.startswith("cardinal:"))
+        new = scene.Person(root, "New", env=QUICK)
+        everyone.append(new)
+        n = window(DISPLAYS[0], new, root, "")
+        screens.append(n)
+        tap(n, "I lost my devices")
+        tap(n, "I have my 24 words")
+        scene.until(lambda: found(n, WORDS), "the page for the words", 10)
+        typed(n, WORDS, words_of(said["Ana"]))
+        typed(n, CODE, code)
+        tap(n, "Come back")
+        check("her new device is hers, and nobody asks whether the others are gone",
+              until_true(lambda: new.ask({"cmd": "status"}).get("identity") == who, 60)
+              and not found(n, "All of them are gone") or print("  ", lines(n)))
+
+        def same():
+            try:
+                return all((new.mount / k).read_bytes() == b for k, b in had.items())
+            except OSError:  # listed before any of it has come
+                return False
+        check("and her files are there, to the last byte", until_true(same, 60)
+              or print("  ", sorted(p.name for p in new.mount.iterdir())))
+        check("with Ben among her people",
+              until_true(lambda: any(c["name"] == "Ben" for c in new.ask({"cmd": "contacts"})["contacts"]), 30))
+        time.sleep(1)
+        n.shot("storage-21-back.png")
     except SystemExit as stopped:
         check(f"stopped: {stopped.code}", False)
     except Exception:
