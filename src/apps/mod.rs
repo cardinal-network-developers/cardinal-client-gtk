@@ -318,6 +318,12 @@ impl Apps {
             });
         }
         let me = Rc::downgrade(&w);
+        adw::StyleManager::default().connect_dark_notify(move |_| {
+            if let Some(me) = me.upgrade() {
+                me.draw_soon()
+            }
+        });
+        let me = Rc::downgrade(&w);
         glib::spawn_future_local(async move {
             while let Ok(n) = heard.recv().await {
                 let Some(me) = me.upgrade() else { return };
@@ -1150,6 +1156,7 @@ impl Apps {
             } else {
                 1.0
             };
+            s.view.dark = adw::StyleManager::default().is_dark();
             s.view.zone = glib::DateTime::now_local()
                 .map_or(0, |n| (n.utc_offset().as_seconds() / 60) as i32);
             s.change = place.change && place.ended.is_none();

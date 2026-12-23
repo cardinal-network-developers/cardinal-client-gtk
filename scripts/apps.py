@@ -4,7 +4,8 @@ program there, by real clicks. Pictures go to $OUT/apps-*.png."""
 import time
 
 import apps_scene as scene
-from apps_scene import Scene, share, until
+from apps_scene import Scene, until
+from people import share
 
 
 def step(name):

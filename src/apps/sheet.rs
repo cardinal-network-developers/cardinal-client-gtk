@@ -276,6 +276,8 @@ fn fill(
     let again = gtk::Box::new(gtk::Orientation::Vertical, 0);
     form.append(&again);
 
+    // what the lines are called is one column, as wide as it has to be
+    let names = gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal);
     for f in w.with(|s| s.lines(k)).unwrap_or_default() {
         let (body, read, clear): (gtk::Widget, Read, Box<dyn Fn()>) = match f.ty {
             Type::Text | Type::Integer => {
@@ -339,9 +341,12 @@ fn fill(
             .xalign(0.0)
             .yalign(0.0)
             .width_request(76)
+            .wrap(true)
+            .max_width_chars(14)
             .valign(gtk::Align::Start)
             .margin_top(2)
             .build();
+        names.add_widget(&what);
         line.append(&what);
         // its name leads into it too
         let (press, into) = (gtk::GestureClick::new(), body.clone());
