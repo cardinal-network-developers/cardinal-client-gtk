@@ -6386,7 +6386,12 @@ fn note(ui: &Rc<Ui>, text: &str, undo: Option<String>, button: Option<NoteButton
     if let Some(old) = ui.toast.replace(Some(toast.clone())) {
         old.dismiss();
     }
-    ui.toasts.add_toast(toast.clone());
+    // Over Preferences where it is open: beneath, it would not be seen.
+    if ui.state.borrow().prefs_open {
+        ui.prefs.add_toast(toast.clone());
+    } else {
+        ui.toasts.add_toast(toast.clone());
+    }
     // libadwaita holds a note while its window is in the background; a
     // test's window, never in front, lets it go on time.
     if std::env::var_os("CARDINAL_UI_ALWAYS_ACTIVE").is_some() {
@@ -19829,6 +19834,20 @@ fn connect(ui: &Rc<Ui>) {
     let u = ui.clone();
     ui.prefs
         .connect_closed(move |_| u.state.borrow_mut().prefs_open = false);
+    // While Preferences is open the keyboard is in it, or in a dialog over
+    // it: with the button that had it gone, as what it did is drawn, Escape
+    // would close nothing.
+    let u = ui.clone();
+    ui.window.connect_focus_widget_notify(move |_| {
+        let u = u.clone();
+        glib::idle_add_local_once(move || {
+            let in_dialog = gtk::prelude::GtkWindowExt::focus(&u.window)
+                .is_some_and(|f| f.ancestor(adw::Dialog::static_type()).is_some());
+            if !in_dialog && u.state.borrow().prefs_open {
+                u.prefs.child_focus(gtk::DirectionType::TabForward);
+            }
+        });
+    });
     // Its text size slider, live.
     if let Some(scale) = ui.settings.text_size.clone() {
         let u = ui.clone();
