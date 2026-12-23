@@ -303,6 +303,20 @@ def main():
         scene.until(lambda: not storing(ana, False)["ended"], "the offer is heard of", 30)
         ana.ask({"cmd": "store-accept", "who": "Ben"})
         scene.until(lambda: held(storing(ben, True)) > 1_400_000, "Ben's device holds her things", 60)
+        # Reached from outside, his device is on her recovery sheet: it is
+        # his, and she is not asked which groups to share it with.
+        ana.ask({"cmd": "group-create", "name": "Walks", "people": ["Ben"]})
+        ben.cli("host", "--address", f"127.0.0.1:{ben.port}")
+        sheet = lambda: ana.ask({"cmd": "recovery-sheet"})["hosts"]
+        scene.until(sheet, "her sheet names Ben's device", 60)
+        print("her sheet:", sheet(), flush=True)
+        scene.until(lambda: shows(a, "Walks"), "Walks in her window", 20)
+        time.sleep(8)
+        a.shot("storage-18b-his-device.png")
+        check("Ben's device, on her recovery sheet, is not taken for a new one of hers",
+              not any("with your groups?" in l for l in lines(a, MAIN))
+              or print("  ", [l for l in lines(a, MAIN) if "with your groups?" in l]))
+        ben.cli("host", "--off")
         time.sleep(3)
         had = {f.name: f.read_bytes() for f in ana.mount.iterdir() if f.is_file()}
         check("Ana has four files", len(had) == 4 or print("  ", sorted(had)))

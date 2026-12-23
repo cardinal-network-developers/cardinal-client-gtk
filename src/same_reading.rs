@@ -3231,8 +3231,12 @@ fn guardian_requests_read_the_same() {
     }
     let mut hosts = 0;
     both_ways::<iface::RecoverySheetArgs>(|c, v, r| {
-        let old: Vec<model::AlwaysOn> = api::from_value(v["hosts"].clone()).unwrap_or_default();
-        let new: Vec<model::AlwaysOn> = r.hosts.iter().map(Into::into).collect();
+        let own = v["hosts"].as_array().into_iter().flatten();
+        let old: Vec<model::AlwaysOn> = own
+            .filter(|h| h["who"].is_null())
+            .map(|h| api::from_value(h.clone()).unwrap())
+            .collect();
+        let new: Vec<model::AlwaysOn> = crate::records::own_hosts(r).map(Into::into).collect();
         assert_eq!(old, new, "{}", c.at);
         hosts += new.len();
     });
@@ -4226,10 +4230,6 @@ const NOT_CAPTURED: &[(&str, &str)] = &[
     (
         "recover reply.words_unreadable",
         "new recovery words whose key is gone; scripts/said.py, from a stand-in",
-    ),
-    (
-        "status reply.recovered_files",
-        "files being saved as the service stopped; scripts/said.py, from a stand-in",
     ),
     // Storage and copies (D329 to D333): the service counts them with
     // time, and with someone who keeps some, which no capture waits for.

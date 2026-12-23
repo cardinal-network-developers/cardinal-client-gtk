@@ -134,6 +134,12 @@ impl From<&iface::GroupReach> for model::Reach {
     }
 }
 
+/// This person's own always-on devices of those the recovery sheet names:
+/// not a contact's that stores for them, which says whose it is (`who`).
+pub fn own_hosts(sheet: &iface::RecoverySheetReply) -> impl Iterator<Item = &iface::Host> {
+    sheet.hosts.iter().filter(|h| h.who.is_none())
+}
+
 /// An always-on device of this person's, as the recovery sheet names it:
 /// its key in hex, as this window notes the ones it has asked about on
 /// disk, where text is all there is room for.

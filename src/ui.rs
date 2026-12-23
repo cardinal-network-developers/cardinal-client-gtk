@@ -6106,7 +6106,7 @@ async fn look_for_new_devices(ui: &Rc<Ui>, status: &iface::StatusReply) {
     let Ok(sheet) = service::asked(iface::RecoverySheetArgs::new()).await else {
         return;
     };
-    let now: Vec<model::AlwaysOn> = sheet.hosts.iter().map(Into::into).collect();
+    let now: Vec<model::AlwaysOn> = records::own_hosts(&sheet).map(Into::into).collect();
     let seen = std::fs::read_to_string(seen_devices_at(&whose)).ok();
     let seen: Option<Vec<String>> = seen.as_deref().map(model::seen_keys);
     let new = model::new_always_on(seen.as_deref(), &now);
@@ -13765,9 +13765,11 @@ fn new_group(ui: &Rc<Ui>) {
 /// sheet names them: what a group they say yes to would see. Empty where
 /// they have none, or the service cannot say.
 async fn always_on_addresses() -> Vec<String> {
-    let sheet = service::asked(iface::RecoverySheetArgs::new()).await;
-    let hosts = sheet.map(|s| s.hosts).unwrap_or_default();
-    hosts.into_iter().flat_map(|h| h.addresses).collect()
+    let Ok(sheet) = service::asked(iface::RecoverySheetArgs::new()).await else {
+        return Vec::new();
+    };
+    let own = records::own_hosts(&sheet);
+    own.flat_map(|h| h.addresses.iter().cloned()).collect()
 }
 
 /// Whose devices a yes by hand in `space` names besides the person's own
