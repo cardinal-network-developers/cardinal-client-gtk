@@ -461,6 +461,8 @@ struct Chat {
     hosting_rows: gtk::ListBox,
     /// Details, and Connection one level down.
     details_nav: adw::NavigationView,
+    /// What Details is scrolled in: back at its top for someone else.
+    details_scroll: gtk::ScrolledWindow,
     connection_row: adw::ActionRow,
     conn_state: gtk::Label,
     /// The space suite of a person's conversation, beneath Connection,
@@ -3059,6 +3061,7 @@ fn build_chat() -> (adw::OverlaySplitView, Chat) {
         group_shared_row,
         hosting_rows,
         details_nav,
+        details_scroll: side_scroll,
         connection_row,
         conn_state,
         suite_row,
@@ -6192,6 +6195,7 @@ fn show(ui: &Rc<Ui>, view: View) {
         ui.chat.entry.set_text(draft.as_deref().unwrap_or(""));
         ui.chat.entry.to_end();
         ui.chat.details_nav.pop_to_tag("details");
+        ui.chat.details_scroll.vadjustment().set_value(0.0);
         // Nothing of the conversation left behind stays on show while the
         // next one is asked for, nor after, where it has no messages.
         while let Some(w) = ui.chat.messages.first_child() {

@@ -78,6 +78,7 @@ PARTS = [
     ("far", ("contacts", "reach"), 400, ()),
     ("app_members", ("apps", "contacts"), 600, ()),
     ("taking_on", ("apps",), 400, ()),
+    ("places", ("contacts", "basics"), 240, ()),
     ("moving", ("contacts", "groups"), 360, ()),
     ("guardians", ("recovery",), 300, ("read_qr",)),
     ("guarding", ("recovery",), 240, ("read_qr",)),

@@ -1013,6 +1013,8 @@ clients.md's step 7, and what comes with removing a lost device:
                            # address and key typed as copied (first with a slip, refused in the
                            # service's words); on at step 5, the nuc still had,
                            # the lost laptop removed with her words; the review; then done
+    scripts/places.py      # Details scrolled down, Connection and back: where it was; someone
+                           # else's Details at its top; the list of chats where it was
     scripts/moving.py      # Details says Suite 1 and offers the move, asks first; Move moves
                            # Bo's conversation and Shore to suite 2, both services; the divider
                            # after the last message, then between the parts; Dock, Bo's, no move
