@@ -6611,7 +6611,7 @@ pub fn attachment_file(
 
 /// A part of a path in this window's cache made of an id or a name: its
 /// letters, digits and dashes, and `_` for anything else.
-fn safe(s: &str) -> String {
+pub fn safe(s: &str) -> String {
     s.chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || c == '-' {

@@ -15,6 +15,7 @@ that nothing can list a camera, and with PipeWire out of reach.
 """
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -448,6 +449,25 @@ def main():
               [g.name for g in got] == ["notes.txt", "notes.txt"])
         check("two files of one name are two files, each as it came",
               got[0] != got[1] and sorted(g.read_text() for g in got) == ["first notes\n", "second notes\n"])
+        check("they are for reading only, and by this person alone",
+              all(stat.S_IMODE(g.stat().st_mode) == 0o400 for g in got))
+        # One of them is changed all the same, and both are of two hours
+        # ago: what becomes of them is seen when the window starts again.
+        edited, untouched = got
+        edited.chmod(0o600)
+        edited.write_text("my own notes\n")
+        for g in got:
+            ago = g.stat().st_mtime_ns - 2 * 3600 * 10**9
+            os.utime(g, ns=(ago, ago))
+
+        # The picture is deleted by who sent it: the copies of it go too.
+        its = said[-1]["id"]
+        kept_of_it = lambda: [f for f in (root / "cache/cardinal2-gtk").rglob("*") if its in f.name]
+        check("the picture and its small one are kept", len(kept_of_it()) == 2)
+        m = next(m for m in bo.ask({"cmd": "messages", "who": "Ana"})["messages"] if m["text"] == "a picture")
+        bo.ask({"cmd": "delete-message", "who": "Ana", "id": m["id"]})
+        check("deleted with its message, nothing of it is left in the cache",
+              guardians.until_true(lambda: not kept_of_it(), 20) or print("  ", kept_of_it()))
 
         # The "+": a photo from the camera (GStreamer's test source), and one picked.
         tap("Add a photo or file")
@@ -472,6 +492,7 @@ def main():
         size = subprocess.run(["identify", "-format", "%w %h", str(got)], capture_output=True, text=True,
                               timeout=20).stdout
         check("of what the camera saw", size == "320 240")
+        check("and is not kept beside it once sent", not list((root / "cache/cardinal2-gtk/camera").iterdir()))
         time.sleep(2)
         shot("polish-gtk-14-sent.png")
         tap("Add a photo or file")
@@ -556,6 +577,11 @@ def main():
                                          "GST_PLUGIN_PATH_1_0": str(none),
                                          "GST_REGISTRY_1_0": str(root / "no-plugins.bin"),
                                          "GST_REGISTRY_FORK": "no"})
+        check("as the window starts, a copy opened two hours ago is gone, its folder too",
+              guardians.until_true(lambda: not untouched.parent.exists(), 10))
+        check("and one that was changed is left as it is, and the log says so",
+              edited.read_text() == "my own notes\n"
+              and guardians.until_true(lambda: "not written by this window: 1\n" in (root / "window.log").read_text(), 5))
         tap("Bo")
         tap("Add a photo or file")
         time.sleep(2.5)

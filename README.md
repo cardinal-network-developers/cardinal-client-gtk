@@ -69,6 +69,13 @@ Files, are loaded when first wanted rather than linked, so the window runs
 without them and offers less. Small pictures are made off the window's
 thread and kept under `cardinal2-gtk/thumbs` in the user's cache directory.
 
+What is opened for another program to show is a copy in that cache, for
+reading only, so that the program offers to save what is changed somewhere
+else. The copies go as the window starts, but for those made within the hour;
+pictures shown in conversations, and small ones, once unused for thirty days;
+and what came with a message, when it is deleted or taken down. A copy
+somebody changed is never removed: the window's log says so (`src/copies.rs`).
+
 A conversation with someone and the folder shared with them are one space,
 so each leads to the other: Shared files in the conversation's header, and
 on the page of a call with them, opens the folder, found by who it is shared

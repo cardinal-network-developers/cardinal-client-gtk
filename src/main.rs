@@ -13,6 +13,7 @@ mod api;
 mod bench;
 mod call;
 mod camera;
+mod copies;
 mod faces;
 mod fraction;
 mod glossary;

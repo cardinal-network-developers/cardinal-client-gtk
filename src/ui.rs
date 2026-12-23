@@ -16,6 +16,7 @@ use gtk::{gdk, gio, glib};
 
 use crate::call::CallAudio;
 use crate::camera;
+use crate::copies;
 use crate::model::{self, Conversation, FileEntry, Heed, Message};
 use crate::notices::{self, Notices};
 use crate::programs;
@@ -1924,6 +1925,8 @@ fn picture(
     // The cache's own name for it, in hex.
     let small = cache("thumbs").join(format!("{who}-{}-{index}.png", hex(&m.id)));
     if small.exists() {
+        copies::used(&small);
+        copies::used(&kept);
         show_picture(&pic, &small);
         file.set_visible(false);
     } else {
@@ -1937,7 +1940,7 @@ fn picture(
                 let got = if k.exists() {
                     Ok(())
                 } else {
-                    service::asked(req).await.map(drop)
+                    service::asked(req).await.map(|_| copies::wrote(&k))
                 };
                 let made = match got {
                     Ok(_) => {
@@ -2012,10 +2015,23 @@ fn make_parent(file: &std::path::Path) {
     }
 }
 
+/// Lets go of the files kept of the conversation `id`'s messages that are
+/// taken down, or were in `was`, what it showed last, and are deleted now.
+fn let_go_of_gone(id: &str, was: &[Message], now: &[Message], whole: bool) {
+    let ids = |of: &[Message]| of.iter().map(|m| m.id).collect::<Vec<_>>();
+    let mut gone = copies::gone(&ids(was), &ids(now), whole);
+    // Those that were down already when shown last have been let go of.
+    let known = |m: &Message| was.iter().any(|w| w.id == m.id && model::is_taken_down(w));
+    let down = now.iter().filter(|m| model::is_taken_down(m) && !known(m));
+    gone.extend(down.map(|m| m.id));
+    copies::forget(&cache(""), id, &gone);
+}
+
 /// Opens a file that came with a message, under its own name, fetching it
 /// first if this window's cache does not hold it.
 fn open_picture(ui: &Rc<Ui>, message: &[u8; 16], index: usize, kept: &std::path::Path) {
     if kept.exists() {
+        copies::used(kept);
         return launch(ui, kept);
     }
     let Some(who) = who(ui) else { return };
@@ -2024,7 +2040,10 @@ fn open_picture(ui: &Rc<Ui>, message: &[u8; 16], index: usize, kept: &std::path:
     let (u, k) = (ui.clone(), kept.to_path_buf());
     glib::spawn_future_local(async move {
         match service::asked(req).await {
-            Ok(_) => launch(&u, &k),
+            Ok(_) => {
+                copies::wrote(&k);
+                launch(&u, &k);
+            }
             Err(e) => say(&u, &e, None),
         }
     });
@@ -2284,7 +2303,10 @@ fn take_photo(ui: &Rc<Ui>) {
             .await;
             w.close();
             match saved {
-                Ok(Ok(())) => add_file(&u, &to.to_string_lossy()),
+                Ok(Ok(())) => {
+                    copies::wrote(&to);
+                    add_file(&u, &to.to_string_lossy());
+                }
                 Ok(Err(e)) => say(&u, &e, None),
                 Err(_) => say(&u, "The photo could not be saved.", None),
             }
@@ -4764,6 +4786,7 @@ pub fn activate(app: &gtk::Application, hidden: bool) {
 
 /// Makes the window, and what goes with it.
 fn open(app: &gtk::Application) -> Rc<Ui> {
+    gio::spawn_blocking(|| copies::clean(&cache(""), std::time::SystemTime::now()));
     load_css();
     follow_dark_preference();
 
@@ -9476,7 +9499,10 @@ async fn load_messages(ui: &Rc<Ui>, id: &str) -> bool {
     ui.chat.older.set(older);
     let newest = said.len().saturating_sub(MESSAGES_PAGE);
     let page = (said[newest..].to_vec(), older || newest > 0);
-    ui.chat.kept.borrow_mut().insert(id.to_owned(), page);
+    let was = ui.chat.kept.borrow_mut().insert(id.to_owned(), page);
+    // As far back as the person went in it, or its newest page.
+    let was = ui.chat.shown.borrow().clone().or(was.map(|w| w.0));
+    let_go_of_gone(id, &was.unwrap_or_default(), &said, !older);
     let now = glib::DateTime::now_local().expect("the time");
     *ui.chat.dividers.borrow_mut() = (id.to_owned(), model::part_dividers(&parts, &now));
     *ui.chat.cards.borrow_mut() = (id.to_owned(), cards);
@@ -15405,6 +15431,7 @@ fn thumb_for(ui: &Rc<Ui>, path: &str, e: &FileEntry, slot: &gtk::Box) {
     (path, e.size, e.time).hash(&mut h);
     let to = cache("thumbs").join(format!("file-{:016x}.png", h.finish()));
     if to.exists() {
+        copies::used(&to);
         show_thumb(slot, &to);
         return;
     }
@@ -15807,6 +15834,7 @@ fn open_file(ui: &Rc<Ui>, path: &str, name: &str) {
                 if let Err(e) = service::asked(save_out(&path, &to, None)).await {
                     return say(&ui, &e, None);
                 }
+                copies::wrote(&to);
                 if where_at(&ui) != at {
                     return;
                 }
@@ -15907,7 +15935,10 @@ fn open_version(ui: &Rc<Ui>, path: &str, name: &str, version: u64, chat: Option<
             let _ = std::fs::create_dir_all(dir);
         }
         match service::asked(req).await {
-            Ok(_) => launch(&ui, &to),
+            Ok(_) => {
+                copies::wrote(&to);
+                launch(&ui, &to);
+            }
             Err(e) => say(&ui, &e, None),
         }
     });
@@ -19272,7 +19303,10 @@ fn picture_from_message(
     let (u, w, k) = (ui.clone(), who.to_owned(), kept.to_path_buf());
     glib::spawn_future_local(async move {
         match service::asked(req).await {
-            Ok(_) => set_picture(&u, &w, &k.display().to_string()),
+            Ok(_) => {
+                copies::wrote(&k);
+                set_picture(&u, &w, &k.display().to_string());
+            }
             Err(e) => say(&u, &e, None),
         }
     });
