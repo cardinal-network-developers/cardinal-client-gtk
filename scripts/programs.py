@@ -372,8 +372,8 @@ def taken(ana, ben, log, prog):
     # The list says so under the name it had, which the service no
     # longer gives (a line "Picnic" of its own, which the note is not).
     check("and the list does too, by the name it had, with no Leave",
-          says("Picnic", None) and "You left Picnic." in guardians.lines(W)
-          and not guardians.found(W, "Leave Picnic"))
+          guardians.until_true(lambda: {"Picnic", "You left Picnic."} <= set(guardians.lines(W))
+                               and not guardians.found(W, "Leave Picnic"), 15))
     shot("gtk2-19-left.png")
     if any(o["name"] == "Picnic" for o in ana.ask({"cmd": "app-offers"})["offers"] or []):
         print("KNOWN node 2717543: Picnic, left with app-leave, is offered again (app-offers)", flush=True)
