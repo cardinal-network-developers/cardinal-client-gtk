@@ -12983,6 +12983,7 @@ fn draw_yours(ui: &Rc<Ui>, all: Vec<([u8; 32], String)>) {
         words.set_selectable(true);
         words.set_hexpand(true);
         line.append(&words);
+        line.append(&rename_button(ui, space, &name));
         line.append(&leave_button(ui, space, &name));
         p.yours_list.append(&line);
     }
@@ -13038,6 +13039,7 @@ fn draw_approvals(
         head.set_hexpand(true);
         top.append(&head);
         if let Some(space) = leaves {
+            top.append(&rename_button(ui, space, &covers));
             top.append(&leave_button(ui, space, &covers));
         }
         p.approvals_list.append(&top);
@@ -13100,7 +13102,7 @@ fn draw_taken(ui: &Rc<Ui>, all: Option<Vec<iface::AppTaken>>) {
         p.taken_list.append(&none);
     }
     for t in all {
-        let line = row(8);
+        let line = column(4);
         let words = column(2);
         words.set_hexpand(true);
         let left_as = p.taken_left.borrow().get(&t.space).cloned();
@@ -13117,7 +13119,13 @@ fn draw_taken(ui: &Rc<Ui>, all: Option<Vec<iface::AppTaken>>) {
         let says = label(&what, &["dim-label", "small"]);
         says.set_selectable(true);
         words.append(&says);
-        line.append(&words);
+        // Rename… and Leave… beside it, as beside what the programs keep;
+        // the others under them, as a narrow window has no room for four.
+        let (top, under) = (row(8), row(8));
+        top.append(&words);
+        line.append(&top);
+        under.set_halign(gtk::Align::End);
+        line.append(&under);
         if !t.revoked {
             let revoke = gtk::Button::with_label(programs::TAKEN_REVOKE);
             revoke.add_css_class("flat");
@@ -13136,7 +13144,7 @@ fn draw_taken(ui: &Rc<Ui>, all: Option<Vec<iface::AppTaken>>) {
                     refresh(&u);
                 });
             });
-            line.append(&revoke);
+            under.append(&revoke);
         }
         if !left {
             // Who is in it, with Add as a contact on those who are not
@@ -13149,8 +13157,9 @@ fn draw_taken(ui: &Rc<Ui>, all: Option<Vec<iface::AppTaken>>) {
             note_words(&members, &tells);
             let (u, space, name) = (ui.clone(), t.space, named.clone());
             members.connect_clicked(move |_| app_members_dialog(&u, space, &name));
-            line.append(&members);
-            line.append(&leave_button(ui, t.space, &named));
+            under.append(&members);
+            top.append(&rename_button(ui, t.space, &named));
+            top.append(&leave_button(ui, t.space, &named));
         }
         p.taken_list.append(&line);
     }
@@ -13321,6 +13330,30 @@ pub(crate) fn app_members(space: &[u8; 32]) -> iface::AppMembersArgs {
         space: Some(records::id(space)),
         ..iface::AppMembersArgs::new()
     }
+}
+
+/// Rename…, beside an application's space the person is in, known by its
+/// id: another may have the same name.
+fn rename_button(ui: &Rc<Ui>, space: [u8; 32], name: &str) -> gtk::Button {
+    let rename = gtk::Button::with_label(programs::RENAME);
+    rename.add_css_class("flat");
+    rename.set_valign(gtk::Align::Center);
+    let tells = crate::asking::rename_title(name);
+    rename.update_property(&[Property::Label(&tells)]);
+    note_words(&rename, &tells);
+    let (u, name) = (ui.clone(), name.to_owned());
+    rename.connect_clicked(move |_| {
+        let (u, name) = (u.clone(), name.clone());
+        glib::spawn_future_local(async move {
+            match service::asked(app_members(&space)).await {
+                Ok(r) => {
+                    asking_ui::rename_window(&u, space, &name, crate::asking::others_in(&r.members))
+                }
+                Err(e) => say(&u, &e, None),
+            }
+        });
+    });
+    rename
 }
 
 /// Leave…, beside an application's space the person is in.

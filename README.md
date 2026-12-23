@@ -453,6 +453,13 @@ not, with the question still there.
   with Leave anyway. Leave… in Preferences opens the same window. The line
   under Delete is `asking::DELETE_SAYS` and nowhere else.
 
+Rename… beside every Leave… there gives an application's space the
+person's own name for it, on all their devices (`app-rename`, D370); where
+others are in it, the window says before it is given that they keep theirs
+and that whoever it is shared with later gets this one. Spaces are told
+apart by their ids: two may have one name. A question to share, to send a
+copy or to leave is drawn afresh as the name changes.
+
 A copy in a conversation is a card: what it is and holds, with Keep it, or
 for one thing Add to *name*, or Keep it in… where there are several places
 (`copy-keep`); once kept, In *name*, which opens it where the approved
@@ -510,7 +517,7 @@ each inviter while it is open, answering the newest. Invitations, in the
 menu, lists those for the person, declined ones included, each with
 Accept, and the person's own, each with Withdraw (`space-invitations`).
 An application's space the person joined has Members, in Preferences ›
-Programs, beside Revoke and Leave…: a dialog of who is in it
+Programs, beside Revoke, Rename… and Leave…: a dialog of who is in it
 (`app-members`, 236), by the names the person sees them by, with Add as a
 contact and Withdraw beside those who are not contacts, as in a group.
 Every request that names a member who is not a contact names them by the

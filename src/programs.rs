@@ -583,6 +583,7 @@ pub const TAKEN_WHY: &str = "What you joined when someone shared it with you. Yo
 pub const TAKEN_NONE: &str = "You have joined nothing shared with you for a program.";
 pub const TAKEN_REVOKE: &str = "Revoke";
 pub const TAKEN_LEAVE: &str = "Leave…";
+pub const RENAME: &str = "Rename…";
 /// Who is in a space taken for programs, with Add as a contact (D324).
 pub const TAKEN_MEMBERS: &str = "Members";
 

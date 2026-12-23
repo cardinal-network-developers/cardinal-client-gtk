@@ -162,6 +162,34 @@ impl Leaving {
     }
 }
 
+// ---- The person's own name for something (D370) ----
+
+pub const RENAME: &str = "Rename";
+pub const RENAMING: &str = "Renaming…";
+pub const YOUR_NAME: &str = "Your name for it";
+/// Where others are in it. The second half is said before the person
+/// confirms: a name meant for oneself would reach whoever is added later.
+pub const RENAME_SAYS: &str = "The others keep their own name for it. If you share it with \
+    someone new, they get this name.";
+/// The most characters of a name (`app-rename`).
+pub const LONGEST_NAME: i32 = 120;
+
+pub fn rename_title(name: &str) -> String {
+    format!("{RENAME} {}", named(name))
+}
+
+/// Whether anyone else is in it.
+pub fn others_in(members: &[iface::Member]) -> bool {
+    members.iter().any(|m| !m.you && model::still_in(m))
+}
+
+pub fn rename(space: &[u8; 32], name: &str) -> iface::AppRenameArgs {
+    iface::AppRenameArgs {
+        space: Some(crate::records::id(space)),
+        name: Some(name.trim().into()),
+    }
+}
+
 // ---- Sharing, and sending a copy (D368) ----
 
 pub const SHARE_IT: &str = "Share it";

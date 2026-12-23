@@ -636,6 +636,10 @@ fn members_who_are_not_contacts_are_named_by_their_ids() {
         named!({"cmd": "app-answer", "id": 4u64, "yes": true, "space": api::id(&g())}),
         crate::asking::copy_to(&asked, &gb),
     );
+    same(
+        named!({"cmd": "app-rename", "space": api::id(&g()), "name": "Baking"}),
+        crate::asking::rename(&gb, " Baking "),
+    );
     let of = || ChatId::of_key(P).who();
     same(
         named!({"cmd": "copy-keep", "space": api::id(P), "message": api::id(M)}),

@@ -139,7 +139,14 @@ impl Form {
         self.spinner.set_visible(true);
         self.spinner.start();
         self.going.set_visible(true);
+        self.makes_room();
         self.stand();
+    }
+
+    /// As tall as it needs to be now, so that what is said under the
+    /// question does not cover it.
+    fn makes_room(&self) {
+        self.win.set_default_size(self.win.width().max(1), -1);
     }
 
     /// It is over, and this went wrong, where anything did.
@@ -150,6 +157,7 @@ impl Form {
         self.says.set_text(wrong.unwrap_or_default());
         self.says.add_css_class("error");
         self.going.set_visible(wrong.is_some());
+        self.makes_room();
         self.stand();
     }
 }
@@ -480,14 +488,80 @@ pub(super) fn leave_from_preferences(
 ) {
     let form = leave_window(ui, Asker::Person(space), Leaving::of(name, members)).form;
     form.no.grab_focus();
+    held_while_open(&form);
+}
+
+/// Shows a window of the person's own asking. Its buttons act while it is
+/// open, and hold on to nothing after.
+fn held_while_open(form: &Rc<Form>) {
     form.win.present();
-    // Its buttons act while it is open, and hold on to nothing after.
     let held = Cell::new(Some(form.clone()));
     form.win.connect_close_request(move |_| {
         let form = held.take();
         glib::idle_add_local_once(move || drop(form));
         glib::Propagation::Proceed
     });
+}
+
+/// Rename…, from Preferences: the person's own name for something a program
+/// keeps, and, where `others` are in it, whom it reaches.
+pub(super) fn rename_window(ui: &Rc<Ui>, space: [u8; 32], name: &str, others: bool) {
+    let title = asking::rename_title(name);
+    let form = Form::new(ui, true, &title, asking::RENAME);
+    form.yes.add_css_class("suggested-action");
+    head(&form, &title, &[]);
+    let of = label(asking::YOUR_NAME, &["heading"]);
+    form.body.append(&of);
+    let entry = gtk::Entry::builder()
+        .max_length(asking::LONGEST_NAME)
+        .truncate_multiline(false)
+        .activates_default(true)
+        .text(name)
+        .build();
+    entry.update_property(&[Property::Label(asking::YOUR_NAME)]);
+    of.set_mnemonic_widget(Some(&entry));
+    form.body.append(&entry);
+    if others {
+        form.body
+            .append(&words(asking::RENAME_SAYS, &["dim-label"]));
+    }
+    form.win.set_default_widget(Some(&form.yes));
+    let named = |e: &gtk::Entry| !e.text().trim().is_empty();
+    form.ready(named(&entry));
+    let f = Rc::downgrade(&form);
+    entry.connect_changed(move |e| {
+        if let Some(f) = f.upgrade() {
+            f.ready(named(e));
+        }
+    });
+    let f = Rc::downgrade(&form);
+    form.no.connect_clicked(move |_| {
+        if let Some(f) = f.upgrade() {
+            f.win.close();
+        }
+    });
+    let (u, f, e) = (ui.clone(), Rc::downgrade(&form), entry.downgrade());
+    form.yes.connect_clicked(move |_| {
+        let (Some(f), Some(e)) = (f.upgrade(), e.upgrade()) else {
+            return;
+        };
+        let args = asking::rename(&space, &e.text());
+        f.begins(asking::RENAMING);
+        let u = u.clone();
+        glib::spawn_future_local(async move {
+            match service::asked(args).await {
+                Ok(_) => {
+                    f.ends(None);
+                    f.win.close();
+                }
+                Err(why) => f.ends(Some(&asking::failed_line(&why))),
+            }
+            refresh(&u);
+        });
+    });
+    held_while_open(&form);
+    // Whole, so that a new one is typed over it.
+    entry.grab_focus();
 }
 
 /// A tick whose words take as many lines as they need.
@@ -533,12 +607,14 @@ fn share_window(ui: &Rc<Ui>, q: &iface::AppQuestion, list: &[Conversation]) -> O
         .copy
         .as_ref()
         .and_then(|c| asking::holds_line(c.holds.as_deref(), c.size));
-    head(
-        &form,
-        &asking::share_title(q),
-        &holds.iter().map(String::as_str).collect::<Vec<_>>(),
-    );
+    let title = words(&asking::share_title(q), &["title-3"]);
+    form.body.append(&title);
+    if let Some(h) = &holds {
+        form.body.append(&words(h, &["dim-label"]));
+    }
     no(ui, &form, id);
+    // The person may rename it meanwhile, here or on another device.
+    let name = Rc::new(RefCell::new(q.space_name.clone()));
 
     // With whom, for each way: as tall as the taller of the two from the
     // start, since a window keeps the height it opened with.
@@ -568,11 +644,28 @@ fn share_window(ui: &Rc<Ui>, q: &iface::AppQuestion, list: &[Conversation]) -> O
         })
     };
     let share = column(4);
+    let mut note = None;
     if nobody {
         share.append(&words(programs::NOBODY_TO_SHARE_WITH, &[]));
     } else {
-        whom_to_share_with(&share, q, &people, &picked, &role, &stands);
+        note = Some(whom_to_share_with(
+            &share, &name, &people, &picked, &role, &stands,
+        ));
     }
+    let now: Rc<dyn Fn(&iface::AppQuestion)> = {
+        let f = Rc::downgrade(&form);
+        Rc::new(move |q| {
+            let says = asking::share_title(q);
+            title.set_text(&says);
+            if let Some(f) = f.upgrade() {
+                f.win.set_title(Some(&says));
+            }
+            name.replace(q.space_name.clone());
+            if let Some(note) = &note {
+                note();
+            }
+        })
+    };
     if may_share {
         whom.add_named(&share, Some("share"));
     }
@@ -638,10 +731,7 @@ fn share_window(ui: &Rc<Ui>, q: &iface::AppQuestion, list: &[Conversation]) -> O
                 f.win.close();
             }
         });
-        return Open {
-            form,
-            now: Rc::new(|_| {}),
-        };
+        return Open { form, now };
     }
     let (u, f, asked) = (ui.clone(), Rc::downgrade(&form), q.clone());
     form.yes.connect_clicked(move |_| {
@@ -658,40 +748,38 @@ fn share_window(ui: &Rc<Ui>, q: &iface::AppQuestion, list: &[Conversation]) -> O
         };
         answer(&u, &f, args, doing, |_| false);
     });
-    Open {
-        form,
-        now: Rc::new(|_| {}),
-    }
+    Open { form, now }
 }
 
 /// The people it may be shared with, what they will see of it, and what
-/// they may do.
+/// they may do. Answers what says that anew, by the `name` it has then.
 fn whom_to_share_with(
     col: &gtk::Box,
-    q: &iface::AppQuestion,
+    name: &Rc<RefCell<Option<String>>>,
     people: &[([u8; 8], String)],
     picked: &Ticked<[u8; 8]>,
     role: &Rc<Cell<u32>>,
     stands: &Rc<dyn Fn()>,
-) {
+) -> Rc<dyn Fn()> {
     col.append(&words(model::APP_WITH, &["heading"]));
     // The note on every add (D241, D254), of whoever is ticked.
-    let says = {
-        let (people, space) = (people.to_vec(), q.space_name.clone());
-        move |ids: &[[u8; 8]]| {
+    let note = words("", &["dim-label", "small"]);
+    let says: Rc<dyn Fn()> = {
+        let (people, name) = (people.to_vec(), name.clone());
+        let (note, picked) = (note.clone(), picked.clone());
+        Rc::new(move || {
             let at = |p: &[u8; 8]| people.iter().find(|(x, _)| x == p);
-            let names: Vec<String> = ids
-                .iter()
-                .filter_map(|p| at(p).map(|(_, n)| n.clone()))
-                .collect();
-            model::app_history_note(&names, space.as_deref())
-        }
+            let picked = picked.borrow();
+            let names = picked.iter().filter_map(|p| at(p).map(|(_, n)| n.clone()));
+            let names: Vec<String> = names.collect();
+            note.set_text(&model::app_history_note(&names, name.borrow().as_deref()));
+        })
     };
-    let note = words(&says(&[]), &["dim-label", "small"]);
+    says();
     for (p, name) in people.iter().cloned() {
         let tick = wrapping_tick(&name);
         let (picked, stands) = (picked.clone(), stands.clone());
-        let (note, says) = (note.clone(), says.clone());
+        let says = says.clone();
         tick.connect_toggled(move |t| {
             {
                 let mut now = picked.borrow_mut();
@@ -699,8 +787,8 @@ fn whom_to_share_with(
                 if t.is_active() {
                     now.push(p);
                 }
-                note.set_text(&says(&now));
             }
+            says();
             stands();
         });
         col.append(&tick);
@@ -726,6 +814,7 @@ fn whom_to_share_with(
         });
         col.append(&b);
     }
+    says
 }
 
 // ---- A copy in a conversation ----

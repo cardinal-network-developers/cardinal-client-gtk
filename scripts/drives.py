@@ -76,6 +76,7 @@ PARTS = [
     ("one_question", ("apps", "settings"), 400, ()),
     ("leaving", ("apps", "settings"), 500, ()),
     ("giving", ("apps", "basics"), 600, ()),
+    ("renaming", ("apps", "settings"), 400, ()),
     ("taken_down", ("groups", "basics"), 240, ()),
     ("invited", ("contacts", "groups"), 300, ()),
     ("far", ("contacts", "reach"), 400, ()),
