@@ -15897,6 +15897,10 @@ type Loader = Rc<dyn Fn()>;
 /// of those it is shared with (`chat`), or else with the person's own.
 fn open_version(ui: &Rc<Ui>, path: &str, name: &str, version: u64, chat: Option<&str>) {
     let to = model::version_file(&cache(""), chat, path, version, name);
+    // Opened a little while ago, it is there still.
+    if to.exists() {
+        return launch(ui, &to);
+    }
     let (ui, req) = (ui.clone(), save_out(path, &to, Some(version)));
     glib::spawn_future_local(async move {
         if let Some(dir) = to.parent() {
