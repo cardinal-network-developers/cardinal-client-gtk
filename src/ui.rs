@@ -12204,15 +12204,15 @@ fn draw_app_offers(ui: &Rc<Ui>, offers: &[iface::AppOffer], what: &[String]) {
         let mut says = model::app_offer_lines(o);
         let join = |reach: Option<bool>| -> CardAct {
             let (u, req) = (ui.clone(), app_join(&o.space, reach));
+            let from = o.from.clone();
             Rc::new(move |b: &gtk::Button| {
                 b.set_sensitive(false);
-                let (u, req) = (u.clone(), req.clone());
+                let (u, req, from) = (u.clone(), req.clone(), from.clone());
                 glib::spawn_future_local(async move {
                     match service::asked(req).await {
                         Ok(v) => {
-                            if let Some(line) = model::shared_after(&v.name, v.waiting) {
-                                say(&u, &line, None);
-                            }
+                            let waits = model::shared_after(&v.name, v.waiting);
+                            say_joined(&u, &v, &from, waits).await;
                         }
                         Err(e) => say(&u, &e, None),
                     }
@@ -12252,6 +12252,28 @@ fn draw_app_offers(ui: &Rc<Ui>, offers: &[iface::AppOffer], what: &[String]) {
                 ],
             );
         }
+    }
+}
+
+/// What a program's space just joined is said to be: in which program here
+/// it is now, in a passing note with what `waits` for the always-on device,
+/// or, where none has it, what to do next, until the person says OK.
+async fn say_joined(ui: &Rc<Ui>, v: &iface::AppJoinReply, from: &str, waits: Option<String>) {
+    let taken = service::asked(iface::AppTakenArgs::new()).await;
+    let here: Vec<String> = taken
+        .map(|r| r.taken)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|t| t.space == v.space && !t.revoked && t.left != Some(true))
+        .flat_map(|t| t.programs)
+        .collect();
+    if here.is_empty() {
+        tell(ui, &model::joined_no_program(&v.name, from));
+    }
+    let now = (!here.is_empty()).then(|| model::joined_in_line(&v.name, &here));
+    let line: Vec<String> = now.into_iter().chain(waits).collect();
+    if !line.is_empty() {
+        say(ui, &line.join(" "), None);
     }
 }
 

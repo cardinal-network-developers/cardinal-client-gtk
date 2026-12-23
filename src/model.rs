@@ -549,7 +549,10 @@ pub fn app_history_note(names: &[String], space: Option<&str>) -> String {
 /// A program's space offered to the person (`app-offers`): who shared
 /// what, with which program, and the program's own sentence beneath.
 pub fn app_offer_lines(o: &iface::AppOffer) -> Vec<String> {
-    let app = o.application.as_deref().filter(|a| !a.trim().is_empty());
+    // Named as its application is, the application says nothing more.
+    let app = o.application.as_deref().filter(|a| {
+        !a.trim().is_empty() && a.trim().to_lowercase() != o.name.trim().to_lowercase()
+    });
     // One handed on in place of a space the person took: the service's
     // words of how, in place of who offered it (round 1220c).
     let first = match (said_text(o.handed_on.as_deref()), app) {
@@ -568,6 +571,21 @@ pub fn app_offer_lines(o: &iface::AppOffer) -> Vec<String> {
         lines.push(s.to_owned());
     }
     lines
+}
+
+/// Said once a program's space is joined, and it is in `programs` here.
+pub fn joined_in_line(name: &str, programs: &[String]) -> String {
+    format!("You joined {name}. It is in {} now.", and_list(programs))
+}
+
+/// Said once it is joined, and kept until the person has read it, where no
+/// program here has it yet: what to do next, for any program. It is there
+/// when they open it, so that nobody starts a new, empty one instead.
+pub fn joined_no_program(name: &str, from: &str) -> String {
+    format!(
+        "You joined {name}. To see it, open the program {from} uses for it on this device. \
+         {name} is there already, so there is nothing to start."
+    )
 }
 
 /// Taking a program's space up: where there is an always-on device to
@@ -7857,6 +7875,18 @@ mod tests {
                 "Ben shared Choir dates with you, in Calendar.",
                 "A calendar of the choir's dates."
             ]
+        );
+        // Named as its application is, it is said once.
+        o.name = "calendar".into();
+        assert_eq!(app_offer_lines(&o)[0], "Ben shared calendar with you.");
+        assert_eq!(
+            joined_in_line("Choir dates", &["Lists".into()]),
+            "You joined Choir dates. It is in Lists now."
+        );
+        assert_eq!(
+            joined_no_program("Choir dates", "Ben"),
+            "You joined Choir dates. To see it, open the program Ben uses for it on this device. \
+             Choir dates is there already, so there is nothing to start."
         );
         assert_eq!(
             (JOIN_SHARING, JOIN_NOT_SHARING, APP_JOIN),
