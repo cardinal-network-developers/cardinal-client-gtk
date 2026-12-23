@@ -26,8 +26,8 @@ own (scripts/program.py), at Ana's application interface:
   given to her program with no second question, and Preferences › Programs
   lists it beside the approvals (`app-taken`), with Revoke and Leave…;
   Revoke withdraws it, and Leave takes her out of it (`app-leave`), saying
-  what happens for Ben; one her own program started is left from what her
-  programs keep, where nobody else is in it;
+  what happens for Ben; one her own program started, where nobody else is
+  in it, is deleted from what her programs keep;
 - first of all, with no contacts yet, a share says why nobody can be
   picked, with Invite someone.
 
@@ -80,6 +80,17 @@ def key(name):
 
 def tap(words, window=MAIN, nth=0, secs=20):
     guardians.tap(W, words, window, nth=nth, secs=secs)
+
+
+def reach(words, window):
+    """Scrolls a small window until what shows `words` is in its view."""
+    for _ in range(12):
+        hits = guardians.found(W, words, window, sensitive=None)
+        if hits and hits[0].get("in_view", True):
+            return
+        xdo("mousemove", 180, 200)
+        xdo("click", 5)
+        time.sleep(0.9)
 
 
 def lines(window=MAIN):
@@ -135,13 +146,13 @@ def handler(root):
     return opened
 
 
-def window(root, sock, said):
+def window(root, sock, said, opening="person:Ben"):
     env = {**os.environ, "DISPLAY": DISPLAY, "GDK_BACKEND": "x11", "GSK_RENDERER": "cairo",
            "CARDINAL2_SOCKET": str(sock), "NO_AT_BRIDGE": "1",
            "CARDINAL_UI_ALWAYS_ACTIVE": "1", "XDG_DATA_HOME": str(root / "data"),
            "XDG_CACHE_HOME": str(root / "cache"), "XDG_CONFIG_HOME": str(root / "config"),
            "CARDINAL_UI_PLACES": str(root / "places.json"), "CARDINAL_UI_SAID": str(said),
-           "CARDINAL_UI_OPEN": "person:Ben"}
+           "CARDINAL_UI_OPEN": opening}
     env.pop("WAYLAND_DISPLAY", None)
     p = subprocess.Popen([CLIENT], env=env, stdout=subprocess.DEVNULL,
                          stderr=open(root / "window.log", "ab"))
@@ -363,9 +374,9 @@ def taken(ana, ben, log, prog):
     check("Revoke withdraws it: no program is given it", listed[0]["programs"] == [])
     check("and the list says so", says("Guests. Revoked: no program is given it.", None))
     tap("Leave Picnic", window=None)
-    check("Leave… asks first, and says what happens for Ben", says("Leave Picnic?", None, 10)
-          and any(l.endswith("Ben keeps it and sees that you left.") for l in guardians.lines(W)))
-    tap("Leave", window=None)
+    ask = "Leave Picnic?"
+    check("Leave… asks first, and says what happens for Ben", says(ask, ask, 10) and says("The others keep it.", ask))
+    tap("Leave", ask)
     check("and Leave takes Ana out of Picnic, as Ben's program sees",
           guardians.until_true(lambda: any(m[1] == "Ana" and m[3] for m in bprog.members(picnic)), 60))
     check("the window says so", guardians.until_true(lambda: "You left Picnic." in said(log), 10))
@@ -384,11 +395,12 @@ def taken(ana, ben, log, prog):
     # programs keep, by its name, with Leave… too.
     check("one her own program started has Leave…, under what her programs keep", shows("Leave Diary", None))
     tap("Leave Diary", window=None)
-    check("and says that nobody else is in it", says("Leave Diary?", None, 10)
-          and any(l.startswith("Nobody else is in it.") for l in guardians.lines(W)))
+    ask = "Delete Diary?"
+    check("and says what deleting does, nobody else being in it", says(ask, ask, 10)
+          and any(l.startswith("It disappears from all your devices") for l in lines(ask)))
     shot("gtk2-19-leave-own.png")
-    tap("Leave", window=None)
-    check("and is left: no program is given it",
+    tap("Delete", ask)
+    check("and is deleted: no program is given it",
           guardians.until_true(lambda: "Diary" not in [s.get(2) for s in prog.spaces()], 15))
     check("and nothing is listed of it any more", guardians.until_true(
         lambda: not guardians.found(W, "Leave Diary"), 15)
@@ -407,12 +419,13 @@ def nobody_yet(ana, prog):
         tap("Allow", ask)))
     prog.send({0: program.SHARE, 1: diary})
     program.question(ana, "share")
+    share = "Share Diary"
     check("with no contacts, a share says why there is nobody to pick",
           says("You have no contacts yet, so there is nobody to share it with. Invite someone, and share it once "
-               "they are here."))
-    check("and offers no Share", not guardians.found(W, "Share", MAIN, sensitive=False) and shows("Not now"))
+               "they are here.", share))
+    check("and offers no Share", not guardians.found(W, "Share", share, sensitive=None) and shows("Not now", share))
     shot("gtk2-19-nobody.png")
-    tap("Invite someone")
+    tap("Invite someone", share)
     check("Invite someone answers it, and opens the invitation",
           prog.recv().get(0) == 0
           and says("There are no usernames here. You meet by passing an invitation."))

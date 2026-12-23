@@ -341,12 +341,14 @@ def programs(ana, bo, root):
     finished(started, "Allow lets the calendar start Kitchen")
     sharing = calendar(ana, "share", "Kitchen")
     until(lambda: questions(ana), "Ana is asked whom with", 30)
-    tap("Bo")
+    # In a small window of its own (D368).
+    ask = "Share Kitchen"
+    tap("Bo", ask)
     # The space by Ana's name for it, as node a715ea0 gives it (D282).
     check("the share question says Bo will see Kitchen's whole history (D241)",
-          shows("Bo will see Kitchen's whole history, current and deleted."))
+          shows("Bo will see Kitchen's whole history, current and deleted.", ask))
     shot(OUT / "adding-8-share-note.png")
-    tap("Share")
+    tap("Share", ask)
     finished(sharing, "and Share shares it")
 
     # Bo's, shared with Ana: asked about the always-on device as she takes

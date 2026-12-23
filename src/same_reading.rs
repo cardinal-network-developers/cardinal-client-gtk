@@ -3468,7 +3468,7 @@ fn what_the_simplified_interface_says_reads_the_same() {
                 if let Some(last) = listed.last() {
                     let picked = model::app_space_picked(q, Some(last.space));
                     assert_eq!(picked, Some(last.space));
-                    assert!(model::app_yes_ready(q, picked.as_ref(), 0));
+                    assert!(model::app_yes_ready(q, picked.as_ref()));
                 }
             }
         }
@@ -3706,16 +3706,14 @@ fn what_programs_ask_and_send_reads_the_same() {
             (Err(why), Ok(Err(failed))) => {
                 // Whom to choose, by id and name, the same both ways.
                 assert_eq!(why, service::refusal("app-leave", failed), "{}", c.at);
-                if let programs::LeaveAsks::Admins { names, .. } = programs::leave_asks(&why.why) {
-                    if names == ["Lia"] {
-                        seen[4] += 1;
-                    }
-                    // The ids to name them by, since node 3213299; before
-                    // it (2717543) only the words, which the window says
-                    // as they are, never sending a name back.
+                // The ids to name them by, since node 3213299; before it
+                // (2717543) only the words, which the window says as they
+                // are, never sending a name back.
+                if why.why.contains("Choose one or more of Lia to be") {
+                    seen[4] += 1;
                     let chosen: Vec<&str> =
                         why.choose_admins.iter().map(|(_, n)| n.as_str()).collect();
-                    assert!(chosen.is_empty() || chosen == names, "{}", c.at);
+                    assert!(chosen.is_empty() || chosen == ["Lia"], "{}", c.at);
                 }
             }
             (Ok(v), Ok(Ok(r))) => {
@@ -3921,6 +3919,75 @@ fn contacts_from_a_shared_space_and_handing_on_read_the_same() {
     both_ways::<iface::AppTakeOnArgs>(|_, _, _| {});
     both_ways::<iface::SpaceInvitationDeclineArgs>(|_, _, _| {});
     both_ways::<iface::SpaceInvitationWithdrawArgs>(|_, _, _| {});
+    assert!(seen.iter().all(|n| *n > 0), "{seen:?}");
+}
+
+/// What deleting, leaving, sharing and copies ask, and the copies in a
+/// conversation (D367, D368), as the service says them: read the same both
+/// ways, and drawn as the windows and the card say.
+#[test]
+fn leaving_and_copies_read_the_same() {
+    use crate::asking::{self, Leaving, Offer};
+    let mut seen = [0; 8];
+    both_ways::<iface::AppQuestionsArgs>(|c, v, r| {
+        let old = v["questions"].as_array().cloned().unwrap_or_default();
+        for (o, q) in old.iter().zip(&r.questions) {
+            assert_eq!(o["alone"].as_bool(), q.alone, "{}", c.at);
+            assert_eq!(
+                o["copy"]["called"].as_str(),
+                q.copy.as_ref().map(|c| &*c.called)
+            );
+            match &*q.asks {
+                "leave" => {
+                    let l = Leaving::asked(q);
+                    let n = |f: &str| o[f].as_array().map_or(0, |l| l.len());
+                    assert_eq!(n("choose_admins"), l.choose.len(), "{}", c.at);
+                    assert_eq!(n("relayed_for"), l.relayed.len(), "{}", c.at);
+                    // It is deleted only where the service says so.
+                    assert_eq!(l.alone, q.what.contains("wants to delete"), "{}", c.at);
+                    seen[usize::from(l.alone)] += 1;
+                    seen[2] += l.choose.len();
+                }
+                // A share of before D368 is a share alone.
+                "share" | "send-copy" if q.copy.is_some() => {
+                    let to = q.spaces.as_ref().expect("whom a copy may go to");
+                    assert!(to.iter().any(|s| s.group == Some(true)), "{}", c.at);
+                    assert_eq!(
+                        asking::share_title(q).starts_with(asking::SEND_COPY),
+                        &*q.asks == "send-copy",
+                        "{}",
+                        c.at
+                    );
+                    seen[3] += 1;
+                }
+                _ => {}
+            }
+        }
+    });
+    both_ways::<iface::MessagesArgs>(|c, v, r| {
+        let old = v["messages"].as_array().cloned().unwrap_or_default();
+        for (o, m) in old.iter().zip(&r.messages) {
+            let Some(copy) = &m.copy else {
+                assert!(o["copy"]["called"].as_str().is_none(), "{}", c.at);
+                continue;
+            };
+            assert_eq!(
+                o["copy"]["called"].as_str(),
+                Some(&*copy.called),
+                "{}",
+                c.at
+            );
+            // The card says all that the message's text does.
+            assert!(asking::card_says_it(&m.text, copy), "{}: {}", c.at, m.text);
+            match asking::offer(copy, m.mine) {
+                Offer::Nothing => assert!(m.mine, "{}", c.at),
+                Offer::In(_) => seen[4] += 1,
+                Offer::Keep => seen[5] += 1,
+                Offer::AddTo(_) => seen[6] += 1,
+                Offer::Which(_) => seen[7] += 1,
+            }
+        }
+    });
     assert!(seen.iter().all(|n| *n > 0), "{seen:?}");
 }
 

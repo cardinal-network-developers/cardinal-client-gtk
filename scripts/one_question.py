@@ -263,7 +263,7 @@ def joined(ana, ben, log, prog, root):
     tap("OK")
     programs_page()
     tap("Leave Recipes", window=None)
-    tap("Leave", window=None)
+    tap("Leave", "Leave Recipes?")
     check("left from Preferences, the note says so", guardians.until_true(
         lambda: "You left Recipes." in d.said(log), 15))
     time.sleep(0.4)

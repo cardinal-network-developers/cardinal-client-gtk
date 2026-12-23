@@ -1633,6 +1633,12 @@ pub fn refusal(name: &str, failed: Failed) -> api::Refused {
             .into_iter()
             .map(|s| (s.id, s.name))
             .collect(),
+        relayed_for: failed
+            .relayed_for
+            .unwrap_or_default()
+            .into_iter()
+            .map(|p| (p.a, p.b))
+            .collect(),
     }
 }
 

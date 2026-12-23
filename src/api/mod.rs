@@ -37,6 +37,9 @@ pub struct Refused {
     /// after it, each by the start of their id and the name this person
     /// sees, so that the choice names them by their id.
     pub choose_admins: Vec<([u8; 8], String)>,
+    /// And whom their devices have been passing messages between, by name:
+    /// they may lose touch once this person has left.
+    pub relayed_for: Vec<(String, String)>,
 }
 
 impl Refused {

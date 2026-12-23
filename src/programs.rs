@@ -149,7 +149,7 @@ pub fn allow_title(q: &iface::AppQuestion) -> String {
 }
 
 /// A program by the name it gave itself, or by its file where it gave none.
-fn program_named<'a>(name: &'a str, program: &'a str) -> &'a str {
+pub fn program_named<'a>(name: &'a str, program: &'a str) -> &'a str {
     match name.trim() {
         "" => program.trim(),
         n => n,
@@ -655,28 +655,6 @@ pub fn taken_name(t: &iface::AppTaken, left_as: Option<&str>) -> String {
 
 pub const TAKEN_UNNAMED: &str = "A space with no name on this device";
 
-/// Leaving an application's space (D321), asked first.
-pub fn leave_title(name: &str) -> String {
-    format!("Leave {name}?")
-}
-
-/// What leaving does, for this person and for whoever else is in it,
-/// `others` by the names they are seen by.
-pub fn leave_says(others: &[String]) -> String {
-    match others {
-        [] => "Nobody else is in it. Once you leave, no program of yours is given it, on any of \
-               your devices, and you cannot get it back."
-            .to_owned(),
-        _ => format!(
-            "What is changed in it stops coming to you, and your programs are no longer given \
-             it, on any of your devices. {} {} it and {} that you left.",
-            model::and_list(others),
-            if others.len() == 1 { "keeps" } else { "keep" },
-            if others.len() == 1 { "sees" } else { "see" },
-        ),
-    }
-}
-
 /// Over the approvals of a space the person is in no more, which has no
 /// name of theirs then: the service gives the start of its id.
 pub const NOT_IN_IT: &str = "Something you are no longer in";
@@ -696,57 +674,12 @@ pub const NOBODY_TO_SHARE_WITH: &str = "You have no contacts yet, so there is no
 pub const INVITE_SOMEONE: &str = "Invite someone";
 pub const NOT_NOW: &str = "Not now";
 
-/// Said once it is left: whom leaving made admins, where any.
-pub fn left_line(name: &str, admins: &[String]) -> String {
-    model::admins_made_line(admins).unwrap_or_else(|| format!("You left {name}."))
+/// Said once it is left, or deleted where nobody else was in it: whom
+/// leaving made admins, where any.
+pub fn left_line(name: &str, alone: bool, admins: &[String]) -> String {
+    let did = if alone { "deleted" } else { "left" };
+    model::admins_made_line(admins).unwrap_or_else(|| format!("You {did} {name}."))
 }
-
-/// What `app-leave` asks back, as `group-leave` does (D89): whom to make
-/// admins, of those it names, before the owner leaves; or whether to leave
-/// anyway, where it says why not. The service says either in a refusal
-/// only, so the window reads its sentence.
-#[derive(Clone, Debug, PartialEq)]
-pub enum LeaveAsks {
-    Admins {
-        title: String,
-        says: String,
-        names: Vec<String>,
-    },
-    Anyway(String),
-    No(String),
-}
-
-pub fn leave_asks(why: &str) -> LeaveAsks {
-    const CHOOSE: &str = "Choose one or more of ";
-    const AS_YOU_LEAVE: &str = " to be its admins as you leave.";
-    const WHO: &str = "Who looks after ";
-    let why = why.trim();
-    if let (Some(rest), Some(at)) = (why.strip_prefix(WHO), why.find(CHOOSE)) {
-        let q = rest.find('?').map(|q| q + WHO.len()).filter(|q| *q < at);
-        if let (Some(q), Some(names)) = (q, why[at + CHOOSE.len()..].strip_suffix(AS_YOU_LEAVE)) {
-            let names: Vec<String> = names
-                .split(", ")
-                .map(str::trim)
-                .filter(|n| !n.is_empty())
-                .map(str::to_owned)
-                .collect();
-            if !names.is_empty() {
-                return LeaveAsks::Admins {
-                    title: why[..=q].to_owned(),
-                    says: why[q + 1..at].trim().to_owned(),
-                    names,
-                };
-            }
-        }
-    }
-    if why.ends_with("or leave anyway.") {
-        return LeaveAsks::Anyway(why.to_owned());
-    }
-    LeaveAsks::No(why.to_owned())
-}
-
-pub const LEAVE: &str = "Leave";
-pub const LEAVE_ANYWAY: &str = "Leave anyway";
 
 #[cfg(test)]
 mod tests {
@@ -801,11 +734,7 @@ mod tests {
     }
 
     #[test]
-    fn leaving_says_what_happens_for_the_others() {
-        assert!(leave_says(&[]).starts_with("Nobody else is in it."));
-        assert!(leave_says(&["Ben".into()]).ends_with("Ben keeps it and sees that you left."));
-        assert!(leave_says(&["Ben".into(), "Cy".into()])
-            .ends_with("Ben and Cy keep it and see that you left."));
+    fn what_is_left_is_told_from_what_is_named() {
         let start = hex::encode([7; 8]);
         assert_eq!(approved_heading(&start, Some([7; 32]), false), NOT_IN_IT);
         assert_eq!(
@@ -975,13 +904,13 @@ mod tests {
         // A yes names one of those listed, never none (D318).
         let mut q = question("propose");
         q.spaces = Some(vec![ben.clone(), club]);
-        assert!(!model::app_yes_ready(&q, None, 0));
-        assert!(!model::app_yes_ready(&q, Some(&[9; 32]), 0));
-        assert!(model::app_yes_ready(&q, Some(&[1; 32]), 0));
+        assert!(!model::app_yes_ready(&q, None));
+        assert!(!model::app_yes_ready(&q, Some(&[9; 32])));
+        assert!(model::app_yes_ready(&q, Some(&[1; 32])));
         // Even where only one is listed, the person picks it.
         q.spaces = Some(vec![ben]);
         assert_eq!(model::app_space_picked(&q, None), None);
-        assert!(!model::app_yes_ready(&q, None, 0));
+        assert!(!model::app_yes_ready(&q, None));
         // A space question still takes the only one.
         let mut s = question("space");
         s.spaces = q.spaces.clone();
@@ -1221,7 +1150,7 @@ mod tests {
         assert_eq!(yes_words(&q), "Hand Boats to Ana");
         assert_eq!(no_words(&q), model::APP_NO);
         assert_eq!(change_note(&q), None);
-        assert!(model::app_yes_ready(&q, None, 0));
+        assert!(model::app_yes_ready(&q, None));
         q.space_name = None;
         assert_eq!(yes_words(&q), "Hand it to Ana");
     }
@@ -1284,33 +1213,12 @@ mod tests {
         assert_eq!(taken_name(&t, None), TAKEN_UNNAMED);
     }
 
-    /// D321: leaving asks back what `group-leave` asks, read from the
-    /// service's own sentences (`groups.rs` `leave_found`).
     #[test]
-    fn leaving_asks_back_whom_to_make_admins_or_whether_to_leave_anyway() {
-        let why = "Who looks after Kitchen? You own it, and once you leave nobody in it can add \
-                   anyone, you included. Choose one or more of Ben, Cy to be its admins as you \
-                   leave.";
-        match leave_asks(why) {
-            LeaveAsks::Admins { title, says, names } => {
-                assert_eq!(title, "Who looks after Kitchen?");
-                assert_eq!(
-                    says,
-                    "You own it, and once you leave nobody in it can add anyone, you included."
-                );
-                assert_eq!(names, ["Ben", "Cy"]);
-            }
-            other => panic!("{other:?}"),
-        }
-        let why = "Your devices have been passing messages between Ben and Cy, and neither has \
-                   named a host in Kitchen. They may not reach each other once you leave. \
-                   Introduce them to each other first, or leave anyway.";
-        assert_eq!(leave_asks(why), LeaveAsks::Anyway(why.to_owned()));
-        let why = "you are in no application's space 0123abcd";
-        assert_eq!(leave_asks(why), LeaveAsks::No(why.to_owned()));
-        assert_eq!(left_line("Kitchen", &[]), "You left Kitchen.");
+    fn once_left_it_says_who_looks_after_it() {
+        assert_eq!(left_line("Kitchen", false, &[]), "You left Kitchen.");
+        assert_eq!(left_line("Kitchen", true, &[]), "You deleted Kitchen.");
         assert_eq!(
-            left_line("Kitchen", &["Ben".into()]),
+            left_line("Kitchen", false, &["Ben".into()]),
             "You left. Ben looks after it now."
         );
     }

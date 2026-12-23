@@ -25,6 +25,7 @@ LETTER_KIND = bytes.fromhex("e57274eeb2d43d6d0713a99a035ab72c9b6b369ccb264602ece
 
 HELLO, APPROVE, NEW_SPACE, SPACES, MEMBERS, SHARE = 1, 3, 4, 5, 6, 11
 UNSHARE, SET_ROLE, PROPOSE, HAND_ON = 12, 13, 14, 16
+WRITE, FILE_PUT, LEAVE, SEND_COPY = 8, 9, 17, 18
 
 
 def guests():
@@ -41,6 +42,32 @@ def document(title, sentence):
     thing = {1: 1, 2: "thing", 3: [0], 5: [field]}
     return api.encode({0: 14, 1: title, 2: sentence, 4: {1: True, 2: 0},
                        5: [thing], 6: "A thing is one thing.\n"})
+
+
+def recipes():
+    """Recipes: a recipe has its name, and may have a photo."""
+    kind = {1: 1, 2: "recipe", 3: [0], 5: [{1: 1, 2: "name", 3: 1}, {1: 2, 2: "photo", 3: 8}]}
+    return api.encode({0: 14, 1: "Recipes", 2: "The dishes you cook.", 4: {1: True, 2: 1},
+                       5: [kind], 6: "A recipe is one dish.\n"})
+
+
+def cook(prog, space, name, photo=None):
+    """A recipe written in `space`, with the file at `photo` where given:
+    its node."""
+    fields = {1: name}
+    if photo:
+        put = prog.ask({0: FILE_PUT, 1: space, 2: str(photo)})
+        assert put.get(0) == 0, put
+        fields[2] = put[2]
+    r = prog.ask({0: WRITE, 1: space, 2: [{0: 32, 1: 1, 2: bytes(16), 3: "", 4: fields}]})
+    assert r.get(0) == 0, r
+    return r[2][0]
+
+
+def cooked(prog, space):
+    """The names of the recipes in `space`."""
+    r = prog.ask({0: 7, 1: space})
+    return sorted(f[2] for n in r.get(2) or [] for f in n.get(5) or [] if f[1] == 1)
 
 
 def socket_of(person):

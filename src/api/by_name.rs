@@ -620,6 +620,16 @@ fn refusal(name: &str, status: u64, r: &Record) -> Refused {
                     .collect()
             })
             .unwrap_or_default(),
+        relayed_for: said
+            .get("relayed_for")
+            .and_then(Value::as_array)
+            .map(|l| {
+                let of = |p: &Value, k: &str| p.get(k).and_then(Value::as_str).map(str::to_owned);
+                l.iter()
+                    .filter_map(|p| Some((of(p, "a")?, of(p, "b")?)))
+                    .collect()
+            })
+            .unwrap_or_default(),
     }
 }
 

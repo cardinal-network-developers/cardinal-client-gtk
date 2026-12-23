@@ -24,6 +24,7 @@ cardinal-encoding = { path = "../node/crates/encoding" }
 # simplified specification): node `simplify` 7a68446; as 0.1.30 sends it
 # (watch's events naming a contact as the lists do, what is no longer used
 # no longer sent), node `simplify` 0d54260.
+# Deleting, leaving and copies (D367, D368): node `send-a-copy` 25ffa090.
 cardinal-interface = { path = "../node/crates/interface" }
 socket2 = { version = "0.6", features = ["all"] }
 serde = { version = "1", features = ["derive"] }

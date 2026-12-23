@@ -28,6 +28,8 @@ use crate::times;
 use cardinal_interface as iface;
 use cardinal_interface::typed::Reference;
 
+#[path = "ui_asking.rs"]
+mod asking_ui;
 #[path = "ui_steps.rs"]
 mod steps_ui;
 #[path = "ui_storing.rs"]
@@ -105,8 +107,7 @@ struct State {
     /// undo a tick.
     ticked: std::collections::HashMap<(String, [u8; 32]), bool>,
     /// What the person picked in a program's question, by the question's
-    /// id, so that news drawing its card again keeps it: the space (D105),
-    /// whom to share with, and what they may do.
+    /// id, so that news drawing its card again keeps it: the space (D105).
     app_space: std::collections::HashMap<u64, [u8; 32]>,
     /// The window of each message a program proposes that is open, by the
     /// question's id: asked again, it is shown, not opened twice (D318).
@@ -116,8 +117,12 @@ struct State {
     /// each comes up by itself once.
     allowing: std::collections::HashMap<u64, adw::AlertDialog>,
     allow_shown: std::collections::HashSet<u64>,
-    app_people: std::collections::HashMap<u64, Vec<[u8; 8]>>,
-    app_role: std::collections::HashMap<u64, u32>,
+    /// The same for a share, a copy and a leaving (D367, D368); and those
+    /// whose yes is under way, with what is said meanwhile.
+    asking: std::collections::HashMap<u64, asking_ui::Open>,
+    answering: std::collections::HashMap<u64, String>,
+    /// How keeping the copy a message carries goes, by the message.
+    keeping: std::collections::HashMap<[u8; 16], crate::asking::Keeping>,
     /// Whom this person hosts and who hosts them, and which of their
     /// devices can host someone (D87), as last listed; none from a service
     /// that cannot say.
@@ -486,6 +491,13 @@ struct Chat {
     /// message: a letter's subject and a link, with what opens it here
     /// (`basics/links.md`, `basics/mail.md`).
     cards: RefCell<(String, Cards)>,
+    /// What opens the copies kept in it here (D368), by their application;
+    /// and which desktop entry starts each program, as found.
+    openers: RefCell<asking_ui::Openers>,
+    /// What the cards of copies in it were last drawn from, beside their
+    /// messages.
+    copies_drawn: RefCell<Vec<asking_ui::Drawn>>,
+    starts: RefCell<(String, std::collections::HashMap<String, Option<String>>)>,
     moved_end: gtk::Box,
     /// Back to the name they gave themselves.
     clear_name: gtk::Button,
@@ -1444,8 +1456,16 @@ fn message_widget(
     let link = cards
         .as_ref()
         .and_then(|(c, by)| c.link.as_ref().zip(by.as_deref()));
+    // A copy sent here (D368), its card in place of the text that says the
+    // same, for whoever cannot draw one.
+    let by = m.from.as_deref().unwrap_or(name);
+    let copy = asking_ui::copy_card(ui, m, by);
+    let copy_says = |c: &iface::MessageCopy| crate::asking::card_says_it(&m.text, c);
+    let said_by_copy = m.copy.as_deref().is_some_and(copy_says);
     let text = label(&m.text, &["bubble"]);
-    text.set_visible((!m.text.is_empty() || m.attachments.is_empty()) && link.is_none());
+    text.set_visible(
+        (!m.text.is_empty() || m.attachments.is_empty()) && link.is_none() && !said_by_copy,
+    );
     text.set_wrap(true);
     text.set_natural_wrap_mode(gtk::NaturalWrapMode::Word);
     // The least width of a long text is otherwise found by breaking it at
@@ -1456,6 +1476,9 @@ fn message_widget(
     bubble.append(&text);
     if let Some((l, by)) = link {
         bubble.append(&link_card(ui, l, Some(by), true));
+    }
+    if let Some(card) = &copy {
+        bubble.append(card);
     }
     for (i, a) in m.attachments.iter().enumerate() {
         let tile = row(8);
@@ -1639,7 +1662,20 @@ fn message_widget(
     bubble.add_controller(click);
     let press = gtk::GestureLongPress::new();
     let (u, w, msg) = (ui.clone(), bubble.clone(), m.clone());
-    press.connect_pressed(move |_, _, _| act_on(&u, w.upcast_ref(), &msg, None));
+    press.connect_pressed(move |_, x, y| {
+        // Not one on a button in it, whose press this never hears the end
+        // of: the menu would come up over what the button did.
+        let on = w.pick(x, y, gtk::PickFlags::DEFAULT);
+        let button = |b: gtk::Widget| b.is::<gtk::Button>() || b.is::<gtk::ToggleButton>();
+        let mut at = on;
+        while let Some(b) = at.take().filter(|b| b != w.upcast_ref::<gtk::Widget>()) {
+            at = b.parent();
+            if button(b) {
+                return;
+            }
+        }
+        act_on(&u, w.upcast_ref(), &msg, None)
+    });
     bubble.add_controller(press);
     let keys = gtk::EventControllerKey::new();
     let (u, w, msg) = (ui.clone(), bubble.clone(), m.clone());
@@ -1758,11 +1794,12 @@ fn message_row_key(ui: &Rc<Ui>, all: &[Message], i: usize, name: &str, size: u32
     let marked = ui.state.borrow().after_loss.marked.contains_key(&all[i].id);
     let down = model::is_taken_down(&all[i]).then(|| taken_down(ui, &all[i]));
     format!(
-        "{}{:?}{:?}{marked}{:?}{down:?}",
+        "{}{:?}{:?}{marked}{:?}{down:?}{:?}",
         message_key(all, i, name, size),
         writer_of(ui, &all[i]),
         divider_above(ui, &all[i]),
-        cards_under(ui, &all[i])
+        cards_under(ui, &all[i]),
+        asking_ui::drawn_from(ui, &all[i])
     )
 }
 
@@ -2052,6 +2089,11 @@ fn open_picture(ui: &Rc<Ui>, message: &[u8; 16], index: usize, kept: &std::path:
 /// What can be done with a message: answer it, react, copy it, and change or
 /// take back one's own.
 fn act_on(ui: &Rc<Ui>, at: &gtk::Widget, m: &Message, file: Option<(usize, String)>) {
+    // Drawn anew while it was held: a long press ends on what is gone, and
+    // a menu there would take the window with it.
+    if at.root().is_none() {
+        return;
+    }
     let pop = gtk::Popover::new();
     pop.set_parent(at);
     let menu = column(4);
@@ -3120,6 +3162,9 @@ fn build_chat() -> (adw::OverlaySplitView, Chat) {
         group_move_suite,
         dividers: RefCell::default(),
         cards: RefCell::default(),
+        openers: RefCell::default(),
+        copies_drawn: RefCell::default(),
+        starts: RefCell::default(),
         moved_end,
         clear_name,
         picture,
@@ -5255,8 +5300,9 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
             proposing: Default::default(),
             allowing: Default::default(),
             allow_shown: Default::default(),
-            app_people: Default::default(),
-            app_role: Default::default(),
+            asking: Default::default(),
+            answering: Default::default(),
+            keeping: Default::default(),
             hosting: None,
             storing: None,
             copies: None,
@@ -9460,6 +9506,7 @@ async fn load_messages(ui: &Rc<Ui>, id: &str) -> bool {
     let parts = v.parts.unwrap_or_default();
     let said: Vec<Message> = v.messages;
     let cards = cards_of(&c, &said).await;
+    let openers = asking_ui::openers(ui, id, &said).await;
     // In a group, who wrote each message is said by the name the group
     // shows them by, so its members are asked first (clients.md).
     if let Some(group) = c.group {
@@ -9506,6 +9553,7 @@ async fn load_messages(ui: &Rc<Ui>, id: &str) -> bool {
     let now = glib::DateTime::now_local().expect("the time");
     *ui.chat.dividers.borrow_mut() = (id.to_owned(), model::part_dividers(&parts, &now));
     *ui.chat.cards.borrow_mut() = (id.to_owned(), cards);
+    *ui.chat.openers.borrow_mut() = openers;
     let (drawing, n) = (times::start(), said.len());
     draw_chat(ui, &c, said);
     drawing.done(|| format!("draw-chat {n}"));
@@ -9783,7 +9831,13 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
     let said = with_those_read(chat, said);
     chat.empty.set_visible(said.is_empty());
     let (mut came, mut older_came) = (false, false);
-    if chat.shown.borrow().as_ref() != Some(&said) {
+    // A copy's card changes with its message the same: as it is fetched.
+    let copies: Vec<_> = said
+        .iter()
+        .filter_map(|m| asking_ui::drawn_from(ui, m))
+        .collect();
+    let copies_same = chat.copies_drawn.replace(copies.clone()) == copies;
+    if !copies_same || chat.shown.borrow().as_ref() != Some(&said) {
         // Changed in place, message by message, so that the keyboard and a
         // screen reader stay where they were. The cards go back in after.
         for w in chat.host_cards.borrow_mut().drain(..) {
@@ -11794,31 +11848,29 @@ impl Answer {
 
 /// What programs ask of the person (`app-questions`), each a card after
 /// the rest waiting: the service's sentence and which program asks; for
-/// a space, the ones to pick from, one at most (D105); for a share, whom
-/// with and what they may do. The program waits for the answer. What was
-/// picked is kept while its question waits, so that news keeps it.
+/// a space, the ones to pick from, one at most (D105). The program waits
+/// for the answer. What was picked is kept while its question waits, so
+/// that news keeps it. What a program may have, a share, a copy and a
+/// leaving come in small windows of their own instead.
 fn draw_app_questions(ui: &Rc<Ui>, list: &[Conversation], questions: Vec<iface::AppQuestion>) {
     {
         let ids: std::collections::HashSet<u64> = questions.iter().map(|q| q.id).collect();
         let mut s = ui.state.borrow_mut();
         s.app_space.retain(|q, _| ids.contains(q));
-        s.app_people.retain(|q, _| ids.contains(q));
-        s.app_role.retain(|q, _| ids.contains(q));
         s.allow_shown.retain(|q| ids.contains(q));
     }
     close_answered(ui, &questions);
-    // Nobody to share with: said, with Invite someone in place of a
-    // Share that could not be pressed.
-    let nobody = !list
-        .iter()
-        .any(|c| !c.is_group() && c.open() && c.chat.person().is_some());
+    asking_ui::close_answered(ui, &questions);
     for q in questions {
         let id = q.id;
         if programs::asks_for_applications(&q) {
             allow_or_card(ui, q);
             continue;
         }
-        let nobody = nobody && &*q.asks == "share";
+        if crate::asking::in_its_own_window(&q) {
+            asking_ui::draw(ui, &q, list);
+            continue;
+        }
         let card = column(6);
         card.add_css_class("card");
         card.add_css_class("roomy");
@@ -11846,111 +11898,29 @@ fn draw_app_questions(ui: &Rc<Ui>, list: &[Conversation], questions: Vec<iface::
             Rc::new(move || {
                 let s = u.state.borrow();
                 let space = model::app_space_picked(&q, s.app_space.get(&id).copied());
-                let people = s.app_people.get(&id).map_or(0, Vec::len);
-                allow.set_sensitive(model::app_yes_ready(&q, space.as_ref(), people));
+                allow.set_sensitive(model::app_yes_ready(&q, space.as_ref()));
             })
         };
-        match &*q.asks {
-            "space" => {
-                card.append(&label(model::APP_WHICH, &["heading"]));
-                let picked =
-                    model::app_space_picked(&q, ui.state.borrow().app_space.get(&id).copied());
-                let mut first: Option<gtk::CheckButton> = None;
-                for sp in q.spaces.iter().flatten() {
-                    let pick = gtk::CheckButton::with_label(&sp.name);
-                    match &first {
-                        Some(f) => pick.set_group(Some(f)),
-                        None => first = Some(pick.clone()),
-                    }
-                    pick.set_active(picked == Some(sp.space));
-                    let (u, space, ready) = (ui.clone(), sp.space, ready.clone());
-                    pick.connect_toggled(move |b| {
-                        if b.is_active() {
-                            u.state.borrow_mut().app_space.insert(id, space);
-                            ready();
-                        }
-                    });
-                    card.append(&pick);
+        if &*q.asks == "space" {
+            card.append(&label(model::APP_WHICH, &["heading"]));
+            let picked = model::app_space_picked(&q, ui.state.borrow().app_space.get(&id).copied());
+            let mut first: Option<gtk::CheckButton> = None;
+            for sp in q.spaces.iter().flatten() {
+                let pick = gtk::CheckButton::with_label(&sp.name);
+                match &first {
+                    Some(f) => pick.set_group(Some(f)),
+                    None => first = Some(pick.clone()),
                 }
-            }
-            "share" if nobody => {
-                card.append(&label(programs::NOBODY_TO_SHARE_WITH, &[]));
-            }
-            "share" => {
-                card.append(&label(model::APP_WITH, &["heading"]));
-                let ticked = ui
-                    .state
-                    .borrow()
-                    .app_people
-                    .get(&id)
-                    .cloned()
-                    .unwrap_or_default();
-                // The note on every add (D241, D254), of whoever is ticked.
-                let listed: Vec<([u8; 8], String)> = list
-                    .iter()
-                    .filter(|c| !c.is_group() && c.open())
-                    .filter_map(|c| c.chat.person().map(|p| (p, c.name.clone())))
-                    .collect();
-                let names_of = {
-                    let listed = listed.clone();
-                    move |ids: &[[u8; 8]]| -> Vec<String> {
-                        let at = |p: &[u8; 8]| listed.iter().find(|(x, _)| x == p);
-                        ids.iter()
-                            .filter_map(|p| at(p).map(|(_, n)| n.clone()))
-                            .collect()
-                    }
-                };
-                let note = label(
-                    &model::app_history_note(&names_of(&ticked), q.space_name.as_deref()),
-                    &["dim-label", "small"],
-                );
-                note.set_xalign(0.0);
-                for (p, name) in listed.iter().cloned() {
-                    let tick = gtk::CheckButton::with_label(&name);
-                    tick.set_active(ticked.contains(&p));
-                    let (u, ready, note) = (ui.clone(), ready.clone(), note.clone());
-                    let names_of = names_of.clone();
-                    let space_name = q.space_name.clone();
-                    tick.connect_toggled(move |t| {
-                        let now = {
-                            let mut s = u.state.borrow_mut();
-                            let people = s.app_people.entry(id).or_default();
-                            people.retain(|x| *x != p);
-                            if t.is_active() {
-                                people.push(p);
-                            }
-                            people.clone()
-                        };
-                        note.set_text(&model::app_history_note(
-                            &names_of(&now),
-                            space_name.as_deref(),
-                        ));
+                pick.set_active(picked == Some(sp.space));
+                let (u, space, ready) = (ui.clone(), sp.space, ready.clone());
+                pick.connect_toggled(move |b| {
+                    if b.is_active() {
+                        u.state.borrow_mut().app_space.insert(id, space);
                         ready();
-                    });
-                    card.append(&tick);
-                }
-                card.append(&note);
-                // What they may do: the program's suggestion first.
-                let at = ui.state.borrow().app_role.get(&id).copied();
-                let at = at.unwrap_or_else(|| model::app_role_at(q.role.as_deref()));
-                let mut first: Option<gtk::CheckButton> = None;
-                for (i, (_, words)) in model::APP_ROLES.iter().enumerate() {
-                    let role = gtk::CheckButton::with_label(words);
-                    match &first {
-                        Some(f) => role.set_group(Some(f)),
-                        None => first = Some(role.clone()),
                     }
-                    role.set_active(i as u32 == at);
-                    let u = ui.clone();
-                    role.connect_toggled(move |b| {
-                        if b.is_active() {
-                            u.state.borrow_mut().app_role.insert(id, i as u32);
-                        }
-                    });
-                    card.append(&role);
-                }
+                });
+                card.append(&pick);
             }
-            _ => {}
         }
         ready();
         let buttons = row(8);
@@ -11971,37 +11941,17 @@ fn draw_app_questions(ui: &Rc<Ui>, list: &[Conversation], questions: Vec<iface::
             let args = {
                 let s = u.state.borrow();
                 let space = model::app_space_picked(&asked, s.app_space.get(&id).copied());
-                let people = s.app_people.get(&id).cloned().unwrap_or_default();
-                let at = s.app_role.get(&id).copied();
-                let at = at.unwrap_or_else(|| model::app_role_at(asked.role.as_deref()));
-                let role = model::APP_ROLES.get(at as usize).map(|r| r.0);
-                app_answer(id, true, space.as_ref(), &people, role)
+                app_answer(id, true, space.as_ref(), &[], None)
             };
             answer_app(&u, args);
         });
-        let no = gtk::Button::with_label(if nobody {
-            programs::NOT_NOW
-        } else {
-            programs::no_words(&q)
-        });
+        let no = gtk::Button::with_label(programs::no_words(&q));
         let u = ui.clone();
         no.connect_clicked(move |b| {
             b.set_sensitive(false);
             answer_app(&u, app_answer(id, false, None, &[], None));
         });
-        if nobody {
-            let invite = gtk::Button::with_label(programs::INVITE_SOMEONE);
-            invite.add_css_class("suggested-action");
-            let u = ui.clone();
-            invite.connect_clicked(move |b| {
-                b.set_sensitive(false);
-                answer_app(&u, app_answer(id, false, None, &[], None));
-                gio::prelude::ActionGroupExt::activate_action(&u.app, "invite", None);
-            });
-            buttons.append(&invite);
-        } else {
-            buttons.append(&allow);
-        }
+        buttons.append(&allow);
         buttons.append(&no);
         card.append(&buttons);
         ui.waiting.append(&card);
@@ -13134,7 +13084,11 @@ fn draw_approvals(
 fn draw_taken(ui: &Rc<Ui>, all: Option<Vec<iface::AppTaken>>) {
     let p = &ui.settings;
     p.taken.set_visible(all.is_some());
-    let all = all.unwrap_or_default();
+    // What the person left is not listed, but for what they just left from
+    // here, which says so where it stood.
+    let left_here = |t: &iface::AppTaken| p.taken_left.borrow().contains_key(&t.space);
+    let mut all = all.unwrap_or_default();
+    all.retain(|t| t.left != Some(true) || left_here(t));
     if p.taken_drawn.borrow().as_ref() == Some(&all) {
         return;
     }
@@ -13154,7 +13108,7 @@ fn draw_taken(ui: &Rc<Ui>, all: Option<Vec<iface::AppTaken>>) {
         let name = one_line(&named, &["heading"]);
         name.set_selectable(true);
         words.append(&name);
-        let left = left_as.is_some();
+        let left = t.left == Some(true);
         let what = if left {
             format!("You left {named}.")
         } else {
@@ -13382,117 +13336,14 @@ fn leave_button(ui: &Rc<Ui>, space: [u8; 32], name: &str) -> gtk::Button {
     leave.connect_clicked(move |_| {
         let (u, name) = (u.clone(), name.clone());
         glib::spawn_future_local(async move {
-            // Who else is in it: leaving means something else to each.
+            // Who else is in it: with nobody it is deleted, not left.
             match service::asked(app_members(&space)).await {
-                Ok(r) => {
-                    let others: Vec<String> = r
-                        .members
-                        .iter()
-                        .filter(|m| !m.you && model::still_in(m))
-                        .map(|m| m.name.clone())
-                        .collect();
-                    ask_leave_app(&u, space, &name, &others);
-                }
+                Ok(r) => asking_ui::leave_from_preferences(&u, space, &name, &r.members),
                 Err(e) => say(&u, &e, None),
             }
         });
     });
     leave
-}
-
-/// Leaving an application's space (D321), asked first, with what it does
-/// for the `others` in it.
-fn ask_leave_app(ui: &Rc<Ui>, space: [u8; 32], name: &str, others: &[String]) {
-    let d = adw::AlertDialog::new(
-        Some(&programs::leave_title(name)),
-        Some(&programs::leave_says(others)),
-    );
-    d.add_response("cancel", "Cancel");
-    d.add_response("leave", programs::LEAVE);
-    d.set_response_appearance("leave", adw::ResponseAppearance::Destructive);
-    d.set_default_response(Some("cancel"));
-    d.set_close_response("cancel");
-    let (u, name) = (ui.clone(), name.to_owned());
-    d.connect_response(Some("leave"), move |_, _| {
-        leave_app(&u, space, name.clone(), Vec::new(), false)
-    });
-    d.present(Some(&ui.window));
-}
-
-/// `app-leave`, and what it asks back as `group-leave` does (D89): whom
-/// to make admins, ticked of those it names, or whether to leave anyway;
-/// each sent again with the answer. Whom to make admins goes by their ids,
-/// as the refusal gives them (`choose_admins`): a member who is not a
-/// contact is named by the name they gave themselves, which another may
-/// give too.
-fn leave_app(ui: &Rc<Ui>, space: [u8; 32], name: String, admins: Vec<[u8; 8]>, anyway: bool) {
-    let u = ui.clone();
-    glib::spawn_future_local(async move {
-        match service::refused_typed(app_leave(&space, &admins, anyway)).await {
-            Ok(v) => {
-                u.settings
-                    .taken_left
-                    .borrow_mut()
-                    .insert(space, name.clone());
-                *u.settings.taken_drawn.borrow_mut() = None;
-                say(&u, &programs::left_line(&name, &v.admins), None);
-                refresh(&u);
-            }
-            Err(r) => match programs::leave_asks(&r.why) {
-                programs::LeaveAsks::Admins { title, says, .. } if !r.choose_admins.is_empty() => {
-                    let d = adw::AlertDialog::new(Some(&title), Some(&says));
-                    let list = gtk::ListBox::new();
-                    list.add_css_class("boxed-list");
-                    list.set_selection_mode(gtk::SelectionMode::None);
-                    let ticks: Ticked<(gtk::CheckButton, [u8; 8])> = Rc::default();
-                    for (id, n) in &r.choose_admins {
-                        let tick = gtk::CheckButton::with_label(n);
-                        list.append(&tick);
-                        ticks.borrow_mut().push((tick, *id));
-                    }
-                    d.set_extra_child(Some(&list));
-                    d.add_response("cancel", "Cancel");
-                    d.add_response("leave", programs::LEAVE);
-                    d.set_response_appearance("leave", adw::ResponseAppearance::Destructive);
-                    d.set_close_response("cancel");
-                    d.set_response_enabled("leave", false);
-                    for (tick, _) in ticks.borrow().iter() {
-                        let (d, ticks) = (d.clone(), ticks.clone());
-                        tick.connect_toggled(move |_| {
-                            let any = ticks.borrow().iter().any(|(t, _)| t.is_active());
-                            d.set_response_enabled("leave", any);
-                        });
-                    }
-                    let (w, name) = (u.clone(), name.clone());
-                    d.connect_response(Some("leave"), move |_, _| {
-                        let chosen: Vec<[u8; 8]> = ticks
-                            .borrow()
-                            .iter()
-                            .filter(|(t, _)| t.is_active())
-                            .map(|(_, id)| *id)
-                            .collect();
-                        leave_app(&w, space, name.clone(), chosen, anyway);
-                    });
-                    d.present(Some(&u.window));
-                }
-                programs::LeaveAsks::Anyway(why) => {
-                    let d = adw::AlertDialog::new(Some(&programs::leave_title(&name)), Some(&why));
-                    d.add_response("cancel", "Cancel");
-                    d.add_response("leave", programs::LEAVE_ANYWAY);
-                    d.set_response_appearance("leave", adw::ResponseAppearance::Destructive);
-                    d.set_default_response(Some("cancel"));
-                    d.set_close_response("cancel");
-                    let (w, name) = (u.clone(), name.clone());
-                    d.connect_response(Some("leave"), move |_, _| {
-                        leave_app(&w, space, name.clone(), admins.clone(), true)
-                    });
-                    d.present(Some(&u.window));
-                }
-                programs::LeaveAsks::Admins { .. } => say(&u, &r.why, None),
-                programs::LeaveAsks::No(why) => say(&u, &why, None),
-            },
-        }
-    });
 }
 
 /// An always-on device that is new: which of the person's groups to share
@@ -18490,6 +18341,23 @@ pub(crate) fn app_leave(space: &[u8; 32], admins: &[[u8; 8]], anyway: bool) -> i
         space: Some(records::id(space)),
         admins: (!admins.is_empty()).then(|| admins.iter().map(|a| records::id(a)).collect()),
         anyway: anyway.then_some(true),
+    }
+}
+
+/// Keeps the copy that `message` in the conversation or group `space`
+/// carries (D368): one thing in this one of the person's, `into`, or as a
+/// `new` one; with neither, where it goes without saying.
+pub(crate) fn copy_keep(
+    space: Option<Reference>,
+    message: &[u8; 16],
+    into: Option<[u8; 32]>,
+    new: bool,
+) -> iface::CopyKeepArgs {
+    iface::CopyKeepArgs {
+        space,
+        message: Some(records::id(message)),
+        into: into.map(|s| records::id(&s)),
+        new: new.then_some(true),
     }
 }
 

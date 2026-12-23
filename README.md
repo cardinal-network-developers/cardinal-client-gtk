@@ -437,10 +437,26 @@ application interface) waits as a card under the chats, in the service's
 words, with which program asks: to start something of theirs, Allow or
 Don't allow; to see or change one of the person's spaces of its kind,
 the ones to pick from (`spaces`), one at most, and Allow only once one is
-picked, which goes back as `space` (D105); to share one, the person's
-contacts to tick and whether they can see it or see and change it, the
-program's suggestion first, with Share. The program waits for the
-answer. Preferences › Programs lists every approval of the person's, on
+picked, which goes back as `space` (D105). The program waits for the
+answer. What a program asks to share, copy, delete or leave has a window of
+its own (`ui_asking.rs`; its words and what decides them in `asking.rs`):
+the window stays until the service is done, and says why where it could
+not, with the question still there.
+
+- `share`: "Share it" or "Send a copy" (D368), then with whom, and for a
+  share whether they can see it or see and change it, the program's
+  suggestion first. A copy goes to one conversation or group; `send-copy`
+  is the same with that choice alone.
+- `leave` (D367): "Delete *name*?" where it is the person's alone, "Leave
+  *name*?" where others keep it; where nobody who could look after it
+  stays, who does; and what the service warns of (`relayed_for`), answered
+  with Leave anyway. Leave… in Preferences opens the same window. The line
+  under Delete is `asking::DELETE_SAYS` and nowhere else.
+
+A copy in a conversation is a card: what it is and holds, with Keep it, or
+for one thing Add to *name*, or Keep it in… where there are several places
+(`copy-keep`); once kept, In *name*, which opens it where the approved
+program has one desktop entry. Preferences › Programs lists every approval of the person's, on
 every device, under what it covers (the space's name; `approvals`), what
 the program may do there and on which device, with Revoke
 (`approval-revoke`); one made before approvals were for one space covers

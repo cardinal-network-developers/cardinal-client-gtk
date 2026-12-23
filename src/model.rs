@@ -6349,15 +6349,14 @@ pub fn app_role_at(role: Option<&str>) -> u32 {
 
 /// Whether a program's question can be answered yes with what is picked:
 /// a space question, or a message proposed (D318), names one of the
-/// spaces it lists (none listed, none can be picked), a share names
-/// someone, anything else needs nothing.
-pub fn app_yes_ready(q: &iface::AppQuestion, space: Option<&[u8; 32]>, people: usize) -> bool {
+/// spaces it lists (none listed, none can be picked), anything else needs
+/// nothing.
+pub fn app_yes_ready(q: &iface::AppQuestion, space: Option<&[u8; 32]>) -> bool {
     match &*q.asks {
         "space" | "propose" => {
             let listed = q.spaces.as_deref().unwrap_or_default();
             space.is_some_and(|s| listed.iter().any(|l| &l.space == s))
         }
-        "share" => people > 0,
         _ => true,
     }
 }

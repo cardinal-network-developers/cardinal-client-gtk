@@ -424,15 +424,16 @@ def programs(root, ana, ben):
     until(lambda: questions(ana), "Ana is asked whom with", 30)
     q = questions(ana)[0]
     check("the program's share question is a share", q["asks"] == "share")
+    ask = "Share Garden"
     check("Share waits for someone to be ticked",
-          guardians.until_true(lambda: guardians.found(W, "Share", "Cardinal Contact", sensitive=False), 10))
+          guardians.until_true(lambda: guardians.found(W, "Share", ask, sensitive=False), 10))
     check("what they may do is the program's to suggest: to see it",
-          guardians.until_true(lambda: guardians.found(W, "They can see it", "Cardinal Contact"), 10))
-    tap("Ben")
-    tap("They can see and change it")
+          guardians.until_true(lambda: guardians.found(W, "They can see it", ask), 10))
+    tap("Ben", ask)
+    tap("They can see and change it", ask)
     time.sleep(0.8)
     shot("simplified-5-share.png")
-    tap("Share")
+    tap("Share", ask)
     out = finished(sharing, "Share in the window shares Garden")
     check("with Ben, who may change it", "Ben: writer" in out)
 

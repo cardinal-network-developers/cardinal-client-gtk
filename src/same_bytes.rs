@@ -612,6 +612,43 @@ fn members_who_are_not_contacts_are_named_by_their_ids() {
     let mut old = named!({"cmd": "app-leave", "space": space, "anyway": true});
     old["admins"] = Value::List(vec![api::id(P), api::id(Q)]);
     same(old, ui::app_leave(&gb, &[p(), q()], true));
+    // A program's leave, and a copy, answered (D367, D368), and one kept.
+    let mut old = named!({"cmd": "app-answer", "id": 4u64, "yes": true, "anyway": true});
+    old["admins"] = Value::List(vec![api::id(P)]);
+    same(old, crate::asking::leave_it(4, &[p()], true));
+    same(
+        named!({"cmd": "app-answer", "id": 4u64, "yes": true}),
+        crate::asking::leave_it(4, &[], false),
+    );
+    let mut asked = iface::new!(iface::AppQuestion {
+        asks: "share".into(),
+        id: 4,
+        name: "Lists".into(),
+        program: "/usr/bin/lists".into(),
+        what: String::new(),
+    });
+    same(
+        named!({"cmd": "app-answer", "id": 4u64, "yes": true, "space": api::id(&g()), "copy": true}),
+        crate::asking::copy_to(&asked, &gb),
+    );
+    asked.asks = "send-copy".into();
+    same(
+        named!({"cmd": "app-answer", "id": 4u64, "yes": true, "space": api::id(&g())}),
+        crate::asking::copy_to(&asked, &gb),
+    );
+    let of = || ChatId::of_key(P).who();
+    same(
+        named!({"cmd": "copy-keep", "space": api::id(P), "message": api::id(M)}),
+        ui::copy_keep(of(), &m(), None, false),
+    );
+    same(
+        named!({"cmd": "copy-keep", "space": api::id(P), "message": api::id(M), "into": api::id(&g())}),
+        ui::copy_keep(of(), &m(), Some(gb), false),
+    );
+    same(
+        named!({"cmd": "copy-keep", "space": api::id(P), "message": api::id(M), "new": true}),
+        ui::copy_keep(of(), &m(), None, true),
+    );
     let typed = ui::app_leave(&gb, &[p()], false);
     assert!(
         typed
