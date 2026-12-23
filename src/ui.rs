@@ -12031,13 +12031,14 @@ fn allow_dialog(ui: &Rc<Ui>, q: iface::AppQuestion) {
     let d = adw::AlertDialog::new(Some(&title), Some(&what));
     d.set_title(&title);
     let col = column(10);
+    let only = q.applications.as_ref().is_some_and(|a| a.len() == 1);
     for a in q.applications.iter().flatten() {
         let one = column(0);
         one.append(&label(&a.title, &["heading"]));
         if !a.sentence.trim().is_empty() {
             one.append(&label(a.sentence.trim(), &["dim-label"]));
         }
-        if let Some(n) = programs::have_already(a.spaces.len()) {
+        if let Some(n) = programs::have_already(a.spaces.len(), only, &what) {
             one.append(&label(&n, &["small"]));
         }
         col.append(&one);

@@ -157,9 +157,11 @@ fn program_named<'a>(name: &'a str, program: &'a str) -> &'a str {
 }
 
 /// Under an application a program asks for: how many of the person's
-/// things it has there; nothing where they have none.
-pub fn have_already(n: usize) -> Option<String> {
-    (n > 0).then(|| format!("You have {n} already."))
+/// things it has there; nothing where they have none, or where the
+/// service's sentence says it already, as it does of the `only` one.
+pub fn have_already(n: usize, only: bool, sentence: &str) -> Option<String> {
+    let line = format!("You have {n} already.");
+    (n > 0 && !(only && sentence.contains(&line))).then_some(line)
 }
 
 /// Whether there is anything to choose from.
@@ -858,8 +860,12 @@ mod tests {
         q.applications = Some(vec![app("Recipes", some)]);
         let on: Vec<bool> = choices_asked(&q).of[0].1.iter().map(|t| t.on).collect();
         assert_eq!(on, [true, false]);
-        assert_eq!(have_already(0), None);
-        assert_eq!(have_already(3).as_deref(), Some("You have 3 already."));
+        assert_eq!(have_already(0, false, ""), None);
+        let three = Some("You have 3 already.".to_owned());
+        let sentence = "Lists wants to keep your things in Cardinal. You have 3 already.";
+        assert_eq!(have_already(3, false, sentence), three);
+        assert_eq!(have_already(3, true, sentence), None);
+        assert_eq!(have_already(3, true, "Lists wants more."), three);
     }
 
     /// D366: Preferences lists each program once, by device, with how much
