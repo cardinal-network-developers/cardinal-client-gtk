@@ -3940,6 +3940,16 @@ fn switch_row(words: &str, why: &str) -> (adw::ActionRow, gtk::Switch) {
     (line, switch)
 }
 
+/// Shows a switch as the service says it is. A switch clicked slides first
+/// and turns at the end of its slide, and being set meanwhile, even to what
+/// it is still, ends the slide and loses the click: so one that already
+/// shows it is left alone.
+fn show_on(switch: &impl IsA<glib::Object>, on: bool) {
+    if switch.property::<bool>("active") != on {
+        switch.set_property("active", on);
+    }
+}
+
 /// Preferences (design language §3, GNOME's word, Ctrl+,): one dialog that
 /// never replaces the conversation, its groups in §3's order. General:
 /// Profile, Conversations, On this computer and About; then
@@ -7272,17 +7282,17 @@ fn draw_settings(
     p.router.set_visible(router.is_some());
     p.mine_row.set_visible(n.known);
     ui.state.borrow_mut().drawing = true;
-    p.mine.set_active(n.mine);
-    p.everywhere.set_active(r.everywhere);
-    p.this_device.set_active(r.this_device);
+    show_on(&p.mine, n.mine);
+    show_on(&p.everywhere, r.everywhere);
+    show_on(&p.this_device, r.this_device);
     let on = markers.map(|m| m.on);
     p.read_markers_row.set_visible(on.is_some());
-    p.read_markers.set_active(on.unwrap_or(true));
+    show_on(&p.read_markers, on.unwrap_or(true));
     let b = bluetooth.cloned().unwrap_or_default();
     p.bluetooth.set_visible(!b.mode.is_empty());
-    p.nearby.set_active(b.nearby());
+    show_on(&p.nearby, b.nearby());
     p.nearby.set_sensitive(!b.too_old);
-    p.closed_too.set_active(b.closed_too());
+    show_on(&p.closed_too, b.closed_too());
     p.closed_too_row.set_visible(b.nearby());
     let said = b.line();
     p.bluetooth_said.set_text(said.as_deref().unwrap_or(""));
@@ -7378,7 +7388,7 @@ fn draw_starts_at_boot(ui: &Rc<Ui>, boot: Option<&iface::StartsAtBootReply>) {
         return;
     };
     ui.state.borrow_mut().drawing = true;
-    p.boot.set_active(boot.on);
+    show_on(&p.boot, boot.on);
     ui.state.borrow_mut().drawing = false;
     let said = model::secrets_line(boot.secrets.as_ref());
     p.boot_said
@@ -9625,7 +9635,7 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
         draw_hosts(ui, c);
         draw_hosting_of(ui, c);
     }
-    chat.reach_through.set_active(c.introductions);
+    show_on(&chat.reach_through, c.introductions);
     // A yes that waits is still the person's yes.
     chat.share_here
         .set_active(c.reach.shared || c.reach.waiting);
@@ -9643,8 +9653,7 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
     if let Some(list) = chat.introduce_unasked.parent() {
         list.set_visible(c.is_group() && c.introduce_unasked.is_some());
     }
-    chat.introduce_unasked
-        .set_active(c.introduce_unasked.unwrap_or(true));
+    show_on(&chat.introduce_unasked, c.introduce_unasked.unwrap_or(true));
     ui.state.borrow_mut().drawing = false;
 
     let said = with_those_read(chat, said);
