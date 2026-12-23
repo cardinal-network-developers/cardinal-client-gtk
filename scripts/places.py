@@ -4,8 +4,9 @@
 Ana's window, on her Details of Bo: scrolled down, Connection opened from
 there, and left by its Back button and by Alt+Left; Details is where it was
 each time. Details of Cy, opened next, is at its top. Then her chats, a list
-longer than the window (fourteen groups of Bo's): scrolled down, a group
-opened and Files, and the list is where it was.
+longer than the window (fourteen groups of Bo's): the one just joined, with
+nothing said in it, is at the top, above one written in before it was joined;
+scrolled down, a group opened and Files, and the list is where it was.
 Same isolation as scene.py.
 
     scripts/places.py [shots-directory]
@@ -105,9 +106,19 @@ def main():
             g = bo.ask({"cmd": "group-create", "name": f"Table {i + 1}", "people": [me]})["group"]
             until_true(lambda: any(o["group"] == g for o in ana.ask({"cmd": "groups"}).get("offers", [])), 40)
             ana.ask({"cmd": "group-join", "group": g, "reach": False})
+            if i == 12:
+                # the last but one is written in, before the last is joined
+                ana.ask({"cmd": "say", "group": g, "text": "see you there"})
+                time.sleep(1.5)
         until_true(lambda: len(ana.ask({"cmd": "groups"})["groups"]) == 14, 40)
         time.sleep(4)
         names = [f"Table {i + 1}" for i in range(14)]
+        first = {n: at(a, n) for n in names if found(a, n, MAIN)}
+        a.shot("places-4-joined.png")
+        print("at the top:", first, flush=True)
+        shown = sorted((n for n in first if first[n] is not None), key=first.get)
+        check("a group just joined, nothing said in it, stands above one written in before it",
+              shown[:3] == ["Table 14", "Table 13", "Table 12"])
         wheel(a, 150, 500, 5, 6)
         rows = {n: at(a, n) for n in names if found(a, n, MAIN)}
         a.shot("places-4-list.png")

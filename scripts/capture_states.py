@@ -153,6 +153,10 @@ given, two of CARDINAL_OLD_BIN (a release the later ones cannot read; the
   the first, refused at once as no longer taken, then the newer; Tom
   leaves Deck, asked whom to make its admin (`choose_admins`), and names
   Uma by her id.
+- a chat newly here, and a contact's device on the sheet: Fern meets Kit and
+  makes a group with him, each with nothing said in it (`since`); he keeps
+  a copy of her things on a device reached from outside, which her
+  recovery sheet names as his (`who`).
 
 After each step every request the window makes that only reads is asked
 of each, as it is and with pages small enough to need `next` (`limit`);
@@ -2082,6 +2086,30 @@ def main():
                 kept.look(p)
         step("an application's members and a replaced invitation",
              application_members_and_a_replaced_invitation)
+
+        def newly_here_and_kept_by_a_contact():
+            # Fern meets Kit: his chat says since when it is here (`since`),
+            # with nothing said in it, and so does the group she makes. Kit
+            # keeps a copy of her things on his device, which is reached
+            # from outside: her recovery sheet names it, and whose it is.
+            fern, kit = (fresh(root, n) for n in ("Fern", "Kit"))
+            people.extend([fern, kit])
+            meet(kept, fern, kit)
+            kept.ask(fern, {"cmd": "group-create", "name": "Walks", "people": [ident(fern, kit)]})
+            for cmd in ("conversations", "groups"):
+                kept.ask(fern, {"cmd": cmd})
+            for p in (fern, kit):
+                p.ask({"cmd": "conditions", "plugged_in": True, "metered": False})
+            kit.cli("host", "--address", f"127.0.0.1:{kit.port}")
+            until(lambda: kit.ask({"cmd": "storing"}).get("can"), "Kit's device can keep copies", 60)
+            kit.ask({"cmd": "store-offer", "who": ident(kit, fern), "bytes": 50_000_000})
+            until(lambda: fern.ask({"cmd": "storing"}).get("storing"), "Fern hears of the offer", 60)
+            fern.ask({"cmd": "store-accept", "who": ident(fern, kit)})
+            until(lambda: fern.ask({"cmd": "recovery-sheet"}).get("hosts"), "her sheet names his device", 60)
+            for p in (fern, kit):
+                kept.ask(p, {"cmd": "recovery-sheet"})
+        step("a chat newly here, and a contact's device on the sheet",
+             newly_here_and_kept_by_a_contact)
     finally:
         for p in people:
             p.stop()

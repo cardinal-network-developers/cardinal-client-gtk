@@ -177,6 +177,10 @@ purpose (below).
    question's `space_name` are read present there.
    `moved_conversations_are_said_from_what_services_send` reads its parts
    as the dividers the window draws.
+   `tests/replies/states-b20dc30-2026-12-22.txt` (113 replies, node
+   b20dc302) holds a conversation and a group with `since`, when each came
+   to be here, and a recovery sheet with a contact's device on it (`who`),
+   which is not one of the person's own.
 3. `service::tests`: the typed pager, against services of the tests' own
    on a real socket, asks and joins as the way by name did (pages, back
    from the newest, past an item too large, every item too large), and

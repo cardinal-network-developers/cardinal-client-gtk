@@ -75,6 +75,9 @@ pub struct Conversation {
     pub nearby: bool,
     pub unread: u64,
     pub last: Option<Last>,
+    /// When they connected, or this person joined the group: one with
+    /// nothing said in it is as new as that.
+    pub since: Option<u64>,
     /// A group's id, for a group.
     #[cfg_attr(test, serde(deserialize_with = "crate::same_reading::ids::opt"))]
     pub group: Option<[u8; 32]>,
@@ -4797,13 +4800,15 @@ pub fn state_word(state: &str, name: &str) -> String {
     }
 }
 
-/// The most recent conversation first. When a message was written is its
-/// writer's clock, and one ahead of this device's counts as now, as the
-/// service counts it: a clock years ahead does not hold its conversation at
-/// the top.
+/// The most recent conversation first, by the later of its last message and
+/// when it came to be here (`since`); one with neither comes last. When a
+/// message was written is its writer's clock, and one ahead of this device's
+/// counts as now, as the service counts it: a clock years ahead does not
+/// hold its conversation at the top.
 pub fn newest_first(list: &mut [Conversation], now: u64) {
     list.sort_by_key(|c| {
-        std::cmp::Reverse(c.last.as_ref().and_then(|l| l.time).map(|t| t.min(now)))
+        let said = c.last.as_ref().and_then(|l| l.time);
+        std::cmp::Reverse(said.max(c.since).map(|t| t.min(now)))
     });
 }
 
@@ -8468,6 +8473,33 @@ mod tests {
             &was,
             &d("h", true, "owner", &["You", "Cy", "Bo"])
         ));
+    }
+
+    /// One with nothing said is as new as it is here, and one that does not
+    /// say since when comes last.
+    #[test]
+    fn a_conversation_with_nothing_said_is_as_new_as_it_is_here() {
+        let of = |name: &str, time: Option<u64>, since: Option<u64>| Conversation {
+            name: name.into(),
+            last: time.map(|t| Last {
+                mine: false,
+                text: "hi".into(),
+                time: Some(t),
+                from: None,
+            }),
+            since,
+            ..Conversation::default()
+        };
+        let mut list = vec![
+            of("Quiet", None, None),
+            of("Bo", Some(500), Some(100)),
+            of("Joined", None, Some(700)),
+            of("Ana", Some(800), Some(100)),
+            of("Far", None, Some((1 << 60) - 1)),
+        ];
+        newest_first(&mut list, 1000);
+        let names: Vec<&str> = list.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["Far", "Ana", "Joined", "Bo", "Quiet"]);
     }
 
     /// A clock years ahead counts as now: its conversation is not held at
