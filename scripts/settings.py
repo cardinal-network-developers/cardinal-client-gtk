@@ -7,7 +7,8 @@ where nothing answers, so no real router is ever asked. Ana says No to the
 quiet notice; Cy says Yes. In Settings, opened from the menu, Ana's network
 is marked hers and not again, asking routers is turned off and on for all
 her devices and for this one, and read markers are turned off: Ben then
-does not see that she read what he wrote, and does once they are on again.
+does not see that she read what he wrote, and does once they are on again;
+and each click on that switch is taken while messages come in.
 Bluetooth's two switches set the service's mode, off, `open` (on while
 Cardinal is open) and `always`. This computer is not to use a real radio,
 so the part is run only where the service says its radio cannot be used
@@ -29,6 +30,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -39,7 +41,7 @@ import scene
 from scene import Person, until
 import call
 from call import Screen, check, results
-from guardians import lines, tap, until_true, window
+from guardians import found, lines, tap, until_true, window
 
 OUT = Path(out_arg or scene.HERE / "shots")
 call.OUT = OUT
@@ -67,6 +69,19 @@ def prefs(screen, tab):
     time.sleep(1.2)
     tap(screen, tab, "Cardinal Contact")
     time.sleep(0.8)
+
+
+def place_of(screen, words):
+    """Where `words` stand, once two reports half a second apart agree."""
+    last = None
+    for _ in range(40):
+        hits = found(screen, words, "Cardinal Contact", True)
+        at = (int(hits[0]["x"]), int(hits[0]["y"])) if hits else None
+        if at and at == last:
+            return at
+        last = at
+        time.sleep(0.5)
+    raise SystemExit(f"nothing shows {words!r} on {screen.display}")
 
 
 def said_line(screen, start, secs=10):
@@ -158,6 +173,38 @@ def plainly(why):
     why = " ".join(why.split())
     why = why[:1].upper() + why[1:]
     return why if why.endswith(".") else why + "."
+
+
+def taken(a, ana, ben, times=20):
+    """Every click on a switch is taken, however often the page is drawn
+    meanwhile: Ben writes all the while, and each message draws it again."""
+    prefs(a, "General")
+    row = place_of(a, READ_MARKERS)
+    done = threading.Event()
+
+    def write():
+        n = 0
+        while not done.is_set() and n < 20 * times:
+            n += 1
+            ben.cli("say", "Ana", f"line {n}")
+
+    writer = threading.Thread(target=write)
+    writer.start()
+    lost, on = 0, True
+    try:
+        for _ in range(times):
+            a.click(row)
+            if until_true(lambda: ana.ask({"cmd": "read-markers"})["on"] is not on, 3):
+                on = not on
+            else:
+                lost += 1
+            time.sleep(0.3)
+    finally:
+        done.set()
+        writer.join(60)
+    check(f"each of {times} clicks on a switch is taken while messages come in ({lost} lost)", lost == 0)
+    if not on:
+        ana.ask({"cmd": "read-markers", "on": True})
 
 
 def bluetooth(a, ana):
@@ -494,6 +541,7 @@ def main():
             tap(a, "Ben", "Cardinal Contact")
             until(lambda: last_state(ben, "and this?") == "read", "Ben sees it read", 20)
             check("on again, Ben sees what she read", True)
+            taken(a, ana, ben)
         bluetooth(a, ana)
         a.close()
         screens = []
