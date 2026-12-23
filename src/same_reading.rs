@@ -2758,7 +2758,7 @@ fn groups_hosts_and_adding_are_said_from_what_services_send() {
     assert!(
         offered
             .iter()
-            .any(|l| l[0].starts_with("Ivo shared Picking days with you")),
+            .any(|l| l[0].starts_with("Ivo wants to share Picking days with you")),
         "{offered:?}"
     );
 }

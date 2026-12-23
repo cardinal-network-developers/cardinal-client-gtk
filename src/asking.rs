@@ -4,8 +4,6 @@
 //! the card a copy is drawn as in a conversation (`basics/copies.md`).
 //! The windows and the card are `ui_asking.rs`'s.
 
-use std::collections::HashMap;
-
 use cardinal_interface as iface;
 
 use crate::api::Refused;
@@ -360,28 +358,6 @@ pub fn not_kept(why: &str, from: &str) -> Keeping {
     } else {
         Keeping::Failed(failed_line(why))
     }
-}
-
-/// Under a copy that is kept, where no program here opens such things: what
-/// the person needs, once, and not as a fault.
-pub fn opens_with(from: &str) -> String {
-    format!("It opens in the app {from} uses for it, once you have that app here.")
-}
-
-/// The programs on this device that have what is the person's in each
-/// application: what a kept copy can be opened with.
-pub fn programs_of(approvals: &[iface::ApprovalShown]) -> HashMap<[u8; 32], Vec<String>> {
-    let mut all: HashMap<[u8; 32], Vec<String>> = HashMap::new();
-    for a in approvals.iter().filter(|a| a.this_device && !a.revoked) {
-        let Some(app) = a.application else {
-            continue;
-        };
-        let of = all.entry(app).or_default();
-        if !of.contains(&a.program) {
-            of.push(a.program.clone());
-        }
-    }
-    all
 }
 
 #[cfg(test)]

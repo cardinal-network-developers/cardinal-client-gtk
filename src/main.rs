@@ -10,6 +10,7 @@
 #![recursion_limit = "512"]
 
 mod api;
+mod apps;
 mod asking;
 mod bench;
 mod call;
@@ -96,6 +97,12 @@ fn main() -> glib::ExitCode {
     app.connect_startup(|_| adw::init().expect("libadwaita starts"));
     app.connect_activate(move |app| ui::activate(app, hidden.replace(false)));
     app.connect_open(|app, files, _| {
+        // An icon of a space's own, or a program, opens it here.
+        let uri = files.first().map(|f| f.uri());
+        if let Some(space) = uri.and_then(|u| apps::pin::named(&u)) {
+            ui::open_space(app, &space);
+            return;
+        }
         let paths = files.iter().filter_map(|f| f.path()).collect();
         ui::share_files(app, paths);
     });
