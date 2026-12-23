@@ -44,7 +44,7 @@ from programs import MAIN, check, key, reach, says, shows, shot, tap  # noqa: E4
 from scene import Person, until  # noqa: E402
 from words import Win  # noqa: E402
 
-DELETES = "It disappears from all your devices, and you can't undo this. They keep a hidden copy."
+DELETES = "You can bring it back for 30 days."
 WHO = "Who looks after it?"
 # What the service in between says of a question or a leave.
 TOLD = {}
@@ -157,7 +157,8 @@ def leaves(ana, ben, cy, prog, bens, cys, on_phone):
     ask = "Leave Party?"
     shared(ben, bens, "Party", (ana, prog))
     asks_to_leave(prog, "Party")
-    check("one others are in: Leave Party?", says(ask, ask, 20) and says("The others keep it.", ask))
+    check("one others are in: Leave Party?", says(ask, ask, 20) and says(
+        "The others keep it. To come back, Ben would have to add you again.", ask))
     check("Leave, and nobody to choose", shows("Leave", ask) and WHO not in d.lines(ask))
     shot("gtk-leave-3-leave.png")
     tap("Leave", ask)
@@ -169,6 +170,7 @@ def leaves(ana, ben, cy, prog, bens, cys, on_phone):
     picnic = shared(ana, prog, "Picnic", (ben, bens), (cy, cys))
     asks_to_leave(prog, "Picnic")
     check("one she owns: who looks after it", says(WHO, ask, 20))
+    check("and that she can come back", says("The others keep it. You can come back for 30 days.", ask))
     check("Leave waits until someone is ticked", guardians.until_true(
         lambda: guardians.found(d.W, "Leave", ask, sensitive=False), 10))
     shot("gtk-leave-4-who.png")
@@ -240,14 +242,14 @@ def from_preferences(ana, ben, prog, bens):
     program.start(ana, prog, "Diary")
     shared(ana, prog, "Garden", (ben, bens))
     programs_page()
-    check("nothing is listed of what she left", shows("Leave Diary", None) and "Party" not in d.lines(None))
-    tap("Leave Diary", None)
+    check("what she left is no longer among what programs have", shows("Delete Diary", None) and not guardians.found(d.W, "Members of Party"))
+    tap("Delete Diary", None)
     ask = "Delete Diary?"
     check("from Preferences, the same words: Delete Diary?", says(ask, ask) and says(DELETES, ask))
     shot("gtk-leave-9-preferences.png")
     tap("Cancel", ask)
     check("Cancel keeps it", gone(ask) and has(prog, "Diary"))
-    tap("Leave Diary", None)
+    tap("Delete Diary", None)
     tap("Delete", ask)
     check("Delete deletes it", has(prog, "Diary", False))
     gone(ask)

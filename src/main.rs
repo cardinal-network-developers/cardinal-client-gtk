@@ -15,6 +15,7 @@ mod bench;
 mod call;
 mod camera;
 mod copies;
+mod deleted;
 mod faces;
 mod fraction;
 mod glossary;

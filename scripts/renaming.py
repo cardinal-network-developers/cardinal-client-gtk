@@ -156,7 +156,7 @@ def two_of_a_name(ana, prog, on_phone):
     key("Return")
     until(lambda: named(prog, second) == "Lists", "one name again", 15)
     until(lambda: len(both()) == 2, "two rows of it", 15)
-    tap("Leave Lists", None, nth=1)
+    tap("Delete Lists", None, nth=1)
     tap("Delete", "Delete Lists?")
     check("deleted, it is the one pressed", guardians.until_true(lambda: named(prog, second) is None, 30)
           and named(prog, one if second == other else other) == "Lists")

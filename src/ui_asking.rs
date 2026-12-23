@@ -33,14 +33,14 @@ pub(super) struct Open {
 /// wrong; and its answers at the foot, in sight whatever its height. It
 /// stays until it is done, so that what goes wrong is said where it was
 /// asked.
-struct Form {
-    win: gtk::Window,
-    body: gtk::Box,
+pub(super) struct Form {
+    pub(super) win: gtk::Window,
+    pub(super) body: gtk::Box,
     going: gtk::Box,
     spinner: gtk::Spinner,
     says: gtk::Label,
-    no: gtk::Button,
-    yes: gtk::Button,
+    pub(super) no: gtk::Button,
+    pub(super) yes: gtk::Button,
     /// What it needs is chosen; it has been up long enough to be read; and
     /// nothing is under way.
     ready: Cell<bool>,
@@ -49,7 +49,7 @@ struct Form {
 }
 
 impl Form {
-    fn new(ui: &Rc<Ui>, over: bool, title: &str, yes: &str) -> Rc<Form> {
+    pub(super) fn new(ui: &Rc<Ui>, over: bool, title: &str, yes: &str) -> Rc<Form> {
         let win = gtk::Window::builder()
             .title(title)
             .default_width(420)
@@ -118,7 +118,7 @@ impl Form {
         form
     }
 
-    fn ready(&self, ready: bool) {
+    pub(super) fn ready(&self, ready: bool) {
         self.ready.set(ready);
         self.stand();
     }
@@ -132,7 +132,7 @@ impl Form {
     }
 
     /// Under way, as `words` say.
-    fn begins(&self, words: &str) {
+    pub(super) fn begins(&self, words: &str) {
         self.busy.set(true);
         self.says.remove_css_class("error");
         self.says.set_text(words);
@@ -150,7 +150,7 @@ impl Form {
     }
 
     /// It is over, and this went wrong, where anything did.
-    fn ends(&self, wrong: Option<&str>) {
+    pub(super) fn ends(&self, wrong: Option<&str>) {
         self.busy.set(false);
         self.spinner.stop();
         self.spinner.set_visible(false);
@@ -279,7 +279,7 @@ fn no(ui: &Rc<Ui>, form: &Rc<Form>, id: u64) {
 }
 
 /// Words that can be selected, and take no keyboard for it.
-fn words(text: &str, classes: &[&str]) -> gtk::Label {
+pub(super) fn words(text: &str, classes: &[&str]) -> gtk::Label {
     let l = label(text, classes);
     l.set_selectable(true);
     l.set_focusable(false);
@@ -287,7 +287,7 @@ fn words(text: &str, classes: &[&str]) -> gtk::Label {
 }
 
 /// What the window asks, and what it says of it.
-fn head(form: &Form, title: &str, says: &[&str]) {
+pub(super) fn head(form: &Form, title: &str, says: &[&str]) {
     let t = words(title, &["title-3"]);
     form.body.append(&t);
     for s in says {
@@ -372,15 +372,7 @@ fn leave_window(ui: &Rc<Ui>, asker: Asker, leaving: Leaving) -> Open {
                 f.begins(doing);
                 let (u, space, again) = (u.clone(), *space, again.clone());
                 glib::spawn_future_local(async move {
-                    leave_app(
-                        &u,
-                        &f,
-                        space,
-                        &left,
-                        app_leave(&space, &admins, told),
-                        again,
-                    )
-                    .await
+                    leave_app(&u, &f, &left, app_leave(&space, &admins, told), again).await
                 });
             }
         }
@@ -416,7 +408,9 @@ fn draw_leaving(form: &Rc<Form>, l: &Leaving, chosen: &Ticked<[u8; 8]>) {
     clear(&form.body);
     form.win.set_title(Some(&l.title()));
     form.yes.set_label(l.yes());
-    head(form, &l.title(), &[l.says()]);
+    let says = l.says();
+    let says: &[&str] = if says.is_empty() { &[] } else { &[&says] };
+    head(form, &l.title(), says);
     {
         let mut c = chosen.borrow_mut();
         c.retain(|id| l.choose.iter().any(|(x, _)| x == id));
@@ -455,16 +449,12 @@ fn draw_leaving(form: &Rc<Form>, l: &Leaving, chosen: &Ticked<[u8; 8]>) {
 async fn leave_app(
     ui: &Rc<Ui>,
     form: &Rc<Form>,
-    space: [u8; 32],
     left: &Leaving,
     args: iface::AppLeaveArgs,
     again: impl Fn(&crate::api::Refused) -> bool,
 ) {
     match service::refused_typed(args).await {
         Ok(v) => {
-            let p = &ui.settings;
-            p.taken_left.borrow_mut().insert(space, left.name.clone());
-            *p.taken_drawn.borrow_mut() = None;
             form.ends(None);
             form.win.close();
             say(
@@ -479,21 +469,23 @@ async fn leave_app(
     }
 }
 
-/// Leave…, from Preferences: asked by who is in it.
+/// Delete… or Leave…, from Preferences: asked by who is in it, and what the
+/// service says that does.
 pub(super) fn leave_from_preferences(
     ui: &Rc<Ui>,
     space: [u8; 32],
     name: &str,
-    members: &[iface::Member],
+    of: &iface::AppMembersReply,
 ) {
-    let form = leave_window(ui, Asker::Person(space), Leaving::of(name, members)).form;
+    let leaving = Leaving::of(name, &of.members, &of.leaving);
+    let form = leave_window(ui, Asker::Person(space), leaving).form;
     form.no.grab_focus();
     held_while_open(&form);
 }
 
 /// Shows a window of the person's own asking. Its buttons act while it is
 /// open, and hold on to nothing after.
-fn held_while_open(form: &Rc<Form>) {
+pub(super) fn held_while_open(form: &Rc<Form>) {
     form.win.present();
     let held = Cell::new(Some(form.clone()));
     form.win.connect_close_request(move |_| {

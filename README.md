@@ -450,10 +450,22 @@ not, with the question still there.
 - `leave` (D367): "Delete *name*?" where it is the person's alone, "Leave
   *name*?" where others keep it; where nobody who could look after it
   stays, who does; and what the service warns of (`relayed_for`), answered
-  with Leave anyway. Leave… in Preferences opens the same window. The line
-  under Delete is `asking::DELETE_SAYS` and nowhere else.
+  with Leave anyway. For how many days it can be brought back, whether it
+  ended for the person, and who would have to add them again come from the
+  service (*leaving*, D369), and are said in `asking.rs` and nowhere else.
+  Preferences opens the same window, by a button that says Delete… where
+  nobody else is in it and Leave… otherwise (`app-members`' `leaving`).
 
-Rename… beside every Leave… there gives an application's space the
+Recently deleted, under Preferences › Programs (D369; `deleted.rs`,
+`ui_deleted.rs`), lists what the person deleted or left that this device
+has not erased yet (`deleted-spaces`): the days left on this device, what
+Bring back does (`space-bring-back`) or who can add them again, and Erase
+now… (`space-erase`), whose window says what it does and does not reach
+and asks for the 24 recovery words. They are typed hidden, go to the
+service, and are kept nowhere. One left before there were deletions has
+Clear away alone (`app-leave`).
+
+Rename… beside every Leave… or Delete… there gives an application's space the
 person's own name for it, on all their devices (`app-rename`, D370); where
 others are in it, the window says before it is given that they keep theirs
 and that whoever it is shared with later gets this one. Spaces are told

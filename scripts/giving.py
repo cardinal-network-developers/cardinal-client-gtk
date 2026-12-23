@@ -40,8 +40,8 @@ from programs import MAIN, check, key, reach, says, shows, shot, tap  # noqa: E4
 from scene import until  # noqa: E402
 from words import Win  # noqa: E402
 
-SHARE_IT = "You both see every change from now on."
-COPY = "Theirs to keep. Changes either of you makes later stay your own."
+SHARE_IT = "Everyone in it sees every change from now on."
+COPY = "Theirs to keep. What anyone changes later stays their own."
 OPENS = "It opens in the app Ana uses for it, once you have that app here."
 
 
