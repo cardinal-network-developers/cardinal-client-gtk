@@ -346,14 +346,24 @@ pub fn enough(c: Option<&iface::Copies>) -> Enough {
     let Some((c, t)) = c.and_then(|c| Some((c, c.tally.as_ref()?))) else {
         return not_counted;
     };
-    if t.files == 0 {
-        return Enough {
-            says: "You have no files to count yet.".to_owned(),
-            ..Enough::default()
-        };
-    }
     let wanted = c.wanted.unwrap_or(1);
     let partly = c.partly.as_deref().unwrap_or_default();
+    // Messages and small files are not counted: whether anything else keeps
+    // them is.
+    if t.files == 0 {
+        if c.holders.iter().any(|h| !h.this) || partly.iter().any(|k| !k.this) {
+            return Enough {
+                says: "You have no large files to count yet.".to_owned(),
+                ..Enough::default()
+            };
+        }
+        let short = wanted > 1 || c.wanted_away.unwrap_or(0) > 0;
+        return Enough {
+            says: "Your things are on this device only.".to_owned(),
+            more: short.then(|| WORDS_ALONE.to_owned()).into_iter().collect(),
+            short,
+        };
+    }
     // Whether any other device keeps something, or may be starting to.
     let others = c.holders.iter().any(|h| !h.this) || partly.iter().any(|k| !k.this && k.files > 0);
     let here = c.holders.iter().any(|h| h.this && h.counted)
@@ -779,6 +789,29 @@ mod tests {
                 now: 1_180_000,
                 older_than_ms: 3_600_000
             })
+        }
+    }
+
+    #[test]
+    fn with_no_large_files_it_is_said_whether_anything_else_keeps_them() {
+        let none = |holders, partly| {
+            let mut c = copies((0, 0, 0, 0, 0), holders, partly);
+            c.tally.as_mut().unwrap().files = 0;
+            enough(Some(&c))
+        };
+        let me = || holder(true, "passed");
+        for e in [none(vec![me()], vec![]), none(vec![], vec![])] {
+            assert_eq!(e.says, "Your things are on this device only.");
+            assert_eq!(e.more, [WORDS_ALONE]);
+            assert!(e.short);
+        }
+        // Ben's device keeps the messages, which are not counted.
+        for e in [
+            none(vec![me(), holder(false, "passed")], vec![]),
+            none(vec![me()], vec![keeper(0, true)]),
+        ] {
+            assert_eq!(e.says, "You have no large files to count yet.");
+            assert!(!e.short && e.more.is_empty());
         }
     }
 
