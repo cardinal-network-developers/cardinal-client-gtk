@@ -3921,6 +3921,9 @@ fn build_devices() -> (
     let choose_guardians = gtk::Button::with_label("Choose guardians…");
     buttons.append(&ask_guardians);
     buttons.append(&choose_guardians);
+    // In large text one line of these is wider than a narrow window, and
+    // cut every page of Preferences off at its edge.
+    wrap_buttons(buttons.upcast_ref());
     guard.append(&buttons);
     let recovering = column(6);
     guard.append(&recovering);
