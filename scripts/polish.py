@@ -212,7 +212,9 @@ def pressed(bo, times=20):
     lost = 0
     try:
         for _ in range(times):
-            for at, then in ((row, "todo.txt"), (None, "Trip")):
+            # Each waits for what is only where it leads: Trip is the name of
+            # the folder in it, too.
+            for at, then in ((row, "todo.txt"), (None, "plan.txt")):
                 at = at or crumb_files()
                 xdo("mousemove", *at)
                 xdo("mousedown", 1)
