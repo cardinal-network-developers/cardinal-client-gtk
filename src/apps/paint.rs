@@ -396,5 +396,12 @@ pub fn pixbuf(bytes: &[u8], most: i32) -> Option<gtk::gdk_pixbuf::Pixbuf> {
     l.write(bytes).ok()?;
     l.close().ok()?;
     let p = l.pixbuf()?;
-    Some(p.apply_embedded_orientation().unwrap_or(p))
+    let Some(up) = p.apply_embedded_orientation() else {
+        return Some(p);
+    };
+    // turned, it no longer says what its colours are
+    if let Some(colours) = p.option("icc-profile") {
+        up.set_option("icc-profile", &colours);
+    }
+    Some(up)
 }

@@ -959,6 +959,9 @@ clients.md's step 7, and what comes with removing a lost device:
                            # added from its welcome page, joining as an admin and saying so
     scripts/apps.py        # Join, and a recipe on the screen, timed; apps_rest.py the rest of Apps;
                            # apps_pictures.py wide and narrow, light and dark, with large words
+    scripts/apps_photo.py  # a photo chosen for a recipe says nothing to the others of where and
+                           # when it was taken, stands the right way up, and one that cannot
+                           # be opened is refused in words
     scripts/apps_patterns.py  # a pattern ticked by clicks, and a PDF brought in with an AI's
                            # answer; LOOK_PHOTOS has the pages of the patterns
     scripts/call.py        # a call between two windows, with a tone each way, then

@@ -8,6 +8,7 @@
 
 mod boxes;
 mod bring;
+mod chosen;
 mod hands;
 mod paint;
 pub mod pin;
@@ -46,8 +47,9 @@ pub enum Wants {
     People(Place),
 }
 
-/// Told what a file of this computer's is in the space, once it is there.
-type Put = Box<dyn FnOnce(Id)>;
+/// Told what a picture of this computer's is in the space, once it is there, or
+/// that it is not.
+type Put = Box<dyn FnOnce(Option<Id>)>;
 type Does = Box<dyn Fn(&Rc<Apps>)>;
 
 pub struct Apps {
@@ -1567,12 +1569,26 @@ impl Apps {
         }
     }
 
-    /// Puts a file of this computer's in the space, and says what it is there.
-    pub fn put(&self, path: std::path::PathBuf, then: impl FnOnce(Id) + 'static) {
+    /// Puts a picture of this computer's in the space, with nothing in it that
+    /// a camera wrote beside it, and says what it is there: nothing, where it
+    /// cannot be opened.
+    pub fn put(self: &Rc<Self>, path: std::path::PathBuf, then: impl FnOnce(Option<Id>) + 'static) {
         let ticket = self.ticket.get() + 1;
         self.ticket.set(ticket);
-        self.tickets.borrow_mut().push((ticket, Box::new(then)));
-        self.ask(Do::Put { ticket, path });
+        // there for a moment: it is gone once it is in the space
+        let name = format!("look-chosen-{}-{ticket}", std::process::id());
+        let (w, to) = (self.clone(), self.way.dir.join(name));
+        glib::spawn_future_local(async move {
+            let at = to.clone();
+            let made = gtk::gio::spawn_blocking(move || chosen::ready(&path, &at)).await;
+            if !matches!(made, Ok(Some(()))) {
+                let _ = std::fs::remove_file(&to);
+                w.say("That picture cannot be opened on this computer.");
+                return then(None);
+            }
+            w.tickets.borrow_mut().push((ticket, Box::new(then)));
+            w.ask(Do::Put { ticket, path: to });
+        });
     }
 
     pub fn do_tap(self: &Rc<Self>, b: &Bx, tap: Tap) {
