@@ -9602,7 +9602,7 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
         let public = c.public_name.clone().unwrap_or_default();
         let (pid, was) = chat.public_named.borrow().clone();
         if pid != c.id || chat.public.text() == was {
-            chat.public.set_text(&public);
+            set_name(&chat.public, &public);
         }
         *chat.public_named.borrow_mut() = (c.id.clone(), public);
         clear(&chat.picture);
@@ -9691,7 +9691,7 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
     chat.panel_title.set_text(&format!("About {}", c.name));
     let (id, was) = chat.named.borrow().clone();
     if id != c.id || chat.name.text() == was {
-        chat.name.set_text(&c.name);
+        set_name(&chat.name, &c.name);
     }
     *chat.named.borrow_mut() = (c.id.clone(), c.name.clone());
     chat.told_nothing.set_text(&format!(
@@ -18699,6 +18699,15 @@ fn rename(ui: &Rc<Ui>) {
         }
         refresh(&ui);
     });
+}
+
+/// What a name's field shows, written only where it is another: setting
+/// even the same words puts the cursor at the start and unpicks what is
+/// picked out, and what is typed next would go in front of the old name.
+fn set_name(field: &adw::EntryRow, name: &str) {
+    if field.text() != name {
+        field.set_text(name);
+    }
 }
 
 /// Introduce as: the name this person gives the one shown to others,
