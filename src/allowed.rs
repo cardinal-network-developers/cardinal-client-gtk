@@ -425,10 +425,12 @@ impl Held {
         self.programs.iter().find(|p| p.key == *key)
     }
 
-    /// Where a program is, only where it is there more than once.
+    /// Where a program is, only where one of its name is on another device
+    /// too.
     fn where_twice(&self, key: &Key) -> Option<String> {
-        let same = self.programs.iter().filter(|p| p.key.name == key.name);
-        (same.count() > 1).then(|| capital(&key.on))
+        let mut all = self.programs.iter().map(|p| &p.key);
+        all.any(|k| k.name == key.name && k.on != key.on)
+            .then(|| capital(&key.on))
     }
 
     pub fn first(&self) -> First {
