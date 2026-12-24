@@ -101,13 +101,14 @@ lookbox {{outline:none;}}
 .look-sheet .title {{{title}}} .look-sheet .soft, .look-sheet .hint {{color:{soft};}}
 .look-sheet .small {{{small}}} .look-sheet .field {{border-top:1px solid {hair};padding:9px 0;}}
 .look-sheet textview, .look-sheet textview text {{background:none;color:inherit;caret-color:{accent};}}
-.look-sheet menubutton.chip {{padding:0;background:none;}} .look-sheet .quiet {{border:none;box-shadow:none;}}
+.look-sheet menubutton.chip {{padding:0;background:none;border-radius:99px;}} .look-sheet .quiet {{border:none;box-shadow:none;}}
 .look-sheet .chip:not(menubutton), .look-sheet menubutton.chip > button {{{small}font-weight:600;background:{tint};color:{accent};border-radius:99px;padding:5px 12px;min-height:22px;border:none;box-shadow:none;}}
 .look-sheet .chip:checked {{background:{strong};color:{on_strong};}}
 .look-sheet .chip:focus-visible, .look-sheet .go:focus-visible, .look-sheet .quiet:focus-visible {{outline:2px solid {accent};outline-offset:2px;}}
 .look-sheet .go {{{body}font-weight:650;background:{strong};color:{on_strong};border-radius:{corner}px;padding:9px 22px;}}
 .look-sheet .go:hover {{background:mix({strong},{on_strong},.12);}} .look-sheet .go:disabled {{opacity:.45;}}
 .look-sheet .quiet {{{small}font-weight:600;color:{soft};background:none;padding:6px 10px;}} .look-sheet .quiet:hover {{background:{tint};}}
+.look-sheet popover {{color:@popover_fg_color;font-weight:400;}} .look-sheet switch:checked {{background:{strong};}} .look-sheet .look-clock spinbutton {{min-width:44px;}}
 .look-sheet .again {{{body}background:none;color:{ink};padding:8px 10px;margin:0 -10px;border-radius:{corner}px;font-weight:400;}} .look-sheet .again:hover {{background:{tint};}}
 "
     )

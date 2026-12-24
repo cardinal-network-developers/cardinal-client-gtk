@@ -50,23 +50,9 @@ def main():
             a.tap("Change", "button")
             a.find("Name", "text")
             time.sleep(0.5)
-            words = "Choose another…" if a.has("Choose another…", "button") else "Choose a picture…"
+            words = "Choose another…" if a.has("Choose another…", "button") else "Choose a picture or file…"
             a.tap(words, "button")
-            a.find("Choose a picture", secs=20)
-            time.sleep(1)
-            # a window of its own, and nobody here to put it in front
-            ids = scene.xdo("search", "--onlyvisible", "--pid", a.proc.pid).split()
-            scene.xdo("windowfocus", "--sync", next(i for i in reversed(ids) if i != a.id))
-            # its field for a path, as by hand
-            scene.xdo("key", "slash")
-            time.sleep(0.3)
-            scene.xdo("key", "ctrl+a")
-            scene.xdo("type", "--delay", 12, str(path))
-            time.sleep(0.5)
-            # and not what it would have it be
-            scene.xdo("key", "shift+End", "Delete")
-            time.sleep(0.3)
-            scene.xdo("key", "Return")
+            a.pick_file(path)
             return words
 
         def photo():

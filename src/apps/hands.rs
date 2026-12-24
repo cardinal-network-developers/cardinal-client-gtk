@@ -2,7 +2,7 @@
 //! of each gesture for the whole screen, and the box under it is asked what it
 //! stands for.
 
-use super::boxes::{is_band, Bx, Held};
+use super::boxes::{is_band, links, Bx, Held};
 use super::Apps;
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib, graphene};
@@ -37,11 +37,20 @@ fn at(w: &Apps, x: f64, y: f64) -> Option<Bx> {
     Some(b)
 }
 
+/// The link at a place on the screen, in the box there.
+fn link(w: &Apps, b: &Bx, x: f64, y: f64) -> Option<String> {
+    let p = graphene::Point::new(x as f32, y as f32);
+    let p = w.scroll.compute_point(b, &p)?;
+    b.link(p.x() as f64, p.y() as f64)
+}
+
 pub fn tap(w: &Rc<Apps>, b: &Bx) {
-    if let Some(b) = b.up(|n| n.tap.is_some()) {
-        let tap = b.node().tap.clone();
-        if let Some(t) = tap {
-            w.do_tap(&b, t);
+    if let Some(b) = b.up(|n| n.tap.is_some() || !links(n).is_empty()) {
+        let (tap, to) = (b.node().tap.clone(), links(&b.node()).to_vec());
+        match (tap, &to[..]) {
+            (Some(t), _) => w.do_tap(&b, t),
+            (None, [one]) => w.open_link(&one.opens),
+            _ => more(w, &b, None),
         }
     }
 }
@@ -53,12 +62,18 @@ pub fn on(w: &Rc<Apps>) {
         let Some(me) = me.upgrade() else { return };
         if let Some(b) = at(&me, x, y) {
             g.set_state(gtk::EventSequenceState::Claimed);
+            if let Some(to) = link(&me, &b, x, y) {
+                return me.open_link(&to);
+            }
             // where the mouse was is where the keyboard goes on from
             if let Some(b) = b.up(|n| n.tap.is_some()) {
                 b.grab_focus();
                 gtk::prelude::GtkWindowExt::set_focus_visible(&me.win, false);
             }
-            tap(&me, &b);
+            // beside a link is not on it
+            if b.up(|n| n.tap.is_some()).is_some() {
+                tap(&me, &b);
+            }
         }
     });
     w.scroll.add_controller(click);
@@ -69,7 +84,7 @@ pub fn on(w: &Rc<Apps>) {
         let Some(me) = me.upgrade() else { return };
         me.scroll.set_cursor_from_name(
             at(&me, x, y)
-                .and_then(|b| b.up(|n| n.tap.is_some()))
+                .filter(|b| b.up(|n| n.tap.is_some()).is_some() || link(&me, b, x, y).is_some())
                 .map(|_| "pointer"),
         );
     });
@@ -80,8 +95,8 @@ pub fn on(w: &Rc<Apps>) {
     let me = Rc::downgrade(w);
     other.connect_pressed(move |_, _, x, y| {
         if let Some(me) = me.upgrade() {
-            if let Some(line) = at(&me, x, y).and_then(|b| b.up(|n| n.thing.is_some())) {
-                more(&me, &line, Some((x, y)));
+            if let Some(b) = at(&me, x, y) {
+                more(&me, &b, Some((x, y)));
             }
         }
     });
@@ -121,9 +136,9 @@ pub fn on(w: &Rc<Apps>) {
                 let id = l.node().thing.clone();
                 me.delete(&id.unwrap_or_default());
             }
-            (gdk::Key::Menu, Some(l)) => more(&me, &l, None),
-            (gdk::Key::F10, Some(l)) if held.contains(gdk::ModifierType::SHIFT_MASK) => {
-                more(&me, &l, None)
+            (gdk::Key::Menu, _) => more(&me, &b, None),
+            (gdk::Key::F10, _) if held.contains(gdk::ModifierType::SHIFT_MASK) => {
+                more(&me, &b, None)
             }
             (gdk::Key::Up | gdk::Key::Down, Some(l)) if alt => {
                 let id = l.node().thing.clone().unwrap_or_default();
@@ -157,21 +172,29 @@ pub fn name_items(w: &gtk::Widget) {
     }
 }
 
+/// What else can be done with what is there: the links in it opened, and the
+/// thing it is of changed or deleted.
 fn more(w: &Rc<Apps>, line: &Bx, place: Option<(f64, f64)>) {
-    let Some(id) = line.node().thing.clone() else {
-        return;
-    };
-    if !w.can_change() {
-        return;
-    }
     let menu = gio::Menu::new();
-    for (words, action) in [
-        ("Change…", "apps.change-one"),
-        ("Delete", "apps.delete-one"),
-    ] {
-        let i = gio::MenuItem::new(Some(words), None);
-        i.set_action_and_target_value(Some(action), Some(&id.to_variant()));
+    let add = |words: &str, action: &str, of: &str| {
+        let i = gio::MenuItem::new(Some(&words.replace('_', "__")), None);
+        i.set_action_and_target_value(Some(action), Some(&of.to_variant()));
         menu.append_item(&i);
+    };
+    if let look::Is::Words(w) = &line.node().is {
+        for l in &w.links {
+            let words = w.text.get(l.from..l.to).unwrap_or(&l.opens);
+            add(&format!("Open {words}"), "apps.open-link", &l.opens);
+        }
+    }
+    let thing = line.up(|n| n.thing.is_some());
+    let thing = thing.and_then(|b| b.node().thing.clone());
+    if let Some(id) = thing.filter(|_| w.can_change()) {
+        add("Change…", "apps.change-one", &id);
+        add("Delete", "apps.delete-one", &id);
+    }
+    if menu.n_items() == 0 {
+        return;
     }
     let p = gtk::PopoverMenu::from_model(Some(&menu));
     p.set_parent(&w.holder);

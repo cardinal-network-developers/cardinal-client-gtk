@@ -158,11 +158,20 @@ fn role(n: &Node) -> gtk::AccessibleRole {
         (_, Some(Tap::Change { .. })) if n.thing.is_some() => R::ListItem,
         (_, Some(_)) => R::Button,
         (Is::Box(b), _) if b.list => R::List,
+        _ if !links(n).is_empty() => R::Link,
         _ if n.thing.is_some() => R::ListItem,
         (Is::Words(_), _) => R::Label,
         (Is::Picture { .. } | Is::Faces { .. } | Is::Bar { .. } | Is::Ring { .. }, _) => R::Img,
         (Is::Arrow { .. }, _) => R::Presentation,
         _ => R::Generic,
+    }
+}
+
+/// The addresses and numbers in its words that can be opened.
+pub fn links(n: &Node) -> &[look::Link] {
+    match &n.is {
+        Is::Words(w) => &w.links,
+        _ => &[],
     }
 }
 
@@ -301,7 +310,7 @@ impl Bx {
         }
         if first || *i.node.borrow() != new {
             self.say(&new);
-            self.set_focusable(new.tap.is_some());
+            self.set_focusable(new.tap.is_some() || !links(&new).is_empty());
             let was = i.node.replace(new);
             let now = i.node.borrow();
             if was.is != now.is || was.at.w != now.at.w {
@@ -401,7 +410,13 @@ impl Bx {
             self.update_property(&[Property::Label(name)]);
         }
         match &n.tap {
-            Some(Tap::Change { .. }) => self.update_property(&[Property::Description("Change")]),
+            Some(Tap::Change { .. }) => {
+                self.update_property(&[Property::Description(if links(n).is_empty() {
+                    "Change"
+                } else {
+                    "Change. Its links are in its menu"
+                })])
+            }
             Some(Tap::Narrow { to: None, .. }) => {
                 self.update_property(&[Property::Description("Show all")])
             }
@@ -467,6 +482,26 @@ impl Bx {
             slot.replace(l);
         }
         slot.clone()
+    }
+
+    /// What opens at a place in it, where a link is there.
+    pub fn link(&self, x: f64, y: f64) -> Option<String> {
+        let l = self.laid()?;
+        let n = self.node();
+        let Is::Words(words) = &n.is else { return None };
+        // as it is painted: one narrower than its box stands in the middle
+        let inner = (n.at.w - (n.pad[1] + n.pad[3]) as i32).max(1);
+        let off = match words.centre {
+            true => (inner - l.width() / pango::SCALE).max(0) / 2,
+            false => 0,
+        };
+        let on = |v: f64| (v * pango::SCALE as f64) as i32;
+        let (x, y) = (x - n.pad[3] as f64 - off as f64, y - n.pad[0] as f64);
+        let (inside, at, _) = l.xy_to_index(on(x), on(y));
+        let at = at as usize;
+        let mut all = words.links.iter();
+        let hit = all.find(|l| inside && l.from <= at && at < l.to);
+        hit.map(|l| l.opens.clone())
     }
 
     fn put(&self) {
@@ -625,6 +660,12 @@ fn lay_words(c: &pango::Context, w: &Words) -> pango::Layout {
     all.insert(pango::AttrInt::new_insert_hyphens(false));
     if w.strike {
         all.insert(pango::AttrInt::new_strikethrough(true));
+    }
+    for link in &w.links {
+        let mut line = pango::AttrInt::new_underline(pango::Underline::Single);
+        line.set_start_index(link.from as u32);
+        line.set_end_index(link.to as u32);
+        all.insert(line);
     }
     l.set_attributes(Some(&all));
     l.set_wrap(pango::WrapMode::WordChar);

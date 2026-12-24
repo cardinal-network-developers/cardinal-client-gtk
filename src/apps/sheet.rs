@@ -2,6 +2,7 @@
 //! look's own colours and voices. What it is called is written large; the rest
 //! are quiet lines under it.
 
+use super::fields::{self, Asked, Read};
 use super::wrap;
 use super::Apps;
 use adw::prelude::*;
@@ -11,13 +12,9 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Reads what stands in one field now; `None` is what cannot be kept, already said.
-type Read = Box<dyn Fn() -> Option<Option<Value>>>;
-
 struct Line {
     key: u64,
     read: Read,
-    /// Empties it for the next one, where the next is not likely to be the same.
     clear: Box<dyn Fn()>,
 }
 
@@ -89,6 +86,8 @@ fn warn(
     });
     d.present(Some(on));
 }
+
+const NOTHING: &str = "There is nothing in it yet.";
 
 /// Of recovery words typed into something of an application's.
 const WORDS: &str = "These look like your 24 recovery words";
@@ -242,9 +241,6 @@ fn fill(
     while let Some(c) = form.first_child() {
         form.remove(&c);
     }
-    let Some(title) = k.title().cloned() else {
-        return;
-    };
     let lines: Rc<RefCell<Vec<Line>>> = Default::default();
     // everything words are typed into
     let views: Rc<RefCell<Vec<gtk::TextView>>> = Default::default();
@@ -262,24 +258,40 @@ fn fill(
     let old = |key: u64| was.as_ref().and_then(|t| t.get(key).cloned());
     let text = |key: u64| old(key).as_ref().map(Value::written).unwrap_or_default();
 
-    // what it is called
-    let (large, name) = writing(
-        &title.name,
-        &format!("{}…", upper(&title.name)),
-        &text(title.key),
-        enter.clone(),
-    );
-    large.add_css_class("title");
-    large.set_margin_bottom(8);
-    form.append(&large);
-    views.borrow_mut().push(name.clone());
+    // what it is called: written, or one of its choices, or nothing at all
+    let title = k.title().cloned();
     let again = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    form.append(&again);
+    let (name, picks) = match &title {
+        Some(t) if t.choices.is_empty() => {
+            let (large, name) = writing(
+                &t.name,
+                &format!("{}…", upper(&t.name)),
+                &text(t.key),
+                enter.clone(),
+            );
+            large.add_css_class("title");
+            large.set_margin_bottom(8);
+            form.append(&large);
+            views.borrow_mut().push(name.clone());
+            form.append(&again);
+            (Some(name), None)
+        }
+        Some(t) => {
+            let all = fields::choice(&t.choices, old(t.key));
+            all.body.set_margin_bottom(12);
+            all.body
+                .update_property(&[gtk::accessible::Property::Label(&upper(&t.name))]);
+            form.append(&all.body);
+            (None, Some(all))
+        }
+        None => (None, None),
+    };
 
     // what the lines are called is one column, as wide as it has to be
     let names = gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal);
     for f in w.with(|s| s.lines(k)).unwrap_or_default() {
-        let (body, read, clear): (gtk::Widget, Read, Box<dyn Fn()>) = match f.ty {
+        let Asked { body, read, clear } = match f.ty {
+            Type::Text if !f.choices.is_empty() => fields::choice(&f.choices, old(f.key)),
             Type::Text | Type::Integer => {
                 let groups = w.with(|s| s.groups(k.kind, f.key)).flatten();
                 let grouped = groups.is_some();
@@ -309,27 +321,16 @@ fn fill(
                         v.buffer().set_text("")
                     }
                 };
-                (b.upcast(), Box::new(read), Box::new(clear))
+                Asked {
+                    body: b.upcast(),
+                    read: Box::new(read),
+                    clear: Box::new(clear),
+                }
             }
-            Type::Member => {
-                let (b, read) = member(w, old(f.key));
-                (b, read, Box::new(|| ()))
-            }
-            Type::File => {
-                let (b, got) = file(w, old(f.key));
-                let g = got.clone();
-                (
-                    b,
-                    Box::new(move || Some(got.borrow().clone())),
-                    Box::new(move || {
-                        g.replace(None);
-                    }),
-                )
-            }
-            _ => {
-                let (b, read) = day(old(f.key));
-                (b, read, Box::new(|| ()))
-            }
+            Type::Member => fields::member(w, old(f.key)),
+            Type::File => fields::file(w, old(f.key)),
+            Type::Boolean => fields::switch(&upper(&f.name), old(f.key)),
+            _ => fields::time(w, &upper(&f.name), old(f.key), f.ty == Type::Time),
         };
         let line = gtk::Box::builder()
             .spacing(12)
@@ -402,14 +403,13 @@ fn fill(
     let go = gtk::Button::builder()
         .label(if was.is_some() { "Save" } else { "Add" })
         .css_classes(["go"])
-        .sensitive(was.is_some())
         .build();
     let press = enter.clone();
     go.connect_clicked(move |_| press());
     foot.append(&go);
     form.append(&foot);
 
-    if was.is_none() {
+    if let Some(name) = name.as_ref().filter(|_| was.is_none()) {
         // the name of something finished offers it again
         let (w, said, view, k, within) = (
             w.clone(),
@@ -460,17 +460,29 @@ fn fill(
             }
         });
     }
-    let (view, button) = (name.clone(), go.clone());
-    name.buffer()
-        .connect_changed(move |_| button.set_sensitive(!written(&view).is_empty()));
+    for v in views.borrow().iter() {
+        let said = said.clone();
+        v.buffer().connect_changed(move |_| {
+            if said.label() == NOTHING {
+                said.set_label("");
+            }
+        });
+    }
+    // where to go on from: what it is called, or the first there is to say of it
+    let first = {
+        let (name, form) = (name.clone(), form.clone());
+        move || match &name {
+            Some(n) => {
+                n.grab_focus();
+            }
+            None => {
+                form.child_focus(gtk::DirectionType::TabForward);
+            }
+        }
+    };
+    first();
 
-    let (w, d, k, within, view) = (
-        w.clone(),
-        dialog.clone(),
-        k.clone(),
-        within.to_owned(),
-        name.clone(),
-    );
+    let (w, d, k, within) = (w.clone(), dialog.clone(), k.clone(), within.to_owned());
     let again = Rc::downgrade(&keep);
     // nothing typed here outlasts the sheet
     let over = keep.clone();
@@ -479,16 +491,22 @@ fn fill(
         glib::idle_add_local_once(move || drop(over.replace(None)));
     });
     keep.replace(Some(Box::new(move || {
-        let now = written(&view);
-        if now.is_empty() {
-            return;
-        }
+        let now = match (&name, picks.as_ref().and_then(|p| (p.read)())) {
+            (Some(n), _) => written(n),
+            (_, Some(Some(Value::Text(t)))) => t,
+            _ => String::new(),
+        };
         let mut fields = Vec::new();
         for l in lines.borrow().iter() {
             match (l.read)() {
                 Some(v) => fields.push((l.key, v)),
                 None => return,
             }
+        }
+        if !look::Session::enough(&k, &now, &fields) {
+            said.set_label(NOTHING);
+            said.announce(NOTHING, gtk::AccessibleAnnouncementPriority::Medium);
+            return first();
         }
         let words = |v: &Value| matches!(v, Value::Text(t) if look::like_recovery_words(t));
         if !kept.take()
@@ -498,8 +516,11 @@ fn fill(
             warn(&d, &views, &kept, &again);
             return;
         }
+        let is_empty = now.is_empty();
         if let Some(t) = &was {
-            fields.push((title.key, Some(Value::Text(now))));
+            if let Some(t) = &title {
+                fields.push((t.key, Some(Value::Text(now)).filter(|_| !is_empty)));
+            }
             w.act(|s| s.save(&t.id, fields));
             d.close();
             return;
@@ -511,10 +532,14 @@ fn fill(
         said.set_label(&words);
         said.announce(&words, gtk::AccessibleAnnouncementPriority::Medium);
         lines.borrow().iter().for_each(|l| (l.clear)());
-        view.buffer().set_text("");
-        view.grab_focus();
+        if let Some(p) = &picks {
+            (p.clear)();
+        }
+        if let Some(n) = &name {
+            n.buffer().set_text("");
+        }
+        first();
     })));
-    name.grab_focus();
 }
 
 /// Does it, and answers what is to be said of it, which is said on the sheet.
@@ -546,151 +571,4 @@ fn chips(all: &[String], into: &gtk::TextView) -> gtk::Widget {
         b.append(&c);
     }
     b.upcast()
-}
-
-fn member(w: &Rc<Apps>, was: Option<Value>) -> (gtk::Widget, Read) {
-    let b = wrap::chips();
-    let mut all: Vec<(gtk::ToggleButton, Id)> = Vec::new();
-    for m in w
-        .with(|s| s.members.clone())
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|m| !m.left || was == Some(Value::Member(m.id.clone())))
-    {
-        let c = gtk::ToggleButton::builder()
-            .label(&m.name)
-            .css_classes(["chip"])
-            .focus_on_click(false)
-            .active(was == Some(Value::Member(m.id.clone())))
-            .build();
-        b.append(&c);
-        all.push((c, m.id));
-    }
-    // one, or by another tap on that one, nobody
-    let every: Vec<_> = all.iter().map(|(c, _)| c.clone()).collect();
-    for c in &every {
-        let every = every.clone();
-        c.connect_clicked(move |c| {
-            every
-                .iter()
-                .filter(|o| *o != c)
-                .for_each(|o| o.set_active(false))
-        });
-    }
-    (
-        b.upcast(),
-        Box::new(move || {
-            Some(
-                all.iter()
-                    .find(|(c, _)| c.is_active())
-                    .map(|(_, id)| Value::Member(id.clone())),
-            )
-        }),
-    )
-}
-
-/// What takes a chosen one away again, beside where it is chosen; seen while there is one.
-fn beside(
-    b: &impl IsA<gtk::Widget>,
-    words: &str,
-    there: bool,
-    away: impl Fn() + 'static,
-) -> (gtk::Widget, gtk::Button) {
-    let no = gtk::Button::builder()
-        .label(words)
-        .css_classes(["quiet"])
-        .focus_on_click(false)
-        .visible(there)
-        .build();
-    no.connect_clicked(move |no| {
-        away();
-        no.set_visible(false);
-    });
-    let row = wrap::chips();
-    row.append(b);
-    row.append(&no);
-    (row.upcast(), no)
-}
-
-fn file(w: &Rc<Apps>, was: Option<Value>) -> (gtk::Widget, Rc<RefCell<Option<Value>>>) {
-    let got = Rc::new(RefCell::new(was.clone()));
-    let b = gtk::Button::builder()
-        .label(if was.is_some() {
-            "Choose another…"
-        } else {
-            "Choose a picture…"
-        })
-        .css_classes(["chip"])
-        .focus_on_click(false)
-        .halign(gtk::Align::Start)
-        .build();
-    let (g, b2) = (got.clone(), b.clone());
-    let (row, no) = beside(&b, "No picture", was.is_some(), move || {
-        g.replace(None);
-        b2.set_label("Choose a picture…");
-    });
-    let (w, g) = (w.clone(), got.clone());
-    b.connect_clicked(move |b| {
-        let filter = gtk::FileFilter::new();
-        filter.add_mime_type("image/*");
-        let d = gtk::FileDialog::builder()
-            .title("Choose a picture")
-            .default_filter(&filter)
-            .build();
-        let (w2, g, b, no) = (w.clone(), g.clone(), b.clone(), no.clone());
-        d.open(Some(&w.win), gtk::gio::Cancellable::NONE, move |r| {
-            let Some(path) = r.ok().and_then(|f| f.path()) else {
-                return;
-            };
-            let name = path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            let was = b.label().unwrap_or_default();
-            b.set_label("Adding it…");
-            w2.put(path, move |file| {
-                let Some(file) = file else {
-                    return b.set_label(&was);
-                };
-                g.replace(Some(Value::File(file)));
-                b.set_label(&name);
-                no.set_visible(true);
-            });
-        });
-    });
-    (row, got)
-}
-
-fn day(was: Option<Value>) -> (gtk::Widget, Read) {
-    let ms = match was {
-        Some(Value::Number(n)) => Some(n),
-        _ => None,
-    };
-    let chosen = Rc::new(Cell::new(ms));
-    let said = |d: &glib::DateTime| d.format("%-d %B %Y").map(String::from).unwrap_or_default();
-    let then = ms.and_then(|n| glib::DateTime::from_unix_local(n / 1000).ok());
-    let b = gtk::MenuButton::builder()
-        .label(then.as_ref().map_or("Choose a day…".into(), said))
-        .css_classes(["chip"])
-        .focus_on_click(false)
-        .halign(gtk::Align::Start)
-        .build();
-    let c = gtk::Calendar::new();
-    if let Some(d) = &then {
-        c.select_day(d);
-    }
-    let p = gtk::Popover::builder().child(&c).build();
-    b.set_popover(Some(&p));
-    let (b2, ch) = (b.clone(), chosen.clone());
-    let (row, no) = beside(&b, "No day", ms.is_some(), move || {
-        ch.set(None);
-        b2.set_label("Choose a day…");
-    });
-    let (b2, ch) = (b.clone(), chosen.clone());
-    c.connect_day_selected(move |c| {
-        ch.set(Some(c.date().to_unix() * 1000));
-        b2.set_label(&said(&c.date()));
-        no.set_visible(true);
-    });
-    (row, Box::new(move || Some(chosen.get().map(Value::Number))))
 }

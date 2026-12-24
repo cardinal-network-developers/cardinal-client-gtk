@@ -838,6 +838,7 @@ impl Trial {
         let words = self.holder.pango_context();
         let mut s = self.session.borrow_mut();
         s.view.dark = adw::StyleManager::default().is_dark();
+        super::clock::set(&mut s.view);
         let room = Room {
             width,
             height,

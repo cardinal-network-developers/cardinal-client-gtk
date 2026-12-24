@@ -1,12 +1,45 @@
-//! A picture chosen on this computer, on its way into a space: the picture
-//! alone, without where it was taken, when, and on what.
+//! A file chosen on this computer, on its way into a space: of a picture the
+//! picture alone, without its name, where it was taken, when, and on what.
 
 use super::paint;
 use gtk::gdk_pixbuf::Pixbuf;
+use gtk::gio;
+use std::io::Read;
 use std::path::Path;
 
 /// The longer side of one that has to be drawn again.
 const LONG: i32 = 4096;
+
+/// Makes `to` of the file at `from`, and says what it is called where it is no
+/// picture. One that says it is a picture and cannot be opened as one is not
+/// taken as a file: nobody would know what else it says.
+pub fn take(from: &Path, to: &Path) -> Result<Option<opens::Called>, String> {
+    let cannot = |e: std::io::Error| format!("That file cannot be read: {e}.");
+    if !std::fs::metadata(from).map_err(cannot)?.is_file() {
+        return Err("That is not a file.".into());
+    }
+    let mut head = Vec::new();
+    let mut file = std::fs::File::open(from).map_err(cannot)?;
+    file.by_ref()
+        .take(4096)
+        .read_to_end(&mut head)
+        .map_err(cannot)?;
+    let (kind, _) = gio::content_type_guess(Some(from), &head[..]);
+    let media = gio::content_type_get_mime_type(&kind).map(String::from);
+    if media.as_ref().is_some_and(|m| m.starts_with("image/")) {
+        return match ready(from, to) {
+            Some(()) => Ok(None),
+            None => Err("That picture cannot be opened on this computer.".into()),
+        };
+    }
+    let name = from.file_name().and_then(|n| n.to_str());
+    let name = name.ok_or("The name of that file cannot be written.")?;
+    std::fs::copy(from, to).map_err(cannot)?;
+    Ok(Some(opens::Called {
+        name: name.to_owned(),
+        media: media.filter(|_| !gio::content_type_is_unknown(&kind)),
+    }))
+}
 
 /// Makes `to` of the picture at `from`. One that can be taken as it is, is not
 /// drawn again; of any other this computer can open, such as a HEIC, a JPEG is

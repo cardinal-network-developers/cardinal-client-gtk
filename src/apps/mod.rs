@@ -9,6 +9,8 @@
 mod boxes;
 mod bring;
 mod chosen;
+mod clock;
+mod fields;
 mod hands;
 mod paint;
 pub mod pin;
@@ -24,6 +26,7 @@ use look::{AddAt, Did, Id, Room, Screen, Session, Tap};
 use opens::{App, Can, Do, News, Place, Question, Service, Way};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -45,9 +48,13 @@ pub enum Wants {
     Rename(Place),
     /// To show who is in it.
     People(Place),
+    /// To have a file opened by the program this computer opens such files with.
+    Open(PathBuf),
+    /// The same of an address or a number the person tapped, as a link.
+    Link(String),
 }
 
-/// Told what a picture of this computer's is in the space, once it is there, or
+/// Told what a file of this computer's is in the space, once it is there, or
 /// that it is not.
 type Put = Box<dyn FnOnce(Option<Id>)>;
 type Does = Box<dyn Fn(&Rc<Apps>)>;
@@ -583,6 +590,14 @@ impl Apps {
             }
         });
         self.actions.add_action(&a);
+        let a = gio::SimpleAction::new("open-link", Some(glib::VariantTy::STRING));
+        let me = Rc::downgrade(self);
+        a.connect_activate(move |_, to| {
+            if let (Some(me), Some(to)) = (me.upgrade(), to.and_then(|t| t.get::<String>())) {
+                me.open_link(&to);
+            }
+        });
+        self.actions.add_action(&a);
         for (name, change) in [("change-one", true), ("delete-one", false)] {
             let a = gio::SimpleAction::new(name, Some(glib::VariantTy::STRING));
             let me = Rc::downgrade(self);
@@ -703,8 +718,12 @@ impl Apps {
                 now,
                 gone,
                 done,
+                files,
             } => {
-                self.with(|s| s.told(whole, now, gone, done));
+                self.with(|s| {
+                    s.told_of(files);
+                    s.told(whole, now, gone, done)
+                });
                 self.draw(true);
                 bring::seen(self);
             }
@@ -722,11 +741,20 @@ impl Apps {
                 glib::spawn_future_local(async move {
                     match gio::spawn_blocking(move || paint::texture(&bytes, paint::SCREEN)).await {
                         Ok(Some(t)) => me.pictured(file, t),
-                        _ => me.say(
-                            "A picture could not be shown: it is of no kind this computer knows.",
-                        ),
+                        // then it is a file, to be opened by what knows it
+                        _ => {
+                            if me.with(|s| s.saw(&file, false)) == Some(true) {
+                                me.draw_soon();
+                            }
+                        }
                     }
                 });
+            }
+            News::File { path, .. } => {
+                if let Some(path) = path {
+                    crate::copies::wrote(&path);
+                    (self.wants)(Wants::Open(path));
+                }
             }
             News::Put { ticket, file } => {
                 let mut all = self.tickets.borrow_mut();
@@ -792,7 +820,10 @@ impl Apps {
         }
     }
 
-    fn pictured(&self, file: Id, t: gtk::gdk::Texture) {
+    fn pictured(self: &Rc<Self>, file: Id, t: gtk::gdk::Texture) {
+        if self.with(|s| s.saw(&file, true)) == Some(true) {
+            self.draw_soon();
+        }
         self.stage.pictures.borrow_mut().insert(file.clone(), t);
         if let Some(r) = self.root.borrow().as_ref() {
             let has = |n: &look::Node| match &n.is {
@@ -885,9 +916,23 @@ impl Apps {
             space: p.id.clone(),
             app,
         });
+        let space = p.id.clone();
         self.open.replace(Some(p));
         self.pages.set_visible_child_name("space");
         self.frame(false);
+        // what is today is another past midnight; a clock looked at now and
+        // then also knows of it after the computer slept
+        let me = Rc::downgrade(self);
+        glib::timeout_add_seconds_local(30, move || {
+            let Some(me) = me.upgrade().filter(|w| w.id().as_ref() == Some(&space)) else {
+                return glib::ControlFlow::Break;
+            };
+            let past = |s: &mut Session| clock::now() >= s.view.zone.midnight(s.view.now);
+            if me.with(past) == Some(true) {
+                me.draw_soon();
+            }
+            glib::ControlFlow::Continue
+        });
     }
 
     fn leave(&self) {
@@ -1221,8 +1266,7 @@ impl Apps {
                 1.0
             };
             s.view.dark = adw::StyleManager::default().is_dark();
-            s.view.zone = glib::DateTime::now_local()
-                .map_or(0, |n| (n.utc_offset().as_seconds() / 60) as i32);
+            clock::set(&mut s.view);
             s.change = place.change && place.ended.is_none();
             s.view.says = place.says();
             s.name = place.name;
@@ -1569,10 +1613,11 @@ impl Apps {
         }
     }
 
-    /// Puts a picture of this computer's in the space, with nothing in it that
-    /// a camera wrote beside it, and says what it is there: nothing, where it
-    /// cannot be opened.
-    pub fn put(self: &Rc<Self>, path: std::path::PathBuf, then: impl FnOnce(Option<Id>) + 'static) {
+    /// Puts a file of this computer's in the space, and says what it is there:
+    /// nothing, where it cannot be. A picture goes with nothing in it that a
+    /// camera wrote beside it, and without its name; any other file as it is,
+    /// by its name.
+    pub fn put(self: &Rc<Self>, path: PathBuf, then: impl FnOnce(Option<Id>) + 'static) {
         let ticket = self.ticket.get() + 1;
         self.ticket.set(ticket);
         // there for a moment: it is gone once it is in the space
@@ -1580,15 +1625,58 @@ impl Apps {
         let (w, to) = (self.clone(), self.way.dir.join(name));
         glib::spawn_future_local(async move {
             let at = to.clone();
-            let made = gtk::gio::spawn_blocking(move || chosen::ready(&path, &at)).await;
-            if !matches!(made, Ok(Some(()))) {
-                let _ = std::fs::remove_file(&to);
-                w.say("That picture cannot be opened on this computer.");
-                return then(None);
-            }
+            let made = gio::spawn_blocking(move || chosen::take(&path, &at)).await;
+            let called = match made {
+                Ok(Ok(called)) => called,
+                other => {
+                    let _ = std::fs::remove_file(&to);
+                    let why = other.ok().and_then(Result::err);
+                    w.say(&why.unwrap_or_else(|| "That file cannot be read.".into()));
+                    return then(None);
+                }
+            };
+            let about = called.as_ref().map(|c| look::About {
+                name: Some(c.name.clone()),
+                media: c.media.clone(),
+                picture: Some(false),
+            });
+            let me = w.clone();
+            let then = move |file: Option<Id>| {
+                if let (Some(file), Some(about)) = (&file, about) {
+                    me.with(|s| s.told_of(vec![(file.clone(), about)]));
+                }
+                then(file)
+            };
             w.tickets.borrow_mut().push((ticket, Box::new(then)));
-            w.ask(Do::Put { ticket, path: to });
+            w.ask(Do::Put {
+                ticket,
+                path: to,
+                called,
+            });
         });
+    }
+
+    /// What the person tapped goes to this computer's own program for it.
+    pub fn open_link(&self, to: &str) {
+        self.awake.stirred();
+        (self.wants)(Wants::Link(to.to_owned()));
+    }
+
+    /// Opens a file of the space's outside of it: a copy, in a folder of its own.
+    fn open_file(&self, file: &str) {
+        let Some(space) = self.id() else { return };
+        let name = self
+            .with(|s| s.files.get(file).map(|a| a.called().to_owned()))
+            .flatten();
+        let name = name.unwrap_or_else(|| look::About::default().called().to_owned());
+        let dir = glib::user_cache_dir().join(crate::DIR).join("open");
+        let dir = dir.join(format!("app-{}", glib::real_time()));
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            return self.say(&format!("The file could not be opened: {e}"));
+        }
+        if let Some(s) = self.service.borrow().as_ref() {
+            s.file(&space, file, dir.join(file_name(&name)));
+        }
     }
 
     pub fn do_tap(self: &Rc<Self>, b: &Bx, tap: Tap) {
@@ -1626,6 +1714,7 @@ impl Apps {
             }
             Tap::Change { thing } => return self.changing(thing),
             Tap::Open { thing } => return self.go(Some(thing.clone())),
+            Tap::File { file } => return self.open_file(file),
             _ => {}
         }
         self.act(|s| s.tap(&tap));
@@ -1636,6 +1725,14 @@ impl Apps {
 }
 
 /// A line for a space or for an application, with its icon.
+/// What a file somebody named is called in a folder of this computer's.
+fn file_name(name: &str) -> &str {
+    match Path::new(name).file_name() {
+        Some(n) if n == name => name,
+        _ => "file",
+    }
+}
+
 pub fn row(app: Option<&App>, name: &str, under: &str) -> adw::ActionRow {
     let r = adw::ActionRow::builder()
         .title(glib::markup_escape_text(name))
