@@ -29,6 +29,7 @@ import re
 import sys
 import tempfile
 import time
+import traceback
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -268,6 +269,13 @@ def guarded(g, who):
 
 
 def finish(screens, everyone):
+    # Called last, whatever happened: what stopped the part is said and
+    # fails it, where the exit below would otherwise hide it.
+    why = sys.exc_info()[1]
+    if why is not None and not (isinstance(why, SystemExit) and why.code in (None, 0)):
+        if not isinstance(why, SystemExit):
+            traceback.print_exc()
+        check(f"stopped: {type(why).__name__}: {why}", False)
     for screen in screens:
         screen.close()
     for p in everyone:

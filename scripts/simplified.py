@@ -62,9 +62,9 @@ OLD_BIN = os.environ.get("CARDINAL_OLD_BIN")
 
 def version(bin_):
     """What `bin_ --version` says, as numbers: (0, 2, 0) for "cardinal2 0.2.0",
-    (0, 1, 29) for "cardinal 0.1.29"."""
+    (0, 1, 29) for "cardinal 0.1.29", and a trial as what it is a trial of."""
     out = subprocess.run([bin_, "--version"], capture_output=True, text=True, timeout=20).stdout
-    m = re.fullmatch(r"cardinal2? (\d+)\.(\d+)\.(\d+)", out.strip())
+    m = re.fullmatch(r"cardinal2? (\d+)\.(\d+)\.(\d+)(?:-\S+)?", out.strip())
     if not m:
         raise SystemExit(f"{bin_} --version: {out!r}, not cardinal and a version")
     return tuple(map(int, m.groups()))
@@ -74,6 +74,7 @@ def version(bin_):
 # before it cannot sync with this, and the service says so (old_software).
 D113 = (0, 1, 30)
 # The 2 line's first release: the release before is of the line or nothing.
+# None up to 0.2.3 reaches what comes after it: a trial of 0.2.5 does.
 FIRST = (0, 2, 0)
 OLD_VERSION = version(OLD_BIN) if OLD_BIN else None
 if OLD_VERSION and OLD_VERSION < FIRST:
@@ -676,7 +677,7 @@ def main():
             client = window(root, quinn[1].sock, root / "said-quinn")
             tap("Your devices")
             check("Your devices lists the phone",
-                  guardians.until_true(lambda: "Manages your other devices" in lines(), 30))
+                  guardians.until_true(lambda: any(l.startswith("Manages your other devices") for l in lines()), 30))
             time.sleep(2)
             check("and says nothing of an older version",
                   not any("older version" in l for l in lines()))
