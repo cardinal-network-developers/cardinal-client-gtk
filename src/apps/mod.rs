@@ -83,6 +83,8 @@ pub struct Apps {
     can: Cell<Can>,
     /// The space to open as soon as it is there, and what is said until then.
     want: RefCell<Option<(Id, String)>>,
+    /// The one the person was last asked about leaving.
+    leaving: RefCell<Option<Id>>,
     /// The space that is open, and what is in it.
     open: RefCell<Option<Place>>,
     /// Whom what was written in it has not reached yet, in words.
@@ -262,6 +264,7 @@ impl Apps {
             known: Default::default(),
             can: Default::default(),
             want: Default::default(),
+            leaving: Default::default(),
             open: Default::default(),
             waits: Default::default(),
             session: Default::default(),
@@ -469,7 +472,11 @@ impl Apps {
                 Box::new(move |w| {
                     let place = w.open.borrow().clone();
                     if let Some(p) = place {
-                        (w.wants)(what(p));
+                        let wants = what(p.clone());
+                        if matches!(wants, Wants::Leave(_)) {
+                            w.leaving.replace(Some(p.id));
+                        }
+                        (w.wants)(wants);
                     }
                 }),
             );
@@ -805,15 +812,17 @@ impl Apps {
         }
     }
 
-    /// The open one is no longer the person's to see: they left it, here or on
-    /// another device.
+    /// The open one is no longer the person's to see: they left it on another
+    /// device. Left here, it was said already.
     fn lost_it(self: &Rc<Self>, p: &Place) {
         self.leave();
         self.want.replace(None);
-        self.toast(self.words(
-            &format!("“{}” is no longer among your apps.", p.name),
-            adw::ToastPriority::High,
-        ));
+        if self.leaving.take().is_none_or(|id| id != p.id) {
+            self.toast(self.words(
+                &format!("“{}” is no longer among your apps.", p.name),
+                adw::ToastPriority::High,
+            ));
+        }
         self.choose();
     }
 
