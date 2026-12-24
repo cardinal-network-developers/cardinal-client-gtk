@@ -23,6 +23,7 @@ mod invited;
 mod model;
 mod notices;
 mod notify;
+mod own_picture;
 mod programs;
 mod qr;
 mod records;

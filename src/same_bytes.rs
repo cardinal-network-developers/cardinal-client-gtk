@@ -640,6 +640,15 @@ fn members_who_are_not_contacts_are_named_by_their_ids() {
         named!({"cmd": "app-rename", "space": api::id(&g()), "name": "Baking"}),
         crate::asking::rename(&gb, " Baking "),
     );
+    let set = |to: Option<&str>| iface::MyPictureArgs {
+        picture: to.map(str::to_owned),
+    };
+    same(named!({"cmd": "my-picture"}), set(None));
+    same(
+        named!({"cmd": "my-picture", "picture": "/p/own.jpg"}),
+        set(Some("/p/own.jpg")),
+    );
+    same(named!({"cmd": "my-picture", "picture": ""}), set(Some("")));
     same(
         named!({"cmd": "space-bring-back", "space": api::id(&g())}),
         crate::deleted::bring_back(&gb),

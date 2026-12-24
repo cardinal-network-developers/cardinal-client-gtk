@@ -3284,6 +3284,9 @@ fn settings_and_hosting_read_the_same() {
     both_ways::<iface::ClipCopyArgs>(|c, v, r| {
         assert_eq!(v["devices"].as_u64().unwrap_or(0), r.devices, "{}", c.at);
     });
+    both_ways::<iface::MyPictureArgs>(|c, v, r| {
+        assert_eq!(v["picture"].as_str(), r.picture.as_deref(), "{}", c.at);
+    });
     both_ways::<iface::MeArgs>(|c, v, r| {
         assert_eq!(v["name"].as_str().unwrap_or_default(), r.name, "{}", c.at);
         assert_eq!(v["name"].as_str().unwrap_or("Someone"), r.name, "{}", c.at);
@@ -4110,6 +4113,7 @@ const READ_TYPED: &[&str] = &[
     "clip",
     "clip-copy",
     "me",
+    "my-picture",
     "read-markers",
     "bluetooth",
     "router",

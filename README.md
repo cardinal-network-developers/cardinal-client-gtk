@@ -472,6 +472,19 @@ and that whoever it is shared with later gets this one. Spaces are told
 apart by their ids: two may have one name. A question to share, to send a
 copy or to leave is drawn afresh as the name changes.
 
+The person's own picture (D371; `own_picture.rs`, `ui_own_picture.rs`) is
+beside their name in Preferences › General: Choose a picture, Change and
+Remove (`my-picture`), and beneath, who sees both. A window cuts a square of
+the picture, which is dragged, sized and turned by pointer, touch or keys;
+one a camera held on its side opens upright. It is made as large as looks
+well in the 16 KB the service takes: 512 points a side where that needs no
+quality below 55, and otherwise 448, 384 or 320, or 256 at what fits. Their
+own picture stands for them wherever they are listed themselves. A contact's
+Details say whose the picture is (`own_picture`): Their picture, with Use
+this picture, which keeps it when they change theirs, or Your picture for
+them, with Use theirs again. A picture is opened only where it says it is no
+larger than a picture is, and one that cannot be is the initial.
+
 A copy in a conversation is a card: what it is and holds, with Keep it, or
 for one thing Add to *name*, or Keep it in… where there are several places
 (`copy-keep`); once kept, In *name*, which opens it where the approved

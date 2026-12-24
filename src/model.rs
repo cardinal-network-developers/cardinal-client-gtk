@@ -104,6 +104,10 @@ pub struct Conversation {
     pub suggested: Option<String>,
     /// The picture this person sees for them: a file on this computer.
     pub picture: Option<String>,
+    /// For a person, from `contacts`: whether that is one this person chose
+    /// for them; false where it is their own (D371).
+    #[cfg_attr(test, serde(skip))]
+    pub own_picture: Option<bool>,
     /// For a person, from `contacts`: what this person calls them to
     /// others, Introduce as (D143).
     #[cfg_attr(test, serde(skip))]
@@ -4184,6 +4188,7 @@ pub fn seen_shown(c: &iface::Contact) -> SeenShown {
         let how = match &*h.heard {
             "invitation" => "in an invitation",
             "journal" => "noted by another of your devices",
+            "card" => "when they changed their name",
             _ => "when you met",
         };
         let day = short_day(h.first_seen);

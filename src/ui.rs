@@ -19,6 +19,7 @@ use crate::camera;
 use crate::copies;
 use crate::model::{self, Conversation, FileEntry, Heed, Message};
 use crate::notices::{self, Notices};
+use crate::own_picture;
 use crate::programs;
 use crate::qr::{self, Qr};
 use crate::records::{self, hex, ChatId};
@@ -32,6 +33,8 @@ use cardinal_interface::typed::Reference;
 mod asking_ui;
 #[path = "ui_deleted.rs"]
 mod deleted_ui;
+#[path = "ui_own_picture.rs"]
+mod own_picture_ui;
 #[path = "ui_steps.rs"]
 mod steps_ui;
 #[path = "ui_storing.rs"]
@@ -59,6 +62,8 @@ enum View {
 
 struct State {
     view: View,
+    /// The person's own picture (D371), a file on this computer.
+    my_picture: Option<String>,
     conversations: Vec<Conversation>,
     /// The folder being shown.
     path: String,
@@ -507,6 +512,9 @@ struct Chat {
     picture: gtk::Box,
     set_picture: gtk::Button,
     clear_picture: gtk::Button,
+    /// Whose it is, and to make theirs one's own for them (D371).
+    whose_picture: gtk::Label,
+    use_picture: gtk::Button,
     /// Whose name the field was last given, and what it was, so a person's
     /// typing is not undone by news.
     named: RefCell<(String, String)>,
@@ -637,6 +645,8 @@ struct Devices {
     /// Preferences › General › Profile, not on this page.
     you: adw::ActionRow,
     change_you: gtk::Button,
+    /// Beside it, the person's own picture (D371).
+    picture: own_picture_ui::Line,
     copies: gtk::Label,
     list: gtk::Box,
     /// What the list was last drawn from, so that its buttons stay under
@@ -1092,19 +1102,17 @@ fn avatar(text: &str, size: i32) -> gtk::Label {
 /// Someone's picture: the one this person set for them, where there is
 /// one and it is on this computer, and else their initial.
 fn face(initial: &str, picture: Option<&str>, size: i32) -> gtk::Widget {
+    // The middle square of it, so that the face is round and exactly the
+    // size asked, centred where it is put, whatever the picture's shape: a
+    // picture wider than tall would otherwise ask for its own width. One
+    // that is not here, or cannot be opened, is as none.
     let file = picture.map(std::path::Path::new).filter(|p| p.is_file());
-    let Some(file) = file else {
+    let Some(texture) = file.and_then(|f| square_of(f, size)) else {
         let a = avatar(initial, size);
         if size >= 96 {
             a.add_css_class("large");
         }
         return a.upcast();
-    };
-    // The middle square of it, so that the face is round and exactly the
-    // size asked, centred where it is put, whatever the picture's shape: a
-    // picture wider than tall would otherwise ask for its own width.
-    let Some(texture) = square_of(file, size) else {
-        return avatar(initial, size).upcast();
     };
     let pic = gtk::Image::from_paintable(Some(&texture));
     pic.set_pixel_size(size);
@@ -1118,10 +1126,16 @@ fn face(initial: &str, picture: Option<&str>, size: i32) -> gtk::Widget {
 }
 
 /// The middle square of the picture in `file`, twice `size` across at most
-/// (for a screen of two pixels to a point), read no larger than it needs.
+/// (for a screen of two pixels to a point), read no larger than it needs;
+/// none of one that says it is larger than any picture is. It may be a
+/// stranger's.
 fn square_of(file: &std::path::Path, size: i32) -> Option<gdk::Texture> {
     let most = (size * 2).max(1);
-    let (_, w, h) = gtk::gdk_pixbuf::Pixbuf::file_info(file)?;
+    let (kind, w, h) = gtk::gdk_pixbuf::Pixbuf::file_info(file)?;
+    let bytes = std::fs::metadata(file).ok()?.len();
+    if !own_picture::may_open(bytes, kind.name().as_deref() == Some("jpeg"), w, h) {
+        return None;
+    }
     let p = if w.max(h) > most * 4 {
         gtk::gdk_pixbuf::Pixbuf::from_file_at_scale(file, most * 4, most * 4, true).ok()?
     } else {
@@ -2873,17 +2887,23 @@ fn build_chat() -> (adw::OverlaySplitView, Chat) {
     their_row.add_suffix(&clear_name);
     their_row.set_visible(false);
     naming.add(&their_row);
-    let picture_row = adw::ActionRow::builder().title("Picture").build();
-    let set_picture = gtk::Button::with_label("Choose…");
-    set_picture.add_css_class("flat");
-    set_picture.set_valign(gtk::Align::Center);
+    let picture_row = adw::PreferencesRow::builder()
+        .title("Picture")
+        .activatable(false)
+        .focusable(false)
+        .build();
+    let whose_picture = label("Picture", &[]);
+    let set_picture = own_picture_ui::flat("Choose…");
     set_picture.update_property(&[Property::Label("Choose a picture…")]);
-    let clear_picture = gtk::Button::with_label("Remove");
-    clear_picture.add_css_class("flat");
-    clear_picture.set_valign(gtk::Align::Center);
+    let clear_picture = own_picture_ui::flat("Remove");
     clear_picture.update_property(&[Property::Label("Remove the picture")]);
-    picture_row.add_suffix(&clear_picture);
-    picture_row.add_suffix(&set_picture);
+    let use_picture = own_picture_ui::flat(own_picture::USE_THIS);
+    use_picture.set_visible(false);
+    own_picture_ui::row_of(&picture_row).append(&own_picture_ui::over_buttons(
+        &whose_picture,
+        gtk::Orientation::Vertical,
+        &[&use_picture, &clear_picture, &set_picture],
+    ));
     naming.add(&picture_row);
     // Every name they are known by, as tapping their picture shows them.
     let names_row = adw::ActionRow::builder()
@@ -3173,6 +3193,8 @@ fn build_chat() -> (adw::OverlaySplitView, Chat) {
         picture,
         set_picture,
         clear_picture,
+        whose_picture,
+        use_picture,
         named: RefCell::new((String::new(), String::new())),
         direct,
         hosts_only,
@@ -3955,13 +3977,7 @@ fn build_devices() -> (
     adding.append(&said);
     inner.append(&adding);
     // Preferences › General › Profile.
-    let profile = adw::PreferencesGroup::builder()
-        .title("Profile")
-        .description(
-            "The name the people you invite see, on all your devices. Each of them can \
-             call you something else.",
-        )
-        .build();
+    let profile = adw::PreferencesGroup::builder().title("Profile").build();
     let you = adw::ActionRow::builder()
         .title("Your name")
         .subtitle_selectable(true)
@@ -3972,6 +3988,7 @@ fn build_devices() -> (
     change_you.update_property(&[Property::Label("Change your name")]);
     you.add_suffix(&change_you);
     profile.add(&you);
+    let picture = own_picture_ui::build(&profile);
     // Preferences › Recovery: guardians, and the people this person guards.
     let recovery = column(18);
     let guard = column(4);
@@ -4005,6 +4022,7 @@ fn build_devices() -> (
         Devices {
             you,
             change_you,
+            picture,
             copies,
             list,
             code,
@@ -4505,7 +4523,7 @@ fn build_setup() -> (gtk::ScrolledWindow, Setup) {
     name.set_placeholder_text(Some("Your name"));
     name.update_property(&[Property::Label("Your name")]);
     name.set_tooltip_text(Some(
-        "The name the people you invite see. They can call you something else.",
+        "The name your contacts see. They can call you something else.",
     ));
     start.append(&name);
     let begin = gtk::Button::with_label("This is my first device");
@@ -5278,6 +5296,7 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
         calling,
         state: RefCell::new(State {
             view: View::Nobody,
+            my_picture: None,
             conversations: Vec::new(),
             path: String::new(),
             place: model::Place::default(),
@@ -6926,6 +6945,7 @@ async fn load(ui: &Rc<Ui>) {
     if let Ok(c) = service::asked(iface::ClipArgs::new()).await {
         ui.notices.borrow_mut().clip(&c);
     }
+    own_picture_ui::load(ui).await;
     // Both, or what was drawn stays: a service that goes between the two
     // would otherwise take every group off the list, and close the one open.
     let people = service::asked(iface::ConversationsArgs::new()).await;
@@ -6948,6 +6968,7 @@ async fn load(ui: &Rc<Ui>) {
                         c.is_frozen |= x.frozen == Some(true);
                         c.met_device_removed = x.met_device_removed == Some(true);
                         c.public_name = x.public_name.clone();
+                        c.own_picture = x.own_picture;
                         c.same_name = x.same_name.clone().unwrap_or_default();
                         c.suite = x.suite;
                         c.move_to = x.move_to;
@@ -7116,6 +7137,7 @@ async fn load(ui: &Rc<Ui>) {
             let name = me.as_deref().unwrap_or_default();
             ui.devices.you.set_subtitle(name);
             ui.devices.you.set_widget_name(name);
+            own_picture_ui::draw(ui, name);
             draw_guardians(ui);
             let markers = service::asked(iface::ReadMarkersArgs::new()).await.ok();
             // Asked of the radio, so that why it cannot be used is said
@@ -7735,7 +7757,11 @@ fn draw_call(ui: &Rc<Ui>, call: Option<&iface::Call>, view: &View) {
     c.row_line.set_text(&line);
     let group = call.group.is_some();
     // Who each face is; the service says again when someone new is heard.
-    *c.voices.borrow_mut() = model::call_voices(call);
+    let mut voices = model::call_voices(call);
+    for v in voices.values_mut().filter(|v| v.you) {
+        v.picture = picture_here(ui, true, None);
+    }
+    *c.voices.borrow_mut() = voices;
     set_call_words(
         &c.end,
         "call-stop-symbolic",
@@ -8731,6 +8757,15 @@ fn show_current(ui: &Ui, view: &View) {
         View::Add => "add",
         View::Settings => "settings",
     });
+}
+
+/// What a list of people shows for one of them: for the person themselves,
+/// whom the service gives no picture of, their own (D371).
+fn picture_here(ui: &Ui, you: bool, picture: Option<&str>) -> Option<String> {
+    match you {
+        true => ui.state.borrow().my_picture.clone(),
+        false => picture.map(str::to_owned),
+    }
 }
 
 /// Who is in a group, as `group-members` says; none where it cannot say,
@@ -9734,7 +9769,20 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
             96,
             false,
         ));
-        chat.clear_picture.set_visible(c.picture.is_some());
+        let any = c.picture.is_some();
+        let whose = own_picture::whose(&c.name, any, c.own_picture);
+        chat.whose_picture.set_text(&whose);
+        chat.use_picture
+            .set_visible(any && c.own_picture == Some(false));
+        // Taken away, theirs shows again, where they gave one.
+        let (words, says) = match c.own_picture {
+            Some(true) => (own_picture::THEIRS_AGAIN, own_picture::THEIRS_AGAIN),
+            _ => ("Remove", "Remove the picture"),
+        };
+        chat.clear_picture.set_label(words);
+        chat.clear_picture.update_property(&[Property::Label(says)]);
+        chat.clear_picture
+            .set_visible(any && c.own_picture != Some(false));
         chat.hero_name.set_markup(&lead.markup());
         chat.hero_presence.set_text(&c.standing());
         chat.hero_call_box.set_visible(c.open());
@@ -13349,7 +13397,8 @@ async fn load_app_members(ui: &Rc<Ui>) {
         .filter(|(m, _)| model::still_in(m))
     {
         let line = row(8);
-        line.append(&face(&initial_of(&n.lead.name), m.picture.as_deref(), 28));
+        let picture = picture_here(ui, m.you, m.picture.as_deref());
+        line.append(&face(&initial_of(&n.lead.name), picture.as_deref(), 28));
         let mut shown = n.lead.markup();
         if let Some(role) = model::role_label(&m.role) {
             shown = format!("{shown} · {role}");
@@ -13572,7 +13621,8 @@ fn draw_members(ui: &Rc<Ui>, c: &Conversation, members: &[iface::Member]) {
     {
         let line = row(8);
         // Their picture opens their names (clients.md), but the person's own.
-        let pic = face(&initial_of(&n.lead.name), m.picture.as_deref(), 28);
+        let picture = picture_here(ui, m.you, m.picture.as_deref());
+        let pic = face(&initial_of(&n.lead.name), picture.as_deref(), 28);
         if m.you {
             line.append(&pic);
         } else {
@@ -19311,14 +19361,26 @@ fn picture_for_whom(ui: &Rc<Ui>, path: &str) {
 }
 
 /// Picks a picture on this computer for the person shown.
-/// `CARDINAL_UI_PICK` names one instead, for tests.
 fn pick_picture(ui: &Rc<Ui>) {
     let Some(id) = who(ui) else { return };
+    pick_image(ui, "Their picture", move |ui, path| {
+        set_picture(ui, &id, &path.display().to_string());
+    });
+}
+
+/// Picks a picture on this computer. `CARDINAL_UI_PICK` names one instead,
+/// for tests; where that is a file ending in `.pick`, the one its text names.
+fn pick_image(ui: &Rc<Ui>, title: &str, then: impl Fn(&Rc<Ui>, &std::path::Path) + 'static) {
     if let Some(path) = std::env::var_os("CARDINAL_UI_PICK") {
-        return set_picture(ui, &id, &path.to_string_lossy());
+        let path = std::path::PathBuf::from(path);
+        let named = path.extension().is_some_and(|e| e == "pick");
+        return match std::fs::read_to_string(&path).ok().filter(|_| named) {
+            Some(p) => then(ui, std::path::Path::new(p.trim())),
+            None => then(ui, &path),
+        };
     }
     let dialog = gtk::FileDialog::new();
-    dialog.set_title("Their picture");
+    dialog.set_title(title);
     let filter = gtk::FileFilter::new();
     filter.set_name(Some("Pictures"));
     filter.add_mime_type("image/*");
@@ -19331,7 +19393,7 @@ fn pick_picture(ui: &Rc<Ui>) {
     let u = ui.clone();
     dialog.open(Some(&ui.window), gio::Cancellable::NONE, move |r| {
         if let Some(path) = r.ok().and_then(|f| f.path()) {
-            set_picture(&u, &id, &path.display().to_string());
+            then(&u, &path);
         }
     });
 }
@@ -19357,8 +19419,9 @@ fn change_me(ui: &Rc<Ui>) {
         let u = u.clone();
         glib::spawn_future_local(async move {
             let req = iface::MeArgs { name: Some(new) };
-            if let Err(e) = service::asked(req).await {
-                say(&u, &e, None);
+            match service::asked(req).await {
+                Ok(_) => say(&u, own_picture::SOON_SEEN, None),
+                Err(e) => say(&u, &e, None),
             }
             refresh(&u);
         });
@@ -20722,6 +20785,15 @@ fn connect(ui: &Rc<Ui>) {
     chat.clear_name.connect_clicked(move |_| clear_name(&u));
     let u = ui.clone();
     chat.set_picture.connect_clicked(move |_| pick_picture(&u));
+    own_picture_ui::connect(ui);
+    let u = ui.clone();
+    chat.use_picture.connect_clicked(move |_| {
+        let id = who(&u);
+        let theirs = id.as_ref().and_then(|id| person(&u, id)?.picture);
+        if let (Some(id), Some(theirs)) = (id, theirs) {
+            set_picture(&u, &id, &theirs);
+        }
+    });
     let u = ui.clone();
     chat.clear_picture.connect_clicked(move |_| {
         if let Some(id) = who(&u) {

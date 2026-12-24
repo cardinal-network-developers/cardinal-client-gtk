@@ -191,7 +191,11 @@ def main():
         check("Change, by Your name, changes the person's name", True)
         check("and not the device's", [d["name"] for d in ana.ask({"cmd": "devices"})["devices"]] == [machine])
         time.sleep(1)
+        check("and says her contacts will see it soon", guardians.until_true(
+            lambda: any("Your contacts will see it soon." in p["words"] for p in guardians.shown(W)), 5))
         shot("names-gtk-3-changed.png")
+        # The note takes an Escape of its own.
+        guardians.until_true(lambda: not any(p.get("toast") for p in guardians.shown(W)), 12)
         key("Escape")
         time.sleep(0.6)
 
