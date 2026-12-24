@@ -182,6 +182,9 @@ row:drop(active), button:drop(active) {
 .host-card { padding: 14px 16px; }
 /* A card of words and buttons: room between them and its edge. */
 .roomy { padding: 12px 14px; }
+/* What follows from an answer is read before it is chosen: not dimmed. */
+.answers label.title { font-weight: bold; }
+.answers label.subtitle { font-weight: normal; opacity: 1; font-size: 1em; }
 /* Destructive actions are red text; the fill is the confirmation's own. */
 .destructive-text { color: @error_color; }
 .destructive-text:disabled { color: alpha(@error_color, 0.5); }

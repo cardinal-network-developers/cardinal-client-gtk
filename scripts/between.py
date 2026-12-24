@@ -14,11 +14,14 @@ import api
 
 class Between:
     """Listens at `at`, passes on to `to`. `alter(name, request, reply)`
-    may change a reply's record, by number, or give another."""
+    may change a reply's record, by number, or give another. `refuse(name,
+    request)` may say why a request is refused, which the service then
+    never hears."""
 
-    def __init__(self, at, to, alter=None):
+    def __init__(self, at, to, alter=None, refuse=None):
         self.to = str(to)
         self.alter = alter
+        self.refuse = refuse
         self.sock = at
         self.keep = os.environ.get("KEEP_REPLIES")
         self.kept = set()
@@ -47,6 +50,10 @@ class Between:
         try:
             while m := c.recv(api.MAX_MESSAGE + 1):
                 asked[0] = m
+                why = self._refused(m)
+                if why is not None:
+                    c.send(api.encode({0: 1, 1: why}))
+                    continue
                 s.send(m)
         except OSError:
             pass
@@ -61,6 +68,15 @@ class Between:
             pass
         finally:
             _shut(c)
+
+    def _refused(self, m):
+        if not self.refuse:
+            return None
+        try:
+            req = api.decode(m)
+            return self.refuse(api.BY_NUMBER[req[0]]["name"], req)
+        except (KeyError, TypeError, ValueError, IndexError):
+            return None
 
     def _altered(self, asked, m):
         try:

@@ -225,11 +225,12 @@ def main():
         n = window(":85", laptop, root, "devices")
         screens.append(n)
         tap(n, "Remove…")
+        tap(n, "It was lost or stolen")
         check("it says that nothing is lost, and whose copies are set aside too",
-              until_true(lambda: any("the last things it wrote" in x and "for the people you share with" in x
+              until_true(lambda: any("last things it wrote" in x and "for the people you share with" in x
                                      and "Nothing is lost." in x for x in lines(n)), 10) or print("  ", lines(n)))
         n.shot("review-0-remove.png")
-        tap(n, "It was lost or stolen")
+        tap(n, "Yes, or I'm not sure")
         check("Your devices removes the phone, as lost",
               until_true(lambda: all(d["name"] != "Phone" for d in laptop.ask({"cmd": "status"})["devices"]), 30))
         time.sleep(1)

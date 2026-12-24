@@ -9,7 +9,7 @@ her, with Yes, it was me and No, which says what to do; it answers neither.
 The phone is lost. In her laptop's window:
 
 - the dialog that asks before the phone is removed says what it did in each
-  group, and what becomes of it if it was lost; and the one after, what
+  group, and what becomes of it if somebody might have used it; and the one after, what
   became of it;
 - above her chats are the change that stands, with Undo, and each person the
   phone added, with Take them out. Undo has Cy offered Garden club again;
@@ -143,7 +143,7 @@ def main():
         n.shot("kept-1-was-this-you.png")
         tap(n, "No")
         check("No says what to do: remove the phone, as lost",
-              until_true(lambda: any("remove your Phone and say it was lost or stolen" in x for x in lines(n)), 10)
+              until_true(lambda: any("remove your Phone, say it was lost or stolen, and that somebody else could have used it" in x for x in lines(n)), 10)
               or print("  ", lines(n)))
         time.sleep(0.5)
         n.shot("kept-2-not-me.png")
@@ -151,13 +151,14 @@ def main():
         everyone.remove(phone)
         tap(n, "Your devices", nth=-1)
         tap(n, "Remove…")
-        check("before the phone is removed, what it did is said, and what becomes of it if it was lost",
+        tap(n, "It was lost or stolen")
+        check("before the phone is removed, what it did is said, and what becomes of it if somebody might have used it",
               until_true(lambda: any("Phone removed Cy from Garden club. That stays so" in x
-                                     and "Phone handed Barn to Bo. If it was lost, that is undone" in x
+                                     and "Phone handed Barn to Bo. If somebody might have used it, that is undone" in x
                                      for x in lines(n)), 20) or print("  ", lines(n)))
         time.sleep(0.5)
         n.shot("kept-3-before.png")
-        tap(n, "It was lost or stolen")
+        tap(n, "Yes, or I'm not sure")
         check("the phone is removed",
               until_true(lambda: all(d["name"] != "Phone" for d in laptop.ask({"cmd": "status"})["devices"]), 30))
         check("and what became of each is said after",

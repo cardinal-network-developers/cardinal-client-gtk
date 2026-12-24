@@ -915,13 +915,21 @@ clients.md's step 7, and what comes with removing a lost device:
   person presses it. The journal is one line, with the people and past
   names only the old devices noted, marked (`contacts` with `seen`,
   `old_devices`, D258); a space not here yet is reviewed when it arrives.
+- **Keep everything** stands above the spaces where more than one waits
+  here: asked once more, it keeps each as its own button would, leaving out
+  what is marked; one that fails holds up no other, and the page says which
+  is left, and why (D374). What is marked stays marked when the page is
+  drawn again.
 - **Marks in place:** a message `unconfirmed` or `not_theirs` says so in
   its bubble, in spaces.md's words, never hidden (D212, D230); each of the
   person's own awaiting review offers “Not me, from this one on” there (D281).
 - **Removing a device:** Remove… beside each other device on Your devices,
-  as lost or stolen or no longer used; where the service needs the
-  recovery words (error 5) it asks for them; what the removed device added
-  that stays (`keys_added`, `members_added`), and what of its work a
+  as no longer used or as lost or stolen, and then "Could somebody else have
+  used it?", each answer with what follows under it (D374). None is chosen,
+  and closing removes nothing; only "Yes, or I'm not sure" is sent as
+  `lost`. While a removal takes long, the window says that it goes on.
+  Where the service needs the recovery words (error 5) the window asks for
+  them; what the removed device added that stays (`keys_added`, `members_added`), and what of its work a
   successor carried, which stays there, "What Phone wrote in Barn before
   the group moved on stays there: 1 message.", are said in the dialog that
   asks first, from the service's preview (`remove-device` `preview`, D305),
@@ -930,7 +938,8 @@ clients.md's step 7, and what comes with removing a lost device:
   that needs the words first leaves the dialog without it.
 - **The way to the conversation:** a relationship's space leads to the
   contact the service names (`who`, D300), never by name alone.
-- **Whom you guard:** after a lost device's removal, on the removing device
+- **Whom you guard:** after a "No", said by the window with what was removed;
+  otherwise after a lost device's removal, on the removing device
   only, the service's words, first under People you guard and as a card
   above the chats until OK (`lost_held_words`, D247, D259).
 - **What waits:** a group change of a lost device that no other vouched for
@@ -939,7 +948,7 @@ clients.md's step 7, and what comes with removing a lost device:
   `waits`), and first in its space of the review, with Keep and Not me
   (`changes`, sent by `id` in `not_me`). After Not me: "That was undone."
   (D252, D260). The dialog that removes a device says what it changed, and
-  what becomes of that if it was lost, and again after (`kept_changes`,
+  what becomes of that if somebody might have used it, and again after (`kept_changes`,
   `waiting_changes`, `kept_members`).
 
 ## Tests
@@ -1132,6 +1141,9 @@ clients.md's step 7, and what comes with removing a lost device:
     scripts/moving.py      # Details says Suite 1 and offers the move, asks first; Move moves
                            # Bo's conversation and Shore to suite 2, both services; the divider
                            # after the last message, then between the parts; Dock, Bo's, no move
+    scripts/could_somebody.py  # a phone nobody else could have used: cut off while it is on,
+                           # nothing to review, what comes later asked about; a tablet somebody
+                           # might have used, and Keep everything, with one refused (D374)
     scripts/kept.py        # what a lost phone did in three groups: said before it is removed and
                            # after; Undo, Take them out and OK above the chats; Barn handed on,
                            # asked about before and after the loss, and given to Bo on her word

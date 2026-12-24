@@ -566,8 +566,8 @@ pub fn says(n: u8, sheet: bool) -> &'static str {
         }
         (5, true) => {
             "Your other devices are still yours, and each goes on receiving everything. Remove \
-             any that was lost or stolen: the last things it wrote are then set aside until you \
-             say it was you. Nothing is lost."
+             any that was lost or stolen: you are then asked whether somebody else could have \
+             used it."
         }
         (6, _) => {
             "Your contacts' devices don't know this one yet. Send each an invitation, by \
