@@ -85,6 +85,8 @@ pub struct Apps {
     want: RefCell<Option<(Id, String)>>,
     /// The space that is open, and what is in it.
     open: RefCell<Option<Place>>,
+    /// Whom what was written in it has not reached yet, in words.
+    waits: RefCell<String>,
     session: RefCell<Option<Session>>,
     /// The part of the screen there are boxes for, from and to.
     near: Cell<(i32, i32)>,
@@ -261,6 +263,7 @@ impl Apps {
             can: Default::default(),
             want: Default::default(),
             open: Default::default(),
+            waits: Default::default(),
             session: Default::default(),
             near: Default::default(),
             asked: Default::default(),
@@ -646,6 +649,10 @@ impl Apps {
                 self.with(|s| s.members = all);
                 self.draw_soon();
             }
+            News::Waits(whom) => {
+                self.waits.replace(whom);
+                self.frame(self.opened().is_some());
+            }
             News::Look { look, mine } => {
                 self.with(|s| {
                     s.brings(look);
@@ -706,7 +713,8 @@ impl Apps {
                 // unless the person has gone on to something else
                 let words = if self.open.borrow().as_ref().is_some_and(|p| p.id == of)
                     && self.opened().is_none()
-                    && self.dialog.borrow().upgrade().is_none()
+                    // one that is closed may still be held by somebody
+                    && !self.dialog.borrow().upgrade().is_some_and(|d| d.is_mapped())
                 {
                     self.want.replace(Some((space, String::new())));
                     short
@@ -1252,7 +1260,11 @@ impl Apps {
         }));
         self.title.set_title(open.as_ref().map_or("", |p| &p.name));
         self.title
-            .set_subtitle(&open.as_ref().map(Place::under).unwrap_or_default());
+            .set_subtitle(&match self.waits.borrow().as_str() {
+                "" => open.as_ref().map(Place::under).unwrap_or_default(),
+                whom if open.is_some() => whom.to_owned(),
+                _ => String::new(),
+            });
         self.more.set_visible(open.is_some());
         self.seek.set_visible(open.is_some() && !one);
         if open.is_none() {

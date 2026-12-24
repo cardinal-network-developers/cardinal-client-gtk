@@ -204,6 +204,20 @@ def main():
         Asked(a, "Share Saturday").answer("rest-10-again", "Cancel")
         a.find("Candles")
 
+        step("Ben's device is off: whom a tick waits for is said, and no longer once he has it")
+        ben.stop()
+        a.tap("Bananas", "check box")
+        t = time.time()
+        a.find("Waiting to reach Ben", secs=30)
+        print(f"    said {time.time() - t:.0f} s later")
+        time.sleep(0.3)
+        a.shot("rest-10-waiting")
+        ben.serve()
+        t = time.time()
+        until(lambda: not a.has("Waiting to reach Ben"), "he has it", 90)
+        print(f"    and {time.time() - t:.0f} s after his device was on again, no longer")
+        b = Program(ben, "shopping")
+
         step("an icon of its own: it opens it, in the window that is there")
         pick(a, ICON)
         entry = until(lambda: next(iter((ana.home / "data/applications").glob("*space-*.desktop")), None), "the icon")
@@ -218,9 +232,10 @@ def main():
 
         step("on the page of the one it is shared with, to open")
         a.tap("“Ben”, your contact")
-        time.sleep(1)  # where it is wide enough, Details is beside it
+        time.sleep(1)
+        a.tap("Details", "toggle button")
+        time.sleep(1)
         a.find("Saturday", "list item")
-        time.sleep(0.5)
         a.shot("rest-11-person")
         a.tap("Saturday", "list item")
         a.find("Candles")
@@ -232,10 +247,10 @@ def main():
         got = items(a)
         assert DELETE in got and WHO not in got, got
         pick(a, DELETE)
-        Asked(a, "Delete Saturday?").answer("rest-13-delete", "Cancel")
+        Asked(a, "Delete Saturday (copy)?").answer("rest-13-delete", "Cancel")
         a.find("Candles")
         pick(a, DELETE)
-        Asked(a, "Delete Saturday?").answer("rest-14-delete", "Delete")
+        Asked(a, "Delete Saturday (copy)?").answer("rest-14-delete", "Delete")
         a.find("Saturday", "list item")
         a.shot("rest-15-deleted")
 

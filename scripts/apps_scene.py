@@ -162,7 +162,7 @@ class Window:
             on_bar = role in ("button", "toggle button", "entry") and y < top
             if top <= y <= foot or on_bar or x > self.at[0] + self.size[0] - 80 and y > foot:
                 break
-            xdo("mousemove", self.at[0] + self.size[0] // 2, self.at[1] + 300, "click", 5 if y > foot else 4)
+            xdo("mousemove", x if role == "list item" else self.at[0] + self.size[0] // 2, self.at[1] + 300, "click", 5 if y > foot else 4)
             time.sleep(0.25)
         return x, y
 
