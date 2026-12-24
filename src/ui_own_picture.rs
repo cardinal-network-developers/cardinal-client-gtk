@@ -96,17 +96,14 @@ pub(super) async fn load(ui: &Rc<Ui>) {
     ui.devices.picture.row.set_visible(mine.is_ok());
     ui.devices.picture.beneath.set_visible(mine.is_ok());
     let now = mine.ok().and_then(|m| m.picture);
-    let mut st = ui.state.borrow_mut();
-    if st.my_picture == now {
+    if ui.state.borrow().my_picture == now {
         return;
     }
-    st.my_picture = now;
-    // Who is in a group is drawn again only where that changes, and this is
-    // no part of what the service says of it.
+    ui.state.borrow_mut().my_picture = now;
+    // Who is in a group, or in a thing, is drawn again only where that
+    // changes, and this is no part of what the service says of it.
     *ui.chat.members_drawn.borrow_mut() = None;
-    if let Some(open) = st.app_members_open.as_mut() {
-        open.drawn = None;
-    }
+    allowed_ui::draw_again(ui);
 }
 
 pub(super) fn draw(ui: &Rc<Ui>, name: &str) {

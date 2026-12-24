@@ -122,6 +122,14 @@ pub(super) async fn load(ui: &Rc<Ui>, reviews: u64) {
     }
 }
 
+/// Draws the pages open over the first one again, whatever is on them.
+pub(super) fn draw_again(ui: &Rc<Ui>) {
+    for o in ui.settings.allowed.open.borrow().iter() {
+        *o.drawn.borrow_mut() = None;
+    }
+    redraw(ui);
+}
+
 /// Draws what changed, on the first page and on those over it. One whose
 /// program, or whose thing, is gone closes.
 fn redraw(ui: &Rc<Ui>) {
