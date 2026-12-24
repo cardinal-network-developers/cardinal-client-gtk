@@ -11,6 +11,7 @@ mod bring;
 mod chosen;
 mod clock;
 mod fields;
+mod folder;
 mod hands;
 mod paint;
 pub mod pin;
@@ -122,6 +123,8 @@ pub struct Apps {
     awake: work::Awake,
     /// Pages on their way into a space.
     bringing: bring::Bringing,
+    /// The same for a folder of them.
+    foldering: folder::Foldering,
 }
 
 fn clear(b: &gtk::Box) {
@@ -162,6 +165,7 @@ impl Apps {
             &[
                 ("Add to this…", "apps.add-here"),
                 ("Bring in from a PDF or photos…", "apps.bring"),
+                ("Bring in a whole folder…", "apps.folder"),
                 ("Clear finished", "apps.clear"),
                 ("Undo", "apps.undo"),
                 ("Start again", "apps.afresh"),
@@ -304,6 +308,7 @@ impl Apps {
             rested: Default::default(),
             awake: Default::default(),
             bringing: Default::default(),
+            foldering: Default::default(),
         });
         w.actions();
         hands::on(&w);
@@ -445,6 +450,7 @@ impl Apps {
         add("add", Box::new(|w| w.adding()));
         add("add-here", Box::new(|w| w.adding()));
         add("bring", Box::new(bring::begin));
+        add("folder", Box::new(folder::begin));
         add(
             "afresh",
             Box::new(|w| {
@@ -746,6 +752,7 @@ impl Apps {
                             if me.with(|s| s.saw(&file, false)) == Some(true) {
                                 me.draw_soon();
                             }
+                            me.was_had(&file);
                         }
                     }
                 });
@@ -754,6 +761,16 @@ impl Apps {
                 if let Some(path) = path {
                     crate::copies::wrote(&path);
                     (self.wants)(Wants::Open(path));
+                }
+            }
+            News::NoPicture { file, why } => {
+                let words = self.open.borrow().as_ref().map(|p| p.not_had(&why));
+                if let Some(words) =
+                    words.filter(|_| !self.stage.pictures.borrow().contains_key(&file))
+                {
+                    self.awake.missing(&file, &words);
+                    self.stage.away.borrow_mut().insert(file.clone(), words);
+                    self.redraw(&file);
                 }
             }
             News::Put { ticket, file } => {
@@ -811,6 +828,9 @@ impl Apps {
                 glib::timeout_add_seconds_local_once(3, move || {
                     let Some(me) = me.upgrade() else { return };
                     me.service.replace(Some(Service::start(me.way.clone())));
+                    // what was asked for is asked for anew
+                    me.asked.borrow_mut().clear();
+                    me.stage.away.borrow_mut().clear();
                     let place = me.open.borrow().clone();
                     if let Some((space, app)) = place.and_then(|p| Some((p.id, p.app?))) {
                         me.ask(Do::Open { space, app });
@@ -825,13 +845,41 @@ impl Apps {
             self.draw_soon();
         }
         self.stage.pictures.borrow_mut().insert(file.clone(), t);
+        self.was_had(&file);
+    }
+
+    /// One is here: nothing is said in its place any more, and where it could
+    /// not be had before, the others may be here now too.
+    fn was_had(&self, file: &str) {
+        let was = self.stage.away.borrow_mut().remove(file);
+        self.redraw(file);
+        if was.is_some() {
+            let others: Vec<Id> = self.stage.away.borrow().keys().cloned().collect();
+            others.iter().for_each(|f| self.again(f));
+        }
+    }
+
+    /// Looks once more for a picture that could not be had.
+    pub fn again(&self, file: &str) {
+        match self.stage.away.borrow_mut().get_mut(file) {
+            Some(words) if !words.is_empty() => words.clear(),
+            _ => return,
+        }
+        self.redraw(file);
+        if let (Some(p), Some(s)) = (self.open.borrow().as_ref(), self.service.borrow().as_ref()) {
+            s.picture(&p.id, file);
+        }
+    }
+
+    /// Draws a picture anew wherever it is.
+    fn redraw(&self, file: &str) {
         if let Some(r) = self.root.borrow().as_ref() {
             let has = |n: &look::Node| match &n.is {
                 look::Is::Picture { file: f, .. } => *f == file,
                 look::Is::Box(b) => b.behind.as_ref().is_some_and(|b| b.file == file),
                 _ => false,
             };
-            r.down(&has).iter().for_each(|b| b.queue_draw());
+            r.down(&has).iter().for_each(|b| b.pictured());
         }
     }
 
@@ -912,6 +960,7 @@ impl Apps {
         session.view.unfolded = self.way.unfolded(&p);
         self.session.replace(Some(session));
         self.asked.borrow_mut().clear();
+        self.stage.away.borrow_mut().clear();
         self.ask(Do::Open {
             space: p.id.clone(),
             app,
@@ -1047,7 +1096,10 @@ impl Apps {
                 .selection_mode(gtk::SelectionMode::None)
                 .css_classes(["boxed-list"])
                 .build();
-            if let Some(r) = bring::waits(self) {
+            for r in [bring::waits(self), folder::waits(self)]
+                .into_iter()
+                .flatten()
+            {
                 list.append(&r);
                 rows.push(r);
             }
@@ -1099,6 +1151,7 @@ impl Apps {
             "afresh",
             "another",
             "bring",
+            "folder",
         ]
         .iter()
         .for_each(|a| self.enable(a, false));
@@ -1433,6 +1486,7 @@ impl Apps {
         self.enable("another", one.is_some() && space.another().is_some());
         let brings = place.app.as_ref().is_some_and(|a| opens::brings(a));
         self.enable("bring", !opened && space.change && brings);
+        self.enable("folder", !opened && space.change && brings);
         if let Some(a) = &s.add {
             let edge = if space.view.width >= 760.0 { 30 } else { 18 };
             self.add.set_halign(match a.at {
@@ -1700,7 +1754,14 @@ impl Apps {
                 does: look::Does::Here,
             } => return work::here(self, thing.clone(), *field),
             Tap::Change { .. } if page.is_some() => {
-                return work::large(self, &page.unwrap_or_default())
+                let file = page.unwrap_or_default();
+                // what is not there is looked for, and not looked at
+                let away = self.stage.away.borrow().contains_key(&file);
+                return if away {
+                    self.again(&file)
+                } else {
+                    work::large(self, &file)
+                };
             }
             Tap::Tick { on, .. } => {
                 b.ticked(*on);

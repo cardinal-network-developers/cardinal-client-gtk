@@ -2,7 +2,7 @@
 
 use super::boxes::Bx;
 use gtk::prelude::*;
-use gtk::{gdk, graphene, gsk};
+use gtk::{gdk, graphene, gsk, pango};
 use look::{Colour, Face, Is, Line, Side};
 
 pub fn rgba(c: Colour) -> gdk::RGBA {
@@ -79,6 +79,9 @@ pub fn bx(b: &Bx, s: &gtk::Snapshot) {
                 s.push_rounded_clip(&round(all, w.min(h) / 2.0));
             }
             picture(b, s, file, all, n.fill);
+            if !*circle {
+                away(b, s, file, all, &n);
+            }
             if *circle {
                 s.pop();
             }
@@ -374,6 +377,61 @@ fn picture(b: &Bx, s: &gtk::Snapshot, file: &str, r: graphene::Rect, wait: Optio
         ),
     );
     s.pop();
+}
+
+/// Said in the place of a picture that could not be had, beside why.
+pub const AGAIN: &str = "Try again";
+pub const LOOKING: &str = "Looking for it…";
+/// All that is said where the picture is small.
+const SHORT: &str = "Not here now";
+
+/// In the place of a picture that could not be had: that, and that a click
+/// looks once more; in short where there is little room, and not at all where
+/// there is none.
+fn away(b: &Bx, s: &gtk::Snapshot, file: &str, r: graphene::Rect, n: &look::Node) {
+    let stage = b.stage();
+    let away = stage.away.borrow();
+    let Some(why) = away.get(file) else { return };
+    if stage.pictures.borrow().contains_key(file) || r.width() < 100.0 {
+        return;
+    }
+    let small = r.width() < 240.0;
+    let wide = (r.width() - if small { 16.0 } else { 40.0 }).min(420.0);
+    let laid = |words: &str| {
+        let (mut words, all) = (String::from(words), pango::AttrList::new());
+        if small {
+            all.insert(pango::AttrFloat::new_scale(0.85));
+        }
+        if !why.is_empty() && matches!(n.tap, Some(look::Tap::Change { .. })) {
+            let mut bold = pango::AttrInt::new_weight(pango::Weight::Bold);
+            bold.set_start_index(words.len() as u32);
+            all.insert(bold);
+            words += "\n\n";
+            words += AGAIN;
+        }
+        let l = b.create_pango_layout(Some(&words));
+        l.set_width(wide as i32 * pango::SCALE);
+        l.set_alignment(pango::Alignment::Center);
+        l.set_attributes(Some(&all));
+        let high = l.pixel_size().1 as f32;
+        (high <= r.height() - 12.0).then_some((l, high))
+    };
+    let had = match why.is_empty() {
+        true => laid(LOOKING),
+        false => laid(why).or_else(|| laid(SHORT)),
+    };
+    let Some((l, high)) = had else { return };
+    let paper = rgba(n.fill.unwrap_or(stage.paper.get()));
+    let light = 0.3 * paper.red() + 0.6 * paper.green() + 0.1 * paper.blue();
+    let ink = if light > 0.6 { 0.0 } else { 1.0 };
+    s.save();
+    // a page is taller than the window: not in its middle, but where it is seen
+    s.translate(&graphene::Point::new(
+        r.x() + (r.width() - wide) / 2.0,
+        r.y() + ((r.height() - high) / 2.0).min(120.0),
+    ));
+    s.append_layout(&l, &gdk::RGBA::new(ink, ink, ink, 0.8));
+    s.restore();
 }
 
 /// The longer side of a picture on a screen.

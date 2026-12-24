@@ -26,8 +26,9 @@ pub struct Awake {
     win: RefCell<glib::WeakRef<adw::ApplicationWindow>>,
     /// How each page was looked at last: how much larger, and where.
     zooms: RefCell<HashMap<Id, (f64, f64, f64)>>,
-    /// The page that is looked at by itself, and where it is shown.
-    large: RefCell<Option<(Id, gtk::Picture)>>,
+    /// The page that is looked at by itself, where it is shown, and what is
+    /// said there where it could not be had.
+    large: RefCell<Option<(Id, gtk::Picture, adw::StatusPage)>>,
 }
 
 impl Awake {
@@ -82,9 +83,10 @@ impl Awake {
 
     /// Takes a picture that is wanted as large as it is.
     pub fn pictured(&self, file: &str, bytes: &glib::Bytes) {
-        let Some((_, p)) = self.large.borrow().clone().filter(|l| l.0 == file) else {
+        let Some((_, p, not)) = self.large.borrow().clone().filter(|l| l.0 == file) else {
             return;
         };
+        not.set_visible(false);
         let bytes = bytes.clone();
         glib::spawn_future_local(async move {
             let made = gtk::gio::spawn_blocking(move || super::paint::texture(&bytes, 4000));
@@ -92,6 +94,14 @@ impl Awake {
                 p.set_paintable(Some(&t));
             }
         });
+    }
+
+    /// One that is looked at by itself could not be had.
+    pub fn missing(&self, file: &str, words: &str) {
+        if let Some((_, _, not)) = self.large.borrow().as_ref().filter(|l| l.0 == file) {
+            not.set_description(Some(&glib::markup_escape_text(words)));
+            not.set_visible(true);
+        }
     }
 }
 
@@ -243,7 +253,26 @@ pub fn large(w: &Rc<Apps>, file: &str) {
     }
     let view = adw::ToolbarView::new();
     view.add_top_bar(&bar);
-    view.set_content(Some(&scroll));
+    // over it, while it is not there
+    let again = gtk::Button::builder()
+        .label(super::paint::AGAIN)
+        .halign(gtk::Align::Center)
+        .css_classes(["pill"])
+        .build();
+    let not = adw::StatusPage::builder()
+        .child(&again)
+        .visible(false)
+        .build();
+    let (me, f, n) = (Rc::downgrade(w), file.to_owned(), not.clone());
+    again.connect_clicked(move |_| {
+        n.set_visible(false);
+        if let Some(me) = me.upgrade() {
+            me.again(&f);
+        }
+    });
+    let over = gtk::Overlay::builder().child(&scroll).build();
+    over.add_overlay(&not);
+    view.set_content(Some(&over));
     let d = small("The page", &gtk::Box::default());
     d.set_child(Some(&view));
     d.set_content_width(1400);
@@ -256,7 +285,7 @@ pub fn large(w: &Rc<Apps>, file: &str) {
         let at = (z.get(), s.hadjustment().value(), s.vadjustment().value());
         me.awake.zooms.borrow_mut().insert(f.clone(), at);
     });
-    w.awake.large.replace(Some((file.to_owned(), p)));
+    w.awake.large.replace(Some((file.to_owned(), p, not)));
     if let (Some(p), Some(s)) = (w.open.borrow().as_ref(), w.service.borrow().as_ref()) {
         s.picture(&p.id, file);
     }
