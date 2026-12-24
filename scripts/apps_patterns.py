@@ -151,6 +151,7 @@ def main():
         step("a page that is on a device which can't be reached now")
         away = "on another device, which can't be reached now."
         ben.proc.send_signal(signal.SIGSTOP)
+        ana.without_files()
         down(a, "The whole pattern")
         down(a, "The pages")
         down(a, "Page 2", tap=False)
