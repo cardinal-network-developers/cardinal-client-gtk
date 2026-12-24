@@ -376,13 +376,19 @@ fn picture(b: &Bx, s: &gtk::Snapshot, file: &str, r: graphene::Rect, wait: Optio
     s.pop();
 }
 
-/// A picture as a screen needs it: turned as the camera said, and no larger than one.
-pub fn texture(bytes: &[u8]) -> Option<gdk::Texture> {
+/// The longer side of a picture on a screen.
+pub const SCREEN: i32 = 1600;
+
+/// A picture turned as the camera said, its longer side no longer than this.
+pub fn texture(bytes: &[u8], most: i32) -> Option<gdk::Texture> {
+    pixbuf(bytes, most).map(|p| gdk::Texture::for_pixbuf(&p))
+}
+
+pub fn pixbuf(bytes: &[u8], most: i32) -> Option<gtk::gdk_pixbuf::Pixbuf> {
     use gtk::gdk_pixbuf::{prelude::*, PixbufLoader};
-    const MOST: i32 = 1600;
     let l = PixbufLoader::new();
-    l.connect_size_prepared(|l, w, h| {
-        let part = MOST as f32 / w.max(h) as f32;
+    l.connect_size_prepared(move |l, w, h| {
+        let part = most as f32 / w.max(h) as f32;
         if part < 1.0 {
             l.set_size((w as f32 * part) as i32, (h as f32 * part) as i32);
         }
@@ -390,7 +396,5 @@ pub fn texture(bytes: &[u8]) -> Option<gdk::Texture> {
     l.write(bytes).ok()?;
     l.close().ok()?;
     let p = l.pixbuf()?;
-    Some(gdk::Texture::for_pixbuf(
-        &p.apply_embedded_orientation().unwrap_or(p),
-    ))
+    Some(p.apply_embedded_orientation().unwrap_or(p))
 }

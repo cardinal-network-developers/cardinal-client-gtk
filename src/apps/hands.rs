@@ -2,7 +2,7 @@
 //! of each gesture for the whole screen, and the box under it is asked what it
 //! stands for.
 
-use super::boxes::{Bx, Held};
+use super::boxes::{is_band, Bx, Held};
 use super::Apps;
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib, graphene};
@@ -20,6 +20,9 @@ fn at(w: &Apps, x: f64, y: f64) -> Option<Bx> {
         .downcast_ref::<Bx>()
         .cloned()
         .or_else(|| found.ancestor(Bx::static_type()).and_downcast())?;
+    if let Some(all) = b.up(|n| n.tap.is_some()).filter(|b| is_band(&b.node())) {
+        return Some(all);
+    }
     // a tick is small, and a thumb is not
     let point = graphene::Point::new(x as f32, y as f32);
     if let Some(line) = b.up(|n| n.thing.is_some()) {
@@ -215,6 +218,10 @@ fn drag(w: &Rc<Apps>) {
         let Some(line) = at(&me, x, y).and_then(|b| b.up(|n| n.thing.is_some())) else {
             return;
         };
+        // a hand resting where a row is ticked is to do nothing else
+        if !line.down(&is_band).is_empty() || line.up(is_band).is_some() {
+            return;
+        }
         let Some(list) = line.parent().and_downcast::<Bx>() else {
             return;
         };
@@ -255,6 +262,10 @@ fn drag(w: &Rc<Apps>) {
             let down = dy.abs() >= dx.abs();
             // beside others, a thing is moved whichever way it goes, and not put aside
             let up = down || grid;
+            if !up && me.with(|s| s.at_work()) == Some(true) {
+                *slot = None;
+                return;
+            }
             // a finger that goes up and down turns the page
             let finger = g
                 .device()

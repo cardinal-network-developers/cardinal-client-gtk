@@ -7,11 +7,13 @@
 //! window, and asks there what is asked of the person about a space.
 
 mod boxes;
+mod bring;
 mod hands;
 mod paint;
 pub mod pin;
 mod sheet;
 mod style;
+mod work;
 mod wrap;
 
 use adw::prelude::*;
@@ -20,7 +22,7 @@ use gtk::{gio, glib};
 use look::{AddAt, Did, Id, Room, Screen, Session, Tap};
 use opens::{App, Can, Do, News, Place, Question, Service, Way};
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -28,6 +30,9 @@ use style::Sheet;
 
 /// How long a tick is seen before its line goes.
 const LINGER: Duration = Duration::from_millis(280);
+
+/// So soon after a band was tapped it is not tapped again.
+const REST: Duration = Duration::from_millis(450);
 
 /// What the rest of the window does for this.
 pub enum Wants {
@@ -100,8 +105,14 @@ pub struct Apps {
     undo_toast: RefCell<Option<adw::Toast>>,
     /// A sheet of this page's own, while one is up.
     dialog: RefCell<glib::WeakRef<adw::Dialog>>,
-    /// Where the space was scrolled to, to come back to from one thing in it.
-    home_at: Cell<f64>,
+    /// Where the space, and what is open of it, was scrolled to, to come back to.
+    left_at: RefCell<HashMap<Option<Id>, f64>>,
+    /// When something that ticks was tapped last: a second tap of a tired hand
+    /// is not taken.
+    rested: Cell<Option<Instant>>,
+    awake: work::Awake,
+    /// Pages on their way into a space.
+    bringing: bring::Bringing,
 }
 
 fn clear(b: &gtk::Box) {
@@ -140,8 +151,12 @@ impl Apps {
         // each only where there is something to clear, to undo, to send, and so on
         let parts: [&[(&str, &str)]; 4] = [
             &[
+                ("Add to this…", "apps.add-here"),
+                ("Bring in from a PDF or photos…", "apps.bring"),
                 ("Clear finished", "apps.clear"),
                 ("Undo", "apps.undo"),
+                ("Start again", "apps.afresh"),
+                ("Another one", "apps.another"),
                 ("Delete this", "apps.delete-open"),
             ],
             &[
@@ -276,7 +291,10 @@ impl Apps {
             drawing: Default::default(),
             undo_toast: Default::default(),
             dialog: Default::default(),
-            home_at: Default::default(),
+            left_at: Default::default(),
+            rested: Default::default(),
+            awake: Default::default(),
+            bringing: Default::default(),
         });
         w.actions();
         hands::on(&w);
@@ -416,6 +434,17 @@ impl Apps {
             self.actions.add_action(&a);
         };
         add("add", Box::new(|w| w.adding()));
+        add("add-here", Box::new(|w| w.adding()));
+        add("bring", Box::new(bring::begin));
+        add(
+            "afresh",
+            Box::new(|w| {
+                if let Some(id) = w.opened() {
+                    w.act(|s| s.start_again(&id));
+                }
+            }),
+        );
+        add("another", Box::new(work::another));
         add("back", Box::new(|w| w.up()));
         add("new", Box::new(|w| w.starting()));
         add("find", Box::new(|w| w.finding(!w.seeks())));
@@ -675,6 +704,7 @@ impl Apps {
             } => {
                 self.with(|s| s.told(whole, now, gone, done));
                 self.draw(true);
+                bring::seen(self);
             }
             News::Refused { write, why } => {
                 if self.open.borrow().is_some() {
@@ -684,9 +714,11 @@ impl Apps {
                 }
             }
             News::Picture { file, bytes } => {
+                let bytes = glib::Bytes::from_owned(bytes);
+                self.awake.pictured(&file, &bytes);
                 let me = self.clone();
                 glib::spawn_future_local(async move {
-                    match gio::spawn_blocking(move || paint::texture(&bytes)).await {
+                    match gio::spawn_blocking(move || paint::texture(&bytes, paint::SCREEN)).await {
                         Ok(Some(t)) => me.pictured(file, t),
                         _ => me.say(
                             "A picture could not be shown: it is of no kind this computer knows.",
@@ -739,6 +771,9 @@ impl Apps {
                 }
             }
             News::Said(words) => self.say(&words),
+            n @ (News::Bringing(..) | News::Brought { .. } | News::NotBrought(_)) => {
+                bring::heard(self, n)
+            }
             // the window says so itself; it is started again by the desktop, or
             // by the person
             News::Lost(_) => {
@@ -840,8 +875,9 @@ impl Apps {
             self.looks.append_item(&item);
         }
         let look = self.way.picked(&p).map(str::to_owned);
-        self.session
-            .replace(Some(Session::new(app.doc.clone(), app.look.clone(), look)));
+        let mut session = Session::new(app.doc.clone(), app.look.clone(), look);
+        session.view.unfolded = self.way.unfolded(&p);
+        self.session.replace(Some(session));
         self.asked.borrow_mut().clear();
         self.ask(Do::Open {
             space: p.id.clone(),
@@ -866,7 +902,8 @@ impl Apps {
         self.seeking(false);
         clear(&self.holder);
         self.root.replace(None);
-        self.home_at.set(0.0);
+        self.left_at.borrow_mut().clear();
+        self.awake.rest();
         self.scroll.vadjustment().set_value(0.0);
     }
 
@@ -876,7 +913,7 @@ impl Apps {
         if self.seeks() {
             self.finding(false);
         } else if self.opened().is_some() {
-            self.go(None);
+            self.go(self.with(|s| s.up()).flatten());
         } else if self.open.borrow().is_some() {
             self.leave();
             self.want.replace(None);
@@ -963,6 +1000,10 @@ impl Apps {
                 .selection_mode(gtk::SelectionMode::None)
                 .css_classes(["boxed-list"])
                 .build();
+            if let Some(r) = bring::waits(self) {
+                list.append(&r);
+                rows.push(r);
+            }
             for p in &all {
                 let r = row(p.app.as_deref(), &p.name, &p.under());
                 r.set_widget_name(&p.id);
@@ -1007,6 +1048,10 @@ impl Apps {
             "change-open",
             "copy",
             "add",
+            "add-here",
+            "afresh",
+            "another",
+            "bring",
         ]
         .iter()
         .for_each(|a| self.enable(a, false));
@@ -1200,8 +1245,10 @@ impl Apps {
             self.stage.move_next();
         }
         self.around(session, screen);
+        let work = session.at_work();
         drop(held);
         self.show();
+        self.awake.set(&self.win, work);
     }
 
     /// Has boxes for what is near the part of the screen that is seen, and
@@ -1331,7 +1378,15 @@ impl Apps {
             self.pinned(&place);
         }
         self.enable("add", s.add.is_some());
-        self.add.set_visible(s.add.is_some());
+        // where a hand ticks, it is in the menu
+        let work = space.at_work();
+        self.add.set_visible(s.add.is_some() && !work);
+        self.enable("add-here", s.add.is_some() && work);
+        let one = space.view.opened.as_ref().filter(|_| work && space.change);
+        self.enable("afresh", one.is_some_and(|id| space.ticked(id) > 0));
+        self.enable("another", one.is_some() && space.another().is_some());
+        let brings = place.app.as_ref().is_some_and(|a| opens::brings(a));
+        self.enable("bring", !opened && space.change && brings);
         if let Some(a) = &s.add {
             let edge = if space.view.width >= 760.0 { 30 } else { 18 };
             self.add.set_halign(match a.at {
@@ -1442,11 +1497,12 @@ impl Apps {
             return;
         }
         let at = self.scroll.vadjustment();
-        if was.is_none() {
-            self.home_at.set(at.value());
-        }
         self.finding(false);
-        let back = to.is_none();
+        let back = to.is_none() || to == self.with(|s| s.up()).flatten();
+        if !back {
+            self.left_at.borrow_mut().insert(was.clone(), at.value());
+        }
+        let left = self.left_at.borrow_mut().remove(&to);
         self.with(|s| s.view.opened = to);
         // another screen, and not this one changed
         clear(&self.holder);
@@ -1456,7 +1512,7 @@ impl Apps {
             let target = adw::PropertyAnimationTarget::new(&self.holder, "opacity");
             adw::TimedAnimation::new(&self.holder, 0.0, 1.0, 160, target).play();
         }
-        let (me, to) = (self.clone(), if back { self.home_at.get() } else { 0.0 });
+        let (me, to) = (self.clone(), left.filter(|_| back).unwrap_or_default());
         // once it has been laid out, and so is as long as it was
         self.holder.add_tick_callback(move |_, _| {
             at.set_value(to);
@@ -1520,7 +1576,28 @@ impl Apps {
     }
 
     pub fn do_tap(self: &Rc<Self>, b: &Bx, tap: Tap) {
+        if boxes::is_band(&b.node()) {
+            let now = Instant::now();
+            let last = self.rested.get();
+            if last.is_some_and(|r| now.duration_since(r) < REST) {
+                return;
+            }
+            self.rested.set(Some(now));
+        }
+        self.awake.stirred();
+        let page = match &b.node().is {
+            look::Is::Picture { file, .. } => Some(file.clone()),
+            _ => None,
+        };
         match &tap {
+            Tap::Do {
+                thing,
+                field,
+                does: look::Does::Here,
+            } => return work::here(self, thing.clone(), *field),
+            Tap::Change { .. } if page.is_some() => {
+                return work::large(self, &page.unwrap_or_default())
+            }
             Tap::Tick { on, .. } => {
                 b.ticked(*on);
                 if self.animated() {
@@ -1536,6 +1613,9 @@ impl Apps {
             _ => {}
         }
         self.act(|s| s.tap(&tap));
+        if let (Tap::Fold { .. }, Some(p)) = (&tap, self.open.borrow().as_ref()) {
+            self.with(|s| self.way.keep_unfolded(p, &s.view.unfolded));
+        }
     }
 }
 
