@@ -179,7 +179,7 @@ def keeping(root, log, ana, ben, prog, suppers, bens):
           and shows("Keep it", MAIN))
     shot("gtk-give-7-came.png")
     tap("Keep it", MAIN)
-    check("Keep it keeps it: In Suppers", says("In Suppers", MAIN, 40))
+    check("Keep it keeps it: In Suppers", shows("In Suppers", MAIN, 40))
     shot("gtk-give-8-kept.png")
     tap("In Suppers", MAIN)
     check("with no program here, it opens in the window", shows("All apps", MAIN, 20))
