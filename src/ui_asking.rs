@@ -46,6 +46,8 @@ pub(super) struct Form {
     ready: Cell<bool>,
     read: Cell<bool>,
     busy: Cell<bool>,
+    /// The service has been told what the person said.
+    answered: Cell<bool>,
 }
 
 impl Form {
@@ -107,6 +109,7 @@ impl Form {
             ready: Cell::new(false),
             read: Cell::new(over),
             busy: Cell::new(false),
+            answered: Cell::new(false),
         });
         let f = Rc::downgrade(&form);
         glib::timeout_add_local_once(NOT_YET, move || {
@@ -217,10 +220,14 @@ fn open(ui: &Rc<Ui>, q: &iface::AppQuestion, list: &[Conversation]) {
         share_window(ui, q, list)
     };
     let id = q.id;
-    let u = ui.clone();
+    let (u, own) = (ui.clone(), programs::their_own(q));
     let win = asked.form.win.clone();
     win.connect_close_request(move |_| {
-        u.state.borrow_mut().asking.remove(&id);
+        let open = u.state.borrow_mut().asking.remove(&id);
+        // What the person asked themselves does not wait for them.
+        if open.is_some_and(|o| own && !o.form.answered.get() && !o.form.busy.get()) {
+            answer_app(&u, app_answer(id, false, None, &[], None));
+        }
         refresh(&u);
         glib::Propagation::Proceed
     });
@@ -249,6 +256,7 @@ fn answer(
         match r {
             Ok(_) => {
                 f.busy.set(false);
+                f.answered.set(true);
                 f.win.close();
             }
             Err(r) => {
@@ -273,6 +281,7 @@ fn no(ui: &Rc<Ui>, form: &Rc<Form>, id: u64) {
         b.set_sensitive(false);
         answer_app(&u, app_answer(id, false, None, &[], None));
         if let Some(f) = f.upgrade() {
+            f.answered.set(true);
             f.win.close();
         }
     });
@@ -297,6 +306,9 @@ pub(super) fn head(form: &Form, title: &str, says: &[&str]) {
 
 /// Which program asks, last and small, and its file for whoever wants it.
 fn asked_by(form: &Form, q: &iface::AppQuestion) {
+    if programs::their_own(q) {
+        return;
+    }
     let by = words(&programs::asked_by(q), &["dim-label", "caption"]);
     by.set_margin_top(6);
     form.body.append(&by);
@@ -318,7 +330,10 @@ enum Asker {
 /// reached: Cancel, and Delete or Leave. What the service asks back is
 /// asked in the same window, and sent with the next yes.
 fn leave_window(ui: &Rc<Ui>, asker: Asker, leaving: Leaving) -> Open {
-    let over = matches!(asker, Asker::Person(_));
+    let over = match &asker {
+        Asker::Person(_) => true,
+        Asker::Program(q) => programs::their_own(q),
+    };
     let form = Form::new(ui, over, &leaving.title(), leaving.yes());
     form.yes.add_css_class("destructive-action");
     let asker = Rc::new(asker);
@@ -593,7 +608,8 @@ fn share_window(ui: &Rc<Ui>, q: &iface::AppQuestion, list: &[Conversation]) -> O
     let may_share = &*q.asks == "share";
     let may_copy = q.copy.is_some();
     let (nobody, nowhere) = (people.is_empty(), to.is_empty());
-    let form = Form::new(ui, false, &asking::share_title(q), model::APP_SHARE);
+    let own = programs::their_own(q);
+    let form = Form::new(ui, own, &asking::share_title(q), model::APP_SHARE);
     form.yes.add_css_class("suggested-action");
     let holds = q
         .copy
@@ -717,6 +733,9 @@ fn share_window(ui: &Rc<Ui>, q: &iface::AppQuestion, list: &[Conversation]) -> O
         form.ready(true);
         let (u, f) = (ui.clone(), Rc::downgrade(&form));
         form.yes.connect_clicked(move |_| {
+            if let Some(f) = f.upgrade() {
+                f.answered.set(true);
+            }
             answer_app(&u, app_answer(id, false, None, &[], None));
             gio::prelude::ActionGroupExt::activate_action(&u.app, "invite", None);
             if let Some(f) = f.upgrade() {
@@ -811,97 +830,17 @@ fn whom_to_share_with(
 
 // ---- A copy in a conversation ----
 
-/// What opens a kept copy on this device.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(super) struct Opener {
-    /// A program here has the person's things of its application.
-    here: bool,
-    /// The desktop entry it is started by, where one is known.
-    entry: Option<String>,
-}
-
-/// What opens each application's things, by the application.
-pub(super) type Openers = std::collections::HashMap<[u8; 32], Opener>;
-
-/// What opens each application's things on this computer, where the conversation shows a copy that is kept.
-pub(super) async fn openers(ui: &Rc<Ui>, chat: &str, said: &[Message]) -> Openers {
-    let kept = |m: &Message| m.copy.as_ref().is_some_and(|c| c.kept.is_some());
-    if !said.iter().any(kept) {
-        return Openers::new();
-    }
-    let Ok(all) = service::asked(iface::ApprovalsArgs::new()).await else {
-        return Openers::new();
-    };
-    // Looked for once while the conversation is on show: it goes through
-    // everything installed.
-    let mut found = ui.chat.starts.borrow_mut();
-    if found.0 != chat {
-        *found = (chat.to_owned(), Default::default());
-    }
-    let mut entry = |p: &String| {
-        let known = found.1.entry(p.clone());
-        known.or_insert_with(|| starts(p)).clone()
-    };
-    asking::programs_of(&all.approvals)
-        .into_iter()
-        .map(|(app, programs)| {
-            let entry = programs.iter().find_map(&mut entry);
-            (app, Opener { here: true, entry })
-        })
-        .collect()
-}
-
-/// The desktop entry that starts the program at `path`: the one whose
-/// command is that file. Where several are, as of an interpreter that runs
-/// them all, none is known to be it.
-fn starts(path: &str) -> Option<String> {
-    let real = std::fs::canonicalize(path).ok()?;
-    let runs = |a: &gio::AppInfo| {
-        // Its command line and not its `executable`, which some entries
-        // have none of.
-        a.commandline()
-            .and_then(|c| glib::shell_parse_argv(c).ok())
-            .and_then(|c| c.into_iter().next())
-            .and_then(glib::find_program_in_path)
-            .and_then(|p| std::fs::canonicalize(p).ok())
-            .is_some_and(|p| p == real)
-    };
-    let all = gio::AppInfo::all();
-    let mut of = all.iter().filter(|a| a.should_show() && runs(a));
-    match (of.next(), of.next()) {
-        (Some(a), None) => a.id().map(|id| id.to_string()),
-        _ => None,
-    }
-}
-
-fn start(ui: &Rc<Ui>, entry: &str) {
-    let app = gio::AppInfo::all()
-        .into_iter()
-        .find(|a| a.id().is_some_and(|id| id == entry));
-    let started = app.map(|a| a.launch(&[], None::<&gio::AppLaunchContext>));
-    if !matches!(started, Some(Ok(()))) {
-        say(ui, programs::LINK_GONE, None);
-    }
-}
-
-/// What a copy's card is drawn from beside its message: how keeping it
-/// goes, and what opens it here.
-pub(super) type Drawn = (Option<Keeping>, Opener);
-
-pub(super) fn drawn_from(ui: &Ui, m: &Message) -> Option<Drawn> {
-    let c = m.copy.as_ref()?;
-    let opener = ui.chat.openers.borrow().get(&c.application).cloned();
-    Some((
-        ui.state.borrow().keeping.get(&m.id).cloned(),
-        opener.unwrap_or_default(),
-    ))
+/// How keeping a copy goes, which its card is drawn from beside its message.
+pub(super) fn drawn_from(ui: &Ui, m: &Message) -> Option<Keeping> {
+    m.copy.as_ref()?;
+    ui.state.borrow().keeping.get(&m.id).cloned()
 }
 
 /// The card of a copy (D368): what it is of, what it holds, and what can
 /// be done with it. `from` sent it.
 pub(super) fn copy_card(ui: &Rc<Ui>, m: &Message, from: &str) -> Option<gtk::Box> {
     let c = m.copy.as_deref()?;
-    let (keeping, opener) = drawn_from(ui, m)?;
+    let keeping = drawn_from(ui, m);
     let card = column(8);
     card.add_css_class("copy-card");
     let top = row(10);
@@ -943,18 +882,10 @@ pub(super) fn copy_card(ui: &Rc<Ui>, m: &Message, from: &str) -> Option<gtk::Box
         (Offer::Nothing, _) => {}
         (Offer::In(at), _) => {
             let says = asking::kept_in(at);
-            match &opener.entry {
-                Some(entry) => {
-                    let b = button(&says);
-                    let (u, entry) = (ui.clone(), entry.clone());
-                    pressed(&b, &says, Box::new(move || start(&u, &entry)));
-                    card.append(&b);
-                }
-                None => card.append(&words(&says, &[])),
-            }
-            if !opener.here {
-                card.append(&words(&asking::opens_with(from), &["dim-label", "small"]));
-            }
+            let b = button(&says);
+            let (u, at) = (ui.clone(), at.clone());
+            pressed(&b, &says, Box::new(move || apps_ui::kept(&u, &at)));
+            card.append(&b);
         }
         (_, Some(Keeping::Fetching)) => {
             let going = row(8);

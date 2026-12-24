@@ -31,6 +31,8 @@ use cardinal_interface::typed::Reference;
 
 #[path = "ui_allowed.rs"]
 mod allowed_ui;
+#[path = "ui_apps.rs"]
+mod apps_ui;
 #[path = "ui_asking.rs"]
 mod asking_ui;
 #[path = "ui_deleted.rs"]
@@ -41,6 +43,7 @@ mod own_picture_ui;
 mod steps_ui;
 #[path = "ui_storing.rs"]
 pub(crate) mod storing_ui;
+pub use apps_ui::open_space;
 
 /// How long a note stays up.
 const NOTE_FOR: u64 = 7;
@@ -56,6 +59,8 @@ enum View {
     /// A conversation, by the person's id.
     Chat(String),
     Files,
+    /// Applications' spaces: the list of them, or the one that is open.
+    Apps,
     Devices,
     Add,
     /// Network and messages settings.
@@ -475,6 +480,9 @@ struct Chat {
     /// Shared files: the conversation's folder in Files, for a person and
     /// for a group (D88).
     shared_row: adw::ActionRow,
+    /// What of applications' is shared with them, and what that was drawn from.
+    apps_shared: gtk::ListBox,
+    apps_drawn: RefCell<Vec<(String, String, String)>>,
     group_shared_row: adw::ActionRow,
     /// Keeping in touch: a line per direction, and Introduce.
     hosting_rows: gtk::ListBox,
@@ -499,13 +507,8 @@ struct Chat {
     /// message: a letter's subject and a link, with what opens it here
     /// (`basics/links.md`, `basics/mail.md`).
     cards: RefCell<(String, Cards)>,
-    /// What opens the copies kept in it here (D368), by their application;
-    /// and which desktop entry starts each program, as found.
-    openers: RefCell<asking_ui::Openers>,
-    /// What the cards of copies in it were last drawn from, beside their
-    /// messages.
-    copies_drawn: RefCell<Vec<asking_ui::Drawn>>,
-    starts: RefCell<(String, std::collections::HashMap<String, Option<String>>)>,
+    /// How keeping the copies in it went when their cards were last drawn.
+    copies_drawn: RefCell<Vec<crate::asking::Keeping>>,
     moved_end: gtk::Box,
     /// Back to the name they gave themselves.
     clear_name: gtk::Button,
@@ -927,6 +930,9 @@ struct Ui {
     look: RefCell<Option<(glib::JoinHandle<()>, std::time::Instant)>>,
     chat: Chat,
     files: Files,
+    apps: Rc<crate::apps::Apps>,
+    /// Above the page, whose own way back stands there while a space is open.
+    content_head: adw::HeaderBar,
     devices: Devices,
     settings: SettingsPage,
     add: Add,
@@ -2843,6 +2849,12 @@ fn build_chat() -> (adw::OverlaySplitView, Chat) {
     // hero's icon: the folder this conversation shares, in Files.
     let shared_row = shared_files_row();
     person.append(&boxed(&shared_row));
+    let apps_shared = gtk::ListBox::new();
+    apps_shared.set_selection_mode(gtk::SelectionMode::None);
+    apps_shared.add_css_class("boxed-list");
+    apps_shared.update_property(&[Property::Label("Apps you share")]);
+    apps_shared.set_visible(false);
+    person.append(&apps_shared);
 
     // Name and picture.
     let naming = adw::PreferencesGroup::builder()
@@ -3160,6 +3172,8 @@ fn build_chat() -> (adw::OverlaySplitView, Chat) {
         hero_files,
         hero_files_box,
         shared_row,
+        apps_shared,
+        apps_drawn: RefCell::default(),
         group_shared_row,
         hosting_rows,
         details_nav,
@@ -3172,9 +3186,7 @@ fn build_chat() -> (adw::OverlaySplitView, Chat) {
         group_move_suite,
         dividers: RefCell::default(),
         cards: RefCell::default(),
-        openers: RefCell::default(),
         copies_drawn: RefCell::default(),
-        starts: RefCell::default(),
         moved_end,
         clear_name,
         picture,
@@ -4911,6 +4923,7 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
     places.set_selection_mode(gtk::SelectionMode::Single);
     places.add_css_class("navigation-sidebar");
     places.append(&place_row("Files", "folder-symbolic", "files"));
+    places.append(&place_row("Apps", "view-grid-symbolic", "apps"));
     places.append(&place_row("Your devices", "computer-symbolic", "devices"));
     let foot = column(0);
     foot.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
@@ -5180,6 +5193,12 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
     std::mem::forget(app.hold());
     notices::ensure_desktop_entry(crate::APP_ID);
 
+    let apps = apps_ui::make(&window);
+    stack.add_named(&apps.page, Some("apps"));
+    header_title.add_named(&apps.head, Some("apps"));
+    content_head.pack_start(&apps.back);
+    content_head.pack_end(&apps.end);
+
     let ui = Rc::new(Ui {
         app: app.clone(),
         notices: RefCell::new(Notices::new(app)),
@@ -5226,6 +5245,8 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
         look: Default::default(),
         chat,
         files,
+        apps,
+        content_head,
         devices,
         settings,
         add,
@@ -5516,6 +5537,10 @@ fn app_actions(ui: &Rc<Ui>) {
     let find = gio::SimpleAction::new("find", None);
     let u = ui.clone();
     find.connect_activate(move |_, _| {
+        if u.state.borrow().view == View::Apps && u.apps.is_open() {
+            u.apps.finding(true);
+            return;
+        }
         u.split.set_show_content(false);
         u.search.grab_focus();
     });
@@ -5855,7 +5880,9 @@ fn set_text_size(ui: &Rc<Ui>, size: u32) {
 fn head_for_page(ui: &Rc<Ui>) {
     let page = ui.stack.visible_child_name().unwrap_or_default();
     let chat = page == "chat";
+    let apps = page == "apps";
     let title = match page.as_str() {
+        "apps" => "Apps".to_owned(),
         "chat" => ui.chat.title.text().to_string(),
         "files" => "Files".to_owned(),
         "devices" => "Your devices".to_owned(),
@@ -5864,8 +5891,15 @@ fn head_for_page(ui: &Rc<Ui>) {
         "call" => "Call".to_owned(),
         _ => crate::NAME.to_owned(),
     };
-    ui.header_title
-        .set_visible_child_name(if chat { "chat" } else { "page" });
+    ui.header_title.set_visible_child_name(match page.as_str() {
+        p @ ("chat" | "apps") => p,
+        _ => "page",
+    });
+    // A space that is open has a way back of its own, to all of them.
+    ui.content_head
+        .set_show_back_button(!(apps && ui.apps.is_open()));
+    ui.apps.back.set_visible(apps && ui.apps.is_open());
+    ui.apps.end.set_visible(apps);
     // Files and Your devices say their name at the top of the page, with
     // what goes with it: not in the header as well.
     let titled = matches!(page.as_str(), "files" | "devices");
@@ -6000,6 +6034,7 @@ fn opening_view(ui: &Rc<Ui>) {
     let open = std::env::var("CARDINAL_UI_OPEN").unwrap_or_default();
     match open.as_str() {
         "files" => show(ui, View::Files),
+        "apps" => show(ui, View::Apps),
         "devices" => show(ui, View::Devices),
         "settings" => show(ui, View::Settings),
         "recovery" => {
@@ -6326,6 +6361,7 @@ fn show(ui: &Rc<Ui>, view: View) {
         View::Nobody => "nobody",
         View::Chat(_) => "chat",
         View::Files => "files",
+        View::Apps => "apps",
         View::Devices => "devices",
         View::Add => "add",
         View::Settings => "settings",
@@ -6335,6 +6371,9 @@ fn show(ui: &Rc<Ui>, view: View) {
         ui.chat.entry.grab_focus();
     }
     select_place(ui, &view);
+    if view == View::Apps {
+        ui.apps.shown();
+    }
     ui.chat.about.set_active(false);
     ui.chat.pinned.set(true);
     *ui.chat.shown.borrow_mut() = None;
@@ -6375,8 +6414,8 @@ fn open_messages(ui: &Rc<Ui>, id: &str) {
 fn select_place(ui: &Ui, view: &View) {
     let at = match view {
         View::Files => 0,
-        View::Devices => 1,
-        View::Add => 2,
+        View::Apps => 1,
+        View::Devices => 2,
         _ => {
             ui.places.unselect_all();
             return;
@@ -7076,6 +7115,7 @@ async fn load(ui: &Rc<Ui>) {
         View::Nobody => {}
         View::Chat(id) => load_chat(ui, &id).await,
         View::Files => load_files(ui, &status).await,
+        View::Apps => {}
         View::Devices => draw_devices(ui, &status),
         View::Add => {}
         View::Settings => {}
@@ -8642,6 +8682,7 @@ fn show_current(ui: &Ui, view: &View) {
         View::Nobody => "nobody",
         View::Chat(_) => "chat",
         View::Files => "files",
+        View::Apps => "apps",
         View::Devices => "devices",
         View::Add => "add",
         View::Settings => "settings",
@@ -9449,7 +9490,6 @@ async fn load_messages(ui: &Rc<Ui>, id: &str) -> bool {
     let parts = v.parts.unwrap_or_default();
     let said: Vec<Message> = v.messages;
     let cards = cards_of(&c, &said).await;
-    let openers = asking_ui::openers(ui, id, &said).await;
     // In a group, who wrote each message is said by the name the group
     // shows them by, so its members are asked first (clients.md).
     if let Some(group) = c.group {
@@ -9496,7 +9536,6 @@ async fn load_messages(ui: &Rc<Ui>, id: &str) -> bool {
     let now = glib::DateTime::now_local().expect("the time");
     *ui.chat.dividers.borrow_mut() = (id.to_owned(), model::part_dividers(&parts, &now));
     *ui.chat.cards.borrow_mut() = (id.to_owned(), cards);
-    *ui.chat.openers.borrow_mut() = openers;
     let (drawing, n) = (times::start(), said.len());
     draw_chat(ui, &c, said);
     drawing.done(|| format!("draw-chat {n}"));
@@ -9687,6 +9726,7 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
         chat.introduce
             .set_title(&format!("Introduce {} to…", c.name));
     }
+    apps_ui::draw_shared(ui);
     chat.standing.set_text(&c.standing());
     chat.person.set_visible(!c.is_group());
     chat.group.set_visible(c.is_group());
@@ -12399,8 +12439,10 @@ fn draw_app_offers(ui: &Rc<Ui>, offers: &[iface::AppOffer], what: &[String]) {
                 glib::spawn_future_local(async move {
                     match service::asked(req).await {
                         Ok(v) => {
-                            let waits = model::shared_after(&v.name, v.waiting);
-                            say_joined(&u, &v, &from, waits).await;
+                            if let Some(waits) = model::shared_after(&v.name, v.waiting) {
+                                say(&u, &waits, None);
+                            }
+                            apps_ui::joined(&u, &v, &from);
                         }
                         Err(e) => say(&u, &e, None),
                     }
@@ -12440,28 +12482,6 @@ fn draw_app_offers(ui: &Rc<Ui>, offers: &[iface::AppOffer], what: &[String]) {
                 ],
             );
         }
-    }
-}
-
-/// What a program's space just joined is said to be: in which program here
-/// it is now, in a passing note with what `waits` for the always-on device,
-/// or, where none has it, what to do next, until the person says OK.
-async fn say_joined(ui: &Rc<Ui>, v: &iface::AppJoinReply, from: &str, waits: Option<String>) {
-    let taken = service::asked(iface::AppTakenArgs::new()).await;
-    let here: Vec<String> = taken
-        .map(|r| r.taken)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|t| t.space == v.space && !t.revoked && t.left != Some(true))
-        .flat_map(|t| t.programs)
-        .collect();
-    if here.is_empty() {
-        tell(ui, &model::joined_no_program(&v.name, from));
-    }
-    let now = (!here.is_empty()).then(|| model::joined_in_line(&v.name, &here));
-    let line: Vec<String> = now.into_iter().chain(waits).collect();
-    if !line.is_empty() {
-        say(ui, &line.join(" "), None);
     }
 }
 
@@ -16550,6 +16570,7 @@ fn ask_guardians(ui: &Rc<Ui>) {
 /// agree, and how long they wait. The first guardians take the recovery
 /// words; a change waits for the guardians in office to confirm it.
 fn choose_guardians(ui: &Rc<Ui>) {
+    apps_ui::step_aside(ui);
     let win = gtk::Window::builder()
         .title("Choose guardians")
         .transient_for(&ui.window)
@@ -17532,6 +17553,7 @@ pub(crate) fn carried_deletions(carried: &[iface::CarriedWork]) -> Vec<iface::De
 /// The service says only the recovery words can remove it: they are asked
 /// for, and the removal sent again with them.
 fn ask_words_to_remove(ui: &Rc<Ui>, key: &str, lost: bool, why: &str) {
+    apps_ui::step_aside(ui);
     let words = gtk::PasswordEntry::new();
     words.set_show_peek_icon(true);
     words.set_property("placeholder-text", "Your 24 recovery words");
@@ -19623,6 +19645,11 @@ fn connect(ui: &Rc<Ui>) {
     ui.places.connect_row_activated(move |_, r| {
         let view = match r.widget_name().as_str() {
             "files" => View::Files,
+            // From one of them, too, to all of them.
+            "apps" => {
+                u.apps.close();
+                View::Apps
+            }
             "devices" => View::Devices,
             _ => View::Add,
         };
@@ -19995,6 +20022,9 @@ fn connect(ui: &Rc<Ui>) {
     let u = ui.clone();
     chat.about.connect_toggled(move |b| {
         u.chat.panel.set_show_sidebar(b.is_active());
+        if b.is_active() {
+            u.apps.wake();
+        }
         if !b.is_active() {
             u.chat.details_nav.pop_to_tag("details");
         }

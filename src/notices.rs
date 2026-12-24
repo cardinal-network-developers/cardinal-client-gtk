@@ -519,15 +519,15 @@ fn only_a_program(exec: &str) -> bool {
     }
 }
 
-/// A desktop entry for this program; at login, it starts with no window.
-pub fn desktop_entry(exe: &std::path::Path, at_login: bool) -> String {
+/// A program, as an entry's Exec key names it.
+pub fn quoted(exe: &std::path::Path) -> String {
     let exe = exe.to_string_lossy();
     // The Exec key's quoting: a path with anything but plain characters in
     // it is quoted, with its own quotes and backslashes escaped.
     let plain = exe
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || "/._-+".contains(c));
-    let exe = if plain {
+    if plain {
         exe.into_owned()
     } else {
         let escaped: String = exe
@@ -539,7 +539,12 @@ pub fn desktop_entry(exe: &std::path::Path, at_login: bool) -> String {
             })
             .collect();
         format!("\"{escaped}\"")
-    };
+    }
+}
+
+/// A desktop entry for this program; at login, it starts with no window.
+pub fn desktop_entry(exe: &std::path::Path, at_login: bool) -> String {
+    let exe = quoted(exe);
     let exec = if at_login {
         format!("{exe} --background")
     } else {

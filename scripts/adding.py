@@ -363,7 +363,7 @@ def programs(ana, bo, root):
     finished(sharing, "and shares it with Ana")
     until(lambda: ana.ask({"cmd": "app-offers"})["offers"], "Ana is offered Picking days", 60)
     check("the offer waits above her chats",
-          guardians.until_true(lambda: any(l.startswith("Bo shared Picking days with you")
+          guardians.until_true(lambda: any(l.startswith("Bo wants to share Picking days with you")
                                            for l in lines("Cardinal Contact")), 20))
     check("asking about her always-on device (D166: asked in the window that accepts it, D280)",
           any(l.startswith("Sharing your always-on device helps the people in Picking days reach you")
@@ -383,13 +383,13 @@ def programs(ana, bo, root):
     finished(sharing, "and shares it with Ana")
     until(lambda: ana.ask({"cmd": "app-offers"})["offers"], "Ana is offered Mowing days", 60)
     check("Mowing days waits above her chats, with No thanks",
-          guardians.until_true(lambda: any(l.startswith("Bo shared Mowing days with you")
+          guardians.until_true(lambda: any(l.startswith("Bo wants to share Mowing days with you")
                                            for l in lines("Cardinal Contact")), 20)
           and guardians.found(drive.W, "No thanks", "Cardinal Contact"))
     tap("No thanks")
     check("No thanks says no to it: the service lists it no longer (`app-decline`)",
           guardians.until_true(lambda: not ana.ask({"cmd": "app-offers"})["offers"], 30)
-          and guardians.until_true(lambda: not any(l.startswith("Bo shared Mowing days")
+          and guardians.until_true(lambda: not any(l.startswith("Bo wants to share Mowing days")
                                                    for l in lines("Cardinal Contact")), 15))
 
 

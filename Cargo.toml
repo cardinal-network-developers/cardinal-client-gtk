@@ -30,6 +30,10 @@ cardinal-encoding = { path = "../node/crates/encoding" }
 # A person's own picture (D371): node `own-picture` 8227732e, joined with
 # `next-update`.
 cardinal-interface = { path = "../node/crates/interface" }
+# Applications' spaces, opened by this window itself (D372): what draws a
+# look, and what speaks to the service for it. Node `opens-lists`.
+look = { package = "cardinal-look", path = "../node/crates/look" }
+opens = { package = "cardinal-opens", path = "../node/crates/opens" }
 socket2 = { version = "0.6", features = ["all"] }
 serde = { version = "1", features = ["derive"] }
 # For this window's own files, never for what it says to the service.

@@ -685,6 +685,23 @@ said above the chats in the service's words until I wrote them down
 (`recover-words-written`); files that were being saved as the service
 stopped (`status`, `recovered_files`) at the foot of the chats.
 
+## Apps
+
+Cardinal opens the space of any application itself (D372; `src/apps/`):
+lists, chores and recipes by the looks that come with this, any other by the
+look in the space, or by an arrangement made of its document. The work is the
+node's `crates/opens`, which speaks the application interface over
+`app-window` as a window that needs no approval, and `crates/look`, which says
+where each box of a page goes; the Android window uses both. `boxes.rs` makes
+widgets of the boxes near the part of the page that is seen, `hands.rs` is
+what a hand or the keyboard does to them, `sheet.rs` the sheet of one thing,
+`pin.rs` an icon of a space's own (`cardinal-space:`, a desktop entry). The
+look picked for a space on this computer is a file in
+`~/.config/cardinal2-gtk/looks`, named by the start of its id; `from-lists`
+beside them holds what the program for lists had, as it steps aside. A change
+that waits to reach somebody is said under the space's name (`members`'
+`waiting`).
+
 ## As a messaging app
 
 Closing the window hides it; the program keeps running and watching, and
@@ -925,6 +942,8 @@ clients.md's step 7, and what comes with removing a lost device:
     scripts/scene.py       # real daemons, screenshots in every theme
     scripts/drive.py       # real clicks and keys, judged by the daemon's state; a new device
                            # added from its welcome page, joining as an admin and saying so
+    scripts/apps.py        # Join, and a recipe on the screen, timed; apps_rest.py the rest of Apps;
+                           # apps_pictures.py wide and narrow, light and dark, with large words
     scripts/call.py        # a call between two windows, with a tone each way, then
                            # one through the window's own sound code and a fake microphone
     scripts/video.py       # a video call: nobody asked until a camera is on, none while one's

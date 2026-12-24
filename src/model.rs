@@ -566,34 +566,22 @@ pub fn app_offer_lines(o: &iface::AppOffer) -> Vec<String> {
     let first = match (said_text(o.handed_on.as_deref()), app) {
         (Some(h), Some(app)) => format!("{} In {app}.", sentence(&h)),
         (Some(h), None) => sentence(&h),
-        (None, Some(app)) => format!("{} shared {} with you, in {app}.", o.from, o.name),
-        (None, None) => format!("{} shared {} with you.", o.from, o.name),
+        (None, _) => format!("{} wants to share {} with you.", o.from, o.name),
     };
     let mut lines = vec![first];
-    if let Some(s) = o
+    // What it is: by its application's name, where it has another itself.
+    let is = o
         .sentence
         .as_deref()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        lines.push(s.to_owned());
+        .filter(|s| !s.is_empty());
+    match (app.filter(|_| o.handed_on.is_none()), is) {
+        (Some(app), Some(s)) => lines.push(format!("{app}: {s}")),
+        (Some(app), None) => lines.push(format!("{app}.")),
+        (None, Some(s)) => lines.push(s.to_owned()),
+        (None, None) => {}
     }
     lines
-}
-
-/// Said once a program's space is joined, and it is in `programs` here.
-pub fn joined_in_line(name: &str, programs: &[String]) -> String {
-    format!("You joined {name}. It is in {} now.", and_list(programs))
-}
-
-/// Said once it is joined, and kept until the person has read it, where no
-/// program here has it yet: what to do next, for any program. It is there
-/// when they open it, so that nobody starts a new, empty one instead.
-pub fn joined_no_program(name: &str, from: &str) -> String {
-    format!(
-        "You joined {name}. To see it, open the program {from} uses for it on this device. \
-         {name} is there already, so there is nothing to start."
-    )
 }
 
 /// Taking a program's space up: where there is an always-on device to
@@ -7824,27 +7812,24 @@ mod tests {
             name: "Choir dates".into(),
             space: [3; 32]
         });
-        assert_eq!(app_offer_lines(&o), ["Ben shared Choir dates with you."]);
+        assert_eq!(
+            app_offer_lines(&o),
+            ["Ben wants to share Choir dates with you."]
+        );
         o.application = Some("Calendar".into());
         o.sentence = Some("  A calendar of the choir's dates. ".into());
         assert_eq!(
             app_offer_lines(&o),
             [
-                "Ben shared Choir dates with you, in Calendar.",
-                "A calendar of the choir's dates."
+                "Ben wants to share Choir dates with you.",
+                "Calendar: A calendar of the choir's dates."
             ]
         );
         // Named as its application is, it is said once.
         o.name = "calendar".into();
-        assert_eq!(app_offer_lines(&o)[0], "Ben shared calendar with you.");
         assert_eq!(
-            joined_in_line("Choir dates", &["Lists".into()]),
-            "You joined Choir dates. It is in Lists now."
-        );
-        assert_eq!(
-            joined_no_program("Choir dates", "Ben"),
-            "You joined Choir dates. To see it, open the program Ben uses for it on this device. \
-             Choir dates is there already, so there is nothing to start."
+            app_offer_lines(&o)[0],
+            "Ben wants to share calendar with you."
         );
         assert_eq!(
             (JOIN_SHARING, JOIN_NOT_SHARING, APP_JOIN),

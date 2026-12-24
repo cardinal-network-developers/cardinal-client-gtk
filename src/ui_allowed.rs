@@ -736,7 +736,7 @@ fn thing(
 /// contact with the check mark, with their role; and beside each who is
 /// not a contact Add as a contact, or, once invited, Withdraw, as a group's
 /// Details offers (D324).
-fn who(ui: &Rc<Ui>, t: &allowed::Thing) -> adw::PreferencesGroup {
+pub(super) fn who(ui: &Rc<Ui>, t: &allowed::Thing) -> adw::PreferencesGroup {
     let g = group(allowed::WHO, "");
     if !crate::asking::others_in(&t.members) {
         g.add(&named(allowed::ONLY_YOU, None));

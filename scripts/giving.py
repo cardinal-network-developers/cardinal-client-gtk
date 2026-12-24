@@ -42,7 +42,6 @@ from words import Win  # noqa: E402
 
 SHARE_IT = "Everyone in it sees every change from now on."
 COPY = "Theirs to keep. What anyone changes later stays their own."
-OPENS = "It opens in the app Ana uses for it, once you have that app here."
 
 
 def lists(p):
@@ -171,39 +170,6 @@ class Slow(Between):
             _shut(s)
 
 
-RUNS = """
-import sys
-sys.path.insert(0, {scripts!r})
-import api, program
-class P:
-    name, sock = "Lists", {sock!r}
-    def ask(self, req):
-        return api.ask(self.sock, req)
-prog = program.Program(P(), "Lists", [program.recipes()])
-prog.send({{0: program.APPROVE, 2: True, 3: prog.app}})
-program.allowed(P(), prog)
-"""
-
-
-def a_program_of(root, p):
-    """A program of `p`'s that is started from the desktop: a copy of this
-    interpreter, since a program is known by its file."""
-    at = root / "bin" / "lists"
-    at.parent.mkdir()
-    shutil.copy2(os.path.realpath(sys.executable), at)
-    opened = root / "opened"
-    r = subprocess.run([at, "-c", RUNS.format(scripts=str(scene.HERE / "scripts"), sock=str(p.sock))],
-                       env={**os.environ, "PYTHONHOME": sys.base_prefix}, capture_output=True, text=True, timeout=60)
-    if r.returncode:
-        raise SystemExit(f"lists: {r.stdout}{r.stderr}")
-    apps = root / "data" / "applications"
-    apps.mkdir(parents=True, exist_ok=True)
-    (apps / "lists-test.desktop").write_text(
-        "[Desktop Entry]\nType=Application\nName=Lists\n"
-        f"Exec={at} -c \"open('{opened}', 'w')\"\n")
-    return opened
-
-
 def keeping(root, log, ana, ben, prog, suppers, bens):
     """Ben's half: the card, and where it goes."""
     client = d.window(root, ben.between.sock, log)
@@ -213,12 +179,14 @@ def keeping(root, log, ana, ben, prog, suppers, bens):
           and shows("Keep it", MAIN))
     shot("gtk-give-7-came.png")
     tap("Keep it", MAIN)
-    check("Keep it keeps it: In Suppers", says("In Suppers", MAIN, 40))
-    check("with no program here, what he needs, in one line", says(OPENS, MAIN))
+    check("Keep it keeps it: In Suppers", shows("In Suppers", MAIN, 40))
     shot("gtk-give-8-kept.png")
+    tap("In Suppers", MAIN)
+    check("with no program here, it opens in the window", shows("All apps", MAIN, 20))
+    shot("gtk-give-10-opens.png")
+    tap("Ana")
     # What each changes later stays their own.
     program.cook(prog, suppers, "Pancakes")
-    opened = a_program_of(root, ben)
     b = bens()
     mine = [s for s in b.spaces() if s[2] == "Suppers"]
     check("his has what was there when it was sent", any(
@@ -228,7 +196,6 @@ def keeping(root, log, ana, ben, prog, suppers, bens):
     program.cook(b, his, "Omelette")
     time.sleep(2)
     check("and what he adds stays his", "Omelette" not in program.cooked(prog, suppers))
-    # Seen again, since what is installed is looked for as it is opened.
     tap("Family")
     check("in the group, one recipe", says("A copy of Tomato soup", MAIN, 30))
     has = names(b)
@@ -241,11 +208,6 @@ def keeping(root, log, ana, ben, prog, suppers, bens):
         check("beside what he has", guardians.until_true(
             lambda: program.cooked(b, his).count("Tomato soup") == 2, 20))
     tap("Ana")
-    check("with a program for it here, In Suppers opens it", shows("In Suppers", MAIN)
-          and OPENS not in d.lines(MAIN))
-    shot("gtk-give-10-opens.png")
-    tap("In Suppers", MAIN)
-    check("it is started", guardians.until_true(opened.exists, 15))
     return client, b, his
 
 

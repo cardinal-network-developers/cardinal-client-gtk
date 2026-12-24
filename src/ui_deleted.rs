@@ -110,6 +110,7 @@ where
 /// but in the field, hidden, and go with it. Wrong ones are said to be, in
 /// the window, and can be put right.
 fn erase_window(ui: &Rc<Ui>, r: &Row, says: &[String]) {
+    apps_ui::step_aside(ui);
     let title = deleted::erase_title(&r.name);
     let form = Form::new(ui, true, &title, deleted::ERASE_NOW);
     form.yes.add_css_class("destructive-action");

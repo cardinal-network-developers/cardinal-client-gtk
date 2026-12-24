@@ -75,6 +75,12 @@ pub fn asked_by(q: &iface::AppQuestion) -> String {
     format!("Asked by {}", if name.is_empty() { program } else { name })
 }
 
+/// Whether the person asked it themselves, in this window or another of
+/// theirs (D372): no program did, and none is named.
+pub fn their_own(q: &iface::AppQuestion) -> bool {
+    q.program.trim().is_empty()
+}
+
 /// Under "Details", for whoever wants it: the program's file, where the
 /// name it gave itself is something else.
 pub fn program_details(q: &iface::AppQuestion) -> Option<String> {
