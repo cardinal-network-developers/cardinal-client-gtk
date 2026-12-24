@@ -38,6 +38,20 @@ fn wants(ui: &Rc<Ui>, w: Wants) {
             asking_ui::rename_window(ui, space, name, crate::asking::others_in(&of.members))
         }),
         Wants::People(p) => about(ui, p, people),
+        Wants::Open(file) => launch(ui, &file),
+        Wants::Link(to) => {
+            // a link is one of these three, whoever wrote it
+            let what = match to.split_once(':').map_or("", |t| t.0) {
+                "https" | "http" => "web addresses",
+                "mailto" => "email addresses",
+                "tel" => "telephone numbers",
+                _ => return,
+            };
+            if !noted(ui, &to) && launch_uri(&to).is_err() {
+                let words = format!("This computer has no program for {what}.");
+                say(ui, &words, None);
+            }
+        }
     }
 }
 

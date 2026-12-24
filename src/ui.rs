@@ -15123,23 +15123,34 @@ fn cache(what: &str) -> std::path::PathBuf {
     glib::user_cache_dir().join(crate::DIR).join(what)
 }
 
+/// `CARDINAL_UI_OPENED` names a file to note what is opened in instead of
+/// opening it, for tests: whether it was noted there.
+fn noted(ui: &Rc<Ui>, what: &str) -> bool {
+    let Some(log) = std::env::var_os("CARDINAL_UI_OPENED") else {
+        return false;
+    };
+    use std::io::Write;
+    let noted = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log)
+        .and_then(|mut f| writeln!(f, "{what}"));
+    if let Err(e) = noted {
+        say(ui, &e.to_string(), None);
+    }
+    true
+}
+
+fn launch_uri(uri: &str) -> Result<(), glib::Error> {
+    gio::AppInfo::launch_default_for_uri(uri, None::<&gio::AppLaunchContext>)
+}
+
 /// Opens a file in the application this computer opens such files with.
-/// `CARDINAL_UI_OPENED` names a file to note it in instead, for tests.
 fn launch(ui: &Rc<Ui>, file: &std::path::Path) {
-    if let Some(log) = std::env::var_os("CARDINAL_UI_OPENED") {
-        use std::io::Write;
-        let noted = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(log)
-            .and_then(|mut f| writeln!(f, "{}", file.display()));
-        if let Err(e) = noted {
-            say(ui, &e.to_string(), None);
-        }
+    if noted(ui, &file.display().to_string()) {
         return;
     }
-    let uri = gio::File::for_path(file).uri();
-    if let Err(e) = gio::AppInfo::launch_default_for_uri(&uri, None::<&gio::AppLaunchContext>) {
+    if let Err(e) = launch_uri(&gio::File::for_path(file).uri()) {
         say(ui, &e.to_string(), None);
     }
 }
