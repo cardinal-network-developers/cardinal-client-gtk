@@ -180,6 +180,10 @@ def main():
         check("Undo has Cy offered Garden club again",
               until_true(lambda: look(laptop, "Cy", cy) or offer(cy, "Garden club"), 90))
         # Cy's is the one beside the line that names him.
+        # The list is drawn anew as the undoing is done: a click on what it
+        # replaces is lost. Undo is gone from it, then the button is there.
+        until(lambda: not found(n, "Undo", sensitive=None), "the list says it is undone", 20)
+        time.sleep(0.6)
         at = next(p for p in found(n, ADDED.format("Cy"), label=True))
         near = min(found(n, "Take them out"), key=lambda p: abs(p["y"] - at["y"]))
         n.click((int(near["x"]), int(near["y"])))
