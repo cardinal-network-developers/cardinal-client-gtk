@@ -230,17 +230,14 @@ pub(super) fn build(steps_: &gtk::Stack) -> Pages {
     restoring.append(&sheet_words);
     restoring.append(&label("With your always-on device", &["heading"]));
     let how = label(
-        "Its address and its key, as your recovery sheet has them.",
+        "Copy the address and the key from your recovery sheet.",
         &["dim-label"],
     );
     wide(&how);
     restoring.append(&how);
     let sheet_at = entry("192.168.1.20:7171", "The always-on device's address");
     restoring.append(&sheet_at);
-    let sheet_key = entry(
-        "Its key, as the sheet writes it",
-        "The always-on device's key",
-    );
+    let sheet_key = entry("The key on your sheet", "The always-on device's key");
     restoring.append(&sheet_key);
     let restore = gtk::Button::with_label("Restore");
     restore.set_halign(gtk::Align::Start);
@@ -1183,7 +1180,7 @@ fn restore_typed(ui: &Rc<Ui>) {
     stop_helping(ui);
     if words.split_whitespace().count() != 24 || at.is_empty() || key.is_empty() {
         p.sheet_said
-            .set_text("Type all 24 words, the address and the key, as the sheet has them.");
+            .set_text("Type all 24 words, and the address and the key on your sheet.");
         return;
     }
     p.sheet_said.set_text("Reaching your always-on device…");

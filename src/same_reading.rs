@@ -1359,10 +1359,9 @@ pub mod old {
             let name = l["name"]
                 .as_str()
                 .map(str::to_owned)
-                .unwrap_or_else(|| format!("the device {}", l["key"].as_str().unwrap_or("")));
+                .unwrap_or_else(|| "a device whose name is not remembered".to_owned());
             set_aside.push(format!(
-                "{n} things written with {name} wait for your review, and are shown marked \
-                 until then."
+                "{n} things written with {name} are set aside until you say they were yours."
             ));
         }
         model::NewWords {

@@ -1567,7 +1567,7 @@ fn message_widget(
         bubble.add_css_class("set-aside");
         bubble.append(&marked);
     }
-    // One of the person's own awaiting their review: Not me from here, on
+    // One of the person's own awaiting their review: [`model::NOT_ME`], on
     // every one, here where it is shown (D281); the review's Keep leaves
     // out what is marked, and what came after it.
     if model::awaits_review(m) {
@@ -4491,9 +4491,8 @@ fn build_setup() -> (gtk::ScrolledWindow, Setup) {
     asking.append(&recover_step);
     asking.append(&label(crate::steps::title(1), &["title-2"]));
     let how = label(
-        "Ask one of your guardians for a recovery invitation. They make it in \
-         Cardinal Contact, under People you guard, and send it to you or show it to you. \
-         Paste or type it here.",
+        "Ask one of your guardians to open Cardinal Contact and choose “Recovery \
+         invitation…” beside your name, under People you guard. Paste what they send you here.",
         &["dim-label"],
     );
     how.set_wrap(true);
@@ -4501,7 +4500,7 @@ fn build_setup() -> (gtk::ScrolledWindow, Setup) {
     asking.append(&how);
     let recover_invitation = gtk::Entry::new();
     recover_invitation.set_placeholder_text(Some("cardinal:…"));
-    recover_invitation.update_property(&[Property::Label("A guardian's recovery invitation")]);
+    recover_invitation.update_property(&[Property::Label("What your guardian sent you")]);
     recover_invitation.set_activates_default(true);
     asking.append(&recover_invitation);
     let recover_start = gtk::Button::with_label("Start");
@@ -4558,8 +4557,8 @@ fn build_setup() -> (gtk::ScrolledWindow, Setup) {
     reading.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     reading.append(&label("Another guardian", &["heading"]));
     let another_how = label(
-        "Paste another guardian's recovery invitation, or, if they are here with you, \
-         make one for them to take up in Cardinal Contact.",
+        "Paste what they sent you, or, if they are here with you, make an invitation for \
+         them to use in Cardinal Contact.",
         &["dim-label"],
     );
     another_how.set_wrap(true);
@@ -4569,7 +4568,7 @@ fn build_setup() -> (gtk::ScrolledWindow, Setup) {
     let another_code = gtk::Entry::new();
     another_code.set_hexpand(true);
     another_code.set_placeholder_text(Some("cardinal:…"));
-    another_code.update_property(&[Property::Label("Another guardian's recovery invitation")]);
+    another_code.update_property(&[Property::Label("What the other guardian sent you")]);
     let another = gtk::Button::with_label("Add");
     another_line.append(&another_code);
     another_line.append(&another);
@@ -17127,7 +17126,7 @@ async fn draw_after_loss(ui: &Rc<Ui>, status: &iface::StatusReply) {
 }
 
 /// The review (clients.md step 7): each space the removed devices wrote in,
-/// with the latest of what they wrote there, Not me from here beside each,
+/// with the latest of what they wrote there, [`model::last_not_me`] under each,
 /// and Keep all; the journal as one line, with the people only the old
 /// devices noted, marked; a space not here yet, to be reviewed when it
 /// arrives. Nothing is written until the person says so for a space.
@@ -17248,7 +17247,7 @@ fn draw_review(ui: &Rc<Ui>) {
 type NotMe = Rc<RefCell<Vec<([u8; 16], gtk::CheckButton)>>>;
 
 /// One space of the review: its name, the latest of what the removed
-/// devices wrote, each with Not me from here, the way to the conversation
+/// devices wrote, each with [`model::last_not_me`], the way to the conversation
 /// where every message awaiting review offers it too (D281), and Keep all
 /// (Keep the rest once any is marked, here or there), which sends the
 /// person's word for it.
@@ -17308,15 +17307,17 @@ fn review_card(
     }
     let changes = Rc::new(changes);
     for (id, line) in &r.latest {
-        let one = row(8);
-        let says = label(line, &[]);
-        says.set_hexpand(true);
-        one.append(&says);
-        let not_me = gtk::CheckButton::with_label(model::NOT_ME);
-        not_me.update_property(&[Property::Label(&format!("{}: {line}", model::NOT_ME))]);
-        not_me.set_valign(gtk::Align::Center);
+        let one = column(2);
+        one.append(&label(line, &[]));
+        let words = model::last_not_me(chat.is_some());
+        let not_me = gtk::CheckButton::with_label(words);
+        not_me.update_property(&[Property::Label(&format!("{words}: {line}"))]);
         not_me.set_active(ui.state.borrow().after_loss.marked.contains_key(id));
         one.append(&not_me);
+        let kept = label(model::rest_kept(r.latest.len()), &["dim-label", "small"]);
+        // Under the words of the tick.
+        kept.set_margin_start(28);
+        one.append(&kept);
         marks.borrow_mut().push((*id, not_me));
         card.append(&one);
     }

@@ -2029,7 +2029,7 @@ pub fn new_words(words: &str, pair: &[iface::PairAgain], lost: &[iface::LostDevi
                 (n > 0).then(|| {
                     let name = match &l.name {
                         Some(name) => name.clone(),
-                        None => format!("the device {}", crate::records::hex(&l.key)),
+                        None => "a device whose name is not remembered".to_owned(),
                     };
                     set_aside_line(n, &name)
                 })
@@ -2055,7 +2055,7 @@ pub fn finished(r: &iface::RecoverFinishReply) -> NewWords {
 /// What was set aside of a device a recovery removed: it waits for the
 /// person's review (D212), shown marked until then.
 pub fn set_aside_line(n: u64, name: &str) -> String {
-    format!("{n} things written with {name} wait for your review, and are shown marked until then.")
+    format!("{n} things written with {name} are set aside until you say they were yours.")
 }
 
 // After a loss: the review (clients.md, "Recovery, step by step", step 7;
@@ -2065,9 +2065,27 @@ pub fn set_aside_line(n: u64, name: &str) -> String {
 pub const REVIEW_TITLE: &str = "Review your spaces";
 /// clients.md: covers every entry of the removed keys in a space.
 pub const KEEP_ALL: &str = "Keep all";
-/// clients.md: leaves out an entry and what the removed key wrote after it.
-pub const NOT_ME: &str = "Not me from here";
-/// Keep all, but what is marked Not me from here and what came after.
+/// clients.md: leaves out an entry and what the removed key wrote after it;
+/// beside each message awaiting review, in its conversation (D281).
+pub const NOT_ME: &str = "Not me, from this one on";
+/// Beside what a removed device wrote last in a place of the review: that
+/// alone is left out. In a conversation it is a message; elsewhere what the
+/// service says the device did, last thing first.
+pub fn last_not_me(conversation: bool) -> &'static str {
+    match conversation {
+        true => "This wasn't me",
+        false => "The last change wasn't me",
+    }
+}
+/// Under that, with `lines` of them in the place: what is kept there, which
+/// with more than one device's work is the others' too.
+pub fn rest_kept(lines: usize) -> &'static str {
+    match lines {
+        0 | 1 => "Everything before it is kept.",
+        _ => "Everything else is kept.",
+    }
+}
+/// Keep all, but what is marked not to be theirs and what came after.
 pub const KEEP_THE_REST: &str = "Keep the rest";
 
 /// How many of the person's spaces wait for their review, which a window
@@ -2081,11 +2099,11 @@ pub fn reviews_waiting_line(n: u64) -> Option<String> {
 }
 
 /// What the review is, above it.
-pub const REVIEW_WHY: &str = "A device of yours was removed. Here is each place it wrote in \
-     that your other devices had not seen: until you review it, the others there see what it \
-     wrote marked as not confirmed. Keep all keeps it. Not me from here leaves out that message \
-     and what the device wrote after it. Nothing is kept until you say so, and what you keep \
-     cannot be taken back.";
+pub const REVIEW_WHY: &str = "A device of yours was removed. Here is each place where it wrote \
+     something last, with nothing of yours from another device after it. That is set aside, here \
+     and for the others there, until you say it was you; messages are shown, marked as not \
+     confirmed. Nothing is lost.\n\nKeep all says it was you, and cannot be taken back. If the \
+     last of it wasn't you, tick that: it alone is left out, and everything before it is kept.";
 
 /// One space of the review, as it is shown: its name, what kind, the latest
 /// of the removed keys' work there (each by its id, as `review-keep`'s
@@ -2225,13 +2243,13 @@ pub fn review_keep(
 /// Whether a message is one of the person's own that awaits their review
 /// (D281): written with a device of theirs since removed, not confirmed
 /// yet, and not said already not to be theirs. Each such message offers
-/// Not me from here where the conversation shows it.
+/// [`NOT_ME`] where the conversation shows it.
 pub fn awaits_review(m: &Message) -> bool {
     m.mine && m.unconfirmed == Some(true) && m.not_theirs != Some(true)
 }
 
 /// Beside a space of the review: the conversation where each message that
-/// awaits review is shown, with Not me from here on every one (D281).
+/// awaits review is shown, with [`NOT_ME`] on every one (D281).
 pub const REVIEW_SEE_ALL: &str = "See them in the conversation";
 
 /// The conversation a space of the review is, by the window's key: a
@@ -2264,7 +2282,7 @@ pub fn review_chat(
 }
 
 /// What `review-keep` leaves out of a space: each message ticked in the
-/// review, and each marked Not me from here in its conversation (`chat`,
+/// review, and each marked [`NOT_ME`] in its conversation (`chat`,
 /// `marked` a message's id to its conversation's key), once each.
 pub fn not_me_marked(
     chat: Option<&str>,
@@ -2287,8 +2305,8 @@ pub fn not_me_marked(
 /// not among those shown.
 pub fn marked_there_line(n: usize) -> String {
     match n {
-        1 => "1 more marked Not me from here in the conversation.".to_owned(),
-        n => format!("{n} more marked Not me from here in the conversation."),
+        1 => "1 more marked as not you in the conversation.".to_owned(),
+        n => format!("{n} more marked as not you in the conversation."),
     }
 }
 
@@ -2387,8 +2405,10 @@ pub fn remove_device_title(name: &str) -> String {
 pub fn remove_device_says(name: &str) -> String {
     format!(
         "{name} will no longer be one of your devices: from now on it can't read or change \
-         anything of yours. If it was lost or stolen, what it wrote that your other devices had \
-         not seen waits for your review. If you no longer use it, what it wrote is kept."
+         anything of yours.\n\nIf it was lost or stolen, the last things it wrote, with nothing \
+         of yours from another device after them, are set aside, here and for the people you \
+         share with, until you say it was you. Nothing is lost.\n\nIf you no longer use it, what \
+         it wrote is kept."
     )
 }
 
@@ -2429,8 +2449,9 @@ pub fn removed_lines(
     let name = &r.name;
     let mut out = vec![if lost {
         format!(
-            "Removed {name}. What it wrote that your other devices had not seen waits for your \
-             review."
+            "Removed {name}. The last things it wrote, and whatever of its still arrives, are set \
+             aside, here and for the people you share with, until you say it was you. Nothing is \
+             lost."
         )
     } else {
         format!("Removed {name}. What it wrote that reached your other devices is kept.")
@@ -11536,13 +11557,13 @@ mod tests {
         assert_eq!(not_me_marked(None, &marked, &[[9; 16]]), vec![[9; 16]]);
         assert_eq!(
             marked_there_line(2),
-            "2 more marked Not me from here in the conversation."
+            "2 more marked as not you in the conversation."
         );
     }
 
     /// D243, D212, D258: the count stays on show until none wait; each
     /// space is shown with the latest of the removed device's work, which
-    /// Not me from here marks and Keep all or Keep the rest sends; the
+    /// [`NOT_ME`] marks and Keep all or Keep the rest sends; the
     /// journal is one line, with the people only the old devices noted
     /// marked; a space not here yet waits for it.
     #[test]
@@ -11557,7 +11578,11 @@ mod tests {
             Some("3 of your spaces wait for your review.")
         );
         assert_eq!(REVIEW_TITLE, "Review your spaces");
-        assert_eq!((KEEP_ALL, NOT_ME), ("Keep all", "Not me from here"));
+        assert_eq!((KEEP_ALL, NOT_ME), ("Keep all", "Not me, from this one on"));
+        assert_eq!(last_not_me(true), "This wasn't me");
+        assert_eq!(last_not_me(false), "The last change wasn't me");
+        assert_eq!(rest_kept(1), "Everything before it is kept.");
+        assert_eq!(rest_kept(2), "Everything else is kept.");
         let now = glib::DateTime::now_local().unwrap();
         let bo = iface::Review {
             space: [7; 32],
@@ -11740,9 +11765,7 @@ mod tests {
             kept_members: None,
         };
         let lines = removed_lines(&r, true, &[]);
-        assert!(
-            lines[0].starts_with("Removed phone.") && lines[0].ends_with("waits for your review.")
-        );
+        assert!(lines[0].starts_with("Removed phone.") && lines[0].ends_with("Nothing is lost."));
         assert_eq!(
             lines[1],
             "phone added tablet, which stay your devices until you remove them too."
@@ -11764,7 +11787,7 @@ mod tests {
         );
         assert_eq!(
             set_aside_line(3, "phone"),
-            "3 things written with phone wait for your review, and are shown marked until then."
+            "3 things written with phone are set aside until you say they were yours."
         );
     }
 

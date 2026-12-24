@@ -4,7 +4,7 @@ sheet's way skips 1 to 4"; hosts.md, Restore).
 
 Ana's laptop, her first device, knows Bo and writes to him; her nuc, paired
 to it, is her always-on device, which her recovery sheet names (`cardinal2
-recovery sheet`: its address and its key as the sheet writes it). The laptop
+recovery sheet`: its address and its key). The laptop
 is lost. A new device's window, from its welcome page ("I lost my devices",
 "I have my 24 words"), takes the 24 words and the nuc's address and
 key, typed as a person copies them off the sheet (spaced, in capitals; first
@@ -97,12 +97,12 @@ def main():
         tap(n, "I have my 24 words")
         check("the sheet's way asks for the words, the address and the key",
               until_true(lambda: found(n, "Your 24 recovery words") and found(n, "192.168.1.20:7171")
-                         and found(n, "Its key, as the sheet writes it"), 10))
+                         and found(n, "The key on your sheet"), 10))
         tap(n, "Your 24 recovery words")
         n.xdo("type", "--delay", "2", words)
         tap(n, "192.168.1.20:7171")
         n.xdo("type", "--delay", "2", at)
-        tap(n, "Its key, as the sheet writes it")
+        tap(n, "The key on your sheet")
         # First with a slip, one letter miscopied: the key goes as typed,
         # the service reads it and refuses it (D312), and the window shows
         # the service's own sentence. Nothing is changed.
@@ -114,7 +114,7 @@ def main():
               and not new.ask({"cmd": "status"}).get("identity")
               or print("  ", lines(n)))
         n.shot("restoring-1-slip.png")
-        tap(n, "Its key, as the sheet writes it")
+        tap(n, "The key on your sheet")
         n.xdo("key", "ctrl+a")
         # as a person copies it: spaced, in capitals
         n.xdo("type", "--delay", "2", key.replace("-", " ").upper())
@@ -127,6 +127,8 @@ def main():
         check("step 5 lists her other devices, still hers",
               until_true(lambda: lost in lines(n) and kept in lines(n), 60)
               or print("  ", lines(n)))
+        check("and says that each goes on receiving everything until it is removed",
+              any("each goes on receiving everything" in x and "Nothing is lost." in x for x in lines(n)))
         n.shot("restoring-2-devices.png")
         tap(n, f"I still have {kept}")
         check("the nuc, still had, is said so",

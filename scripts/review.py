@@ -19,9 +19,12 @@ before the laptop hears of what the phone wrote, and then:
   for her to say so (D334), with Review, which leads to the review: there
   she answers Not me, and Garden club stays as it was, Cy in it, and says
   that the phone's change was undone (D252, D260);
-- Review your spaces lists her conversation with Bo with the latest of
+- Review your spaces says of a shopping list what the phone did there, by
+  the things' names, the last change first, with The last change wasn't me
+  under it, in a narrow window too;
+- it lists her conversation with Bo with the latest of
   what the phone wrote, and leads to it (D281): each of her messages
-  awaiting review offers Not me from here there; she marks "not mine",
+  awaiting review offers Not me, from this one on there; she marks "not mine",
   the one before the latest, and back in the review keeps the rest, then
   Keep all for Cy's, and for any other space listed: the count goes, the
   service says none wait, Bo's service and window say "not mine" was not
@@ -44,6 +47,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 out_arg = sys.argv[1] if len(sys.argv) > 1 else None
 sys.argv = sys.argv[:1]
 import scene
+from a_list import a_list, on_it, program
 from scene import BIN, Person, until
 import call
 from call import check
@@ -52,6 +56,7 @@ from guardians import finish, found, lines, meet, tap, until_true, window
 
 OUT = Path(out_arg or scene.HERE / "shots")
 call.OUT = OUT
+NOT_ME = "Not me, from this one on"
 REVIEW = "Review your spaces"
 WAITING = re.compile(r"^\d+ of your spaces waits? for your review\.$")
 # node 792078d's words (D275)
@@ -99,6 +104,14 @@ def waiting_shown(screen):
     return next((p["words"] for p in listed if WAITING.match(p["words"])), None)
 
 
+def scrolled(screen, clicks, way=5):
+    """The review's list, where the mouse is over it, this much further down, or up (4)."""
+    screen.xdo("mousemove", 200, 400)
+    for _ in range(clicks):
+        screen.xdo("click", way)
+    time.sleep(0.8)
+
+
 def below(screen, window, line, words):
     """Clicks `words` nearest below the line that says `line`, in `window`."""
     for _ in range(40):
@@ -111,6 +124,9 @@ def below(screen, window, line, words):
                 and not p.get("label") and at and p["y"] >= at[0]["y"]]
         if at and hits:
             near = min(hits, key=lambda t: t["y"] - at[0]["y"])
+            if not near.get("in_view", True):
+                scrolled(screen, 1, 5 if near["y"] >= 360 else 4)
+                continue
             screen.click((int(near["x"]), int(near["y"])))
             return True
         time.sleep(0.5)
@@ -157,6 +173,14 @@ def main():
         until(lambda: said(bo, "Ana", "hello from the phone") and said(phone, "Bo", "hello from Bo"),
               "each knows the other's device", 60)
 
+        # The phone's list, held by the laptop too: nothing of hers from
+        # another device comes after it.
+        gone = a_list(phone)
+        there = program(laptop)
+        until(lambda: (lambda has: has and gone not in has and len(has) == 4)(on_it(there)),
+              "the laptop has the list as the phone left it", 60)
+        there.s.close()
+
         # The laptop is away while the phone, soon lost, writes.
         stop(laptop)
         stop(phone)
@@ -192,6 +216,10 @@ def main():
         n = window(":85", laptop, root, "devices")
         screens.append(n)
         tap(n, "Remove…")
+        check("it says that nothing is lost, and whose copies are set aside too",
+              until_true(lambda: any("the last things it wrote" in x and "for the people you share with" in x
+                                     and "Nothing is lost." in x for x in lines(n)), 10) or print("  ", lines(n)))
+        n.shot("review-0-remove.png")
         tap(n, "It was lost or stolen")
         check("Your devices removes the phone, as lost",
               until_true(lambda: all(d["name"] != "Phone" for d in laptop.ask({"cmd": "status"})["devices"]), 30))
@@ -286,8 +314,23 @@ def main():
               until_true(lambda: any(x.endswith(": not mine either") for x in lines(n, REVIEW)), 20))
         time.sleep(1)
         n.shot("review-5-page.png")
+        # What the phone did to the list, in the service's words:
+        # what a person did last is first, whatever it noted by itself after.
+        did_there = lambda: next((x for x in lines(n, REVIEW) if f': Deleted "{gone}"' in x), None)
+        check("and what it did to the shopping list, by the things' names, the last change first",
+              until_true(did_there, 20) or print("  ", lines(n, REVIEW)))
+        print("  the list:", did_there(), flush=True)
+        check("with The last change wasn't me there, and This wasn't me under a message",
+              found(n, "The last change wasn't me", REVIEW) and found(n, "This wasn't me", REVIEW)
+              and lines(n, REVIEW).count("Everything before it is kept.") >= 2)
+        page = lambda w, h: (n.xdo("search", "--name", f"^{REVIEW}$", "windowsize", "%@", w, h), time.sleep(1))
+        page(360, 720)
+        scrolled(n, 15)
+        n.shot("review-5a-narrow.png")
+        page(560, 620)
+        scrolled(n, 20, 4)
         # D281: the review leads to the conversation, where each of her
-        # messages awaiting review offers Not me from here; she marks the
+        # messages awaiting review offers Not me, from this one on; she marks the
         # one before the latest, which the review does not show.
         check("and leads to the conversation (D281)",
               below(n, REVIEW, "Bo", "See them in the conversation"))
@@ -295,12 +338,12 @@ def main():
               until_true(lambda: not found(n, "Close", REVIEW) and "not mine" in lines(n, "Cardinal Contact"), 20))
         awaiting = len([m for m in laptop.ask({"cmd": "messages", "who": "Bo"})["messages"]
                         if m.get("mine") and m.get("unconfirmed")])
-        check(f"each of her {awaiting} messages awaiting review offers Not me from here, in place",
+        check(f"each of her {awaiting} messages awaiting review offers Not me, from this one on, in place",
               awaiting >= 3
-              and until_true(lambda: len(found(n, "Not me from here", "Cardinal Contact")) == awaiting, 20))
+              and until_true(lambda: len(found(n, NOT_ME, "Cardinal Contact")) == awaiting, 20))
         time.sleep(1)
         n.shot("review-5b-conversation.png")
-        check("she marks \"not mine\" there", below(n, "Cardinal Contact", "not mine", "Not me from here"))
+        check("she marks \"not mine\" there", below(n, "Cardinal Contact", "not mine", NOT_ME))
         time.sleep(1)
         n.shot("review-5c-marked-there.png")
         until(lambda: waiting_shown(n), "the count is shown", 20)
@@ -321,25 +364,24 @@ def main():
             print("  the count's first click was not taken; again", flush=True)
             n.tap((int(count["x"]), int(count["y"])))
         check("back in the review, Bo's says one more is marked in the conversation",
-              until_true(lambda: "1 more marked Not me from here in the conversation." in lines(n, REVIEW), 20))
+              until_true(lambda: "1 more marked as not you in the conversation." in lines(n, REVIEW), 20))
         check("and the keep button says Keep the rest",
               until_true(lambda: found(n, "Keep the rest", REVIEW), 10))
         n.shot("review-6-marked.png")
-        tap(n, "Keep the rest", REVIEW)
+        below(n, REVIEW, "Bo", "Keep the rest")
         check("Keep the rest reviews Bo's conversation",
               until_true(lambda: not any(s["name"] == "Bo" for s in laptop.ask({"cmd": "review"})["spaces"]), 30))
-        check("and Keep all is offered for Cy's", until_true(lambda: found(n, "Keep all", REVIEW), 15))
-        tap(n, "Keep all", REVIEW)
+        check("and Keep all is offered for Cy's", below(n, REVIEW, "Cy", "Keep all"))
         check("Keep all reviews Cy's conversation",
               until_true(lambda: not any(s["name"] == "Cy" for s in laptop.ask({"cmd": "review"})["spaces"]), 30))
         # Keep all, for every other space, until none is listed.
         for _ in range(10):
-            if not laptop.ask({"cmd": "review"})["spaces"]:
+            left = laptop.ask({"cmd": "review"})["spaces"]
+            if not left:
                 break
-            if until_true(lambda: found(n, "Keep all", REVIEW), 15):
-                tap(n, "Keep all", REVIEW)
-                time.sleep(2)
-        check("Keep all and Not me from here bring the count to none",
+            below(n, REVIEW, left[0]["name"], "Keep all")
+            time.sleep(2)
+        check("Keep all and Not me bring the count to none",
               until_true(lambda: laptop.ask({"cmd": "status"}).get("reviews_waiting") == 0, 30))
         check("and the review says so",
               until_true(lambda: "Nothing waits for your review." in lines(n, REVIEW), 20))

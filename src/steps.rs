@@ -565,8 +565,9 @@ pub fn says(n: u8, sheet: bool) -> &'static str {
              any you no longer have."
         }
         (5, true) => {
-            "Your other devices are still yours. Remove any that was lost or stolen; what it \
-             wrote that your other devices had not seen waits for your review."
+            "Your other devices are still yours, and each goes on receiving everything. Remove \
+             any that was lost or stolen: the last things it wrote are then set aside until you \
+             say it was you. Nothing is lost."
         }
         (6, _) => {
             "Your contacts' devices don't know this one yet. Send each an invitation, by \
@@ -575,8 +576,9 @@ pub fn says(n: u8, sheet: bool) -> &'static str {
              else's hands."
         }
         _ => {
-            "Each conversation and group your lost devices wrote in. Until you review it, what \
-             they wrote is shown marked as not confirmed."
+            "Each place your lost devices wrote in last. That is set aside, here and for the \
+             people you share with, until you say it was you; messages are shown, marked as not \
+             confirmed. Nothing is lost."
         }
     }
 }
@@ -625,8 +627,8 @@ pub fn not_contacts(
 /// Coming back with a contact's help, on the page where the words are
 /// typed.
 pub const HELP_TITLE: &str = "Get help from someone you know";
-pub const HELP_HOW: &str = "Ask them to open your name in Cardinal and choose “Help you come \
-     back”. Then scan their code, or paste it here.";
+pub const HELP_HOW: &str = "Ask them to open your name in Cardinal and choose “Help (your \
+     name) come back…”. Then scan their code, or paste it here.";
 
 /// How it went (`restore-with-help`).
 #[derive(Clone, Debug, PartialEq)]

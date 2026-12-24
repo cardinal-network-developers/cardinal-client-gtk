@@ -69,7 +69,7 @@ given, two of CARDINAL_OLD_BIN (a release the later ones cannot read; the
 - a lost device removed and reviewed: Kim's phone writes to Bo while her
   laptop is away, and is lost; the laptop removes it (`remove-device`,
   lost), says whom she guards (`lost_held`) and how many spaces wait
-  (`reviews_waiting`); the review, Not me from here and Keep all
+  (`reviews_waiting`); the review, Not me and Keep all
   (`review-keep`); Bo's messages unconfirmed, then not hers (D212, D243,
   D247);
 - settings as the window changes them: Ana's name, read markers, her

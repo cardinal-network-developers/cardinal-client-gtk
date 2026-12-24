@@ -908,7 +908,7 @@ clients.md's step 7, and what comes with removing a lost device:
   foot, under Your devices, on every device, until none wait
   (`reviews_waiting`, D243): "2 of your spaces wait for your review." It
   opens **Review your spaces**: each space `review` lists, with the latest
-  of what the removed devices wrote there, Not me from here beside each,
+  of what the removed devices wrote there, “This wasn't me” under each,
   See them in the conversation (D281), and Keep all, which reads Keep the
   rest once any is marked, there or in the conversation, and sends
   `review-keep` with those marked (`not_me`). Nothing is written until the
@@ -917,7 +917,7 @@ clients.md's step 7, and what comes with removing a lost device:
   `old_devices`, D258); a space not here yet is reviewed when it arrives.
 - **Marks in place:** a message `unconfirmed` or `not_theirs` says so in
   its bubble, in spaces.md's words, never hidden (D212, D230); each of the
-  person's own awaiting review offers Not me from here there (D281).
+  person's own awaiting review offers “Not me, from this one on” there (D281).
 - **Removing a device:** Remove… beside each other device on Your devices,
   as lost or stolen or no longer used; where the service needs the
   recovery words (error 5) it asks for them; what the removed device added
@@ -1137,7 +1137,7 @@ clients.md's step 7, and what comes with removing a lost device:
                            # asked about before and after the loss, and given to Bo on her word
     scripts/review.py      # a lost phone removed from Your devices; the count, whom she guards,
                            # the group change that waits, answered Not me; the phone's messages marked for Bo; Review
-                           # your spaces: Not me from here, Keep the rest, Keep all, to none
+                           # your spaces: “This wasn't me”, Keep the rest, Keep all, to none
 
 The scripts run their own daemons in a temporary directory and never touch a
 person's own Cardinal. They ask the service as the window does, through
