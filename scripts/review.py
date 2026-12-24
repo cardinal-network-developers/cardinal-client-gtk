@@ -314,10 +314,10 @@ def main():
               until_true(lambda: any(x.endswith(": not mine either") for x in lines(n, REVIEW)), 20))
         time.sleep(1)
         n.shot("review-5-page.png")
-        # What the phone did to the list, in the service's words; what it
-        # wrote by itself may be newer: then it is behind "Before that:".
-        did_there = lambda: next((x for x in lines(n, REVIEW) if f'eleted "{gone}"' in x), None)
-        check("and what it did to the shopping list, by the things' names",
+        # What the phone did to the list, in the service's words:
+        # what a person did last is first, whatever it noted by itself after.
+        did_there = lambda: next((x for x in lines(n, REVIEW) if f': Deleted "{gone}"' in x), None)
+        check("and what it did to the shopping list, by the things' names, the last change first",
               until_true(did_there, 20) or print("  ", lines(n, REVIEW)))
         print("  the list:", did_there(), flush=True)
         check("with The last change wasn't me there, and This wasn't me under a message",
