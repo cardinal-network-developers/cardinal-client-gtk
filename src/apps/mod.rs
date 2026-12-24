@@ -8,6 +8,7 @@
 
 mod boxes;
 mod bring;
+mod folder;
 mod hands;
 mod paint;
 pub mod pin;
@@ -113,6 +114,8 @@ pub struct Apps {
     awake: work::Awake,
     /// Pages on their way into a space.
     bringing: bring::Bringing,
+    /// The same for a folder of them.
+    foldering: folder::Foldering,
 }
 
 fn clear(b: &gtk::Box) {
@@ -153,6 +156,7 @@ impl Apps {
             &[
                 ("Add to this…", "apps.add-here"),
                 ("Bring in from a PDF or photos…", "apps.bring"),
+                ("Bring in a whole folder…", "apps.folder"),
                 ("Clear finished", "apps.clear"),
                 ("Undo", "apps.undo"),
                 ("Start again", "apps.afresh"),
@@ -295,6 +299,7 @@ impl Apps {
             rested: Default::default(),
             awake: Default::default(),
             bringing: Default::default(),
+            foldering: Default::default(),
         });
         w.actions();
         hands::on(&w);
@@ -436,6 +441,7 @@ impl Apps {
         add("add", Box::new(|w| w.adding()));
         add("add-here", Box::new(|w| w.adding()));
         add("bring", Box::new(bring::begin));
+        add("folder", Box::new(folder::begin));
         add(
             "afresh",
             Box::new(|w| {
@@ -1000,7 +1006,10 @@ impl Apps {
                 .selection_mode(gtk::SelectionMode::None)
                 .css_classes(["boxed-list"])
                 .build();
-            if let Some(r) = bring::waits(self) {
+            for r in [bring::waits(self), folder::waits(self)]
+                .into_iter()
+                .flatten()
+            {
                 list.append(&r);
                 rows.push(r);
             }
@@ -1052,6 +1061,7 @@ impl Apps {
             "afresh",
             "another",
             "bring",
+            "folder",
         ]
         .iter()
         .for_each(|a| self.enable(a, false));
@@ -1387,6 +1397,7 @@ impl Apps {
         self.enable("another", one.is_some() && space.another().is_some());
         let brings = place.app.as_ref().is_some_and(|a| opens::brings(a));
         self.enable("bring", !opened && space.change && brings);
+        self.enable("folder", !opened && space.change && brings);
         if let Some(a) = &s.add {
             let edge = if space.view.width >= 760.0 { 30 } else { 18 };
             self.add.set_halign(match a.at {

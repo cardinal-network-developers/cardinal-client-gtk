@@ -34,7 +34,7 @@ pub struct Bringing {
     on: RefCell<Option<(adw::Dialog, gtk::Box, adw::ToastOverlay)>>,
 }
 
-fn now() -> i64 {
+pub(super) fn now() -> i64 {
     glib::real_time() / 1000
 }
 
@@ -158,7 +158,7 @@ fn show(w: &Rc<Apps>) {
     w.present(&d);
 }
 
-fn label(words: &str, class: &[&str]) -> gtk::Label {
+pub(super) fn label(words: &str, class: &[&str]) -> gtk::Label {
     gtk::Label::builder()
         .label(words)
         .wrap(true)
@@ -168,7 +168,7 @@ fn label(words: &str, class: &[&str]) -> gtk::Label {
         .build()
 }
 
-fn part(on: &gtk::Box, title: &str) -> gtk::Box {
+pub(super) fn part(on: &gtk::Box, title: &str) -> gtk::Box {
     let b = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(10)
@@ -189,16 +189,22 @@ fn part(on: &gtk::Box, title: &str) -> gtk::Box {
 }
 
 /// Buttons, on more lines where there is no room.
-struct Buttons(gtk::Box);
+pub(super) struct Buttons(gtk::Box);
 
 impl Buttons {
-    fn on(b: &gtk::Box) -> Buttons {
+    pub(super) fn on(b: &gtk::Box) -> Buttons {
         let row = super::wrap::chips();
         b.append(&row);
         Buttons(row)
     }
 
-    fn add(&self, w: &Rc<Apps>, words: &str, class: &[&str], does: impl Fn(&Rc<Apps>) + 'static) {
+    pub(super) fn add(
+        &self,
+        w: &Rc<Apps>,
+        words: &str,
+        class: &[&str],
+        does: impl Fn(&Rc<Apps>) + 'static,
+    ) {
         let b = gtk::Button::builder()
             .label(words)
             .css_classes(class.to_vec())
@@ -422,7 +428,13 @@ fn made(files: &[PathBuf], most: usize) -> (Vec<PathBuf>, Option<String>) {
 }
 
 fn anew(from: &Path, to: &Path) -> Option<()> {
-    let p = paint::pixbuf(&std::fs::read(from).ok()?, LONG)?;
+    let b = jpeg(&std::fs::read(from).ok()?, LONG)?;
+    std::fs::write(to, b).ok()
+}
+
+/// A picture made anew, no longer than that on either side.
+pub(super) fn jpeg(b: &[u8], long: i32) -> Option<Vec<u8>> {
+    let p = paint::pixbuf(b, long)?;
     let (w, h) = (p.width(), p.height());
     // paper, where there is nothing
     let p = if p.has_alpha() {
@@ -431,12 +443,12 @@ fn anew(from: &Path, to: &Path) -> Option<()> {
     } else {
         p
     };
-    p.savev(to, "jpeg", &[("quality", "82")]).ok()
+    p.save_to_bufferv("jpeg", &[("quality", "82")]).ok()
 }
 
 // ---- The text to give an AI ----
 
-fn copy(w: &Apps, text: &str) {
+pub(super) fn copy(w: &Apps, text: &str) {
     WidgetExt::display(&w.win).clipboard().set_text(text);
 }
 
@@ -544,7 +556,7 @@ fn tell(w: &Rc<Apps>, on: &gtk::Box, why: &str, text: &str) {
     });
 }
 
-fn told(on: &gtk::Box, what: &str, all: &[String]) {
+pub(super) fn told(on: &gtk::Box, what: &str, all: &[String]) {
     if all.is_empty() {
         return;
     }
@@ -647,7 +659,7 @@ fn came(w: &Rc<Apps>, d: &Desk, page: &gtk::Box, to: &Goal) {
 }
 
 /// A name none of them has yet.
-fn fresh(name: &str, there: &[String]) -> String {
+pub(super) fn fresh(name: &str, there: &[String]) -> String {
     let named = |n: u32| match n {
         1 => name.to_owned(),
         n => format!("{name} {n}"),
@@ -731,31 +743,13 @@ fn try_on(w: &Rc<Apps>) {
     let Some((session, files, name)) = made.flatten() else {
         return;
     };
-    let holder = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    let scroll = gtk::ScrolledWindow::builder()
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .vexpand(true)
-        .child(&holder)
-        .css_classes(["look-paper"])
-        .build();
-    let stage: Rc<Stage> = Default::default();
-    let trial = Rc::new(Trial {
-        first: session.view.opened.clone(),
-        session: RefCell::new(session),
-        stage,
-        holder,
-        scroll: scroll.clone(),
-        css: style::Sheet::new(),
-        root: Default::default(),
-    });
+    let (scroll, trial) = Trial::new(session);
     for (file, at) in files {
         let me = Rc::downgrade(&trial);
         glib::spawn_future_local(async move {
             let read = move || paint::texture(&std::fs::read(at).ok()?, paint::SCREEN);
             if let (Ok(Some(t)), Some(me)) = (gio::spawn_blocking(read).await, me.upgrade()) {
-                me.stage.pictures.borrow_mut().insert(file, t);
-                me.holder.queue_draw();
-                me.draw();
+                me.picture(file, t);
             }
         });
     }
@@ -796,30 +790,14 @@ fn try_on(w: &Rc<Apps>) {
             }
         }
     });
-    let click = gtk::GestureClick::new();
-    let t = Rc::downgrade(&trial);
-    click.connect_released(move |_, _, x, y| {
-        if let Some(t) = t.upgrade() {
-            t.tap(x, y);
-        }
-    });
-    scroll.add_controller(click);
-    let t = Rc::downgrade(&trial);
-    scroll.hadjustment().connect_page_size_notify(move |_| {
-        let t = t.clone();
-        glib::idle_add_local_once(move || {
-            if let Some(t) = t.upgrade() {
-                t.draw();
-            }
-        });
-    });
     // it goes with what it is shown on
     let held = RefCell::new(Some(trial));
     d.connect_closed(move |_| drop(held.take()));
     d.present(Some(&w.win));
 }
 
-struct Trial {
+/// Something drawn as it will look, and nothing can be done to it.
+pub(super) struct Trial {
     session: RefCell<Session>,
     first: Option<Id>,
     stage: Rc<Stage>,
@@ -830,6 +808,50 @@ struct Trial {
 }
 
 impl Trial {
+    /// It, and what it is drawn on: as long as that is there, it is to be held.
+    pub(super) fn new(session: Session) -> (gtk::ScrolledWindow, Rc<Trial>) {
+        let holder = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vexpand(true)
+            .child(&holder)
+            .css_classes(["look-paper"])
+            .build();
+        let trial = Rc::new(Trial {
+            first: session.view.opened.clone(),
+            session: RefCell::new(session),
+            stage: Default::default(),
+            holder,
+            scroll: scroll.clone(),
+            css: style::Sheet::new(),
+            root: Default::default(),
+        });
+        let click = gtk::GestureClick::new();
+        let t = Rc::downgrade(&trial);
+        click.connect_released(move |_, _, x, y| {
+            if let Some(t) = t.upgrade() {
+                t.tap(x, y);
+            }
+        });
+        scroll.add_controller(click);
+        let t = Rc::downgrade(&trial);
+        scroll.hadjustment().connect_page_size_notify(move |_| {
+            let t = t.clone();
+            glib::idle_add_local_once(move || {
+                if let Some(t) = t.upgrade() {
+                    t.draw();
+                }
+            });
+        });
+        (scroll, trial)
+    }
+
+    pub(super) fn picture(&self, file: Id, t: gdk::Texture) {
+        self.stage.pictures.borrow_mut().insert(file, t);
+        self.holder.queue_draw();
+        self.draw();
+    }
+
     fn draw(&self) {
         let (width, height) = (self.scroll.width(), self.scroll.height());
         if width <= 0 {
