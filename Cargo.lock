@@ -195,9 +195,14 @@ dependencies = [
  "cardinal-encoding",
  "cardinal-import",
  "cardinal-look",
+ "cardinal-photo",
  "nix",
  "socket2",
 ]
+
+[[package]]
+name = "cardinal-photo"
+version = "0.2.4"
 
 [[package]]
 name = "cardinal2-gtk"

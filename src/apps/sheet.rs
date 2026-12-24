@@ -646,8 +646,12 @@ fn file(w: &Rc<Apps>, was: Option<Value>) -> (gtk::Widget, Rc<RefCell<Option<Val
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
+            let was = b.label().unwrap_or_default();
             b.set_label("Adding it…");
             w2.put(path, move |file| {
+                let Some(file) = file else {
+                    return b.set_label(&was);
+                };
                 g.replace(Some(Value::File(file)));
                 b.set_label(&name);
                 no.set_visible(true);
