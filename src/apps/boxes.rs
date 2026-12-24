@@ -152,6 +152,8 @@ fn role(n: &Node) -> gtk::AccessibleRole {
     use gtk::AccessibleRole as R;
     match (&n.is, &n.tap) {
         (Is::Tick { .. }, _) => R::Checkbox,
+        // all of it ticks, for whoever has their hands full
+        (Is::Box(_), Some(Tap::Tick { .. })) => R::Checkbox,
         // one of a list, whose sheet a tap shows
         (_, Some(Tap::Change { .. })) if n.thing.is_some() => R::ListItem,
         (_, Some(_)) => R::Button,
@@ -161,6 +163,25 @@ fn role(n: &Node) -> gtk::AccessibleRole {
         (Is::Picture { .. } | Is::Faces { .. } | Is::Bar { .. } | Is::Ring { .. }, _) => R::Img,
         (Is::Arrow { .. }, _) => R::Presentation,
         _ => R::Generic,
+    }
+}
+
+/// Whether all of a box ticks, and not a tick in it: one large target.
+pub fn is_band(n: &Node) -> bool {
+    matches!(
+        (&n.is, &n.tap),
+        (Is::Box(_), Some(Tap::Tick { .. } | Tap::Do { .. }))
+    )
+}
+
+/// A tick in a band that is tapped for the same is a mark, and no more.
+fn mark(n: &mut Node, of: &Tap) {
+    if matches!(n.is, Is::Tick { .. }) && n.tap.as_ref() == Some(of) {
+        n.tap = None;
+        n.says.clear();
+    }
+    if let Is::Box(b) = &mut n.is {
+        b.boxes.iter_mut().for_each(|b| mark(b, of));
     }
 }
 
@@ -261,10 +282,13 @@ impl Bx {
         if let (Some(open), Some(Tap::Fold { .. } | Tap::Choose { .. })) = (arrow, &new.tap) {
             self.update_state(&[State::Expanded(Some(open))]);
         }
-        let boxes = match &mut new.is {
+        let mut boxes = match &mut new.is {
             Is::Box(b) => std::mem::take(&mut b.boxes),
             _ => Vec::new(),
         };
+        if let (Is::Box(_), Some(tap)) = (&new.is, &new.tap) {
+            boxes.iter_mut().for_each(|b| mark(b, tap));
+        }
         if first || *i.node.borrow() != new {
             self.say(&new);
             self.set_focusable(new.tap.is_some());
@@ -376,8 +400,17 @@ impl Bx {
             }
             _ => {}
         }
-        if let Is::Tick { on, .. } = n.is {
-            self.update_state(&[State::Checked(tristate(on))]);
+        match (&n.is, &n.tap) {
+            (Is::Tick { on, .. }, _) => {
+                self.update_state(&[
+                    State::Checked(tristate(*on)),
+                    State::Hidden(n.says.is_empty()),
+                ]);
+            }
+            (Is::Box(_), Some(Tap::Tick { on, .. })) => {
+                self.update_state(&[State::Checked(tristate(!*on))]);
+            }
+            _ => {}
         }
     }
 
@@ -388,6 +421,12 @@ impl Bx {
         }
         self.update_state(&[State::Checked(tristate(set))]);
         self.queue_draw();
+        // the mark in a band is what is seen of it
+        for m in self.down(&|n| matches!(n.is, Is::Tick { .. }) && n.tap.is_none()) {
+            if m != *self {
+                m.ticked(set);
+            }
+        }
     }
 
     /// The words laid out as they are drawn, a title's with its lines of about
