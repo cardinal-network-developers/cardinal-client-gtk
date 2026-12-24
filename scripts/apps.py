@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Apps (D372): Cardinal opens an application's space itself, with no other
 program there, by real clicks. Pictures go to $OUT/apps-*.png."""
+import subprocess
 import time
 
 import apps_scene as scene
@@ -42,6 +43,19 @@ def main():
         a.find("Family recipes", "list item")
         time.sleep(0.5)
         a.shot("apps-4-list")
+
+        step("an invitation opened as a link comes in over it, connects nobody, and Apps is as it was after")
+        a.tap("Family recipes", "list item")
+        a.find("Sunday roast", "button")
+        code = ben.cli("invite", "--address", f"127.0.0.1:{ben.port}", "--name", "Ben").strip()
+        r = subprocess.run([scene.CONTACT, code], env=a.env, capture_output=True, text=True, timeout=20)
+        assert r.returncode == 0, r.stderr
+        a.find("Connect", "button")
+        time.sleep(0.5)
+        a.shot("apps-5-link")
+        assert not a.has("Sunday roast", "button"), "the recipes are not in the way"
+        a.tap("Apps")
+        until(lambda: a.has("Family recipes", "list item") or a.has("Sunday roast", "button"), "the recipes again")
     print("all of it")
 
 
