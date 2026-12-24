@@ -6969,6 +6969,7 @@ async fn load(ui: &Rc<Ui>) {
                         c.met_device_removed = x.met_device_removed == Some(true);
                         c.public_name = x.public_name.clone();
                         c.own_picture = x.own_picture;
+                        c.their_picture = x.their_picture == Some(true);
                         c.same_name = x.same_name.clone().unwrap_or_default();
                         c.suite = x.suite;
                         c.move_to = x.move_to;
@@ -9774,10 +9775,10 @@ fn draw_chat(ui: &Rc<Ui>, c: &Conversation, said: Vec<Message>) {
         chat.whose_picture.set_text(&whose);
         chat.use_picture
             .set_visible(any && c.own_picture == Some(false));
-        // Taken away, theirs shows again, where they gave one.
-        let (words, says) = match c.own_picture {
-            Some(true) => (own_picture::THEIRS_AGAIN, own_picture::THEIRS_AGAIN),
-            _ => ("Remove", "Remove the picture"),
+        // Taken away, theirs shows again, where they give one.
+        let (words, says) = match c.their_picture {
+            true => (own_picture::THEIRS_AGAIN, own_picture::THEIRS_AGAIN),
+            false => ("Remove", "Remove the picture"),
         };
         chat.clear_picture.set_label(words);
         chat.clear_picture.update_property(&[Property::Label(says)]);

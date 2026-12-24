@@ -377,6 +377,15 @@ def main():
         shot("gtk-picture-13-removed.png")
         check("and she has none", guardians.until_true(lambda: mine(ana) is None, 10) and shows("Choose a picture"))
         check("nor has Ben", guardians.until_true(lambda: named(ben).get("picture") is None, SLOW))
+        close(client)
+        # Of someone who gives none, one's own is only taken away.
+        ben.ask({"cmd": "contact", "who": bytes.fromhex(named(ben)["identity"]), "picture": str(FACES / "dot.jpg")})
+        client = d.window(root, ben.sock, log, "about:Ana Lima")
+        check("where she gives none, his own for her is removed, not changed for hers",
+              shows("Remove the picture") and says_title("Your picture for Ana Lima") and not shows("Use theirs again", None, 1))
+        shot("gtk-picture-15-only-his.png")
+        tap("Remove the picture")
+        check("and then there is none", guardians.until_true(lambda: named(ben).get("picture") is None, 15))
         ana.ask({"cmd": "my-picture", "picture": str(first(root))})
         close(client)
         client = None

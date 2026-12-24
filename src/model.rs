@@ -108,6 +108,10 @@ pub struct Conversation {
     /// for them; false where it is their own (D371).
     #[cfg_attr(test, serde(skip))]
     pub own_picture: Option<bool>,
+    /// For a person, from `contacts`: whether they give one themselves,
+    /// whichever is shown.
+    #[cfg_attr(test, serde(skip))]
+    pub their_picture: bool,
     /// For a person, from `contacts`: what this person calls them to
     /// others, Introduce as (D143).
     #[cfg_attr(test, serde(skip))]
