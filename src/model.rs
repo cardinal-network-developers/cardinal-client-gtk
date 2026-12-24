@@ -2085,6 +2085,46 @@ pub fn rest_kept(lines: usize) -> &'static str {
         _ => "Everything else is kept.",
     }
 }
+/// Above the spaces, where more than one waits here: all of them at once,
+/// asked once more first (D374).
+pub const KEEP_EVERYTHING: &str = "Keep everything";
+pub fn everything_says(places: usize) -> String {
+    format!("Says of all {places} places at once that it was you.")
+}
+pub const KEEP_EVERYTHING_TITLE: &str = "Keep everything?";
+/// Before it is done: `marked` of them say of something that it was not them.
+pub fn keep_everything_asks(places: usize, marked: usize) -> String {
+    let mut says = format!(
+        "This says that what waits in all {places} places was you. It cannot be taken back."
+    );
+    if marked > 0 {
+        says.push_str(" What you marked as not you is left out.");
+    }
+    says
+}
+/// After it: how many were kept, and how many are left.
+pub fn everything_kept_line(kept: usize, left: usize) -> String {
+    let places = |n| {
+        if n == 1 {
+            "1 place".to_owned()
+        } else {
+            format!("{n} places")
+        }
+    };
+    match (kept, left) {
+        (_, 0) => format!("Kept what was yours in {}.", places(kept)),
+        (0, _) => "Nothing could be kept. Each one says why.".to_owned(),
+        _ => format!(
+            "Kept what was yours in {}. {} could not be kept.",
+            places(kept),
+            places(left)
+        ),
+    }
+}
+/// Above the spaces, of each that could not be kept: why.
+pub fn not_kept_line(name: &str, why: &str) -> String {
+    format!("Not kept: {name}. {}", sentence(why.trim()))
+}
 /// Keep all, but what is marked not to be theirs and what came after.
 pub const KEEP_THE_REST: &str = "Keep the rest";
 
@@ -2392,9 +2432,71 @@ pub fn lost_held_line(t: &iface::GuardingReply) -> Option<String> {
 
 /// Beside each of the person's other devices.
 pub const REMOVE_DEVICE: &str = "Remove…";
-/// The two ways a device goes (`spaces.md#authors`).
-pub const REMOVE_LOST: &str = "It was lost or stolen";
+
+/// How a device goes (`spaces.md#authors`, D374): no longer used; lost,
+/// and nobody else could have used it, which the service removes the same
+/// way; or lost, and somebody might have.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gone {
+    Retired,
+    Unused,
+    MaybeUsed,
+}
+
+impl Gone {
+    /// `remove-device`'s `lost`: whether what it wrote last is set aside.
+    pub fn lost(self) -> bool {
+        self == Gone::MaybeUsed
+    }
+}
+
+/// The first question: each answer, with what follows under it.
 pub const REMOVE_RETIRED: &str = "I no longer use it";
+pub const RETIRED_SAYS: &str = "What it wrote is kept.";
+pub const REMOVE_LOST: &str = "It was lost or stolen";
+pub const LOST_SAYS: &str = "You are asked one thing more.";
+/// The second, of a lost one (D374), and what counts as no.
+pub const COULD_SOMEBODY: &str = "Could somebody else have used it?";
+pub const USED_MEANS: &str =
+    "If it has a screen lock that nobody else can open, nobody could have used it.";
+pub const NOBODY: &str = "No, nobody else could have used it";
+pub const NOBODY_SAYS: &str = "Everything it wrote is kept, for good. If something it wrote \
+     arrives only later, you are asked about that.";
+pub const SOMEBODY: &str = "Yes, or I'm not sure";
+pub const SOMEBODY_SAYS: &str = "The last things it wrote, with nothing of yours from another \
+     device after them, are set aside, here and for the people you share with, until you say it \
+     was you. Nothing is lost.";
+/// While the removal goes on: what the device wrote is fetched first, but
+/// of one somebody might have used, of which nothing is.
+pub fn removing_line(name: &str) -> String {
+    format!("Removing {name}…")
+}
+pub fn removing_says(gone: Gone) -> &'static str {
+    match gone.lost() {
+        false => "What it wrote is fetched first. That can take a few seconds.",
+        true => "That can take a few seconds.",
+    }
+}
+
+/// After a lost device nobody else could have used was removed: whom the
+/// person guards, whose guardian keys it held all the same (D247, D374).
+/// The service notes them only of one somebody might have used, so they
+/// are those the person guards now, or said yes to.
+pub fn still_held_line(name: &str, t: &iface::GuardingReply) -> Option<String> {
+    let mut names: Vec<String> = t.guarding.iter().map(|g| g.name.clone()).collect();
+    for n in t.accepted.iter().chain(&t.named_in_change) {
+        if !names.contains(n) {
+            names.push(n.clone());
+        }
+    }
+    (!names.is_empty()).then(|| {
+        format!(
+            "{name} held what you need to guard {}. If somebody ever gets into it, tell them, so \
+             they can make you their guardian again.",
+            and_list(&names)
+        )
+    })
+}
 /// After error 5, with the person's words.
 pub const REMOVE: &str = "Remove";
 
@@ -2405,26 +2507,16 @@ pub fn remove_device_title(name: &str) -> String {
 pub fn remove_device_says(name: &str) -> String {
     format!(
         "{name} will no longer be one of your devices: from now on it can't read or change \
-         anything of yours.\n\nIf it was lost or stolen, the last things it wrote, with nothing \
-         of yours from another device after them, are set aside, here and for the people you \
-         share with, until you say it was you. Nothing is lost.\n\nIf you no longer use it, what \
-         it wrote is kept."
+         anything of yours."
     )
 }
 
 /// What the dialog that asks first says: what removing it means, and,
 /// from a preview of the removal (`remove-device` `preview`, D305), what
 /// it added and what of its work a successor carried, which stay.
-pub fn remove_device_body(
-    name: &str,
-    preview: Option<&iface::RemoveDeviceReply>,
-    list: &[Conversation],
-) -> String {
+pub fn remove_device_body(name: &str, preview: Option<&iface::RemoveDeviceReply>) -> String {
     let mut said = vec![remove_device_says(name)];
-    if let Some(r) = preview {
-        said.extend(removal_shown(name, r));
-        said.extend(changes_before(name, r, list));
-    }
+    said.extend(preview.iter().flat_map(|r| removal_shown(name, r)));
     said.join("\n\n")
 }
 
@@ -2454,7 +2546,10 @@ pub fn removed_lines(
              lost."
         )
     } else {
-        format!("Removed {name}. What it wrote that reached your other devices is kept.")
+        format!(
+            "Removed {name}. Everything it wrote that has arrived is kept. If something it wrote \
+             arrives only later, you are asked about that."
+        )
     }];
     out.extend(removal_shown(name, r));
     out.extend(changes_after(r, list));
@@ -2476,16 +2571,20 @@ fn group_of_change(c: &iface::GroupChange, list: &[Conversation]) -> String {
 }
 
 /// Before a device is removed: what it changed in the person's groups, and
-/// what becomes of each if it was lost (D334). What was no doing of a
-/// thief's stays as it is.
-fn changes_before(name: &str, r: &iface::RemoveDeviceReply, list: &[Conversation]) -> Vec<String> {
+/// what becomes of each if somebody might have used it (D334, D374). What
+/// was no doing of a thief's stays as it is.
+pub fn changes_before(
+    name: &str,
+    r: &iface::RemoveDeviceReply,
+    list: &[Conversation],
+) -> Vec<String> {
     let mut out: Vec<String> = r
         .kept_changes
         .iter()
         .flatten()
         .map(|k| {
             let then = if kept_undoable(k) {
-                "That stays so; if it was lost, you can undo it after."
+                "That stays so; if somebody might have used it, you can undo it after."
             } else {
                 "That stays so."
             };
@@ -2495,9 +2594,9 @@ fn changes_before(name: &str, r: &iface::RemoveDeviceReply, list: &[Conversation
     out.extend(r.waiting_changes.iter().flatten().map(|c| {
         let group = group_of_change(c, list);
         let then = if c.handed_to.is_some() {
-            "If it was lost, that is undone, unless you say it was you."
+            "If somebody might have used it, that is undone, unless you say it was you."
         } else {
-            "If it was lost, the group waits for you to say whether that was you."
+            "If somebody might have used it, the group waits for you to say whether that was you."
         };
         format!("{name} {}. {then}", Change::from(c).did(&group))
     }));
@@ -3014,8 +3113,8 @@ pub fn not_me_handed_says(device: Option<&str>) -> String {
         ),
     };
     format!(
-        "Then someone else may be using {it}. Under Your devices, remove {this} and say it was \
-         lost or stolen: the group comes back to you."
+        "Then someone else may be using {it}. Under Your devices, remove {this}, say it was lost \
+         or stolen, and that somebody else could have used it: the group comes back to you."
     )
 }
 
@@ -11007,12 +11106,12 @@ mod tests {
             waiting_changes: Some(vec![waiting(1, &["Cy"], None), waiting(2, &[], Some("Bo"))]),
             kept_members: Some(vec![kept_member("member", true, None)]),
         };
-        let before = remove_device_body("phone", Some(&r), &list);
+        let before = changes_before("phone", &r, &list).join("\n");
         for line in [
-            "phone removed Cy from Garden club. If it was lost, the group waits for you to say \
-             whether that was you.",
-            "phone handed Garden club to Bo. If it was lost, that is undone, unless you say it \
-             was you.",
+            "phone removed Cy from Garden club. If somebody might have used it, the group waits \
+             for you to say whether that was you.",
+            "phone handed Garden club to Bo. If somebody might have used it, that is undone, \
+             unless you say it was you.",
         ] {
             assert!(before.contains(line), "{before}");
         }
@@ -11583,6 +11682,23 @@ mod tests {
         assert_eq!(last_not_me(false), "The last change wasn't me");
         assert_eq!(rest_kept(1), "Everything before it is kept.");
         assert_eq!(rest_kept(2), "Everything else is kept.");
+        assert_eq!(
+            keep_everything_asks(3, 0),
+            "This says that what waits in all 3 places was you. It cannot be taken back."
+        );
+        assert!(keep_everything_asks(3, 1).ends_with("What you marked as not you is left out."));
+        assert_eq!(
+            everything_kept_line(2, 0),
+            "Kept what was yours in 2 places."
+        );
+        assert_eq!(
+            everything_kept_line(2, 1),
+            "Kept what was yours in 2 places. 1 place could not be kept."
+        );
+        assert_eq!(
+            not_kept_line("Shopping", "that space is not open yet"),
+            "Not kept: Shopping. That space is not open yet."
+        );
         let now = glib::DateTime::now_local().unwrap();
         let bo = iface::Review {
             space: [7; 32],
@@ -11783,7 +11899,25 @@ mod tests {
         assert_eq!(lines.len(), 1);
         assert_eq!(
             lines[0],
-            "Removed phone. What it wrote that reached your other devices is kept."
+            "Removed phone. Everything it wrote that has arrived is kept. If something it wrote \
+             arrives only later, you are asked about that."
+        );
+        // Only of one somebody might have used is anything set aside (D374).
+        assert!(Gone::MaybeUsed.lost());
+        assert!(!Gone::Unused.lost() && !Gone::Retired.lost());
+        // And of one nobody could have, whom the person guards is said too.
+        assert_eq!(still_held_line("phone", &no_guarding()), None);
+        let t = iface::GuardingReply {
+            accepted: vec!["Lu".into(), "Mo".into()],
+            named_in_change: vec!["Lu".into()],
+            ..no_guarding()
+        };
+        assert_eq!(
+            still_held_line("phone", &t).as_deref(),
+            Some(
+                "phone held what you need to guard Lu and Mo. If somebody ever gets into it, \
+                 tell them, so they can make you their guardian again."
+            )
         );
         assert_eq!(
             set_aside_line(3, "phone"),
@@ -12989,11 +13123,11 @@ mod tests {
             kept_members: None,
         };
         assert_eq!(
-            remove_device_body("phone", None, &[]),
+            remove_device_body("phone", None),
             remove_device_says("phone")
         );
         assert_eq!(
-            remove_device_body("phone", Some(&r), &[]),
+            remove_device_body("phone", Some(&r)),
             format!(
                 "{}\n\nphone added tablet, which stay your devices until you remove them too.\
                  \n\nWhat phone wrote in Garden club before the group moved on stays there: 1 \
@@ -13008,7 +13142,7 @@ mod tests {
             ..r
         };
         assert_eq!(
-            remove_device_body("phone", Some(&quiet), &[]),
+            remove_device_body("phone", Some(&quiet)),
             remove_device_says("phone")
         );
     }

@@ -127,8 +127,8 @@ def main():
         check("step 5 lists her other devices, still hers",
               until_true(lambda: lost in lines(n) and kept in lines(n), 60)
               or print("  ", lines(n)))
-        check("and says that each goes on receiving everything until it is removed",
-              any("each goes on receiving everything" in x and "Nothing is lost." in x for x in lines(n)))
+        check("and says that each goes on receiving everything until it is removed, and what is asked of a lost one",
+              any("each goes on receiving everything" in x and "whether somebody else could have used it." in x for x in lines(n)))
         n.shot("restoring-2-devices.png")
         tap(n, f"I still have {kept}")
         check("the nuc, still had, is said so",
@@ -146,6 +146,7 @@ def main():
                                                  for k in ("restored", "still_had", "set_aside")}))
         tap(n, f"Remove {lost}")
         tap(n, "It was lost or stolen")
+        tap(n, "Yes, or I'm not sure")
         # The laptop could manage her others: only her words remove it.
         if until_true(lambda: found(n, "Your 24 recovery words"), 10):
             tap(n, "Your 24 recovery words")

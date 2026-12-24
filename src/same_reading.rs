@@ -5053,7 +5053,7 @@ fn a_changes_device_a_fresh_start_and_a_removal_previewed_are_said_from_what_ser
         match iface::typed::read_reply::<iface::RemoveDeviceArgs>(&c.reply).unwrap() {
             Ok(r) => {
                 assert_eq!(r.dropped, 0, "{}", c.at);
-                let body = model::remove_device_body(&r.name, Some(&r), &[]);
+                let body = model::remove_device_body(&r.name, Some(&r));
                 let work = r.carried.clone().unwrap_or_default();
                 for line in model::carried_lines(&r.name, &work) {
                     assert!(body.contains(&line), "{}", c.at);

@@ -17069,6 +17069,12 @@ struct AfterLoss {
     /// me from here there (D281), until its space is kept.
     awaiting: std::collections::HashMap<[u8; 16], String>,
     marked: std::collections::HashMap<[u8; 16], String>,
+    /// What is marked as not them in the review where no conversation holds
+    /// the mark: by id, a list's or a file's change and a group's. Drawing
+    /// the review again must not lose it, since keeping cannot be undone.
+    marked_there: std::collections::HashSet<Vec<u8>>,
+    /// Of Keep everything: each space that could not be kept, and why.
+    not_kept: std::collections::HashMap<[u8; 32], String>,
 }
 
 /// Whether a device of the person's, by name, is no longer theirs, as
@@ -17219,6 +17225,14 @@ fn draw_review(ui: &Rc<Ui>) {
         if spaces.is_empty() {
             list.append(&label("Nothing waits for your review.", &[]));
         }
+        for r in &spaces {
+            if let Some(why) = ui.state.borrow().after_loss.not_kept.get(&r.space) {
+                list.append(&label(&model::not_kept_line(&r.name, why), &["warning"]));
+            }
+        }
+        let everything = column(4);
+        list.append(&everything);
+        let mut keeps = Vec::new();
         let now =
             glib::DateTime::now_local().unwrap_or_else(|_| glib::DateTime::now_utc().unwrap());
         for r in &spaces {
@@ -17232,14 +17246,104 @@ fn draw_review(ui: &Rc<Ui>) {
                     model::review_chat(r, &s.after_loss.awaiting, &s.conversations)
                 })
                 .flatten();
-            list.append(&review_card(
-                &ui,
-                &shown,
-                if journal { &people } else { &[] },
-                chat,
-            ));
+            let (card, keep) = review_card(&ui, &shown, if journal { &people } else { &[] }, chat);
+            list.append(&card);
+            keeps.extend(keep);
+        }
+        if keeps.len() > 1 {
+            offer_everything(&ui, &everything, keeps);
         }
     });
+}
+
+/// How one space of the review is kept, and what is marked there, when it
+/// is asked, and so left out.
+struct Keep {
+    left_out: Rc<dyn Fn() -> LeftOut>,
+    space: [u8; 32],
+}
+
+/// The messages, and the group changes, that were not the person.
+type LeftOut = (Vec<[u8; 16]>, Vec<[u8; 32]>);
+
+/// Keep everything, above the spaces: each is kept as its own button would,
+/// after one question that says it cannot be taken back (D374). One that
+/// fails holds up no other, and the review then says which, and why.
+fn offer_everything(ui: &Rc<Ui>, at: &gtk::Box, keeps: Vec<Keep>) {
+    let b = gtk::Button::with_label(model::KEEP_EVERYTHING);
+    b.set_halign(gtk::Align::Start);
+    at.append(&b);
+    at.append(&label(
+        &model::everything_says(keeps.len()),
+        &["dim-label", "small"],
+    ));
+    let (u, keeps) = (ui.clone(), Rc::new(keeps));
+    b.connect_clicked(move |b| {
+        let marked = keeps
+            .iter()
+            .filter(|k| {
+                let (messages, changes) = (k.left_out)();
+                !messages.is_empty() || !changes.is_empty()
+            })
+            .count();
+        let d = adw::AlertDialog::new(
+            Some(model::KEEP_EVERYTHING_TITLE),
+            Some(&model::keep_everything_asks(keeps.len(), marked)),
+        );
+        d.add_response("cancel", "Cancel");
+        d.add_response("keep", model::KEEP_EVERYTHING);
+        d.set_response_appearance("keep", adw::ResponseAppearance::Suggested);
+        d.set_default_response(Some("cancel"));
+        d.set_close_response("cancel");
+        let (u, keeps, all) = (u.clone(), keeps.clone(), b.clone());
+        d.connect_response(Some("keep"), move |_, _| {
+            all.set_sensitive(false);
+            let (u, keeps) = (u.clone(), keeps.clone());
+            glib::spawn_future_local(async move {
+                let mut not_kept = std::collections::HashMap::new();
+                for k in keeps.iter() {
+                    if let Err(e) = keep_space(&u, &k.space, &(k.left_out)()).await {
+                        not_kept.insert(k.space, e);
+                    }
+                }
+                // Kept on another device meanwhile, it is refused here and
+                // waits no more.
+                if !not_kept.is_empty() {
+                    if let Ok(left) = service::asked(iface::ReviewArgs::new()).await {
+                        not_kept.retain(|k, _| left.spaces.iter().any(|r| r.space == *k));
+                    }
+                }
+                let kept = keeps.len() - not_kept.len();
+                say(&u, &model::everything_kept_line(kept, not_kept.len()), None);
+                u.state.borrow_mut().after_loss.not_kept = not_kept;
+                draw_review(&u);
+                refresh(&u);
+            });
+        });
+        // Over the review's own window, which the button is in.
+        d.present(Some(b));
+    });
+}
+
+/// `review-keep` of one space: what was marked there is let go once it is
+/// kept.
+async fn keep_space(ui: &Rc<Ui>, space: &[u8; 32], left_out: &LeftOut) -> Result<(), String> {
+    let (not_me, changes) = left_out;
+    service::asked(model::review_keep(space, not_me, changes)).await?;
+    let mut s = ui.state.borrow_mut();
+    s.after_loss.marked.retain(|id, _| !not_me.contains(id));
+    let changes = changes.iter().map(|id| id.as_slice());
+    for id in not_me.iter().map(|id| id.as_slice()).chain(changes) {
+        s.after_loss.marked_there.remove(id);
+    }
+    s.after_loss.not_kept.remove(space);
+    Ok(())
+}
+
+/// Whether it was marked as not them in the review, before it was drawn
+/// again.
+fn marked_there(ui: &Ui, id: &[u8]) -> bool {
+    ui.state.borrow().after_loss.marked_there.contains(id)
 }
 
 /// The messages of a space in the review, each by its id, with its Not me
@@ -17250,13 +17354,14 @@ type NotMe = Rc<RefCell<Vec<([u8; 16], gtk::CheckButton)>>>;
 /// devices wrote, each with [`model::last_not_me`], the way to the conversation
 /// where every message awaiting review offers it too (D281), and Keep all
 /// (Keep the rest once any is marked, here or there), which sends the
-/// person's word for it.
+/// person's word for it; and how, where it can be kept here, for Keep
+/// everything.
 fn review_card(
     ui: &Rc<Ui>,
     r: &model::ReviewShown,
     marked_people: &[String],
     chat: Option<String>,
-) -> gtk::Box {
+) -> (gtk::Box, Option<Keep>) {
     let card = column(6);
     card.add_css_class("card");
     card.add_css_class("roomy");
@@ -17293,7 +17398,10 @@ fn review_card(
         let kept = gtk::CheckButton::with_label(model::KEEP_CHANGE);
         let not_me = gtk::CheckButton::with_label(model::NOT_ME_CHANGE);
         not_me.set_group(Some(&kept));
-        kept.set_active(true);
+        match marked_there(ui, id) {
+            true => not_me.set_active(true),
+            false => kept.set_active(true),
+        }
         for (b, words) in [(&kept, model::KEEP_CHANGE), (&not_me, model::NOT_ME_CHANGE)] {
             b.update_property(&[Property::Label(&format!("{words}: {line}"))]);
             note_words(b, words);
@@ -17312,7 +17420,8 @@ fn review_card(
         let words = model::last_not_me(chat.is_some());
         let not_me = gtk::CheckButton::with_label(words);
         not_me.update_property(&[Property::Label(&format!("{words}: {line}"))]);
-        not_me.set_active(ui.state.borrow().after_loss.marked.contains_key(id));
+        let in_chat = ui.state.borrow().after_loss.marked.contains_key(id);
+        not_me.set_active(in_chat || marked_there(ui, id));
         one.append(&not_me);
         let kept = label(model::rest_kept(r.latest.len()), &["dim-label", "small"]);
         // Under the words of the tick.
@@ -17349,17 +17458,30 @@ fn review_card(
                     (true, Some(k)) => {
                         s.after_loss.marked.insert(id, k.clone());
                     }
+                    (true, None) => {
+                        s.after_loss.marked_there.insert(id.to_vec());
+                    }
                     _ => {
                         s.after_loss.marked.remove(&id);
+                        s.after_loss.marked_there.remove(id.as_slice());
                     }
                 }
             }
             words_now();
         });
     }
-    for (_, c) in changes.iter() {
-        let words_now = words_now.clone();
-        c.connect_toggled(move |_| words_now());
+    for (id, c) in changes.iter() {
+        let (u, id, words_now) = (ui.clone(), id.to_vec(), words_now.clone());
+        c.connect_toggled(move |c| {
+            {
+                let there = &mut u.state.borrow_mut().after_loss.marked_there;
+                match c.is_active() {
+                    true => there.insert(id.clone()),
+                    false => there.remove(&id),
+                };
+            }
+            words_now();
+        });
     }
     let more = elsewhere(ui, &marks, &chat).len();
     if more > 0 {
@@ -17389,56 +17511,56 @@ fn review_card(
         });
         card.append(&see);
     }
-    if r.held {
-        let (u, space, name) = (ui.clone(), r.space, r.name.clone());
-        let chat2 = chat.clone();
-        keep.connect_clicked(move |b| {
-            let ticked: Vec<[u8; 16]> = marks
-                .borrow()
-                .iter()
-                .filter(|(_, c)| c.is_active())
-                .map(|(id, _)| *id)
-                .collect();
-            let not_me = {
-                let s = u.state.borrow();
-                model::not_me_marked(chat2.as_deref(), &s.after_loss.marked, &ticked)
-            };
-            b.set_sensitive(false);
-            let (u, b, name) = (u.clone(), b.clone(), name.clone());
-            let changes_not_me: Vec<[u8; 32]> = changes
-                .iter()
-                .filter(|(_, c)| c.is_active())
-                .map(|(id, _)| *id)
-                .collect();
-            let req = model::review_keep(&space, &not_me, &changes_not_me);
-            let left_out = not_me.len() + changes_not_me.len();
-            glib::spawn_future_local(async move {
-                match service::asked(req).await {
-                    Ok(_) => {
-                        u.state
-                            .borrow_mut()
-                            .after_loss
-                            .marked
-                            .retain(|id, _| !not_me.contains(id));
-                        say(&u, &model::review_kept_line(&name, left_out), None)
-                    }
-                    Err(e) => {
-                        say(&u, &e, None);
-                        b.set_sensitive(true);
-                    }
-                }
-                draw_review(&u);
-                refresh(&u);
-            });
-        });
-        card.append(&keep);
+    if !r.held {
+        return (card, None);
     }
-    card
+    let (u, chat) = (ui.clone(), chat.clone());
+    let left_out: Rc<dyn Fn() -> LeftOut> = Rc::new(move || {
+        let ticked: Vec<[u8; 16]> = marks
+            .borrow()
+            .iter()
+            .filter(|(_, c)| c.is_active())
+            .map(|(id, _)| *id)
+            .collect();
+        let not_me = {
+            let s = u.state.borrow();
+            model::not_me_marked(chat.as_deref(), &s.after_loss.marked, &ticked)
+        };
+        let changes = changes.iter().filter(|(_, c)| c.is_active());
+        (not_me, changes.map(|(id, _)| *id).collect())
+    });
+    let (u, space, name, out) = (ui.clone(), r.space, r.name.clone(), left_out.clone());
+    keep.connect_clicked(move |b| {
+        let left_out = out();
+        b.set_sensitive(false);
+        let (u, b, name) = (u.clone(), b.clone(), name.clone());
+        glib::spawn_future_local(async move {
+            match keep_space(&u, &space, &left_out).await {
+                Ok(()) => {
+                    let n = left_out.0.len() + left_out.1.len();
+                    say(&u, &model::review_kept_line(&name, n), None)
+                }
+                Err(e) => {
+                    say(&u, &e, None);
+                    b.set_sensitive(true);
+                }
+            }
+            draw_review(&u);
+            refresh(&u);
+        });
+    });
+    card.append(&keep);
+    let keep = Keep {
+        left_out,
+        space: r.space,
+    };
+    (card, Some(keep))
 }
 
-/// Removes another of the person's devices, asked first: lost or stolen,
-/// or no longer used (`spaces.md#authors`), each said plainly, with what
-/// the removal would leave, from the service's preview (D305), asked as of
+/// Removes another of the person's devices, asked first: no longer used,
+/// or lost or stolen, and then whether somebody else could have used it
+/// (`spaces.md#authors`, D374), each said plainly, with what the removal
+/// would leave, from the service's preview (D305), asked as of
 /// a lost one, which says what of its group changes would wait (D334). A preview
 /// refused as the removal would be is said instead; one the service cannot
 /// give (it needs the words first, or the service knows no preview) leaves
@@ -17461,40 +17583,147 @@ fn ask_remove_device(
     name: &str,
     preview: Option<&iface::RemoveDeviceReply>,
 ) {
-    let d = adw::AlertDialog::new(Some(&model::remove_device_title(name)), None);
-    d.set_body(&model::remove_device_body(
-        name,
-        preview,
-        &ui.state.borrow().conversations,
-    ));
+    let changes = preview
+        .map(|r| model::changes_before(name, r, &ui.state.borrow().conversations))
+        .unwrap_or_default();
+    let (u, key, name) = (ui.clone(), key.to_owned(), name.to_owned());
+    ask_which(
+        ui,
+        &model::remove_device_title(&name),
+        &model::remove_device_body(&name, preview),
+        [
+            (model::REMOVE_RETIRED, model::RETIRED_SAYS),
+            (model::REMOVE_LOST, model::LOST_SAYS),
+        ],
+        "",
+        move |which| match which {
+            0 => send_removal(&u, &key, &name, model::Gone::Retired, None),
+            _ => ask_could_somebody(&u, &key, &name, &changes),
+        },
+    );
+}
+
+/// Of a lost one: whether somebody else could have used it (D374), with
+/// what follows under each answer, and under both what the device changed
+/// in groups.
+fn ask_could_somebody(ui: &Rc<Ui>, key: &str, name: &str, changes: &[String]) {
+    let (u, key, name) = (ui.clone(), key.to_owned(), name.to_owned());
+    ask_which(
+        ui,
+        model::COULD_SOMEBODY,
+        model::USED_MEANS,
+        [
+            (model::NOBODY, model::NOBODY_SAYS),
+            (model::SOMEBODY, model::SOMEBODY_SAYS),
+        ],
+        &changes.join("\n\n"),
+        move |which| {
+            let gone = match which {
+                0 => model::Gone::Unused,
+                _ => model::Gone::MaybeUsed,
+            };
+            send_removal(&u, &key, &name, gone, None);
+        },
+    );
+}
+
+/// Asks one question whose answers each say what follows, under them.
+/// None is chosen beforehand: Enter, Escape and Cancel all answer nothing.
+fn ask_which(
+    ui: &Rc<Ui>,
+    title: &str,
+    body: &str,
+    answers: [(&str, &str); 2],
+    under: &str,
+    then: impl Fn(i32) + 'static,
+) {
+    let d = adw::AlertDialog::new(Some(title), Some(body));
+    let list = gtk::ListBox::new();
+    list.add_css_class("boxed-list");
+    list.add_css_class("answers");
+    list.set_selection_mode(gtk::SelectionMode::None);
+    for (words, says) in answers {
+        let row = adw::ActionRow::builder()
+            .use_markup(false)
+            .title(words)
+            .subtitle(says)
+            .activatable(true)
+            .build();
+        list.append(&row);
+    }
+    let col = column(12);
+    col.append(&list);
+    if !under.is_empty() {
+        col.append(&label(under, &["dim-label", "small"]));
+    }
+    d.set_extra_child(Some(&col));
     d.add_response("cancel", "Cancel");
-    d.add_response("retired", model::REMOVE_RETIRED);
-    d.add_response("lost", model::REMOVE_LOST);
-    d.set_response_appearance("lost", adw::ResponseAppearance::Destructive);
     d.set_default_response(Some("cancel"));
     d.set_close_response("cancel");
-    let (u, key) = (ui.clone(), key.to_owned());
-    d.connect_response(None, move |_, answer| {
-        let lost = match answer {
-            "lost" => true,
-            "retired" => false,
-            _ => return,
-        };
-        send_removal(&u, &key, lost, None);
+    let w = d.clone();
+    list.connect_row_activated(move |_, row| {
+        w.force_close();
+        then(row.index());
     });
     d.present(Some(&ui.window));
+    if let Some(cancel) = d.default_widget() {
+        cancel.grab_focus();
+    }
+}
+
+/// Says that a removal goes on, where it takes longer than half a second.
+/// What it answers ends that.
+fn say_removing(ui: &Rc<Ui>, name: &str, gone: model::Gone) -> impl FnOnce() {
+    let shown: Rc<RefCell<Option<adw::AlertDialog>>> = Rc::default();
+    let over = Rc::new(std::cell::Cell::new(false));
+    let (u, name) = (ui.clone(), name.to_owned());
+    let (s, o) = (shown.clone(), over.clone());
+    glib::timeout_add_local_once(std::time::Duration::from_millis(500), move || {
+        if o.get() {
+            return;
+        }
+        let d = adw::AlertDialog::new(
+            Some(&model::removing_line(&name)),
+            Some(model::removing_says(gone)),
+        );
+        let spinner = gtk::Spinner::new();
+        spinner.set_size_request(32, 32);
+        spinner.start();
+        d.set_extra_child(Some(&spinner));
+        d.set_can_close(false);
+        d.present(Some(&u.window));
+        *s.borrow_mut() = Some(d);
+    });
+    move || {
+        over.set(true);
+        if let Some(d) = shown.borrow_mut().take() {
+            d.force_close();
+        }
+    }
 }
 
 /// `remove-device`, with the person's words where the service asked for
 /// them (error 5); what it says, which software MUST show, after.
-fn send_removal(ui: &Rc<Ui>, key: &str, lost: bool, words: Option<String>) {
-    let req = removal(key, Some(lost), words, false);
-    let (u, key) = (ui.clone(), key.to_owned());
+fn send_removal(ui: &Rc<Ui>, key: &str, name: &str, gone: model::Gone, words: Option<String>) {
+    let req = removal(key, Some(gone.lost()), words, false);
+    let (u, key, name) = (ui.clone(), key.to_owned(), name.to_owned());
+    let answered = say_removing(ui, &name, gone);
     glib::spawn_future_local(async move {
-        match service::refused_typed(req).await {
+        let answer = service::refused_typed(req).await;
+        answered();
+        match answer {
             Ok(r) => {
-                let lines = model::removed_lines(&r, lost, &u.state.borrow().conversations);
-                if lines.len() > 1 {
+                let mut lines =
+                    model::removed_lines(&r, gone.lost(), &u.state.borrow().conversations);
+                if gone == model::Gone::Unused {
+                    let guarding = service::asked(iface::GuardingArgs::new()).await;
+                    lines.extend(
+                        guarding
+                            .ok()
+                            .and_then(|t| model::still_held_line(&r.name, &t)),
+                    );
+                }
+                if lines.len() > 1 || gone == model::Gone::Unused {
                     let d = adw::AlertDialog::new(Some(&format!("Removed {}", r.name)), None);
                     d.set_body(&lines.join("\n\n"));
                     // What a successor carried of its messages, offered for
@@ -17530,7 +17759,7 @@ fn send_removal(ui: &Rc<Ui>, key: &str, lost: bool, words: Option<String>) {
                 }
             }
             Err(e) if e.status == iface::status::NEEDS_WORDS => {
-                ask_words_to_remove(&u, &key, lost, &e.why)
+                ask_words_to_remove(&u, &key, &name, gone, &e.why)
             }
             Err(e) => say(&u, &e.why, None),
         }
@@ -17553,7 +17782,7 @@ pub(crate) fn carried_deletions(carried: &[iface::CarriedWork]) -> Vec<iface::De
 
 /// The service says only the recovery words can remove it: they are asked
 /// for, and the removal sent again with them.
-fn ask_words_to_remove(ui: &Rc<Ui>, key: &str, lost: bool, why: &str) {
+fn ask_words_to_remove(ui: &Rc<Ui>, key: &str, name: &str, gone: model::Gone, why: &str) {
     apps_ui::step_aside(ui);
     let words = gtk::PasswordEntry::new();
     words.set_show_peek_icon(true);
@@ -17569,14 +17798,14 @@ fn ask_words_to_remove(ui: &Rc<Ui>, key: &str, lost: bool, why: &str) {
     d.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
     d.set_default_response(Some("remove"));
     d.set_close_response("cancel");
-    let (u, key) = (ui.clone(), key.to_owned());
+    let (u, key, name) = (ui.clone(), key.to_owned(), name.to_owned());
     d.connect_response(Some("remove"), move |_, _| {
         let typed = words
             .text()
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ");
-        send_removal(&u, &key, lost, Some(typed));
+        send_removal(&u, &key, &name, gone, Some(typed));
     });
     d.present(Some(&ui.window));
 }

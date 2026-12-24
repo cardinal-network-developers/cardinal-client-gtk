@@ -92,6 +92,7 @@ PARTS = [
     ("guarding", ("recovery",), 240, ("read_qr",)),
     ("recovering", ("recovery", "contacts"), 600, ("read_qr",)),
     ("review", ("recovery", "groups"), 400, ()),
+    ("could_somebody", ("recovery", "basics"), 500, ()),
     ("kept", ("recovery", "groups"), 400, ()),
     ("restoring", ("recovery",), 400, ()),
     ("helping", ("recovery", "contacts"), 400, ()),
