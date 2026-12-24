@@ -2458,7 +2458,7 @@ pub const LOST_SAYS: &str = "You are asked one thing more.";
 /// The second, of a lost one (D374), and what counts as no.
 pub const COULD_SOMEBODY: &str = "Could somebody else have used it?";
 pub const USED_MEANS: &str =
-    "If it has a screen lock that nobody else can open, nobody could have used it.";
+    "If it was locked when it went missing, and nobody else can open it, nobody could have used it.";
 pub const NOBODY: &str = "No, nobody else could have used it";
 pub const NOBODY_SAYS: &str = "Everything it wrote is kept, for good. If something it wrote \
      arrives only later, you are asked about that.";
