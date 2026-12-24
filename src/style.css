@@ -224,3 +224,7 @@ row:drop(active), button:drop(active) {
 /* Measured (ui-review/gtk/after/contrast.txt): small dim text at 4.5:1 or
    better; libadwaita's dim-label is 3.1:1 on the sidebar. */
 .navigation-sidebar .dim-label { opacity: 0.75; }
+/* Preferences' six tabs at the foot of a narrow window (360 px): with
+   libadwaita's own spaces their words are cut short. */
+viewswitcher.narrow { border-spacing: 0; }
+viewswitcher.narrow button.toggle > stack > box.narrow > label { padding-left: 0; padding-right: 0; }
