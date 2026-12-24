@@ -441,22 +441,23 @@ def programs(root, ana, ben):
     key("ctrl+comma")
     time.sleep(1)
     tap("Programs", window=None)
-    row = "Calendar for Calendar on this device: "
-    check("Programs lists the calendar, with how much it has",
-          guardians.until_true(lambda: guardians.found(W, row + "Only those chosen"), 15))
+    guardians.turn_to(W, ("Calendar", 0))
+    check("Programs lists the calendar, with how much it has", guardians.until_true(
+        lambda: guardians.end_of(W, "Calendar") == "Some", 15))
+    tap("Calendar", window=None)
     check("by name", guardians.until_true(
-        lambda: any(l.startswith("Can see") and "Choir dates" in l and "Garden" in l
-                    for l in lines()), 10))
+        lambda: guardians.is_on(W, "Choir dates") and guardians.is_on(W, "Garden"), 10))
     time.sleep(0.5)
     shot("simplified-8-programs.png")
-    tap(row + "Only those chosen", window=None)
-    tap("Off", window=None)
+    tap("None", window=None)
     until(lambda: any(a["revoked"] for a in ana.ask({"cmd": "approvals"})["approvals"]),
           "an approval turned off", 15)
-    check("Off turns it off, on every device", True)
-    check("and the list says so", guardians.until_true(lambda: guardians.found(W, row + "Off"), 10))
+    check("None turns it off, on every device", True)
+    guardians.turn_to(W, ("Calendar", 0))
+    check("and its page says so", guardians.until_true(lambda: guardians.end_of(W, "Calendar") == "None", 10))
     time.sleep(0.5)
     shot("simplified-9-revoked.png")
+    guardians.first_page(W)
     key("Escape")
     time.sleep(0.5)
     _ = garden

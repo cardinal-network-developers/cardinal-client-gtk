@@ -40,11 +40,12 @@ import scene  # noqa: E402
 from between import Between  # noqa: E402
 from leaving import gone, has, shared  # noqa: E402
 from one_question import close, leave_page, programs_page  # noqa: E402
-from programs import MAIN, check, key, says, shows, shot, tap  # noqa: E402
+from programs import MAIN, check, end_of, key, says, shows, shot, tap, turn_to  # noqa: E402
 from scene import Person, until  # noqa: E402
 from words import Win  # noqa: E402
 
 LEFT = "Recipes. 30 days left on this device."
+BIN = "Recently deleted"
 # What the service in between adds to what is deleted, and what it was asked.
 TOLD = {}
 
@@ -111,24 +112,31 @@ def lists(ana, prog, name, *dishes):
     return space
 
 
+def delete_from_its_page(name):
+    turn_to("Recipes", name)
+    tap(f"Delete {name}", None)
+
+
 def dishes_of(prog, name):
     return program.cooked(prog, prog.space(name)) if has(prog, name, secs=1) else None
 
 
 def hers(ana, phone, prog, on_phone):
     """One nobody else is in, from here and from the phone."""
-    check("Recently deleted is there, and says there is nothing", says("Recently deleted", None)
+    turn_to(BIN)
+    check("Recently deleted is there, and says there is nothing", says(BIN, None)
           and says("Nothing here now.", None))
     into_view("Nothing here now.")
     shot("gtk-deleted-1-none.png")
     lists(ana, prog, "Bread", "Rye", "Spelt")
     until(lambda: dishes_of(on_phone, "Bread") == ["Rye", "Spelt"], "the phone has Bread", 60)
-    tap("Delete Bread", None)
+    delete_from_its_page("Bread")
     ask = "Delete Bread?"
     check("it can be brought back for 30 days, before the yes", says("You can bring it back for 30 days.", ask))
     tap("Delete", ask)
+    turn_to(BIN)
     check("deleted, it is under Recently deleted, with its days",
-          shows("Bring back Bread", None) and says(LEFT, None) and not guardians.found(d.W, "Delete Bread"))
+          shows("Bring back Bread", None) and says(LEFT, None))
     check("and gone from the program", has(prog, "Bread", False))
     into_view("Bring back Bread")
     shot("gtk-deleted-2-bread.png")
@@ -136,18 +144,24 @@ def hers(ana, phone, prog, on_phone):
     check("Bring back puts it back, with what was in it",
           guardians.until_true(lambda: dishes_of(prog, "Bread") == ["Rye", "Spelt"], 30))
     check("and says so", guardians.until_true(lambda: "Bread is back." in d.said(ana.said), 10))
-    check("and it is where it was", shows("Delete Bread", None) and not guardians.found(d.W, "Bring back Bread"))
+    check("and no longer there", guardians.until_true(lambda: not guardians.found(d.W, "Bring back Bread"), 10))
+    turn_to("Recipes", "Bread")
+    check("and it is where it was", shows("Delete Bread", None))
     check("on her phone too", guardians.until_true(lambda: dishes_of(on_phone, "Bread") == ["Rye", "Spelt"], 60))
 
     until(lambda: not deleted(phone), "the phone knows", 30)
     phone.ask({"cmd": "app-leave", "space": bytes.fromhex(kept(phone, "Bread"))})
+    check("deleted on her phone, its page closes", guardians.until_true(
+        lambda: not guardians.found(d.W, "Delete Bread"), 60))
+    guardians.first_page(d.W)
+    check("and the first page counts it", end_of(BIN, "1"))
+    turn_to(BIN)
     check("deleted on her phone, it is there too", shows("Bring back Bread", None, 60)
           or print("  ", deleted(ana), d.lines(None)))
     phone.ask({"cmd": "space-bring-back", "space": bytes.fromhex(id_of(phone, "Bread"))})
-    check("brought back on her phone, it is back here", shows("Delete Bread", None, 60)
-          and dishes_of(prog, "Bread") == ["Rye", "Spelt"])
-    check("and no longer listed", guardians.until_true(
-        lambda: not guardians.found(d.W, "Bring back Bread"), 10))
+    check("brought back on her phone, it is listed no longer", guardians.until_true(
+        lambda: not guardians.found(d.W, "Bring back Bread"), 60))
+    check("and back here", dishes_of(prog, "Bread") == ["Rye", "Spelt"] and guardians.there(d.W, "Recipes", "Bread"))
 
 
 def types(words):
@@ -158,8 +172,9 @@ def types(words):
 
 def erases(ana, phone, words, prog):
     """Erase now…, with wrong words and with the right ones."""
-    tap("Delete Bread", None)
+    delete_from_its_page("Bread")
     tap("Delete", "Delete Bread?")
+    turn_to(BIN)
     shows("Erase now Bread", None)
     until(lambda: deleted(phone), "the phone hears", 60)
     space = id_of(ana, "Bread")
@@ -221,26 +236,30 @@ def written(root, words):
 def left(ana, ben, prog, bens):
     """One she owns that Ben is in, and one of his."""
     shared(ana, prog, "Garden", (ben, bens))
+    turn_to("Recipes", "Garden")
     tap("Leave Garden", None)
     ask = "Leave Garden?"
     check("one she owns, with Ben in it: she can come back", says(
         "The others keep it. You can come back for 30 days.", ask))
     tap("Leave", ask)
+    turn_to(BIN)
     check("left, Bring back would add her to it again", shows("Bring back Garden", None, 30)
           and says("Bring back adds you to it again.", None))
     into_view("Bring back Garden")
     shot("gtk-deleted-6-left.png")
     tap("Bring back Garden", None)
-    check("and it does", shows("Leave Garden", None, 30) and has(prog, "Garden") and guardians.until_true(
+    check("and it does", guardians.there(d.W, "Recipes", "Garden", 30) and has(prog, "Garden") and guardians.until_true(
         lambda: any(m[1] == "Ana" and not m[3] for m in bens.members(bens.space("Garden"))), 60))
 
     shared(ben, bens, "Party", (ana, prog))
+    turn_to("Recipes", "Party")
     tap("Leave Party", None)
     ask = "Leave Party?"
     check("one of Ben's: he would have to add her", says(
         "The others keep it. To come back, Ben would have to add you again.", ask))
     shot("gtk-deleted-7-leave-bens.png")
     tap("Leave", ask)
+    turn_to(BIN)
     check("left, he can add her again, and there is no Bring back", says("Ben can add you again.", None, 30)
           and shows("Erase now Party", None) and not guardians.found(d.W, "Bring back Party"))
     tap("Erase now Party", None)
@@ -260,6 +279,10 @@ def ended(ana, ben, prog, bens):
     q = program.question(ben)
     ben.ask({"cmd": "app-answer", "id": q["id"], "yes": True})
     bens.recv()
+    turn_to("Recipes")
+    check("among her things it says that it ended", says("It ended", None, 90))
+    shot("gtk-deleted-8-among.png")
+    tap("Club", None)
     check("one that ended for her can be deleted", shows("Delete Club", None, 90) or print("  ", d.lines(None)))
     check("and says that it ended", says("It ended. You can still read it.", None))
     into_view("Delete Club")
@@ -271,12 +294,13 @@ def ended(ana, ben, prog, bens):
         or print("  ", d.lines(ask)))
     shot("gtk-deleted-9-delete-ended.png")
     tap("Delete", ask)
+    turn_to(BIN)
     check("deleted, it can be brought back to read", shows("Bring back Club", None, 30)
           and says("It ended. Bring back lets you read what you had.", None))
     into_view("Bring back Club")
     shot("gtk-deleted-10-ended.png")
     tap("Bring back Club", None)
-    check("and it is", shows("Delete Club", None, 30))
+    check("and it is", guardians.there(d.W, "Recipes", "Club", 30))
 
 
 def told():
@@ -288,6 +312,7 @@ def told():
     ]
     leave_page()
     programs_page()
+    turn_to(BIN)
     check("one that waits says for what", says(
         "Recipes. Kept while someone else may have your recovery words.", None))
     check("one left earlier: still kept here, and Clear away alone", says(
@@ -309,8 +334,9 @@ def runs_out(ana, phone, prog, on_phone):
     until(lambda: dishes_of(on_phone, "Soups") == ["Borscht"], "the phone has Soups", 90)
     leave_page()
     programs_page()
-    tap("Delete Soups", None)
+    delete_from_its_page("Soups")
     tap("Delete", "Delete Soups?")
+    turn_to(BIN)
     shows("Bring back Soups", None)
     space = id_of(ana, "Soups")
 
@@ -326,7 +352,7 @@ def runs_out(ana, phone, prog, on_phone):
           and [r["days"] for r in deleted(phone) if r["name"] == "Soups"] == [30] or print("  ", deleted(phone)))
     phone.ask({"cmd": "space-bring-back", "space": bytes.fromhex(space)})
     check("brought back there, it is here again, with what was in it", guardians.until_true(
-        lambda: dishes_of(prog, "Soups") == ["Borscht"], 90) and shows("Delete Soups", None, 30)
+        lambda: dishes_of(prog, "Soups") == ["Borscht"], 90) and guardians.there(d.W, "Recipes", "Soups", 30)
         or print("  ", prog.spaces(), dishes_of(prog, "Soups"), folder(ana, space).exists(), deleted(ana), deleted(phone)))
     prog.close()
     again(ana, CARDINAL2_TEST_RETENTION_DAY_MS="86400000")
@@ -366,6 +392,7 @@ def other_sizes(root, ana, ben, bens):
             d.xdo("mousemove", "180", "400", "click", "1")
             time.sleep(0.5)
             programs_page()
+            turn_to(BIN)
             check(f"{name}: it is listed", shows(f"Erase now {what}", None, 30, sensitive=None))
             into_view(f"Erase now {what}")
             shot(f"gtk-deleted-{name}.png")

@@ -3480,10 +3480,16 @@ fn what_the_simplified_interface_says_reads_the_same() {
             assert_eq!(o["covers"].as_str(), Some(a.covers.as_str()), "{}", c.at);
             assert_eq!(o["space"].as_str().is_some(), a.space.is_some(), "{}", c.at);
         }
-        let by = model::approvals_by_space(&r.approvals);
+        // Each that stands is on the page of its program.
+        let refused = r.refused.clone().unwrap_or_default();
+        let shown = crate::allowed::programs(&r.approvals, &refused, |_| true);
+        let on = |p: &crate::allowed::Program| p.kinds.len() + p.singles.len();
+        let gone = |a: &&iface::ApprovalShown| a.all.is_none() && (a.revoked || a.under.is_some());
         assert_eq!(
-            by.iter().map(|b| b.1.len()).sum::<usize>(),
-            r.approvals.len()
+            shown.iter().map(on).sum::<usize>() + r.approvals.iter().filter(gone).count(),
+            r.approvals.len() + refused.len(),
+            "{}",
+            c.at
         );
         if r.approvals.iter().any(|a| a.space.is_some()) {
             seen[1] += 1;
@@ -3669,15 +3675,11 @@ fn what_programs_ask_and_send_reads_the_same() {
                 "{}",
                 c.at
             );
-            let line = programs::taken_line(t);
-            let says = match (t.revoked, t.programs.is_empty()) {
-                (true, _) => "Revoked",
-                (false, true) => "under Apps",
-                (false, false) => "on this device",
-            };
-            assert!(line.ends_with('.') && line.contains(says), "{line}");
             seen[2] += 1;
         }
+        let things = crate::allowed::things(&[], &r.taken);
+        let stands = r.taken.iter().filter(|t| t.left != Some(true));
+        assert_eq!(things.len(), stands.count(), "{}", c.at);
     });
     both_ways::<iface::BasicNodesArgs>(|c, v, r| {
         let old = v["nodes"].as_array().cloned().unwrap_or_default();

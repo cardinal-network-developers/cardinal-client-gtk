@@ -35,7 +35,7 @@ from scene import Person, until
 import call
 from call import check
 import program
-from guardians import finish, found, lines, meet, tap, until_true, window
+from guardians import finish, found, lines, meet, tap, turn_to, until_true, window
 
 OUT = Path(out_arg or scene.HERE / "shots")
 call.OUT = OUT
@@ -175,12 +175,13 @@ def main():
         a.xdo("mousemove", 400, 400, "click", 1)
         a.xdo("key", "ctrl+comma")
         tap(a, "Programs")
+        turn_to(a, "Guests")
         check("Preferences › Programs lists the one taken on once",
-              until_true(lambda: len(found(a, "Leave Boats")) == 1, 20)
-              or print("  ", [w["words"] for w in found(a, "Leave Boats")]))
+              until_true(lambda: len(found(a, "Boats")) == 1, 20)
+              or print("  ", [w["words"] for w in found(a, "Boats")]))
         time.sleep(1)
         a.shot("gtk2-20-listed-once.png")
-        check("and once still", len(found(a, "Leave Boats")) == 1)
+        check("and once still", len(found(a, "Boats")) == 1)
         check("the window stays up", a.client.poll() is None)
     except SystemExit as stopped:
         check(f"stopped: {stopped.code}", False)

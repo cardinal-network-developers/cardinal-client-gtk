@@ -110,7 +110,7 @@ def tap(screen, words, window=None, nth=0, sensitive=True, secs=20):
     last = None
     while time.time() < end:
         hits = found(screen, words, window, sensitive)
-        if len(hits) > nth:
+        if hits and len(hits) > nth:
             p = hits[nth]
             # Scrolled out of its list's view, or under the screen's bottom
             # edge, it is scrolled to first, where it is.
@@ -143,6 +143,55 @@ def tap(screen, words, window=None, nth=0, sensitive=True, secs=20):
         time.sleep(0.2)
     screen.shot(f"stopped-{screen.display[1:]}.png")
     raise SystemExit(f"nothing shows {words!r} on {screen.display}")
+
+
+# ---- Preferences › Programs, a page for each thing ----
+
+def first_page(screen, secs=30):
+    """Back, a page at a time, to where the tabs of Preferences are."""
+    end = time.time() + secs
+    while time.time() < end:
+        if until_true(lambda: found(screen, "Programs"), 1.5):
+            return
+        screen.xdo("key", "Escape")
+    raise SystemExit(f"no way back to the first page on {screen.display}")
+
+
+def turn_to(screen, *rows):
+    """From the first page, each of `rows` in turn: the last of that name
+    on its page, or the one its number says, counted from the first."""
+    first_page(screen)
+    for r in rows:
+        r, nth = r if isinstance(r, tuple) else (r, None)
+        if not until_true(lambda: found(screen, r, sensitive=None), 20):
+            screen.shot(f"stopped-{screen.display[1:]}.png")
+            raise SystemExit(f"no row {r!r} on {screen.display}")
+        tap(screen, r, nth=-1 if nth is None else nth)
+        # The page slides in over the one before.
+        until_true(lambda: not found(screen, r, sensitive=None) or r == rows[-1], 3)
+        time.sleep(0.5)
+
+
+def there(screen, kind, name, secs=20):
+    """Whether what the person has of `kind` holds one called `name`."""
+    first_page(screen)
+    if not until_true(lambda: found(screen, kind), secs):
+        return False
+    turn_to(screen, kind)
+    return until_true(lambda: found(screen, name), secs)
+
+
+def end_of(screen, row):
+    """The word at the end of a row: All, Some or None, or how many."""
+    at = [p["y"] for p in found(screen, row, sensitive=None)]
+    return next((p["words"] for p in shown(screen) for y in at
+                 if p.get("label") and abs(p["y"] - y) < 6 and p["words"] != row
+                 and (p["words"] in ("All", "Some", "None") or p["words"].isdigit())), None)
+
+
+def is_on(screen, row):
+    """Whether the switch, or the tick, of this row is on."""
+    return next((p.get("on") for p in found(screen, row, sensitive=None) if "on" in p), None)
 
 
 def tap_open(screen, words, title, inside, secs=20):

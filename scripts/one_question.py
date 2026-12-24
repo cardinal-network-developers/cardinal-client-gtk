@@ -11,17 +11,19 @@ Lists, with Chores, Recipes and Shopping:
   window again; Choose which… has a tick for each of hers, all ticked, says
   that it may start new ones, and Back goes back; with none ticked, Allow
   gives none (and not all);
-- Preferences › Programs: Lists once here and once on her phone; all, only
-  those chosen, off, and all again; the phone's turned off from here;
-- an application refused twice is not asked for again, listed as not
-  allowed, and allowed there;
+- Preferences › Programs: Lists once here and once on her phone; its page
+  has a word for each kind, which opens the choice: all, only those chosen,
+  none, and all again; one thing taken from it on the thing's own page; the
+  phone's changed from here, and everything taken back from it at once;
+- an application refused twice is not asked for again, listed as none, and
+  allowed there;
 - joining what Ben shares says which program has it here, or, where none
   has, what to do next; left from Preferences, the note is over them, and
   nothing is listed of what she left;
 - the windows in large text and in a narrow window;
 - a service from before (CARDINAL_ASKS_EACH_BIN) asks in its cards and lists
-  one approval for each space, with Revoke; updated, those are apart, still
-  with Revoke. Without it: CROSS-VERSION SKIPPED.
+  one approval for each space; updated, those are on its program's page,
+  each with Take back. Without it: CROSS-VERSION SKIPPED.
 
 Same isolation as scene.py.
 
@@ -41,7 +43,7 @@ import copies  # noqa: E402
 import guardians  # noqa: E402
 import program  # noqa: E402
 import scene  # noqa: E402
-from programs import MAIN, check, key, says, shows, shot, tap  # noqa: E402
+from programs import MAIN, check, end_of, is_on, key, says, shows, shot, tap, turn_to  # noqa: E402
 from scene import Person, until  # noqa: E402
 from words import Win  # noqa: E402
 
@@ -96,6 +98,7 @@ def programs_page():
 
 
 def leave_page():
+    guardians.first_page(d.W)
     # A passing note over it takes an Escape of its own.
     guardians.until_true(lambda: not any(p.get("toast") for p in guardians.shown(d.W)), 12)
     key("Escape")
@@ -103,8 +106,8 @@ def leave_page():
         lambda: not guardians.found(d.W, "Programs"), 5))
 
 
-def button(app, word, on="on this device"):
-    return f"{app} for Lists {on}: {word}"
+ALL, SOME, NONE = "All, now and later", "Only those you choose", "None"
+HERE, THERE = ("Lists", 0), ("Lists", 1)
 
 
 def first(ana, prog):
@@ -173,39 +176,63 @@ def with_some(ana, prog):
 
 def settings(ana, prog, on_phone, phone_says):
     programs_page()
-    check("Preferences › Programs says what it has", shows(button("Recipes", "Only those chosen"), None))
-    check("in words", "Can see and change only what it starts itself." in d.lines(None)
-          and "Can see and change Weekly, and what it starts itself." in d.lines(None))
-    check("and the phone's, apart", shows(button("Recipes", "All", phone_says), None))
-    check("nothing is listed one at a time", "Allowed one at a time" not in d.lines(None))
+    check("Preferences › Programs has it, and the phone's, told apart", guardians.until_true(
+        lambda: {"On this device. Chores, Recipes, Shopping", f"{phone_says[0].upper()}{phone_says[1:]}. Chores, Recipes, Shopping"}
+        <= set(d.lines(None)), 15) or print("  ", d.lines(None)))
     shot("gtk-one-6-programs.png")
-    tap(button("Recipes", "Only those chosen"), None)
-    check("its menu has the three", all(shows(w, None) for w in ("All, now and later", "Only those chosen…", "Off")))
-    shot("gtk-one-7-menu.png")
-    tap("All, now and later", None)
+    turn_to(HERE)
+    check("its page has a word for each kind", end_of("Recipes", "Some") and end_of("Shopping", "Some"))
+    check("and what it may do there", "Can see and change" in d.lines(None))
+    shot("gtk-one-7-program.png")
+    tap("Recipes", None)
+    check("a kind's page asks one question", says("What may Lists see and change?", None)
+          and is_on(SOME) and is_on(ALL, False) and is_on(NONE, False))
+    check("with hers to choose from, and what it has besides", says("It also has what it starts itself.", None)
+          and is_on("Baking", False) and is_on("Soups", False))
+    tap(ALL, None)
     check("All gives it hers of that application alone", has(prog, "Baking", "Soups", "Weekly"))
-    tap(button("Recipes", "All"), None)
-    tap("Only those chosen…", None)
-    check("Only those chosen… has them ticked, as it has them now", shows("Save", None))
+    check("and there is nothing to choose then", guardians.until_true(lambda: not guardians.found(d.W, "Baking"), 10))
+    tap(SOME, None)
+    check("those she chooses are those it had", is_on("Baking") and is_on("Soups") and has(prog, "Baking", "Soups", "Weekly"))
+    tap("Soups", None)
+    check("one taken off, it has the rest", has(prog, "Baking", "Weekly") and is_on("Soups", False))
     shot("gtk-one-8-chosen.png")
     tap("Soups", None)
-    tap("Save", None)
-    check("Save leaves it those ticked", has(prog, "Baking", "Weekly"))
-    tap(button("Recipes", "Only those chosen"), None)
-    tap("Off", None)
-    check("Off leaves it none of them", has(prog, "Weekly"))
-    check("and says so", shows(button("Recipes", "Off"), None) and "Has nothing of yours in it." in d.lines(None))
+    tap("Baking", None)
+    check("two changed at once are both changed", has(prog, "Soups", "Weekly") and is_on("Baking", False))
+    tap(NONE, None)
+    check("None leaves it none of them", has(prog, "Weekly"))
+    key("Escape")
+    check("Escape goes back to its page, which says so", end_of("Recipes", "None"))
     shot("gtk-one-9-off.png")
     ask_for(prog, "Recipes")
     r = prog.recv()
     check("it is told no, and nobody is asked", r.get(0) == 0 and not r.get(3) and not waiting(ana))
-    tap(button("Recipes", "Off"), None)
-    check("off, its menu has no Off", shows("All, now and later", None) and not guardians.found(d.W, "Off"))
-    tap("All, now and later", None)
+    tap("Recipes", None)
+    tap(ALL, None)
     check("and it is on again", has(prog, "Baking", "Soups", "Weekly"))
-    tap(button("Chores", "All", phone_says), None)
-    tap("Off", None)
-    check("the phone's is turned off from here", has(on_phone, "Baking", "Soups", "Weekly", secs=60))
+    # The same from the thing: one taken from what had all.
+    turn_to("Recipes", "Soups")
+    check("a thing's page has the programs that may see it, on each device",
+          len(guardians.found(d.W, "Lists")) == 2 and is_on("Lists") and says("Only you", None))
+    shot("gtk-one-9-thing.png")
+    tap("Lists", None)
+    check("turned off there, it has the others", has(prog, "Baking", "Weekly") and is_on("Lists", False))
+    check("and is said to have no new ones", guardians.until_true(lambda: any(
+        w["words"] == "Lists still has your other Recipes. New ones only if you choose them."
+        for w in guardians.shown(d.W)), 8))
+    tap("Lists", None)
+    check("and on again", has(prog, "Baking", "Soups", "Weekly"))
+    turn_to(THERE, "Recipes")
+    tap(NONE, None)
+    turn_to(THERE)
+    check("the phone's is changed from here", end_of("Recipes", "None"))
+    turn_to(THERE)
+    tap("Take everything back from Lists", None)
+    check("everything is taken back at once", has(on_phone, secs=60) and end_of("Chores", "None"))
+    check("and there is nothing more to take back", guardians.until_true(
+        lambda: not guardians.found(d.W, "Take everything back from Lists"), 10))
+    shot("gtk-one-9-taken-back.png")
     leave_page()
 
 
@@ -222,12 +249,16 @@ def refused(ana, prog):
     ask_for(prog, "Trips")
     check("after a second no it is asked for no more", not prog.recv().get(3) and not waiting(ana))
     programs_page()
-    check("Preferences lists it as not allowed", shows(button("Trips", "Not allowed"), None)
-          and "You said no, and it does not ask any more." in d.lines(None))
+    turn_to(HERE)
+    check("Preferences lists it as none", end_of("Trips", "None"))
+    tap("Trips", None)
+    check("and says why", says("You said no, and it does not ask any more.", None) and is_on(NONE))
     shot("gtk-one-10-refused.png")
-    tap(button("Trips", "Not allowed"), None)
-    tap("All, now and later", None)
-    check("and allows it", shows(button("Trips", "All"), None))
+    tap(ALL, None)
+    tap(SOME, None)
+    tap(ALL, None)
+    turn_to(HERE)
+    check("and allows it", end_of("Trips", "All"))
     ask_for(prog, "Trips")
     check("as the program is told", prog.recv().get(3))
     leave_page()
@@ -258,6 +289,7 @@ def joined(ana, ben, log, prog, root):
     check("where no program here has it too, with nothing asked", says("Party") and not waiting(ana))
     shot("gtk-one-13-join-next.png")
     programs_page()
+    turn_to("Recipes", "Recipes")
     tap("Leave Recipes", window=None)
     tap("Leave", "Leave Recipes?")
     check("left from Preferences, the note says so", guardians.until_true(
@@ -266,6 +298,8 @@ def joined(ana, ben, log, prog, root):
     shot("gtk-one-14-left.png")
     check("the program has it no more", has(prog, "Baking", "Soups", "Weekly"))
     time.sleep(2)
+    check("the page of its kind is there still", shows("Baking", None))
+    turn_to("Recently deleted")
     check("and it is under Recently deleted", shows("Erase now Recipes", None)
           and says("Ben can add you again.", None))
     leave_page()
@@ -281,34 +315,38 @@ def close(client):
         client.kill()
 
 
-MEALS = """
+OTHER = """
 import sys
 sys.path.insert(0, {scripts!r})
 import api, program
 class P:
-    name, sock = "Meals", {sock!r}
+    name, sock = {name!r}, {sock!r}
     def ask(self, req):
         return api.ask(self.sock, req)
 p = P()
-prog = program.Program(p, "Meals", [program.document(t, s) for t, s in {docs!r}])
+prog = program.Program(p, {name!r}, [program.document(t, s) for t, s in {docs!r}])
 for app, name in {things!r}:
     program.start(p, prog, name, app=prog.apps[app])
 """
 
 
-def meals(root, p, things):
+def other_program(root, p, name, docs, things):
     """Another program of `p`'s (a copy of this interpreter, since a program
-    is known by its file), which starts `things` in Recipes and Chores."""
-    at = root / "bin" / "meals"
+    is known by its file), which starts `things`, each by its application's
+    place in `docs` and its name."""
+    at = root / "bin" / name.lower().replace(" ", "-")
     if not at.exists():
-        at.parent.mkdir()
+        at.parent.mkdir(exist_ok=True)
         shutil.copy2(os.path.realpath(sys.executable), at)
-    docs = [(t, SENTENCES[t]) for t in ("Recipes", "Chores")]
-    says = MEALS.format(scripts=str(scene.HERE / "scripts"), sock=str(p.sock), docs=docs, things=things)
+    says = OTHER.format(name=name, scripts=str(scene.HERE / "scripts"), sock=str(p.sock), docs=docs, things=things)
     r = subprocess.run([at, "-c", says], env={**os.environ, "PYTHONHOME": sys.base_prefix},
-                       capture_output=True, text=True, timeout=60)
+                       capture_output=True, text=True, timeout=90)
     if r.returncode:
-        raise SystemExit(f"meals: {r.stdout}{r.stderr}")
+        raise SystemExit(f"{name}: {r.stdout}{r.stderr}")
+
+
+def meals(root, p, things):
+    other_program(root, p, "Meals", [(t, SENTENCES[t]) for t in ("Recipes", "Chores")], things)
 
 
 LONG = "Soups and everything else that takes a whole afternoon"
@@ -340,14 +378,11 @@ def other_sizes(root, log):
             check(f"{name}: and gives what is ticked", prog.recv().get(3)
                   and has(prog, "Baking", "Garden", LONG))
             programs_page()
-            check(f"{name}: Preferences has both programs", says("Meals", None)
-                  and shows(button("Recipes", "Only those chosen"), None))
+            check(f"{name}: Preferences has both programs", shows("Meals", None) and shows("Lists", None))
             shot(f"gtk-one-{name}-3-programs.png")
-            tap(button("Recipes", "Only those chosen"), None)
-            tap("Only those chosen…", None)
-            check(f"{name}: and the choice", shows("Save", None))
+            turn_to("Lists", "Recipes")
+            check(f"{name}: and what it has of each", is_on(LONG) and is_on("Stews", False))
             shot(f"gtk-one-{name}-4-chosen.png")
-            tap("Cancel", None)
             prog.close()
         finally:
             if client:
@@ -376,9 +411,8 @@ def before(root, log):
         tap("Allow", MAIN)
         check("Allow starts it", prog.recv().get(0) == 0)
         programs_page()
-        check("Preferences lists its approval, with Revoke",
-              says("Programs you allowed", None) and says("Diary", None) and shows("Revoke", None))
-        check("and nothing of what only a newer one says", "What your programs keep" not in d.lines(None))
+        check("Preferences lists it, by what it was given", says("Programs you allowed", None)
+              and says("Diary", None) and not guardians.found(d.W, "Recently deleted"))
         shot("gtk-one-old-2-programs.png")
         prog.close()
         close(client)
@@ -394,13 +428,13 @@ def before(root, log):
         client = d.window(root, dora.sock, log)
         d.W.click((180, 500))  # with no window manager, the keyboard comes with a click
         programs_page()
-        check("updated, what was allowed before is listed apart", says("Allowed one at a time", None)
-              and says("Diary", None) and "Programs you allowed" not in d.lines(None))
+        turn_to(("Guests", 0))
+        check("updated, what was allowed before is on its program's page", shows("Take back Diary from Guests", None))
         shot("gtk-one-old-3-updated.png")
         prog = program.Program(dora)
         check("and the program has it still", has(prog, "Diary"))
-        tap("Revoke", None)
-        check("until it is revoked", has(prog))
+        tap("Take back Diary from Guests", None)
+        check("until it is taken back", has(prog))
         prog.close()
         close(client)
     finally:
