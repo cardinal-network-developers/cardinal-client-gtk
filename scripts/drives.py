@@ -74,6 +74,7 @@ PARTS = [
     ("adding", ("groups", "apps"), 300, ()),
     ("programs", ("apps",), 300, ()),
     ("one_question", ("apps", "settings"), 400, ()),
+    ("allowed", ("apps", "settings"), 600, ()),
     ("leaving", ("apps", "settings"), 500, ()),
     ("giving", ("apps", "basics"), 600, ()),
     ("renaming", ("apps", "settings"), 400, ()),

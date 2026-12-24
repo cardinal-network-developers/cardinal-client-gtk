@@ -35,7 +35,7 @@ import program  # noqa: E402
 import scene  # noqa: E402
 from leaving import gone, shared  # noqa: E402
 from one_question import close, leave_page, programs_page  # noqa: E402
-from programs import MAIN, check, key, says, shows, shot, tap, xdo  # noqa: E402
+from programs import MAIN, check, key, says, shows, shot, tap, turn_to, xdo  # noqa: E402
 from scene import Person, until  # noqa: E402
 from words import Win  # noqa: E402
 
@@ -72,6 +72,7 @@ def from_preferences(ana, phone, ben, prog, on_phone, bens):
     until(lambda: {"Diary", "Garden"} <= {s.get(2) for s in on_phone.spaces()}, "her phone has both", 60)
     diary_there, garden_there = on_phone.space("Diary"), on_phone.space("Garden")
     programs_page()
+    turn_to("Guests", "Diary")
     ask = "Rename Diary"
     tap(ask, None)
     check("Rename… asks for her name for it", shows("Rename", ask) and guardians.until_true(
@@ -93,6 +94,7 @@ def from_preferences(ana, phone, ben, prog, on_phone, bens):
     check("Preferences has it", shows("Rename Journal", None) and not guardians.found(d.W, ask))
     check("and her phone's program", is_named(on_phone, diary_there, "Journal"))
 
+    turn_to("Guests", "Garden")
     ask = "Rename Garden"
     tap(ask, None)
     check("where Ben is in it, whom the name reaches is said first", says(OTHERS, ask) and shows("Rename", ask))
@@ -103,8 +105,9 @@ def from_preferences(ana, phone, ben, prog, on_phone, bens):
     time.sleep(2)
     check("Ben's is called what it was", named(bens, his) == "Garden")
 
+    turn_to("Guests", "Journal")
     phone.ask({"cmd": "app-rename", "space": id_of(phone, "Journal"), "name": "Notes"})
-    check("renamed on her phone, Preferences has it", shows("Rename Notes", None, 60))
+    check("renamed on her phone, the page open has it", shows("Rename Notes", None, 60))
     shot("gtk-rename-4-from-phone.png")
     leave_page()
     return garden
@@ -138,25 +141,33 @@ def while_asked(ana, phone, prog, garden):
 def two_of_a_name(ana, prog, on_phone):
     one, other = program.start(ana, prog, "Lists"), program.start(ana, prog, "Lists")
     programs_page()
-    both = lambda: guardians.found(d.W, "Rename Lists")  # noqa: E731
+    turn_to("Guests")
+    both = lambda: guardians.found(d.W, "Lists")  # noqa: E731
     check("two of one name are two rows", guardians.until_true(lambda: len(both()) == 2, 15))
-    tap("Rename Lists", None, nth=1)
+    tap("Lists", None, nth=1)
+    tap("Rename Lists", None)
     shows("Rename", "Rename Lists")
     types("Second")
     tap("Rename", "Rename Lists")
     check("one is renamed, and one is not", guardians.until_true(
         lambda: sorted([named(prog, one), named(prog, other)]) == ["Lists", "Second"], 15))
     second = one if named(prog, one) == "Second" else other
+    turn_to("Guests")
     rows = lambda: [w for w in d.lines(None) if w in ("Lists", "Second")]  # noqa: E731
     check("the second row it was, where it stood", guardians.until_true(lambda: rows() == ["Lists", "Second"], 15)
           or print("  ", rows()))
+    ids = {s["name"]: s["space"] for a in ana.ask({"cmd": "approvals"})["approvals"] for s in a.get("spaces") or []}
+    tap("Second", None)
     tap("Rename Second", None)
     shows("Rename", "Rename Second")
     types("Lists")
     key("Return")
     until(lambda: named(prog, second) == "Lists", "one name again", 15)
+    turn_to("Guests")
     until(lambda: len(both()) == 2, "two rows of it", 15)
-    tap("Delete Lists", None, nth=1)
+    # Of one name, they stand in the order of their ids.
+    tap("Lists", None, nth=int(ids["Second"] > ids["Lists"]))
+    tap("Delete Lists", None)
     tap("Delete", "Delete Lists?")
     check("deleted, it is the one pressed", guardians.until_true(lambda: named(prog, second) is None, 30)
           and named(prog, one if second == other else other) == "Lists")
@@ -184,8 +195,11 @@ def other_sizes(root, log, ana, ben, prog, bens):
             time.sleep(0.5)
             programs_page()
             ask = f"Rename {what}"
+            turn_to("Guests")
             check(f"{size_name}: it is listed", guardians.until_true(
-                lambda: guardians.found(d.W, ask, sensitive=None), 20))
+                lambda: guardians.found(d.W, what, sensitive=None), 20))
+            shot(f"gtk-rename-{size_name}-list.png")
+            tap(what, None)
             tap(ask, None)
             check(f"{size_name}: with its answers on the window", shows("Rename", ask) and shows("Cancel", ask)
                   and says(OTHERS, ask))
@@ -195,13 +209,14 @@ def other_sizes(root, log, ana, ben, prog, bens):
             check(f"{size_name}: and it is renamed", is_named(prog, space, f"House {size_name}", 15))
             gone(ask)
             shows(f"Rename House {size_name}", None)
-            shot(f"gtk-rename-{size_name}-list.png")
+            shot(f"gtk-rename-{size_name}-thing.png")
+            turn_to("Guests", "Picnic")
             tap("Rename Picnic", None)
             check(f"{size_name}: one she joined, too", shows("Rename", "Rename Picnic") and says(OTHERS, "Rename Picnic"))
             tap("Cancel", "Rename Picnic")
             gone("Rename Picnic")
-            check(f"{size_name}: with what else it has", all(guardians.found(d.W, w) for w in (
-                "Revoke Picnic for programs", "Leave Picnic")))
+            check(f"{size_name}: with what else it has", all(guardians.found(d.W, w, sensitive=None) for w in (
+                "Guests", "Leave Picnic")))
             shot(f"gtk-rename-{size_name}-joined.png")
         finally:
             close(client)

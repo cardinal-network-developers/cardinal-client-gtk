@@ -82,6 +82,18 @@ def tap(words, window=MAIN, nth=0, secs=20):
     guardians.tap(W, words, window, nth=nth, secs=secs)
 
 
+def turn_to(*rows):
+    guardians.turn_to(W, *rows)
+
+
+def end_of(row, word, secs=15):
+    return guardians.until_true(lambda: guardians.end_of(W, row) == word, secs)
+
+
+def is_on(row, on=True, secs=15):
+    return guardians.until_true(lambda: guardians.is_on(W, row) is on, secs)
+
+
 def reach(words, window):
     """Scrolls a small window until what shows `words` is in its view."""
     for _ in range(12):
@@ -363,16 +375,15 @@ def taken(ana, ben, log, prog):
     key("ctrl+comma")
     time.sleep(1)
     tap("Programs", window=None)
-    check("Preferences › Programs lists it beside the approvals",
-          guardians.until_true(lambda: "Joined for your programs" in guardians.lines(W)
-                               and "Picnic" in guardians.lines(W), 15))
-    check("with what it is and which programs here have it",
-          says("Guests. Given to Guests on this device.", None))
+    check("Preferences › Programs has it among her things, with who else is in it",
+          guardians.there(W, "Guests", "Picnic") and says("With Ben", None))
+    tap("Picnic", window=None)
+    check("and which programs here have it", is_on("Guests"))
     shot("gtk2-19-taken.png")
-    tap("Revoke Picnic for programs", window=None)
-    until(lambda: taken_now() and listed[0]["revoked"], "Picnic revoked", 15)
-    check("Revoke withdraws it: no program is given it", listed[0]["programs"] == [])
-    check("and the list says so", says("Guests. Revoked: no program is given it.", None))
+    tap("Guests", window=None)
+    until(lambda: taken_now() and listed[0]["programs"] == [], "Picnic taken from Guests", 15)
+    check("turned off, the program is not given it", "Picnic" not in [s.get(2) for s in prog.spaces()])
+    check("and the page says so", is_on("Guests", False))
     tap("Leave Picnic", window=None)
     ask = "Leave Picnic?"
     check("Leave… asks first, and says what happens for Ben", says(ask, ask, 10) and says(
@@ -381,6 +392,9 @@ def taken(ana, ben, log, prog):
     check("and Leave takes Ana out of Picnic, as Ben's program sees",
           guardians.until_true(lambda: any(m[1] == "Ana" and m[3] for m in bprog.members(picnic)), 60))
     check("the window says so", guardians.until_true(lambda: "You left Picnic. It is under Recently deleted." in said(log), 10))
+    check("what she left is no longer among her things", guardians.until_true(
+        lambda: not guardians.found(W, "Leave Picnic"), 15))
+    turn_to("Recently deleted")
     check("and it is under Recently deleted, by its name, with who can add her again",
           guardians.until_true(lambda: {"Picnic", "Guests. 30 days left on this device.",
                                         "Ben can add you again."} <= set(guardians.lines(W))
@@ -390,7 +404,9 @@ def taken(ana, ben, log, prog):
         print("KNOWN node 2717543: Picnic, left with app-leave, is offered again (app-offers)", flush=True)
     # One her own program started, which no one else is in: under what her
     # programs keep, by its name, with Delete…, as nobody else is in it.
-    check("one her own program started has Delete…, under what her programs keep", shows("Delete Diary", None))
+    turn_to("Guests", "Diary")
+    check("one her own program started has Delete…, as nobody else is in it", shows("Delete Diary", None)
+          and says("Only you", None))
     tap("Delete Diary", window=None)
     ask = "Delete Diary?"
     check("and says what deleting does, nobody else being in it", says(ask, ask, 10)
@@ -399,9 +415,10 @@ def taken(ana, ben, log, prog):
     tap("Delete", ask)
     check("and is deleted: no program is given it",
           guardians.until_true(lambda: "Diary" not in [s.get(2) for s in prog.spaces()], 15))
-    check("and it can be brought back from Recently deleted, and is no more among the others",
-          guardians.until_true(lambda: not guardians.found(W, "Delete Diary"), 15)
-          and shows("Bring back Diary", None))
+    check("its page closes with it", guardians.until_true(lambda: not guardians.found(W, "Delete Diary"), 15))
+    turn_to("Recently deleted")
+    check("and it can be brought back from Recently deleted", shows("Bring back Diary", None))
+    guardians.first_page(W)
     key("Escape")
     bprog.close()
 

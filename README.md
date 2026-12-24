@@ -453,7 +453,7 @@ not, with the question still there.
   with Leave anyway. For how many days it can be brought back, whether it
   ended for the person, and who would have to add them again come from the
   service (*leaving*, D369), and are said in `asking.rs` and nowhere else.
-  Preferences opens the same window, by a button that says Delete… where
+  Preferences opens the same window, by a row that says Delete… where
   nobody else is in it and Leave… otherwise (`app-members`' `leaving`).
 
 Recently deleted, under Preferences › Programs (D369; `deleted.rs`,
@@ -465,7 +465,7 @@ and asks for the 24 recovery words. They are typed hidden, go to the
 service, and are kept nowhere. One left before there were deletions has
 Clear away alone (`app-leave`).
 
-Rename… beside every Leave… or Delete… there gives an application's space the
+Rename… above every Leave… or Delete… there gives an application's space the
 person's own name for it, on all their devices (`app-rename`, D370); where
 others are in it, the window says before it is given that they keep theirs
 and that whoever it is shared with later gets this one. Spaces are told
@@ -488,11 +488,7 @@ larger than a picture is, and one that cannot be is the initial.
 A copy in a conversation is a card: what it is and holds, with Keep it, or
 for one thing Add to *name*, or Keep it in… where there are several places
 (`copy-keep`); once kept, In *name*, which opens it where the approved
-program has one desktop entry. Preferences › Programs lists every approval of the person's, on
-every device, under what it covers (the space's name; `approvals`), what
-the program may do there and on which device, with Revoke
-(`approval-revoke`); one made before approvals were for one space covers
-nothing now and is listed apart, as such. A program's space someone shared
+program has one desktop entry. A program's space someone shared
 with the person waits as a card, with Join (asking about the always-on
 device where there is one) and No thanks (`app-decline`, D282), after
 which it is listed no longer, offered again or not.
@@ -577,12 +573,29 @@ of each draft's name, as the clipboard's is named: `cardinal basics
 links, draft 1` and `cardinal basics mail, draft 1` (`src/programs.rs`;
 `basic-nodes`, D297).
 
-Beside the approvals, Preferences › Programs lists what the person joined
-for their programs (`app-taken`, D320): each space, its application and
-the programs on this device given it (or none yet), or that it was
-revoked; Revoke (`app-taken-revoke`) and Leave… (`app-leave`, D321),
-which asks first and then, as the service asks back, whom to make admins
-of those it names, or whether to leave anyway, as leaving a group does.
+Preferences › Programs (`allowed.rs`, `ui_allowed.rs`) is a page for each
+question, a step at a time, as Android shows what apps may have. The
+first page only opens others:
+
+- **Programs you allowed**: each program, on which device only where it is
+  there twice, and what it has (`approvals`). Its page has a row for each
+  application, with All, Some or None; that row's page is the one place to
+  choose (`approval-set`, `approval-revoke`), also for what was refused.
+  *Take everything back* is at the foot, and the file under Details. An
+  approval of one space, from before D366, has Take back on the program's
+  page.
+- **Your things**: the spaces, by application, with how many. A thing's
+  page has who is in it (`app-members`, with Add as a contact), a switch
+  for each program that may see it, Rename… and Leave… or Delete…. What was
+  joined and no program was given (`app-taken`) is among them: a thing
+  whose programs are None.
+- **Recently deleted**, with how many.
+
+A change shows at once and is sent after those before it; what the service
+then says is drawn, and a page whose subject is gone closes. A switch
+turned off on a thing's page, for a program that has All, leaves it the
+others as chosen, which the window says: new ones only if chosen.
+`scripts/allowed.py` walks it all with much in it.
 
 A request to introduce two people (`introductions`' `requests`) waits as
 a card with Introduce them, the request's own yes (`introduction-accept`

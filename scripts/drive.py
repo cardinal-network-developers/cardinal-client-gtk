@@ -287,6 +287,25 @@ def main():
         until(lambda: contact(ana, "Ben"), "renaming back", 5)
         check("and renaming back", True)
 
+        # Picked out to be typed over, the name stays picked out while the
+        # page is drawn anew under it: what is typed takes its place.
+        tap("Your name for them")
+        key("ctrl+a")
+        ben.cli("say", "Ana", "while the name is typed")
+        until(lambda: any(m["text"] == "while the name is typed"
+                          for m in ana.ask({"cmd": "messages", "who": "Ben"})["messages"]), "Ben's message", 10)
+        time.sleep(1.5)
+        type_text("Benedict")
+        key("Return")
+        check("a name typed while something arrives is the name kept",
+              guardians.until_true(lambda: contact(ana, "Benedict"), 5)
+              or print("  the names now:", [c["name"] for c in ana.ask({"cmd": "contacts"})["contacts"]]))
+        tap("Your name for them")
+        key("ctrl+a")
+        type_text("Ben")
+        key("Return")
+        until(lambda: contact(ana, "Ben"), "renaming back once more", 5)
+
         tap("Refuse Ben…")
         time.sleep(0.6)
         shot(out / "drive-refuse.png")
