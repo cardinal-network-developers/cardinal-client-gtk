@@ -87,6 +87,8 @@ fn warn(
     d.present(Some(on));
 }
 
+const NOTHING: &str = "There is nothing in it yet.";
+
 /// Of recovery words typed into something of an application's.
 const WORDS: &str = "These look like your 24 recovery words";
 const WORDS_SAYS: &str = "Whoever has them can become you. Cardinal never asks for them here.";
@@ -458,6 +460,14 @@ fn fill(
             }
         });
     }
+    for v in views.borrow().iter() {
+        let said = said.clone();
+        v.buffer().connect_changed(move |_| {
+            if said.label() == NOTHING {
+                said.set_label("");
+            }
+        });
+    }
     // where to go on from: what it is called, or the first there is to say of it
     let first = {
         let (name, form) = (name.clone(), form.clone());
@@ -494,9 +504,8 @@ fn fill(
             }
         }
         if !look::Session::enough(&k, &now, &fields) {
-            let words = "There is nothing in it yet.";
-            said.set_label(words);
-            said.announce(words, gtk::AccessibleAnnouncementPriority::Medium);
+            said.set_label(NOTHING);
+            said.announce(NOTHING, gtk::AccessibleAnnouncementPriority::Medium);
             return first();
         }
         let words = |v: &Value| matches!(v, Value::Text(t) if look::like_recovery_words(t));

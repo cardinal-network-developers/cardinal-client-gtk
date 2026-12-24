@@ -72,6 +72,7 @@ class Window:
         # pass though it is never in front
         env.update(CARDINAL_UI_UNIQUE="1", CARDINAL_UI_SIZE=f"{self.size[0]}x{self.size[1]}", CARDINAL_UI_ALWAYS_ACTIVE="1",
                    CARDINAL_UI_DARK="1" if dark else "0")
+        env["CARDINAL_UI_OPENED"] = str(person.home / "opened")
         env.pop("CARDINAL2_BIN", None)
         self.env = env
         cmd = [CONTACT, *args]
@@ -185,6 +186,24 @@ class Window:
         self.tap(thing, role)
         self.find("Delete", "button")
         return self.find(title, "text")
+
+    def pick_file(self, path):
+        """A path, in the file dialog that was just asked for."""
+        self.find("Choose a picture or file", secs=20)
+        time.sleep(1)
+        # a window of its own, and nobody here to put it in front
+        ids = xdo("search", "--onlyvisible", "--pid", self.proc.pid).split()
+        xdo("windowfocus", "--sync", next(i for i in reversed(ids) if i != self.id))
+        # its field for a path, as by hand
+        xdo("key", "slash")
+        time.sleep(0.3)
+        xdo("key", "ctrl+a")
+        xdo("type", "--delay", 12, str(path))
+        time.sleep(0.5)
+        # and not what it would have it be
+        xdo("key", "shift+End", "Delete")
+        time.sleep(0.3)
+        xdo("key", "Return")
 
     def no_sheet(self):
         until(lambda: not self.has("Delete", "button") and not self.has("Add", "button"), "the sheet is gone")

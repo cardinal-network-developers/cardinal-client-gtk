@@ -694,7 +694,8 @@ node's `crates/opens`, which speaks the application interface over
 `app-window` as a window that needs no approval, and `crates/look`, which says
 where each box of a page goes; the Android window uses both. `boxes.rs` makes
 widgets of the boxes near the part of the page that is seen, `hands.rs` is
-what a hand or the keyboard does to them, `sheet.rs` the sheet of one thing,
+what a hand or the keyboard does to them, `sheet.rs` the sheet of one thing
+and `fields.rs` what each kind of field is asked for with (D382),
 `pin.rs` an icon of a space's own (`cardinal-space:`, a desktop entry). The
 look picked for a space on this computer is a file in
 `~/.config/cardinal2-gtk/looks`, named by the start of its id; `from-lists`
@@ -962,6 +963,8 @@ clients.md's step 7, and what comes with removing a lost device:
     scripts/apps_photo.py  # a photo chosen for a recipe says nothing to the others of where and
                            # when it was taken, stands the right way up, and one that cannot
                            # be opened is refused in words
+    scripts/apps_days.py   # every kind of field on the sheet: days, times, choices, switches and
+                           # files; and links and files opened, only when tapped
     scripts/apps_patterns.py  # a pattern ticked by clicks, and a PDF brought in with an AI's
                            # answer; LOOK_PHOTOS has the pages of the patterns
     scripts/call.py        # a call between two windows, with a tone each way, then

@@ -101,7 +101,7 @@ lookbox {{outline:none;}}
 .look-sheet .title {{{title}}} .look-sheet .soft, .look-sheet .hint {{color:{soft};}}
 .look-sheet .small {{{small}}} .look-sheet .field {{border-top:1px solid {hair};padding:9px 0;}}
 .look-sheet textview, .look-sheet textview text {{background:none;color:inherit;caret-color:{accent};}}
-.look-sheet menubutton.chip {{padding:0;background:none;}} .look-sheet .quiet {{border:none;box-shadow:none;}}
+.look-sheet menubutton.chip {{padding:0;background:none;border-radius:99px;}} .look-sheet .quiet {{border:none;box-shadow:none;}}
 .look-sheet .chip:not(menubutton), .look-sheet menubutton.chip > button {{{small}font-weight:600;background:{tint};color:{accent};border-radius:99px;padding:5px 12px;min-height:22px;border:none;box-shadow:none;}}
 .look-sheet .chip:checked {{background:{strong};color:{on_strong};}}
 .look-sheet .chip:focus-visible, .look-sheet .go:focus-visible, .look-sheet .quiet:focus-visible {{outline:2px solid {accent};outline-offset:2px;}}
