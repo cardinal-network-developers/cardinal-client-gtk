@@ -143,6 +143,7 @@ fn show(w: &Rc<Apps>) {
         .build();
     let over = adw::ToastOverlay::new();
     over.set_child(Some(&scroll));
+    over.set_focusable(true);
     let view = adw::ToolbarView::new();
     view.add_top_bar(&adw::HeaderBar::new());
     view.set_content(Some(&over));
@@ -411,6 +412,11 @@ fn fill(w: &Rc<Apps>) {
         return;
     };
     let page = &on.page;
+    // the button that was pressed goes with the old page; without this, so
+    // would the keys, and Escape would no longer close it
+    if page.focus_child().is_some() {
+        on.over.grab_focus();
+    }
     super::clear(page);
     f.held.replace(None);
     f.bar.replace(None);

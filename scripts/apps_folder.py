@@ -34,19 +34,16 @@ def truth(name):
     return (TRIAL / f"{name}.truth.txt").read_text()
 
 
-def pick_folder(w, path):
-    one = until(lambda: (xdo("search", "--onlyvisible", "--name", "^Choose a folder").split() or [None])[-1], "a folder is asked for")
-    time.sleep(1)
-    xdo("windowfocus", "--sync", one)
-    xdo("key", "ctrl+l")
-    time.sleep(0.5)
-    xdo("key", "ctrl+a")
-    # slowly: what it adds by itself comes in between
-    for part in path.parts[1:]:
-        xdo("type", "--delay", 150, f"/{part}")
-        time.sleep(0.5)
-        xdo("key", "Delete")
-    xdo("key", "Return")
+def pick_folder(w):
+    """By its bookmark in the window for that: what is typed there is completed under the hand."""
+    def asks():
+        return xdo("search", "--onlyvisible", "--name", "^Choose a folder").split()
+    until(asks, "a folder is asked for")
+    time.sleep(1.5)
+    xdo("mousemove", *w.middle(w.find("To bring in", "label")), "click", 1)
+    time.sleep(1.5)
+    xdo("mousemove", *w.middle(w.find("Select", "button")), "click", 1)
+    until(lambda: not asks(), "it is chosen")
 
 
 def titled(w, start):
@@ -54,10 +51,20 @@ def titled(w, start):
 
 
 def folder_of(w):
-    # not while the last one is still closing
-    until(lambda: not any(x[1] == "Another folder…" for x in w.all()), "the page of the folder is closed")
+    # not while the last one is still there
+    for _ in range(6):
+        if not any(x[1] in ("Another folder…", "Look again") for x in w.all()):
+            break
+        w.key("Escape")
+        time.sleep(1.5)
     time.sleep(0.5)
-    w.tap("More", "toggle button")
+    for _ in range(4):
+        w.tap("More", "toggle button")
+        time.sleep(1.5)
+        if w.has("Bring in a whole folder…", "menu item"):
+            break
+        w.key("Escape")
+        time.sleep(1)
     w.choose("Bring in a whole folder…")
 
 
@@ -71,6 +78,9 @@ def main():
             shutil.copy(TRIAL / f, folder)
         shutil.copy(TRIAL / "card-1.png", folder / "cards")
         (folder / "notes.docx").write_bytes(b"PK")
+        for of in ("gtk-3.0", "gtk-4.0"):
+            (ana.home / "config" / of).mkdir(parents=True, exist_ok=True)
+            (ana.home / "config" / of / "bookmarks").write_text(f"{folder.as_uri()} To bring in\n")
 
         step("a folder is chosen, and got ready")
         a = s.window(ana, "laptop")
@@ -81,7 +91,7 @@ def main():
         time.sleep(0.7)
         a.shot("folder-1-start")
         a.tap("Choose a folder…", "button")
-        pick_folder(a, folder)
+        pick_folder(a)
         began = time.time()
         a.find("Now an agent reads it", secs=90)
         print(f"    ready after {time.time() - began:.1f} s", flush=True)
@@ -177,9 +187,12 @@ def main():
         step("the window is killed while it puts them in, and goes on")
         many = 6
         for n in range(many):
-            shutil.copy(TRIAL / "throw.pdf", folder / f"throw-{n}.pdf")
-            with open(folder / f"throw-{n}.pdf", "ab") as f:
-                f.write(f"\n% {n}\n".encode())
+            # each a set of photos of its own
+            (folder / f"throw-{n}").mkdir()
+            for m in (1, 2):
+                shutil.copy(TRIAL / f"card-{m}.png", folder / f"throw-{n}/{m}.png")
+                with open(folder / f"throw-{n}/{m}.png", "ab") as f:
+                    f.write(f"{n}".encode())
         # it goes on to the next that is to be looked at, or back to the list
         time.sleep(1.5)
         if a.has("Back to the list", "button"):
@@ -190,9 +203,14 @@ def main():
         throw = truth("throw")
         name = re.search(r"^name: (.*)$", throw, re.M)[1]
         for n in range(many):
-            results[f"throw-{n}.pdf"] = [(throw.replace(f"name: {name}", f"name: Throw {n}", 1), None)]
+            results[f"throw-{n}/1.png"] = [(throw.replace(f"name: {name}", f"name: Throw {n}", 1), None)]
         time.sleep(2)
-        answers(folder, results)
+        ids = answers(folder, results)
+        for n in range(many):
+            # typed up: every page has all of the words
+            words = [l.split(": ", 1)[-1] for l in results[f"throw-{n}/1.png"][0][0].splitlines() if l[:1] != "["]
+            for m in (1, 2):
+                (folder / MADE / ids[f"throw-{n}/1.png"] / f"page-0{m}.txt").write_text("\n".join(words))
         a.key("Escape")
         folder_of(a)
         a.tap(titled(a, f"Keep all {many}")[1], "button")
