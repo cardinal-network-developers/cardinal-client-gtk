@@ -17314,7 +17314,7 @@ fn review_card(
         not_me.update_property(&[Property::Label(&format!("{words}: {line}"))]);
         not_me.set_active(ui.state.borrow().after_loss.marked.contains_key(id));
         one.append(&not_me);
-        let kept = label(model::BEFORE_KEPT, &["dim-label", "small"]);
+        let kept = label(model::rest_kept(r.latest.len()), &["dim-label", "small"]);
         // Under the words of the tick.
         kept.set_margin_start(28);
         one.append(&kept);

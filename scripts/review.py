@@ -104,11 +104,11 @@ def waiting_shown(screen):
     return next((p["words"] for p in listed if WAITING.match(p["words"])), None)
 
 
-def scrolled(screen, clicks):
-    """The review's list, where the mouse is over it, this much further down."""
+def scrolled(screen, clicks, way=5):
+    """The review's list, where the mouse is over it, this much further down, or up (4)."""
     screen.xdo("mousemove", 200, 400)
     for _ in range(clicks):
-        screen.xdo("click", 5)
+        screen.xdo("click", way)
     time.sleep(0.8)
 
 
@@ -125,7 +125,7 @@ def below(screen, window, line, words):
         if at and hits:
             near = min(hits, key=lambda t: t["y"] - at[0]["y"])
             if not near.get("in_view", True):
-                scrolled(screen, 1)
+                scrolled(screen, 1, 5 if near["y"] >= 360 else 4)
                 continue
             screen.click((int(near["x"]), int(near["y"])))
             return True
@@ -314,9 +314,10 @@ def main():
               until_true(lambda: any(x.endswith(": not mine either") for x in lines(n, REVIEW)), 20))
         time.sleep(1)
         n.shot("review-5-page.png")
-        # What the phone did to the list, in the service's words.
-        did_there = lambda: next((x for x in lines(n, REVIEW) if f'Deleted "{gone}"' in x or f"Deleted “{gone}”" in x), None)
-        check("and what it did to the shopping list, by the things' names, the last change first",
+        # What the phone did to the list, in the service's words; what it
+        # wrote by itself may be newer: then it is behind "Before that:".
+        did_there = lambda: next((x for x in lines(n, REVIEW) if f'eleted "{gone}"' in x), None)
+        check("and what it did to the shopping list, by the things' names",
               until_true(did_there, 20) or print("  ", lines(n, REVIEW)))
         print("  the list:", did_there(), flush=True)
         check("with The last change wasn't me there, and This wasn't me under a message",
@@ -327,10 +328,7 @@ def main():
         scrolled(n, 15)
         n.shot("review-5a-narrow.png")
         page(560, 620)
-        n.xdo("mousemove", 200, 400)
-        for _ in range(20):
-            n.xdo("click", 4)
-        time.sleep(0.8)
+        scrolled(n, 20, 4)
         # D281: the review leads to the conversation, where each of her
         # messages awaiting review offers Not me, from this one on; she marks the
         # one before the latest, which the review does not show.
@@ -370,21 +368,20 @@ def main():
         check("and the keep button says Keep the rest",
               until_true(lambda: found(n, "Keep the rest", REVIEW), 10))
         n.shot("review-6-marked.png")
-        tap(n, "Keep the rest", REVIEW)
+        below(n, REVIEW, "Bo", "Keep the rest")
         check("Keep the rest reviews Bo's conversation",
               until_true(lambda: not any(s["name"] == "Bo" for s in laptop.ask({"cmd": "review"})["spaces"]), 30))
-        check("and Keep all is offered for Cy's", until_true(lambda: found(n, "Keep all", REVIEW), 15))
-        tap(n, "Keep all", REVIEW)
+        check("and Keep all is offered for Cy's", below(n, REVIEW, "Cy", "Keep all"))
         check("Keep all reviews Cy's conversation",
               until_true(lambda: not any(s["name"] == "Cy" for s in laptop.ask({"cmd": "review"})["spaces"]), 30))
         # Keep all, for every other space, until none is listed.
         for _ in range(10):
-            if not laptop.ask({"cmd": "review"})["spaces"]:
+            left = laptop.ask({"cmd": "review"})["spaces"]
+            if not left:
                 break
-            if until_true(lambda: found(n, "Keep all", REVIEW), 15):
-                tap(n, "Keep all", REVIEW)
-                time.sleep(2)
-        check("Keep all and Not me, from this one on bring the count to none",
+            below(n, REVIEW, left[0]["name"], "Keep all")
+            time.sleep(2)
+        check("Keep all and Not me bring the count to none",
               until_true(lambda: laptop.ask({"cmd": "status"}).get("reviews_waiting") == 0, 30))
         check("and the review says so",
               until_true(lambda: "Nothing waits for your review." in lines(n, REVIEW), 20))

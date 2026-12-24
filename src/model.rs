@@ -2077,8 +2077,14 @@ pub fn last_not_me(conversation: bool) -> &'static str {
         false => "The last change wasn't me",
     }
 }
-/// Under that.
-pub const BEFORE_KEPT: &str = "Everything before it is kept.";
+/// Under that, with `lines` of them in the place: what is kept there, which
+/// with more than one device's work is the others' too.
+pub fn rest_kept(lines: usize) -> &'static str {
+    match lines {
+        0 | 1 => "Everything before it is kept.",
+        _ => "Everything else is kept.",
+    }
+}
 /// Keep all, but what is marked not to be theirs and what came after.
 pub const KEEP_THE_REST: &str = "Keep the rest";
 
@@ -11575,6 +11581,8 @@ mod tests {
         assert_eq!((KEEP_ALL, NOT_ME), ("Keep all", "Not me, from this one on"));
         assert_eq!(last_not_me(true), "This wasn't me");
         assert_eq!(last_not_me(false), "The last change wasn't me");
+        assert_eq!(rest_kept(1), "Everything before it is kept.");
+        assert_eq!(rest_kept(2), "Everything else is kept.");
         let now = glib::DateTime::now_local().unwrap();
         let bo = iface::Review {
             space: [7; 32],
