@@ -100,6 +100,10 @@ pub fn here(w: &Rc<Apps>, thing: Id, field: u64) {
     let go = move |w: &Rc<Apps>, thing: &str, lap| {
         let to = w.with(|s| s.after(thing)).flatten();
         w.act(|s| s.here(thing, field, lap));
+        // where the person already is in it, they are shown what is on top now
+        if w.opened() == to {
+            w.scroll.vadjustment().set_value(0.0);
+        }
         w.go(to);
     };
     let Some((lap, laps)) = w.with(|s| s.laps(&thing)).flatten() else {

@@ -10,7 +10,7 @@ use gtk::accessible::{Property, State};
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::{gdk, glib, graphene, gsk, pango};
-use look::{Font, Is, Node, Rect, Size, Tap, Words};
+use look::{Font, Id, Is, Node, Rect, Size, Tap, Words};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -174,9 +174,19 @@ pub fn is_band(n: &Node) -> bool {
     )
 }
 
-/// A tick in a band that is tapped for the same is a mark, and no more.
+/// What a tap is about, where it ticks.
+fn ticks(t: &Tap) -> Option<(&Id, u64)> {
+    match t {
+        Tap::Tick { thing, field, .. } | Tap::Do { thing, field, .. } => Some((thing, *field)),
+        _ => None,
+    }
+}
+
+/// A tick in a band that is tapped for the same is a mark, and no more: one
+/// tap in it does what the band does, wherever it lands.
 fn mark(n: &mut Node, of: &Tap) {
-    if matches!(n.is, Is::Tick { .. }) && n.tap.as_ref() == Some(of) {
+    let same = || n.tap.as_ref().and_then(ticks) == ticks(of);
+    if matches!(n.is, Is::Tick { .. }) && n.tap.is_some() && same() {
         n.tap = None;
         n.says.clear();
     }

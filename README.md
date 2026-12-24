@@ -689,6 +689,12 @@ beside them holds what the program for lists had, as it steps aside. A change
 that waits to reach somebody is said under the space's name (`members`'
 `waiting`).
 
+A pattern is ticked row by row (D373): `work.rs` keeps the screen on, asks which
+time round it is, and shows a page by itself, larger with the wheel or two fingers.
+`bring.rs` brings pages in with an AI's answer. It keeps what was brought so far in
+files (`opens::Desk`), so the window can be closed on the way. The pages of a PDF
+are drawn by `pdftoppm` (poppler-utils), and without that photos can still be used.
+
 ## As a messaging app
 
 Closing the window hides it; the program keeps running and watching, and
@@ -917,6 +923,8 @@ clients.md's step 7, and what comes with removing a lost device:
                            # added from its welcome page, joining as an admin and saying so
     scripts/apps.py        # Join, and a recipe on the screen, timed; apps_rest.py the rest of Apps;
                            # apps_pictures.py wide and narrow, light and dark, with large words
+    scripts/apps_patterns.py  # a pattern ticked by clicks, and a PDF brought in with an AI's
+                           # answer; LOOK_PHOTOS has the pages of the patterns
     scripts/call.py        # a call between two windows, with a tone each way, then
                            # one through the window's own sound code and a fake microphone
     scripts/video.py       # a video call: nobody asked until a camera is on, none while one's
