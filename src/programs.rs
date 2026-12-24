@@ -582,6 +582,9 @@ pub const TAKEN_WHY: &str = "What you joined when someone shared it with you. Yo
 pub const TAKEN_NONE: &str = "You have joined nothing shared with you for a program.";
 pub const TAKEN_REVOKE: &str = "Revoke";
 pub const TAKEN_LEAVE: &str = "Leave…";
+
+/// Under what ended for the person, who has it to read.
+pub const ENDED: &str = "It ended. You can still read it.";
 /// In its place where nobody else is in it.
 pub const DELETE: &str = "Delete…";
 pub const RENAME: &str = "Rename…";

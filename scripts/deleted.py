@@ -261,6 +261,7 @@ def ended(ana, ben, prog, bens):
     ben.ask({"cmd": "app-answer", "id": q["id"], "yes": True})
     bens.recv()
     check("one that ended for her can be deleted", shows("Delete Club", None, 90) or print("  ", d.lines(None)))
+    check("and says that it ended", says("It ended. You can still read it.", None))
     into_view("Delete Club")
     shot("gtk-deleted-8-ended.png")
     tap("Delete Club", None)

@@ -736,7 +736,7 @@ struct SettingsPage {
     taken_list: gtk::Box,
     taken_drawn: RefCell<Option<Vec<iface::AppTaken>>>,
     /// Those of them nobody else is in.
-    taken_alone: RefCell<Vec<[u8; 32]>>,
+    taken_standing: RefCell<Vec<Standing>>,
     /// What was deleted, and is not erased here yet (D369).
     deleted: deleted_ui::Page,
     /// Text size in conversations, with its preview.
@@ -4358,7 +4358,7 @@ fn build_settings(
             taken,
             taken_list,
             taken_drawn: RefCell::new(None),
-            taken_alone: RefCell::default(),
+            taken_standing: RefCell::default(),
             deleted,
             text_size: Some(text_size),
         },
@@ -7151,11 +7151,10 @@ async fn load(ui: &Rc<Ui>) {
                 let joined = |t: &iface::AppTaken| t.space == space && t.left != Some(true);
                 if !mine.iter().any(|m| m.space == space) && !taken.iter().flatten().any(joined) {
                     if let Ok(r) = service::asked(app_members(&space)).await {
-                        let alone = r.leaving.alone;
                         mine.push(Mine {
                             space,
                             name: r.name,
-                            alone,
+                            standing: Standing::of(&r.leaving),
                         });
                     }
                 }
@@ -7175,7 +7174,7 @@ async fn load(ui: &Rc<Ui>) {
                         yours.push(Mine {
                             space: s.space,
                             name: s.name.clone(),
-                            alone: only_theirs(&s.space).await,
+                            standing: standing(&s.space).await,
                         });
                     }
                 }
@@ -7191,13 +7190,11 @@ async fn load(ui: &Rc<Ui>) {
             let none = older.as_ref().is_none_or(|o| o.is_empty());
             ui.settings.programs.set_visible(once && (any || none));
             draw_approvals(ui, older, mine, once);
-            let mut alone = Vec::new();
+            let mut standings = Vec::new();
             for t in taken.iter().flatten().filter(|t| t.left != Some(true)) {
-                if only_theirs(&t.space).await {
-                    alone.push(t.space);
-                }
+                standings.push(standing(&t.space).await);
             }
-            draw_taken(ui, taken, alone);
+            draw_taken(ui, taken, standings);
             deleted_ui::draw(ui, status.reviews_waiting.unwrap_or(0)).await;
             load_app_members(ui).await;
         }
@@ -12995,14 +12992,36 @@ where
 struct Mine {
     space: [u8; 32],
     name: String,
-    alone: bool,
+    standing: Standing,
 }
 
-/// Whether nobody but the person is in an application's space of theirs, so
-/// that it is deleted, not left.
-async fn only_theirs(space: &[u8; 32]) -> bool {
+/// How the person stands in an application's space of theirs: nobody else
+/// is in it, so that it is deleted, not left; or it ended for them.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Standing {
+    alone: bool,
+    ended: bool,
+}
+
+impl Standing {
+    fn of(l: &iface::Leaving) -> Self {
+        Standing {
+            alone: l.alone,
+            ended: l.ended,
+        }
+    }
+}
+
+async fn standing(space: &[u8; 32]) -> Standing {
     let r = service::asked(app_members(space)).await;
-    r.is_ok_and(|r| r.leaving.alone)
+    r.map(|r| Standing::of(&r.leaving)).unwrap_or_default()
+}
+
+/// Under the name of what ended for the person.
+fn ended_line() -> gtk::Label {
+    let says = label(programs::ENDED, &["dim-label", "small"]);
+    says.set_selectable(true);
+    says
 }
 
 /// What programs of the person's keep: each space an application's row
@@ -13015,14 +13034,25 @@ fn draw_yours(ui: &Rc<Ui>, all: Vec<Mine>) {
     }
     *p.yours_drawn.borrow_mut() = all.clone();
     clear_unfocused(ui, &p.yours_list);
-    for Mine { space, name, alone } in all {
+    for m in all {
+        let Mine {
+            space,
+            name,
+            standing,
+        } = m;
         let line = row(8);
-        let words = label(&name, &[]);
-        words.set_selectable(true);
+        let words = column(2);
         words.set_hexpand(true);
+        words.set_valign(gtk::Align::Center);
+        let named = label(&name, &[]);
+        named.set_selectable(true);
+        words.append(&named);
+        if standing.ended {
+            words.append(&ended_line());
+        }
         line.append(&words);
         line.append(&rename_button(ui, space, &name));
-        line.append(&leave_button(ui, space, &name, alone));
+        line.append(&leave_button(ui, space, &name, standing.alone));
         p.yours_list.append(&line);
     }
 }
@@ -13078,9 +13108,12 @@ fn draw_approvals(
         top.append(&head);
         if let Some(m) = leaves {
             top.append(&rename_button(ui, m.space, &covers));
-            top.append(&leave_button(ui, m.space, &covers, m.alone));
+            top.append(&leave_button(ui, m.space, &covers, m.standing.alone));
         }
         p.approvals_list.append(&top);
+        if leaves.is_some_and(|m| m.standing.ended) {
+            p.approvals_list.append(&ended_line());
+        }
         for a in approvals {
             let line = row(8);
             let words = column(2);
@@ -13120,18 +13153,18 @@ fn draw_approvals(
 /// Preferences › Programs, beside the approvals: each space the person
 /// joined for their programs (`app-taken`, D320), what it is and which
 /// programs on this device have it, with Revoke while it stands and
-/// Leave… (D321), or Delete… of one of those `alone`, which nobody else is
-/// in. A service that cannot list them shows nothing. What the person left
+/// Leave… (D321), or Delete…, as the person's `standings` in them say, in
+/// the same order. A service that cannot list them shows nothing. What the person left
 /// is under Recently deleted.
-fn draw_taken(ui: &Rc<Ui>, all: Option<Vec<iface::AppTaken>>, alone: Vec<[u8; 32]>) {
+fn draw_taken(ui: &Rc<Ui>, all: Option<Vec<iface::AppTaken>>, standings: Vec<Standing>) {
     let p = &ui.settings;
     p.taken.set_visible(all.is_some());
     let mut all = all.unwrap_or_default();
     all.retain(|t| t.left != Some(true));
-    if p.taken_drawn.borrow().as_ref() == Some(&all) && *p.taken_alone.borrow() == alone {
+    if p.taken_drawn.borrow().as_ref() == Some(&all) && *p.taken_standing.borrow() == standings {
         return;
     }
-    *p.taken_alone.borrow_mut() = alone.clone();
+    *p.taken_standing.borrow_mut() = standings.clone();
     *p.taken_drawn.borrow_mut() = Some(all.clone());
     clear_unfocused(ui, &p.taken_list);
     if all.is_empty() {
@@ -13139,7 +13172,7 @@ fn draw_taken(ui: &Rc<Ui>, all: Option<Vec<iface::AppTaken>>, alone: Vec<[u8; 32
         none.set_selectable(true);
         p.taken_list.append(&none);
     }
-    for t in all {
+    for (t, standing) in all.into_iter().zip(standings) {
         let line = column(4);
         let words = column(2);
         words.set_hexpand(true);
@@ -13150,6 +13183,9 @@ fn draw_taken(ui: &Rc<Ui>, all: Option<Vec<iface::AppTaken>>, alone: Vec<[u8; 32
         let says = label(&programs::taken_line(&t), &["dim-label", "small"]);
         says.set_selectable(true);
         words.append(&says);
+        if standing.ended {
+            words.append(&ended_line());
+        }
         // Rename… and Leave… beside it, as beside what the programs keep;
         // the others under them, as a narrow window has no room for four.
         let (top, under) = (row(8), row(8));
@@ -13189,7 +13225,7 @@ fn draw_taken(ui: &Rc<Ui>, all: Option<Vec<iface::AppTaken>>, alone: Vec<[u8; 32
         members.connect_clicked(move |_| app_members_dialog(&u, space, &name));
         under.append(&members);
         top.append(&rename_button(ui, t.space, &named));
-        top.append(&leave_button(ui, t.space, &named, alone.contains(&t.space)));
+        top.append(&leave_button(ui, t.space, &named, standing.alone));
         p.taken_list.append(&line);
     }
 }
