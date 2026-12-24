@@ -30,8 +30,20 @@ def answers(folder, results):
     return {file: id for id, _, file in ids}
 
 
+# what the pages say beside the rows, which the truths leave out
+BESIDE = {
+    "hat": "3.5 mm circular needle, 40 cm long, for the rib. 4 mm circular needle, 40 cm long, and 4 mm double-pointed "
+    "needles for the crown. Change to double-pointed needles when there are too few stitches for the circular one.",
+    "scarf": "Aran weight wool, 200 g (about 360 m). A crochet hook for the fringe, and a tapestry needle. It does not "
+    "matter much. sl1 wyif slip one stitch purlwise with the yarn in front.",
+}
+
+
 def truth(name):
-    return (TRIAL / f"{name}.truth.txt").read_text()
+    text = (TRIAL / f"{name}.truth.txt").read_text()
+    if name not in BESIDE:
+        return text
+    return re.sub(r"^(name: .*)$", lambda m: f"{m[1]}\nabout: {BESIDE[name]}", text, count=1, flags=re.M)
 
 
 def pick_folder(w):
@@ -107,7 +119,7 @@ def main():
             "mittens.pdf": [(truth("mittens"), None)],
             "whale.pdf": [(truth("whale").replace("[end]", "[unsure: the tail, a number is blurred]\n[end]"), None)],
             "jumper.pdf": [("[cardinal: Patterns]\n[pattern\nnothing of use", None)],
-            "cookbook.pdf": [((TRIAL / f"folder/cookbook-{n}.truth.txt").read_text(), str(n)) for n in (1, 2, 3)],
+            "cookbook.pdf": [((TRIAL / f"folder/cookbook-{n}.truth.txt").read_text(), on) for n, on in ((1, "1"), (2, "1, 2"), (3, "2"))],
         }
         answers(folder, results)
         a.tap("Look again", "button")
