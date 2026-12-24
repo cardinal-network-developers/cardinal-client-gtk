@@ -37,9 +37,7 @@ fn wants(ui: &Rc<Ui>, w: Wants) {
         Wants::Rename(p) => about(ui, p, |ui, space, name, of| {
             asking_ui::rename_window(ui, space, name, crate::asking::others_in(&of.members))
         }),
-        Wants::People(p) => about(ui, p, |ui, space, name, _| {
-            app_members_dialog(ui, space, name)
-        }),
+        Wants::People(p) => about(ui, p, people),
     }
 }
 
@@ -53,6 +51,27 @@ fn about(ui: &Rc<Ui>, p: Place, ask: fn(&Rc<Ui>, [u8; 32], &str, &iface::AppMemb
             Err(why) => say(&ui, &why, None),
         }
     });
+}
+
+/// Who is in it, as the page of it in Preferences says it.
+fn people(ui: &Rc<Ui>, space: [u8; 32], name: &str, r: &iface::AppMembersReply) {
+    let t = crate::allowed::Thing {
+        space,
+        name: name.to_owned(),
+        kind: String::new(),
+        alone: false,
+        ended: false,
+        members: Vec::new(),
+        taken: None,
+    };
+    let page = adw::PreferencesPage::new();
+    page.add(&allowed_ui::who(ui, &crate::allowed::with_members(t, r)));
+    let view = adw::ToolbarView::new();
+    view.add_top_bar(&adw::HeaderBar::new());
+    view.set_content(Some(&page));
+    let d = adw::Dialog::builder().title(name).content_width(440);
+    let d = d.content_height(420).child(&view).build();
+    d.present(Some(&ui.window));
 }
 
 /// Opens a space, once it is here; `until` is said for as long as it is not.

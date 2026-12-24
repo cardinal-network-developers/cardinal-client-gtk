@@ -9,6 +9,7 @@
 // `named!` reads a record a token at a time.
 #![recursion_limit = "512"]
 
+mod allowed;
 mod api;
 mod apps;
 mod asking;

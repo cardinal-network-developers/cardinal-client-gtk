@@ -1,4 +1,4 @@
-//! Preferences › Programs, "Recently deleted" (D369): each with Bring back
+//! Preferences › Programs › Recently deleted (D369): each with Bring back
 //! and Erase now…, and the window that asks for the recovery words. The
 //! words are `deleted.rs`'s.
 
@@ -6,58 +6,24 @@ use super::asking_ui::{head, held_while_open, words, Form};
 use super::*;
 use crate::deleted::{self, Row};
 
-pub(super) struct Page {
-    pub(super) group: adw::PreferencesGroup,
-    list: gtk::Box,
-    drawn: RefCell<Option<Vec<Row>>>,
+/// What was deleted, as the service lists it: nothing from one that keeps
+/// nothing of it. `reviews`: how many of the person's spaces wait for
+/// their review.
+pub(super) async fn rows(reviews: u64) -> Option<Vec<Row>> {
+    let all = service::asked(iface::DeletedSpacesArgs::new()).await.ok()?;
+    let rows = all.spaces.iter().map(|s| deleted::row(s, reviews > 0));
+    Some(rows.collect())
 }
 
-pub(super) fn build() -> Page {
-    let group = adw::PreferencesGroup::builder()
-        .title(deleted::TITLE)
-        .description(deleted::WHY)
-        .visible(false)
-        .build();
-    let list = column(12);
-    group.add(&list);
-    Page {
-        group,
-        list,
-        drawn: RefCell::default(),
-    }
-}
-
-/// Always there, so that who deletes something finds where it went; but not
-/// with a service that keeps nothing of it.
-pub(super) async fn draw(ui: &Rc<Ui>, reviews: u64) {
-    let p = &ui.settings.deleted;
-    let all = service::asked(iface::DeletedSpacesArgs::new()).await.ok();
-    p.group.set_visible(all.is_some());
-    let Some(all) = all else { return };
-    let rows: Vec<Row> = all
-        .spaces
-        .iter()
-        .map(|s| deleted::row(s, reviews > 0))
-        .collect();
-    if p.drawn.borrow().as_ref() == Some(&rows) {
-        return;
-    }
-    *p.drawn.borrow_mut() = Some(rows.clone());
-    clear_unfocused(ui, &p.list);
-    if rows.is_empty() {
-        p.list.append(&label(deleted::NONE, &["dim-label"]));
-    }
-    for r in rows {
-        p.list.append(&one(ui, r));
-    }
-}
-
-fn one(ui: &Rc<Ui>, r: Row) -> gtk::Box {
+/// One of them, with its buttons.
+pub(super) fn one(ui: &Rc<Ui>, r: Row) -> gtk::ListBoxRow {
     let line = column(4);
+    line.set_margin_top(10);
+    line.set_margin_bottom(4);
+    line.set_margin_start(14);
+    line.set_margin_end(6);
     let words = column(2);
-    let name = label(&r.name, &[]);
-    name.set_selectable(true);
-    words.append(&name);
+    words.append(&label(&r.name, &[]));
     words.append(&label(&r.line, &["dim-label", "small"]));
     if let Some(back) = &r.back {
         words.append(&label(back, &["dim-label", "small"]));
@@ -95,7 +61,13 @@ fn one(ui: &Rc<Ui>, r: Row) -> gtk::Box {
             });
         });
     }
-    line
+    // In the box of its page's rows, and not to press as a whole.
+    adw::PreferencesRow::builder()
+        .activatable(false)
+        .focusable(false)
+        .child(&line)
+        .build()
+        .upcast()
 }
 
 /// A button of one of them, named whole for who hears it.

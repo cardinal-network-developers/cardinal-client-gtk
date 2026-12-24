@@ -40,7 +40,7 @@ import program  # noqa: E402
 import scene  # noqa: E402
 from between import Between  # noqa: E402
 from one_question import close, leave_page, programs_page  # noqa: E402
-from programs import MAIN, check, key, reach, says, shows, shot, tap  # noqa: E402
+from programs import MAIN, check, key, reach, says, shows, shot, tap, turn_to  # noqa: E402
 from scene import Person, until  # noqa: E402
 from words import Win  # noqa: E402
 
@@ -242,7 +242,9 @@ def from_preferences(ana, ben, prog, bens):
     program.start(ana, prog, "Diary")
     shared(ana, prog, "Garden", (ben, bens))
     programs_page()
-    check("what she left is no longer among what programs have", shows("Delete Diary", None) and not guardians.found(d.W, "Members of Party"))
+    turn_to("Guests")
+    check("what she left is no longer among her things", shows("Diary", None) and not guardians.found(d.W, "Party"))
+    tap("Diary", None)
     tap("Delete Diary", None)
     ask = "Delete Diary?"
     check("from Preferences, the same words: Delete Diary?", says(ask, ask) and says(DELETES, ask))
@@ -253,6 +255,8 @@ def from_preferences(ana, ben, prog, bens):
     tap("Delete", ask)
     check("Delete deletes it", has(prog, "Diary", False))
     gone(ask)
+    check("and its page closes, back to the others of its kind", shows("Garden", None))
+    tap("Garden", None)
     tap("Leave Garden", None)
     ask = "Leave Garden?"
     check("one she owns, with Ben alone in it: he is ticked", says(WHO, ask) and shows("Leave", ask))

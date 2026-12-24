@@ -4,7 +4,7 @@ no longer taken (node round 1220d; round 1220f), by real clicks. Ben's
 program (scripts/program.py, Guests) shares Deck with Ana and Carl, his
 contacts, who are not each other's:
 
-- Preferences › Programs lists Deck, joined, with Members: its dialog
+- Preferences › Programs has Deck, joined, among her things: its page
   lists Ben, her contact, the owner, and Carl, who gives no name in Deck,
   as "someone in Deck" with the start of his id beneath, and Add as a
   contact beside him alone; Add as a contact writes an invitation for
@@ -19,7 +19,7 @@ contacts, who are not each other's:
 - With Ben's device stopped again, Ana writes a newer one; Accept in
   Invitations on the one it replaced is refused at once; Ben is back, and
   the newer one, listed within about 30 s, is accepted, with no notice:
-  Ana and Carl are contacts; Ana's Members then offer nothing more for
+  Ana and Carl are contacts; Deck's page then offers nothing more for
   Carl.
 
 Judged by what the services hold, and what the windows show. Same
@@ -28,7 +28,7 @@ isolation as scene.py.
     scripts/app_members.py [shots-directory]
 
 APP_MEMBERS_REPLACED=1 takes only the invitations' part, Ana's first
-invitation written by the interface: for a window that has no Members.
+invitation written by the interface: for a window that lists no members.
 """
 import json
 import os
@@ -46,13 +46,13 @@ from scene import Person, until
 import call
 from call import check
 import program
-from guardians import finish, found, lines, meet, shown, tap, until_true, window
+from guardians import finish, found, lines, meet, shown, tap, there, until_true, window
 
 OUT = Path(out_arg or scene.HERE / "shots")
 call.OUT = OUT
 NOTICE = "“Ana” would like to be a contact (as they call themselves), from Deck."
 # APP_MEMBERS_REPLACED=1: only the replaced invitation, Ana's invitation
-# written by the interface (for a window with no Members).
+# written by the interface (for a window that lists no members).
 REPLACED_ONLY = os.environ.get("APP_MEMBERS_REPLACED") == "1"
 # Carl gives no name in Deck, and is no contact of Ana's: she sees him as
 # someone in Deck, told apart by the start of his id, which is what the
@@ -167,19 +167,18 @@ def main():
             a.xdo("key", "ctrl+comma")
             time.sleep(1)
             tap(a, "Programs")
-            check("Preferences › Programs lists Deck, joined, with Members",
-                  until_true(lambda: "Deck" in lines(a) and found(a, "Members of Deck"), 20)
-                  or print("  ", lines(a)))
-            tap(a, "Members of Deck")
+            check("Preferences › Programs has Deck, joined, among her things",
+                  there(a, "Guests", "Deck") or print("  ", lines(a)))
+            tap(a, "Deck")
             carl_said = unheard(carl_id)
-            check("Members lists Carl, as someone in Deck, with Add as a contact",
+            check("its page lists Carl, as someone in Deck, with Add as a contact",
                   until_true(lambda: found(a, f"Add as a contact {carl_said}"), 20) or print("  ", lines(a)))
             check("with the start of his id beneath, to tell him apart",
                   f"id {carl_id.hex()[:4]} {carl_id.hex()[4:8]}" in lines(a)
                   and "someone in Deck" in lines(a) and "Someone" not in lines(a))
             check("and Ben, her contact, with nothing to add",
                   any(l.startswith("Ben") for l in lines(a)) and not found(a, "Add as a contact Ben"))
-            check("nor beside herself", [p["words"] for p in shown(a) if p["words"].startswith("Add as a contact")]
+            check("nor beside herself", [p["words"] for p in shown(a) if not p.get("label") and p["words"].startswith("Add as a contact")]
                   == [f"Add as a contact {carl_said}"])
             time.sleep(0.5)
             a.shot("gtk2-22-app-members.png")
@@ -282,7 +281,7 @@ def main():
         tap(c, "Done")
         check("nothing waits on either side", until_true(lambda: not listed(ana) and not listed(carl), 30))
         if not REPLACED_ONLY:
-            check("Ana's Members offer nothing more for Carl",
+            check("Deck's page offers nothing more for Carl",
                   until_true(lambda: not found(a, f"Add as a contact {carl_said}")
                              and not found(a, f"Withdraw the invitation for {carl_said}"), 30))
         check("neither window stopped", a.client.poll() is None and c.client.poll() is None)

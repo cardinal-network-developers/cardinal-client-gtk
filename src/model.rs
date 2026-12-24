@@ -6361,52 +6361,6 @@ pub fn app_space_picked(q: &iface::AppQuestion, picked: Option<[u8; 32]>) -> Opt
     }
 }
 
-/// The approvals of the person's, on every device, by the space each
-/// covers (D105), in the order the service lists them; those made before
-/// approvals were for one space, which cover nothing, last.
-pub fn approvals_by_space(
-    all: &[iface::ApprovalShown],
-) -> Vec<(String, Vec<&iface::ApprovalShown>)> {
-    // the space, its heading, and the approvals under it
-    type Under<'a> = (Option<[u8; 32]>, String, Vec<&'a iface::ApprovalShown>);
-    let mut by: Vec<Under> = Vec::new();
-    for a in all {
-        let heading = match a.space {
-            Some(_) => a.covers.clone(),
-            None => OLD_APPROVALS.to_owned(),
-        };
-        match by
-            .iter_mut()
-            .find(|(s, h, _)| *s == a.space && (s.is_some() || *h == heading))
-        {
-            Some((_, _, list)) => list.push(a),
-            None => by.push((a.space, heading, vec![a])),
-        }
-    }
-    by.sort_by_key(|(s, _, _)| s.is_none());
-    by.into_iter().map(|(_, h, l)| (h, l)).collect()
-}
-
-/// The heading of approvals that cover nothing now (D105).
-pub const OLD_APPROVALS: &str =
-    "Allowed before a program was given one thing at a time: these cover nothing now";
-
-/// An approval, as Applications lists it under its space: what the
-/// program may do and on which device, or that it was revoked.
-pub fn approval_line(a: &iface::ApprovalShown) -> String {
-    let may = match (a.space.is_some(), a.change) {
-        (false, _) => "Covers nothing".to_owned(),
-        (true, true) => "May see and change it".to_owned(),
-        (true, false) => "May see it".to_owned(),
-    };
-    let on = on_device(a.this_device, a.device.as_deref());
-    if a.revoked {
-        format!("Revoked: {}, {on}", may.to_lowercase())
-    } else {
-        format!("{may}, {on}")
-    }
-}
-
 /// Where a program is, of the person's devices.
 pub fn on_device(this_device: bool, device: Option<&str>) -> String {
     match device.filter(|d| !d.is_empty()) {
@@ -6415,12 +6369,6 @@ pub fn on_device(this_device: bool, device: Option<&str>) -> String {
         None => "on another of your devices".to_owned(),
     }
 }
-
-/// Above the approvals.
-pub const APPROVALS_WHY: &str = "Programs on your devices you have allowed to see or change \
-     something of yours, under what each may see. Revoke one, and it sees nothing more there.";
-/// Where there are none.
-pub const APPROVALS_NONE: &str = "You have not allowed any program to see anything of yours.";
 
 /// What Use an invitation says when it fails: a sentence that says what to
 /// do (design language §1), the same in all three clients. The service's
