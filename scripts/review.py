@@ -113,7 +113,10 @@ def scrolled(screen, clicks, way=5):
 
 
 def below(screen, window, line, words):
-    """Clicks `words` nearest below the line that says `line`, in `window`."""
+    """Clicks `words` nearest below the line that says `line`, in `window`,
+    once two of the window's reports, apart, agree on where that is: the
+    cards move up as the one before them goes."""
+    last = None
     for _ in range(40):
         try:
             listed = json.loads(screen.places.read_text())
@@ -126,10 +129,16 @@ def below(screen, window, line, words):
             near = min(hits, key=lambda t: t["y"] - at[0]["y"])
             if not near.get("in_view", True):
                 scrolled(screen, 1, 5 if near["y"] >= 360 else 4)
+                last = None
                 continue
-            screen.click((int(near["x"]), int(near["y"])))
-            return True
-        time.sleep(0.5)
+            spot = (int(near["x"]), int(near["y"]))
+            if spot == last:
+                screen.click(spot)
+                return True
+            last = spot
+        else:
+            last = None
+        time.sleep(0.7)
     return False
 
 
@@ -320,6 +329,7 @@ def main():
         check("and what it did to the shopping list, by the things' names, the last change first",
               until_true(did_there, 20) or print("  ", lines(n, REVIEW)))
         print("  the list:", did_there(), flush=True)
+        check("the list goes by the name she gave it", "Shopping" in lines(n, REVIEW))
         check("with The last change wasn't me there, and This wasn't me under a message",
               found(n, "The last change wasn't me", REVIEW) and found(n, "This wasn't me", REVIEW)
               and lines(n, REVIEW).count("Everything before it is kept.") >= 2)
@@ -373,7 +383,8 @@ def main():
               until_true(lambda: not any(s["name"] == "Bo" for s in laptop.ask({"cmd": "review"})["spaces"]), 30))
         check("and Keep all is offered for Cy's", below(n, REVIEW, "Cy", "Keep all"))
         check("Keep all reviews Cy's conversation",
-              until_true(lambda: not any(s["name"] == "Cy" for s in laptop.ask({"cmd": "review"})["spaces"]), 30))
+              until_true(lambda: not any(s["name"] == "Cy" for s in laptop.ask({"cmd": "review"})["spaces"]), 30)
+              or print("  ", lines(n, REVIEW)))
         # Keep all, for every other space, until none is listed.
         for _ in range(10):
             left = laptop.ask({"cmd": "review"})["spaces"]
