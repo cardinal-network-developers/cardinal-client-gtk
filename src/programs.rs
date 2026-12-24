@@ -616,7 +616,7 @@ pub fn taken_line(t: &iface::AppTaken) -> String {
         .filter(|a| !a.is_empty());
     let what = match (t.revoked, t.programs.as_slice()) {
         (true, _) => "Revoked: no program is given it".to_owned(),
-        (false, []) => "No program on this device has it yet".to_owned(),
+        (false, []) => "It is under Apps".to_owned(),
         (false, p) => format!("Given to {} on this device", model::and_list(p)),
     };
     match app {
@@ -1114,7 +1114,7 @@ mod tests {
         );
         assert_eq!(
             taken_line(&taken(Some("Calendar"), false, &[])),
-            "Calendar. No program on this device has it yet."
+            "Calendar. It is under Apps."
         );
         assert_eq!(
             taken_line(&taken(None, true, &["A"])),
