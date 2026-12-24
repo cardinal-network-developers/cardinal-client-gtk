@@ -128,9 +128,9 @@ def main():
         step("the 24 recovery words are not kept, and what they are is said")
         a.type(WORDS)
         a.key("Return")
+        # no picture of this one: a drive stores none of recovery words
         a.find("These look like your 24 recovery words")
         time.sleep(0.5)
-        a.shot("rest-3-words")
         a.tap("Take them out", "button")
         until(lambda: not any("abandon" in (words_in(x[3]) + x[1]) for x in a.all()), "the field is empty")
         a.key("Escape")
