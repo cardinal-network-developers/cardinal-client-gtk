@@ -2065,8 +2065,20 @@ pub fn set_aside_line(n: u64, name: &str) -> String {
 pub const REVIEW_TITLE: &str = "Review your spaces";
 /// clients.md: covers every entry of the removed keys in a space.
 pub const KEEP_ALL: &str = "Keep all";
-/// clients.md: leaves out an entry and what the removed key wrote after it.
+/// clients.md: leaves out an entry and what the removed key wrote after it;
+/// beside each message awaiting review, in its conversation (D281).
 pub const NOT_ME: &str = "Not me, from this one on";
+/// Beside what a removed device wrote last in a place of the review: that
+/// alone is left out. In a conversation it is a message; elsewhere what the
+/// service says the device did, last thing first.
+pub fn last_not_me(conversation: bool) -> &'static str {
+    match conversation {
+        true => "This wasn't me",
+        false => "The last change wasn't me",
+    }
+}
+/// Under that.
+pub const BEFORE_KEPT: &str = "Everything before it is kept.";
 /// Keep all, but what is marked not to be theirs and what came after.
 pub const KEEP_THE_REST: &str = "Keep the rest";
 
@@ -2084,8 +2096,8 @@ pub fn reviews_waiting_line(n: u64) -> Option<String> {
 pub const REVIEW_WHY: &str = "A device of yours was removed. Here is each place where it wrote \
      something last, with nothing of yours from another device after it. That is set aside, here \
      and for the others there, until you say it was you; messages are shown, marked as not \
-     confirmed. Nothing is lost.\n\nKeep all says it was you, and cannot be taken back. “Not me, \
-     from this one on” leaves out that one and what the device wrote after it.";
+     confirmed. Nothing is lost.\n\nKeep all says it was you, and cannot be taken back. If the \
+     last of it wasn't you, tick that: it alone is left out, and everything before it is kept.";
 
 /// One space of the review, as it is shown: its name, what kind, the latest
 /// of the removed keys' work there (each by its id, as `review-keep`'s
@@ -11561,6 +11573,8 @@ mod tests {
         );
         assert_eq!(REVIEW_TITLE, "Review your spaces");
         assert_eq!((KEEP_ALL, NOT_ME), ("Keep all", "Not me, from this one on"));
+        assert_eq!(last_not_me(true), "This wasn't me");
+        assert_eq!(last_not_me(false), "The last change wasn't me");
         let now = glib::DateTime::now_local().unwrap();
         let bo = iface::Review {
             space: [7; 32],

@@ -19,7 +19,10 @@ before the laptop hears of what the phone wrote, and then:
   for her to say so (D334), with Review, which leads to the review: there
   she answers Not me, and Garden club stays as it was, Cy in it, and says
   that the phone's change was undone (D252, D260);
-- Review your spaces lists her conversation with Bo with the latest of
+- Review your spaces says of a shopping list what the phone did there, by
+  the things' names, the last change first, with The last change wasn't me
+  under it, in a narrow window too;
+- it lists her conversation with Bo with the latest of
   what the phone wrote, and leads to it (D281): each of her messages
   awaiting review offers Not me, from this one on there; she marks "not mine",
   the one before the latest, and back in the review keeps the rest, then
@@ -44,6 +47,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 out_arg = sys.argv[1] if len(sys.argv) > 1 else None
 sys.argv = sys.argv[:1]
 import scene
+from a_list import a_list, on_it, program
 from scene import BIN, Person, until
 import call
 from call import check
@@ -100,6 +104,14 @@ def waiting_shown(screen):
     return next((p["words"] for p in listed if WAITING.match(p["words"])), None)
 
 
+def scrolled(screen, clicks):
+    """The review's list, where the mouse is over it, this much further down."""
+    screen.xdo("mousemove", 200, 400)
+    for _ in range(clicks):
+        screen.xdo("click", 5)
+    time.sleep(0.8)
+
+
 def below(screen, window, line, words):
     """Clicks `words` nearest below the line that says `line`, in `window`."""
     for _ in range(40):
@@ -112,6 +124,9 @@ def below(screen, window, line, words):
                 and not p.get("label") and at and p["y"] >= at[0]["y"]]
         if at and hits:
             near = min(hits, key=lambda t: t["y"] - at[0]["y"])
+            if not near.get("in_view", True):
+                scrolled(screen, 1)
+                continue
             screen.click((int(near["x"]), int(near["y"])))
             return True
         time.sleep(0.5)
@@ -157,6 +172,14 @@ def main():
         bo.ask({"cmd": "say", "who": "Ana", "text": "hello from Bo"})
         until(lambda: said(bo, "Ana", "hello from the phone") and said(phone, "Bo", "hello from Bo"),
               "each knows the other's device", 60)
+
+        # The phone's list, held by the laptop too: nothing of hers from
+        # another device comes after it.
+        gone = a_list(phone)
+        there = program(laptop)
+        until(lambda: (lambda has: has and gone not in has and len(has) == 4)(on_it(there)),
+              "the laptop has the list as the phone left it", 60)
+        there.s.close()
 
         # The laptop is away while the phone, soon lost, writes.
         stop(laptop)
@@ -291,6 +314,23 @@ def main():
               until_true(lambda: any(x.endswith(": not mine either") for x in lines(n, REVIEW)), 20))
         time.sleep(1)
         n.shot("review-5-page.png")
+        # What the phone did to the list, in the service's words.
+        did_there = lambda: next((x for x in lines(n, REVIEW) if f'Deleted "{gone}"' in x or f"Deleted “{gone}”" in x), None)
+        check("and what it did to the shopping list, by the things' names, the last change first",
+              until_true(did_there, 20) or print("  ", lines(n, REVIEW)))
+        print("  the list:", did_there(), flush=True)
+        check("with The last change wasn't me there, and This wasn't me under a message",
+              found(n, "The last change wasn't me", REVIEW) and found(n, "This wasn't me", REVIEW)
+              and lines(n, REVIEW).count("Everything before it is kept.") >= 2)
+        page = lambda w, h: (n.xdo("search", "--name", f"^{REVIEW}$", "windowsize", "%@", w, h), time.sleep(1))
+        page(360, 720)
+        scrolled(n, 15)
+        n.shot("review-5a-narrow.png")
+        page(560, 620)
+        n.xdo("mousemove", 200, 400)
+        for _ in range(20):
+            n.xdo("click", 4)
+        time.sleep(0.8)
         # D281: the review leads to the conversation, where each of her
         # messages awaiting review offers Not me, from this one on; she marks the
         # one before the latest, which the review does not show.

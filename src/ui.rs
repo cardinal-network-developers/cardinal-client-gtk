@@ -17126,7 +17126,7 @@ async fn draw_after_loss(ui: &Rc<Ui>, status: &iface::StatusReply) {
 }
 
 /// The review (clients.md step 7): each space the removed devices wrote in,
-/// with the latest of what they wrote there, [`model::NOT_ME`] beside each,
+/// with the latest of what they wrote there, [`model::last_not_me`] under each,
 /// and Keep all; the journal as one line, with the people only the old
 /// devices noted, marked; a space not here yet, to be reviewed when it
 /// arrives. Nothing is written until the person says so for a space.
@@ -17247,7 +17247,7 @@ fn draw_review(ui: &Rc<Ui>) {
 type NotMe = Rc<RefCell<Vec<([u8; 16], gtk::CheckButton)>>>;
 
 /// One space of the review: its name, the latest of what the removed
-/// devices wrote, each with [`model::NOT_ME`], the way to the conversation
+/// devices wrote, each with [`model::last_not_me`], the way to the conversation
 /// where every message awaiting review offers it too (D281), and Keep all
 /// (Keep the rest once any is marked, here or there), which sends the
 /// person's word for it.
@@ -17307,15 +17307,17 @@ fn review_card(
     }
     let changes = Rc::new(changes);
     for (id, line) in &r.latest {
-        let one = row(8);
-        let says = label(line, &[]);
-        says.set_hexpand(true);
-        one.append(&says);
-        let not_me = gtk::CheckButton::with_label(model::NOT_ME);
-        not_me.update_property(&[Property::Label(&format!("{}: {line}", model::NOT_ME))]);
-        not_me.set_valign(gtk::Align::Center);
+        let one = column(2);
+        one.append(&label(line, &[]));
+        let words = model::last_not_me(chat.is_some());
+        let not_me = gtk::CheckButton::with_label(words);
+        not_me.update_property(&[Property::Label(&format!("{words}: {line}"))]);
         not_me.set_active(ui.state.borrow().after_loss.marked.contains_key(id));
         one.append(&not_me);
+        let kept = label(model::BEFORE_KEPT, &["dim-label", "small"]);
+        // Under the words of the tick.
+        kept.set_margin_start(28);
+        one.append(&kept);
         marks.borrow_mut().push((*id, not_me));
         card.append(&one);
     }
