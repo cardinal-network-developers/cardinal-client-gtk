@@ -313,6 +313,21 @@ pub fn may_open(scheme: &str) -> bool {
     !matches!(scheme, "file" | "data" | "javascript" | "vbscript")
 }
 
+/// The scheme of an invitation's text (`spec/contact.md`), which this window
+/// opens itself.
+pub const INVITATION: &str = "cardinal";
+
+/// The invitation a `cardinal:` link holds, as it is written in the field.
+/// The desktop's library hands `cardinal:abc` over as `cardinal:///abc`.
+/// Whether it is one, and of which Cardinal, is the service's to say.
+pub fn invitation_in(uri: &str) -> Option<String> {
+    let uri = uri.trim();
+    scheme_of(uri).filter(|s| s == INVITATION)?;
+    let (_, code) = uri.split_once(':')?;
+    let code = code.trim_start_matches('/');
+    (!code.is_empty()).then(|| format!("{INVITATION}:{code}"))
+}
+
 /// Whether a node under a message counts as its card: only one the
 /// message's own author made (`links.md`, `mail.md`). `person` is the
 /// other in a conversation with one person, whose messages name no author.
@@ -696,6 +711,22 @@ mod tests {
         assert_eq!(scheme_of("sp ace:x"), None);
         assert!(may_open("cardinal-calendar") && may_open("https"));
         assert!(!may_open("file") && !may_open("data") && !may_open("javascript"));
+    }
+
+    #[test]
+    fn an_invitation_is_read_out_of_a_link_however_it_was_handed_over() {
+        let code = Some("cardinal:guadaamcalh".to_owned());
+        assert_eq!(invitation_in("cardinal:guadaamcalh"), code);
+        assert_eq!(invitation_in("cardinal:///guadaamcalh"), code);
+        assert_eq!(invitation_in("CARDINAL:guadaamcalh\n"), code);
+        // As the desktop's library hands it over.
+        let file = gtk::gio::File::for_uri("cardinal:guadaamcalh");
+        assert_eq!(invitation_in(&gtk::prelude::FileExt::uri(&file)), code);
+        assert_eq!(invitation_in("cardinal:"), None);
+        assert_eq!(invitation_in("cardinal:///"), None);
+        assert_eq!(invitation_in("cardinal-mail:x"), None);
+        assert_eq!(invitation_in("file:///home/ana/plan.txt"), None);
+        assert_eq!(invitation_in("guadaamcalh"), None);
     }
 
     /// Only a node the message's own author made counts, and of several

@@ -360,22 +360,163 @@ fn sound(event: &str, ring: bool) -> Option<Child> {
 /// Where the desktop finds this window as an application: GNOME shows
 /// notifications only of an application it can find by its id. Written
 /// once, where there is none, pointing at this program.
+///
+/// It also says that this window opens `cardinal:` links, unless another
+/// program says so already: this one never puts itself before another, and
+/// Cardinal 0.1's own entry is its own. An entry this window wrote before it
+/// could open them is brought up to date, and what the person changed in it
+/// stays (see [`with_links`]).
 pub fn ensure_desktop_entry(app_id: &str) {
     let name = format!("{app_id}.desktop");
+    let at = glib::user_data_dir().join("applications");
+    let mine = at.join(&name);
     let mut dirs = vec![glib::user_data_dir()];
     dirs.extend(glib::system_data_dirs());
-    if dirs
+    let there = dirs
         .iter()
-        .any(|d| d.join("applications").join(&name).exists())
-    {
+        .any(|d| d.join("applications").join(&name).exists());
+    // A window beside the login's own, for a test, opens no links for it.
+    let links = crate::the_logins_own() && !another_opens_links(&name);
+    if there {
+        let Some(was) = links.then(|| written_there(&mine)).flatten() else {
+            return;
+        };
+        if let Some(now) = with_links(&was) {
+            if write_over(&mine, &now).is_ok() {
+                tell_of_links(at);
+            }
+        } else if was.lines().any(|l| l == CLAIM) && !opens_links(&name) {
+            tell_of_links(at);
+        }
         return;
     }
     let Ok(exe) = std::env::current_exe() else {
         return;
     };
-    let at = glib::user_data_dir().join("applications");
+    let entry = desktop_entry(&exe, false);
+    let claimed = links.then(|| with_links(&entry)).flatten();
     let _ = std::fs::create_dir_all(&at);
-    let _ = std::fs::write(at.join(name), desktop_entry(&exe, false));
+    let wrote = std::fs::write(&mine, claimed.as_ref().unwrap_or(&entry));
+    if wrote.is_ok() && claimed.is_some() {
+        tell_of_links(at);
+    }
+}
+
+/// How the desktop names what opens a `cardinal:` link.
+const LINKS: &str = "x-scheme-handler/cardinal";
+
+/// The line of a desktop entry that says so.
+const CLAIM: &str = "MimeType=x-scheme-handler/cardinal;";
+
+/// What the entry says the program is for: the line by which one that this
+/// window wrote is known.
+const FOR: &str = "Comment=Messages, calls and files with the people you know";
+
+/// Whether the desktop knows a program other than `name` that opens
+/// `cardinal:` links, chosen for them or not.
+fn another_opens_links(name: &str) -> bool {
+    let chosen = gio::AppInfo::default_for_type(LINKS, false);
+    let all = gio::AppInfo::all_for_type(LINKS).into_iter().chain(chosen);
+    let mut ids = all.map(|a| a.id());
+    ids.any(|id| id.is_none_or(|id| id != name))
+}
+
+fn opens_links(name: &str) -> bool {
+    let all = gio::AppInfo::all_for_type(LINKS);
+    all.iter().any(|a| a.id().is_some_and(|id| id == name))
+}
+
+/// The entry in the person's own folder; nothing where that is a link to a
+/// file kept elsewhere, which this window did not make.
+fn written_there(at: &std::path::Path) -> Option<String> {
+    let file = std::fs::symlink_metadata(at).ok()?.is_file();
+    file.then(|| std::fs::read_to_string(at).ok()).flatten()
+}
+
+/// Whole or not at all, with who may read it as it was.
+fn write_over(at: &std::path::Path, entry: &str) -> std::io::Result<()> {
+    let new = at.with_extension("desktop.new");
+    let done = std::fs::write(&new, entry)
+        .and_then(|()| std::fs::set_permissions(&new, std::fs::metadata(at)?.permissions()))
+        .and_then(|()| std::fs::rename(&new, at));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&new);
+    }
+    done
+}
+
+/// Has the desktop read again which programs open what: an entry's own word
+/// counts only once this list is made anew. Where the tool for it is not
+/// installed, links are opened once something else makes it.
+fn tell_of_links(applications: PathBuf) {
+    std::thread::spawn(move || {
+        let _ = Command::new("update-desktop-database")
+            .arg("-q")
+            .arg(&applications)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    });
+}
+
+/// `entry` as it is where this window opens `cardinal:` links too: `%u` for
+/// the link after the program, and the line that says so. Every other line
+/// stays as it is. Nothing where there is nothing to do, or nothing this
+/// window may do: an entry it did not write, one hidden, one whose command
+/// the person changed, one that says what else it opens, or one the person
+/// took the line out of, which leaves the `%u`.
+fn with_links(entry: &str) -> Option<String> {
+    let mut lines: Vec<String> = entry.split('\n').map(str::to_owned).collect();
+    if lines.first()? != "[Desktop Entry]" {
+        return None;
+    }
+    let ends = lines[1..].iter().position(|l| l.starts_with('['));
+    let main = 1..ends.map_or(lines.len(), |n| n + 1);
+    let own = &lines[main.clone()];
+    if !own.iter().any(|l| l == FOR) || turned_off(&own.join("\n")) {
+        return None;
+    }
+    let exec = main.start + own.iter().position(|l| l.starts_with("Exec="))?;
+    if !only_a_program(&lines[exec]["Exec=".len()..]) {
+        return None;
+    }
+    let types = own
+        .iter()
+        .find(|l| l.replace(' ', "").starts_with("MimeType="));
+    let claimed = match types {
+        None => false,
+        // An installer wrote the command afresh, without the link.
+        Some(l) if l == CLAIM => true,
+        Some(_) => return None,
+    };
+    lines[exec].push_str(" %u");
+    if !claimed {
+        lines.insert(exec + 1, CLAIM.to_owned());
+    }
+    Some(lines.join("\n"))
+}
+
+/// Whether an entry's command is a program by its whole path and nothing
+/// after it, as [`desktop_entry`] writes it.
+fn only_a_program(exec: &str) -> bool {
+    match exec.strip_prefix('"') {
+        None => {
+            exec.starts_with('/')
+                && exec
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "/._-+".contains(c))
+        }
+        Some(quoted) => {
+            let mut escaped = false;
+            let ends = quoted.find(|c| {
+                let end = c == '"' && !escaped;
+                escaped = c == '\\' && !escaped;
+                end
+            });
+            quoted.starts_with('/') && ends == Some(quoted.len() - 1)
+        }
+    }
 }
 
 /// A desktop entry for this program; at login, it starts with no window.
@@ -585,6 +726,71 @@ mod tests {
         rename_files_item_in(&dir).unwrap();
         assert!(before.exists());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// An entry this window wrote before it opened links.
+    fn before(exec: &str) -> String {
+        format!(
+            "[Desktop Entry]\nType=Application\nName=Cardinal Contact\nComment=Messages, calls \
+             and files with the people you know\nExec={exec}\nIcon=mail-send-receive\n\
+             Terminal=false\nCategories=Network;InstantMessaging;\nStartupNotify=true\n"
+        )
+    }
+
+    #[test]
+    fn the_entry_says_that_this_window_opens_cardinal_links() {
+        let e = desktop_entry(std::path::Path::new("/opt/cardinal/cardinal-gtk"), false);
+        assert_eq!(e, before("/opt/cardinal/cardinal-gtk"));
+        let now = with_links(&e).unwrap();
+        assert!(now.contains(
+            "\nExec=/opt/cardinal/cardinal-gtk %u\nMimeType=x-scheme-handler/cardinal;\nIcon="
+        ));
+        // Once, and then it is so.
+        assert_eq!(with_links(&now), None);
+        // A path in quotes, with quotes in it.
+        let odd = desktop_entry(std::path::Path::new("/home/a \"b\"/gtk"), false);
+        let now = with_links(&odd).unwrap();
+        assert!(
+            now.contains("\nExec=\"/home/a \\\"b\\\"/gtk\" %u\nMimeType="),
+            "{now}"
+        );
+        // One the window starts with at login opens nothing.
+        let login = desktop_entry(std::path::Path::new("/x"), true);
+        assert_eq!(with_links(&login), None);
+    }
+
+    /// Only an entry this window wrote is brought up to date, and what the
+    /// person changed in it stays.
+    #[test]
+    fn what_the_person_changed_in_the_entry_stays() {
+        let was = before("/x")
+            .replace("Name=Cardinal Contact", "Name=Chat")
+            .replace("Icon=mail-send-receive", "Icon=/home/ana/bird.png")
+            + "Actions=quiet;\n\n[Desktop Action quiet]\nName=Quiet\nExec=/x --background\n";
+        let now = with_links(&was).unwrap();
+        let added = "Exec=/x %u\nMimeType=x-scheme-handler/cardinal;\nIcon=";
+        assert_eq!(now, was.replacen("Exec=/x\nIcon=", added, 1));
+        // The command changed: it may not take a link.
+        assert_eq!(with_links(&before("env GTK_THEME=x /x")), None);
+        assert_eq!(with_links(&before("/x --background")), None);
+        assert_eq!(with_links(&before("\"/x\" \"--background\"")), None);
+        assert_eq!(with_links(&before("cardinal2-gtk")), None);
+        // The person took the line out, says what it opens, or hid it.
+        assert_eq!(with_links(&before("/x %u")), None);
+        assert_eq!(with_links(&(before("/x") + "MimeType=text/plain;\n")), None);
+        assert_eq!(with_links(&(before("/x") + "Hidden=true\n")), None);
+        // Not written by this window.
+        assert_eq!(
+            with_links("[Desktop Entry]\nType=Application\nExec=/x\n"),
+            None
+        );
+        assert_eq!(with_links(""), None);
+        // An installer that wrote the command afresh, as trial.3's does.
+        let now = with_links(&before("/x")).unwrap();
+        assert_eq!(
+            with_links(&now.replace("Exec=/x %u", "Exec=/y")).unwrap(),
+            now.replace("/x", "/y")
+        );
     }
 
     #[test]

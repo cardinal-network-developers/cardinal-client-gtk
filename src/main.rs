@@ -54,6 +54,13 @@ pub const DIR: &str = "cardinal2-gtk";
 /// What the desktop calls it, told apart from the 0.1.x window's "Cardinal".
 pub const NAME: &str = "Cardinal Contact";
 
+/// Whether this is the login's own window, and not one beside it, on a test
+/// service; a test of starting twice asks to be the one.
+pub fn the_logins_own() -> bool {
+    std::env::var_os("CARDINAL2_SOCKET").is_none()
+        || std::env::var_os("CARDINAL_UI_UNIQUE").is_some()
+}
+
 fn main() -> glib::ExitCode {
     // Listing cameras starts libcamera, which says what it is and what it
     // lacks (`No IPA found`) on every start: only its errors, unless the
@@ -62,14 +69,11 @@ fn main() -> glib::ExitCode {
         // First thing, before any other thread is started.
         std::env::set_var("LIBCAMERA_LOG_LEVELS", "*:ERROR");
     }
-    // Files given (from Files' right-click menu) are to be shared; the
-    // window already running is the one asked.
+    // Files given (from Files' right-click menu) are to be shared, and a
+    // `cardinal:` link is an invitation; the window already running is the
+    // one asked.
     let mut flags = gio::ApplicationFlags::HANDLES_OPEN;
-    // Beside a real one, or a second window on a test service; a test of
-    // starting twice asks to be the one.
-    if std::env::var_os("CARDINAL2_SOCKET").is_some()
-        && std::env::var_os("CARDINAL_UI_UNIQUE").is_none()
-    {
+    if !the_logins_own() {
         flags |= gio::ApplicationFlags::NON_UNIQUE;
     }
     let app = gtk::Application::builder()
@@ -99,6 +103,11 @@ fn main() -> glib::ExitCode {
     app.connect_startup(|_| adw::init().expect("libadwaita starts"));
     app.connect_activate(move |app| ui::activate(app, hidden.replace(false)));
     app.connect_open(|app, files, _| {
+        let mut links = files.iter().map(|f| f.uri());
+        if let Some(code) = links.find_map(|l| programs::invitation_in(&l)) {
+            ui::take_invitation(app, &code);
+            return;
+        }
         let paths = files.iter().filter_map(|f| f.path()).collect();
         ui::share_files(app, paths);
     });

@@ -698,6 +698,20 @@ application's notifications only by a desktop entry of its id, so where
 there is none the program writes one to `~/.local/share/applications`,
 pointing at itself.
 
+That entry also says that the window opens `cardinal:` links
+(`x-scheme-handler/cardinal`), and the program then runs
+`update-desktop-database`, without which the desktop would not know. A link
+opened brings the window to New chat with the invitation in the field of Use
+an invitation, and connects nobody until Connect; so does Open on one sent
+in a conversation, whatever else opens such links here. An entry the program
+wrote before it opened links is brought up to date when the window starts:
+the lines the person changed stay, and one whose command they changed, or
+that they took the `MimeType` line out of, is left alone. Where another
+program says that it opens these links, this one does not, and it never
+writes itself into `mimeapps.list`. The entry of Cardinal 0.1, whose links
+look the same, is not touched; that a link is from 0.1 is learnt by
+connecting, so the service says so only while that device is on.
+
 Share from Files, in the same menu and off until chosen, puts a script in
 `~/.local/share/nautilus/scripts`, so that Files offers "Share with
 Cardinal Contact…" under Scripts (one put there as "Share with Cardinal 2…"
@@ -1001,6 +1015,11 @@ clients.md's step 7, and what comes with removing a lost device:
                            # typed in Your devices, told in the service's words (D313). The 2
                            # line has no earlier release yet and never meets 1 line software
                            # (D194): without them each says CROSS-VERSION SKIPPED
+    scripts/links.py       # cardinal: links opened as the desktop opens them (`gio open`), in a
+                           # home of the drive's own: running, closed, not running, no owner
+                           # yet, sent in a conversation, and from Cardinal 0.1
+                           # (CARDINAL_0_1_BIN, or CROSS-VERSION SKIPPED); and the desktop
+                           # entry: written, brought up to date, or left alone
     scripts/programs.py    # what programs ask and send (D318, D320, D321), by a program of
                            # the drive's own (scripts/program.py): Ben made a reader, said
                            # plainly, and taken out (Don't allow first); a message proposed,

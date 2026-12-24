@@ -1833,14 +1833,19 @@ async fn cards_of(c: &Conversation, said: &[Message]) -> Cards {
     programs::cards(said, &links, &headings, c.chat.person())
         .into_iter()
         .map(|(id, cards)| {
-            let by = cards
-                .link
-                .as_ref()
-                .and_then(|l| link_handler(&l.uri))
-                .map(|a| a.display_name().to_string());
+            let by = cards.link.as_ref().and_then(|l| opened_by(&l.uri));
             (id, (cards, by))
         })
         .collect()
+}
+
+/// The name of what opens a link here: for an invitation this window,
+/// whatever the desktop opens one with.
+fn opened_by(uri: &str) -> Option<String> {
+    if programs::invitation_in(uri).is_some() {
+        return Some(crate::NAME.to_owned());
+    }
+    link_handler(uri).map(|a| a.display_name().to_string())
 }
 
 /// What opens a link's URI on this computer: the desktop's handler of
@@ -1893,6 +1898,10 @@ fn link_card(ui: &Rc<Ui>, link: &programs::Link, by: Option<&str>, open: bool) -
 
 /// Hands a link to what opens it here; never on arrival, only on Open.
 fn open_link(ui: &Rc<Ui>, uri: &str) {
+    if let Some(code) = programs::invitation_in(uri) {
+        fill_invitation(ui, &code);
+        return;
+    }
     let opened = link_handler(uri).map(|a| a.launch_uris(&[uri], None::<&gio::AppLaunchContext>));
     match opened {
         Some(Ok(())) => {}
@@ -4059,7 +4068,7 @@ fn build_settings(
     let dialog = adw::PreferencesDialog::new();
     dialog.set_title("Preferences");
     dialog.set_search_enabled(false);
-    // Room for five tabs' words, "Helping others" whole.
+    // Room for six tabs' words, "Helping others" whole.
     dialog.set_content_width(900);
 
     let general = adw::PreferencesPage::builder()
@@ -12215,7 +12224,7 @@ fn propose_dialog(ui: &Rc<Ui>, q: &iface::AppQuestion) {
         message.append(&tile);
     }
     if let Some(l) = &link {
-        let by = link_handler(&l.uri).map(|a| a.display_name().to_string());
+        let by = opened_by(&l.uri);
         message.append(&link_card(ui, l, by.as_deref(), false));
     } else if q.kind.is_some() && cards.is_none() {
         let n = label(programs::PROPOSE_UNKNOWN, &["dim-label", "small"]);
@@ -15677,6 +15686,28 @@ pub fn share_files(app: &gtk::Application, files: Vec<std::path::PathBuf>) {
     if !files.is_empty() {
         share_dialog(&ui, Sharing::Disk(files));
     }
+}
+
+/// An invitation opened as a link, from elsewhere on this computer: the
+/// window comes forward with it in the field of Use an invitation.
+pub fn take_invitation(app: &gtk::Application, code: &str) {
+    activate(app, false);
+    if let Some(ui) = WINDOW.with(|w| w.borrow().clone()) {
+        fill_invitation(&ui, code);
+    }
+}
+
+/// Fills in the field of Use an invitation, and no more: a link connects
+/// nobody until the person says Connect. One being used is no longer waited
+/// for, as when the person presses Stop.
+fn fill_invitation(ui: &Rc<Ui>, code: &str) {
+    stop_waiting(ui);
+    ui.add.said.remove_css_class("error");
+    ui.add.said.set_text("");
+    ui.add.accept.set_text(code);
+    show(ui, View::Add);
+    ui.add.accept.grab_focus();
+    scroll_to(&ui.add.page, &ui.add.connect);
 }
 
 /// Shares files from this computer's disk with `who`. With a message they
