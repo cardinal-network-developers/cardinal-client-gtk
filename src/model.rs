@@ -2864,7 +2864,8 @@ impl Conversation {
     }
 
     /// What this device wrote that was not carried when the group moved
-    /// on, and that this person's role there no longer lets them send.
+    /// on, and that cannot be sent again: their role there no longer lets
+    /// them, or it changed what the group does not have and is not theirs.
     pub fn not_posted_line(&self) -> Option<String> {
         let n = self.not_posted;
         (n > 0 && self.open()).then(|| {
@@ -2873,9 +2874,17 @@ impl Conversation {
             } else {
                 ("were", "them")
             };
+            let why = if self.role.is_none() || self.reader() {
+                format!("your role there no longer lets you send {it} again")
+            } else if n == 1 {
+                "can't be sent again: it changed something of somebody else's that isn't there"
+                    .to_owned()
+            } else {
+                "can't be sent again: they changed things of somebody else's that aren't there"
+                    .to_owned()
+            };
             format!(
-                "{} you wrote {was} not carried into {}, and your role there no longer lets \
-                 you send {it} again.",
+                "{} you wrote {was} not carried into {}, and {why}.",
                 things(n),
                 self.name
             )
@@ -10669,6 +10678,16 @@ mod tests {
             choir.not_posted_line().unwrap(),
             "1 thing you wrote was not carried into Choir, and your role there no longer lets \
              you send it again."
+        );
+        // One who may write there: it is what they changed that is missing.
+        let writes = Conversation {
+            role: Some("writer".into()),
+            ..choir.clone()
+        };
+        assert_eq!(
+            writes.not_posted_line().unwrap(),
+            "1 thing you wrote was not carried into Choir, and can't be sent again: it changed \
+             something of somebody else's that isn't there."
         );
         assert!(choir
             .did_not_stand_line()
