@@ -119,6 +119,10 @@ given, two of CARDINAL_OLD_BIN (a release the later ones cannot read; the
   refused first to Abe, who does not own it); and Zia's device says it
   starts before anyone signs in, and not, and starts its journal afresh
   (`starts-at-boot`, `journal-replace`);
+- a computer set to stay on (D376), with a stand-in for `loginctl`: it
+  goes on at logout (`stays_on`), lingering that was on before is left on
+  (`note`), the computer refuses, and a host that would stop at logout says
+  so (`stops_at_logout`);
 - a request answered and refused, a space declined (D282-D286): Kai's
   Den, with Lea and Mo, who each write there (`author`); Lea asks to
   meet Mo, Kai's yes is the request's own, and it says she introduced
@@ -1658,6 +1662,40 @@ def main():
             kept.ask(zia, {"cmd": "journal-replace"})
             kept.look(zia)
         step("a conversation moved", moved)
+
+        def staying_on():
+            # Lux's service stands for the installed one: `loginctl` is a
+            # stand-in, and this login is neither asked nor changed. Set to
+            # stay on, it goes on at logout (`stays_on`); her login lingered
+            # before, so off leaves it (`note`); refused; and a host that
+            # would stop at logout says it (`stops_at_logout`).
+            login = root / "login"
+            login.mkdir()
+            at = login / "loginctl"
+            at.write_text(f"""#!/bin/sh
+cd '{login}' || exit 1
+case "$2" in show-user) [ -e lingers ] && echo yes || echo no; exit;; esac
+if [ -e no ]; then echo 'Could not enable linger: Access denied' >&2; exit 1; fi
+case "$2" in enable-linger) : >lingers;; disable-linger) rm -f lingers;; esac
+""")
+            at.chmod(0o755)
+            lux = Person(root, "Lux", env={"CARDINAL2_LOGINCTL": str(at)})
+            people.append(lux)
+            lux.cli("init", "--yes", "--name", "Lux")
+            (login / "lingers").touch()
+            kept.ask(lux, {"cmd": "starts-at-boot", "on": True})
+            kept.ask(lux, {"cmd": "starts-at-boot"})
+            kept.ask(lux, {"cmd": "starts-at-boot", "on": False})
+            (login / "lingers").unlink()
+            (login / "no").touch()
+            kept.ask(lux, {"cmd": "starts-at-boot", "on": True})
+            (login / "no").unlink()
+            lux.cli("host", "--address", f"127.0.0.1:{lux.port}")
+            until(lambda: lux.ask({"cmd": "status"}).get("stops_at_logout"), "Lux is told", 30)
+            kept.ask(lux, {"cmd": "status"})
+            kept.ask(lux, {"cmd": "starts-at-boot", "on": True})
+            kept.ask(lux, {"cmd": "status"})
+        step("a computer set to stay on", staying_on)
 
         def answered_and_declined():
             # Kai looks after Den, with Lea and Mo, and does not introduce

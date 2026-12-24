@@ -694,6 +694,9 @@ struct SettingsPage {
     boot_row: adw::ActionRow,
     boot: gtk::Switch,
     boot_said: gtk::Label,
+    /// It is set to stay on, and stops at logout (D376).
+    boot_stops: adw::ActionRow,
+    boot_keep: gtk::Button,
     network: gtk::Label,
     router: gtk::Label,
     mine_row: adw::ActionRow,
@@ -893,6 +896,13 @@ struct Ui {
     call_bar_back: gtk::Button,
     /// Above the page, quietly: "Is this your network?" (D76).
     network_bar: gtk::Box,
+    /// Above the chats: this computer is set to stay on, and its service
+    /// stops at logout (D376), until it is put right or closed.
+    stays_bar: gtk::Box,
+    stays_close: gtk::Button,
+    stays_keep: gtk::Button,
+    /// Closed, until the window is started again: Settings still says it.
+    stays_closed: Cell<bool>,
     network_yes: gtk::Button,
     network_no: gtk::Button,
     /// Above the page after a loss: the group changes the person's lost
@@ -4159,6 +4169,15 @@ fn build_settings(
     let (boot_row, boot) = switch_row(model::STARTS_AT_BOOT, model::STARTS_AT_BOOT_WHY);
     boot_row.set_visible(false);
     on_computer.add(&boot_row);
+    let boot_stops = adw::ActionRow::builder()
+        .title(model::STOPS_AT_LOGOUT)
+        .subtitle(model::STOPS_AT_LOGOUT_WHY)
+        .visible(false)
+        .build();
+    let boot_keep = gtk::Button::with_label(model::KEEP_RUNNING);
+    boot_keep.set_valign(gtk::Align::Center);
+    boot_stops.add_suffix(&boot_keep);
+    on_computer.add(&boot_stops);
     let boot_said = label("", &["dim-label", "caption"]);
     boot_said.set_selectable(true);
     boot_said.set_margin_top(6);
@@ -4300,6 +4319,8 @@ fn build_settings(
             boot_row,
             boot,
             boot_said,
+            boot_stops,
+            boot_keep,
             network,
             router,
             mine_row,
@@ -4850,6 +4871,32 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
     network_bar.append(&network_answers);
     network_bar.set_visible(false);
     side.append(&network_bar);
+    // A computer set to stay on, whose service would stop at logout (D376).
+    let stays_bar = column(6);
+    stays_bar.add_css_class("card");
+    stays_bar.add_css_class("network-row");
+    stays_bar.set_margin_start(12);
+    stays_bar.set_margin_end(12);
+    stays_bar.set_margin_bottom(6);
+    let stays_top = row(6);
+    let stays_q = label(model::STOPS_AT_LOGOUT, &["heading"]);
+    stays_q.set_hexpand(true);
+    stays_top.append(&stays_q);
+    let stays_close = icon_button("window-close-symbolic", "Not now");
+    stays_close.add_css_class("circular");
+    stays_close.set_valign(gtk::Align::Start);
+    stays_top.append(&stays_close);
+    stays_bar.append(&stays_top);
+    stays_bar.append(&label(
+        model::STOPS_AT_LOGOUT_WHY,
+        &["dim-label", "caption"],
+    ));
+    let stays_keep = gtk::Button::with_label(model::KEEP_RUNNING);
+    stays_keep.add_css_class("suggested-action");
+    stays_keep.set_halign(gtk::Align::End);
+    stays_bar.append(&stays_keep);
+    stays_bar.set_visible(false);
+    side.append(&stays_bar);
     // A group someone added this person to, or an introduction, waits
     // here as a request until answered; and what a window MUST tell. At
     // the top of the chats, scrolled with them: several at once, with the
@@ -5221,6 +5268,10 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
         call_bar_says,
         call_bar_back,
         network_bar,
+        stays_bar,
+        stays_close,
+        stays_keep,
+        stays_closed: Cell::new(false),
         network_yes,
         network_no,
         kept_bar,
@@ -6912,6 +6963,7 @@ async fn load(ui: &Rc<Ui>) {
     look_for_new_devices(ui, &status).await;
     let view = ui.state.borrow().view.clone();
     draw_network(ui, &status, &view);
+    draw_stays(ui, &status, &view);
     // After a loss, what the lost devices did that stands (a service that
     // does not list it shows nothing).
     let kept = match service::asked(iface::RecoverArgs::new()).await {
@@ -7244,6 +7296,69 @@ fn draw_network(ui: &Rc<Ui>, status: &iface::StatusReply, view: &View) {
         .set_visible(n.ask && !dismissed && *view != View::Settings);
 }
 
+/// That this computer is set to stay on and stops at logout, as `status`
+/// says (D376): above the chats, and in Settings beside the switch. The
+/// service says it of no other computer, a laptop among them.
+fn draw_stays(ui: &Rc<Ui>, status: &iface::StatusReply, view: &View) {
+    let stops = status.stops_at_logout == Some(true);
+    ui.stays_bar
+        .set_visible(stops && !ui.stays_closed.get() && *view != View::Settings);
+    ui.settings.boot_stops.set_visible(stops);
+}
+
+/// The button of [`draw_stays`]: has Cardinal start with this computer and
+/// go on at logout. Where that would move the device's secrets into files,
+/// it is asked first, for a button that puts one thing right must not
+/// quietly loosen another.
+fn keep_running(ui: &Rc<Ui>) {
+    let ui = ui.clone();
+    glib::spawn_future_local(async move {
+        match service::asked(iface::StartsAtBootArgs::new()).await {
+            Ok(now) if now.on => set_starts_at_boot(&ui, true),
+            Ok(_) => {
+                let u = ui.clone();
+                asking(
+                    &ui,
+                    model::KEEP_RUNNING_TITLE,
+                    model::KEEP_RUNNING_SAYS,
+                    None,
+                    model::KEEP_RUNNING,
+                    false,
+                    move || set_starts_at_boot(&u, true),
+                );
+            }
+            Err(e) => say(&ui, &e, None),
+        }
+    });
+}
+
+/// The switch "Starts before anyone signs in". What the service says of it
+/// stays until it is closed: there may be a command in it for whoever
+/// administers this computer.
+fn set_starts_at_boot(ui: &Rc<Ui>, on: bool) {
+    if ui.state.borrow().drawing {
+        return;
+    }
+    let ui = ui.clone();
+    glib::spawn_future_local(async move {
+        let said = match service::asked(starts_at_boot(on)).await {
+            Ok(r) => r.note,
+            Err(e) => Some(e),
+        };
+        if let Some(said) = said {
+            log_said(&said);
+            let words = label(&said, &[]);
+            words.set_selectable(true);
+            let d = adw::AlertDialog::new(Some(model::STARTS_AT_BOOT), None);
+            d.set_extra_child(Some(&words));
+            d.add_response("ok", "OK");
+            d.set_close_response("ok");
+            storing_ui::present_over(&ui, &d);
+        }
+        refresh(&ui);
+    });
+}
+
 /// Where this window notes that the person closed "Is this your
 /// network?" for a network.
 fn network_dismissed_at(network: &str) -> std::path::PathBuf {
@@ -7526,9 +7641,8 @@ fn draw_starts_at_boot(ui: &Rc<Ui>, boot: Option<&iface::StartsAtBootReply>) {
     ui.state.borrow_mut().drawing = true;
     show_on(&p.boot, boot.on);
     ui.state.borrow_mut().drawing = false;
-    let said = model::secrets_line(boot.secrets.as_ref());
-    p.boot_said
-        .set_text(said.as_ref().map_or("", |s| s.0.as_str()));
+    let said = model::starts_at_boot_line(boot);
+    p.boot_said.set_text(said.as_deref().unwrap_or(""));
     p.boot_said.set_visible(said.is_some());
 }
 
@@ -20313,7 +20427,16 @@ fn connect(ui: &Rc<Ui>) {
     let u = ui.clone();
     ui.settings
         .boot
-        .connect_active_notify(move |s| set_switch(&u, starts_at_boot(s.is_active())));
+        .connect_active_notify(move |s| set_starts_at_boot(&u, s.is_active()));
+    for keep in [&ui.settings.boot_keep, &ui.stays_keep] {
+        let u = ui.clone();
+        keep.connect_clicked(move |_| keep_running(&u));
+    }
+    let u = ui.clone();
+    ui.stays_close.connect_clicked(move |_| {
+        u.stays_closed.set(true);
+        u.stays_bar.set_visible(false);
+    });
     // Bluetooth's two switches make one of three modes (D74).
     let u = ui.clone();
     ui.settings.nearby.connect_active_notify(move |s| {

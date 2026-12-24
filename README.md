@@ -889,7 +889,11 @@ it has none. Events 6 and 7 are told as cards until seen.
 On this computer, in Preferences, says whether this device starts before
 anyone signs in (`starts-at-boot`), which the person turns on where the
 computer starts Cardinal at boot, with how its secrets are then kept, as
-the reply says. Storage names the person's own spaces by their kind
+the reply says. On Linux it also keeps the service going when the person logs
+out. A computer set to stay on whose service would stop (`status`'
+`stops_at_logout`, D376) says so there and above the chats, with Keep it
+running, which asks first where the secrets would move into files. Storage
+names the person's own spaces by their kind
 (Your account, Your journal, Your files), as `space-usage` gives each
 `kind` (D291), the journal with what it notes and Start afresh
 (`journal-replace`). Whether the network is metered, from GNetworkMonitor,
@@ -1044,6 +1048,10 @@ clients.md's step 7, and what comes with removing a lost device:
                            # simulated radio too old, said plainly, its switch staying off;
                            # storage: each space's Files, history, log as the service counts
                            # them, and Empty now on this device emptying the history
+    scripts/stays.py       # a computer set to stay on (D376), with a stand-in for loginctl:
+                           # nothing said of a laptop; a host that would stop at logout, said
+                           # above the chats and in Settings; its button, asking first, refused
+                           # and allowed; the switch off again, and lingering that was on before
     scripts/simplified.py  # interface 4: an invitation meant for Bob, used by Thunder, both
                            # said; reached again both ways, nothing made; the calendar asks
                            # to see one of two (picked, the other then its with no question,
