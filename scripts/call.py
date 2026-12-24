@@ -25,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 out_arg = sys.argv[1] if len(sys.argv) > 1 else None
 sys.argv = sys.argv[:1]
 import scene
+import words
 from scene import CLIENT, Person, until
 
 TOOLS = scene.HERE.parent / ".tools/root"
@@ -92,7 +93,7 @@ class Screen:
                                      stderr=subprocess.DEVNULL)
         time.sleep(0.6)
         env = {**os.environ, "DISPLAY": display, "GDK_BACKEND": "x11", "GSK_RENDERER": "cairo",
-               "CARDINAL2_SOCKET": str(person.sock), "NO_AT_BRIDGE": "1", "XDG_DATA_HOME": str(person.home / "data"),
+               "CARDINAL2_SOCKET": str(person.sock), "NO_AT_BRIDGE": "1", "XDG_DATA_HOME": str(person.home / "data"), "XDG_CACHE_HOME": str(person.home / "cache"),
                # the window's own notes, the person's: never the real ones
                "XDG_CONFIG_HOME": str(person.home / "config"),
                "CARDINAL_UI_ALWAYS_ACTIVE": "1", "CARDINAL_UI_OPEN": opening,
@@ -164,8 +165,7 @@ class Screen:
     def shot(self, name, size=None):
         """The screen, or with `size` (w, h) its top left, where the window is."""
         crop = ["-crop", f"{size[0]}x{size[1]}+0+0", "+repage"] if size else []
-        subprocess.run(["import", "-display", self.display, "-window", "root", *crop, str(OUT / name)],
-                       timeout=20)
+        words.picture(self.display, OUT / name, getattr(self, "places", None), crop)
 
     def close(self):
         self.client.terminate()

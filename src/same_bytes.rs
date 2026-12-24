@@ -640,6 +640,18 @@ fn members_who_are_not_contacts_are_named_by_their_ids() {
         named!({"cmd": "app-rename", "space": api::id(&g()), "name": "Baking"}),
         crate::asking::rename(&gb, " Baking "),
     );
+    same(
+        named!({"cmd": "space-bring-back", "space": api::id(&g())}),
+        crate::deleted::bring_back(&gb),
+    );
+    same(
+        named!({"cmd": "space-erase", "space": api::id(&g()), "words": "abandon ability able"}),
+        crate::deleted::erase(&gb, " abandon  ability able\n"),
+    );
+    same(
+        named!({"cmd": "deleted-spaces"}),
+        iface::DeletedSpacesArgs::new(),
+    );
     let of = || ChatId::of_key(P).who();
     same(
         named!({"cmd": "copy-keep", "space": api::id(P), "message": api::id(M)}),

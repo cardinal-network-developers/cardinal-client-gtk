@@ -3932,7 +3932,14 @@ fn leaving_and_copies_read_the_same() {
     both_ways::<iface::AppQuestionsArgs>(|c, v, r| {
         let old = v["questions"].as_array().cloned().unwrap_or_default();
         for (o, q) in old.iter().zip(&r.questions) {
-            assert_eq!(o["alone"].as_bool(), q.alone, "{}", c.at);
+            let l = q.leaving.as_ref();
+            assert_eq!(o["leaving"]["alone"].as_bool(), l.map(|l| l.alone));
+            assert_eq!(
+                o["leaving"]["days"].as_u64(),
+                l.and_then(|l| l.days),
+                "{}",
+                c.at
+            );
             assert_eq!(
                 o["copy"]["called"].as_str(),
                 q.copy.as_ref().map(|c| &*c.called)
@@ -3943,8 +3950,9 @@ fn leaving_and_copies_read_the_same() {
                     let n = |f: &str| o[f].as_array().map_or(0, |l| l.len());
                     assert_eq!(n("choose_admins"), l.choose.len(), "{}", c.at);
                     assert_eq!(n("relayed_for"), l.relayed.len(), "{}", c.at);
-                    // It is deleted only where the service says so.
-                    assert_eq!(l.alone, q.what.contains("wants to delete"), "{}", c.at);
+                    // The window says it as the service does.
+                    let says = format!("{} {}", l.title(), l.says());
+                    assert!(q.what.starts_with(&says), "{}: {says}: {}", c.at, q.what);
                     seen[usize::from(l.alone)] += 1;
                     seen[2] += l.choose.len();
                 }
@@ -3987,6 +3995,34 @@ fn leaving_and_copies_read_the_same() {
                 Offer::Which(_) => seen[7] += 1,
             }
         }
+    });
+    assert!(seen.iter().all(|n| *n > 0), "{seen:?}");
+}
+
+/// What was deleted (D369), read both ways, and drawn as the page says it.
+#[test]
+fn what_was_deleted_reads_the_same() {
+    let mut seen = [0; 4];
+    both_ways::<iface::DeletedSpacesArgs>(|c, v, r| {
+        let old = v["spaces"].as_array().cloned().unwrap_or_default();
+        assert_eq!(old.len(), r.spaces.len(), "{}", c.at);
+        for (o, s) in old.iter().zip(&r.spaces) {
+            assert_eq!(o["days"].as_u64(), s.days, "{}", c.at);
+            let row = crate::deleted::row(s, false);
+            assert_eq!(o["name"].as_str(), Some(&*row.name), "{}", c.at);
+            let earlier = s.days.is_none() && s.waits != Some(true);
+            assert_eq!((row.may_clear, row.may_erase), (earlier, !earlier));
+            let which = ["whole", "rejoin", "read", "ask"];
+            let which = which.iter().position(|w| *w == &*s.back).unwrap();
+            assert_eq!(row.may_bring_back, !earlier && which != 3, "{}", c.at);
+            seen[which] += 1;
+        }
+    });
+    both_ways::<iface::SpaceBringBackArgs>(|_, _, _| {});
+    // What leaving does is always said, by either of days and names.
+    both_ways::<iface::AppMembersArgs>(|c, _, r| {
+        let l = &r.leaving;
+        assert!(l.days.is_none() == l.ask.is_some(), "{}", c.at);
     });
     assert!(seen.iter().all(|n| *n > 0), "{seen:?}");
 }

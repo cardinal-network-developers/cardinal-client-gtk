@@ -34,8 +34,8 @@ fn wants(ui: &Rc<Ui>, w: Wants) {
             }
         }
         Wants::Leave(p) => about(ui, p, asking_ui::leave_from_preferences),
-        Wants::Rename(p) => about(ui, p, |ui, space, name, members| {
-            asking_ui::rename_window(ui, space, name, crate::asking::others_in(members))
+        Wants::Rename(p) => about(ui, p, |ui, space, name, of| {
+            asking_ui::rename_window(ui, space, name, crate::asking::others_in(&of.members))
         }),
         Wants::People(p) => about(ui, p, |ui, space, name, _| {
             app_members_dialog(ui, space, name)
@@ -44,12 +44,12 @@ fn wants(ui: &Rc<Ui>, w: Wants) {
 }
 
 /// Asks something about a space, by who is in it.
-fn about(ui: &Rc<Ui>, p: Place, ask: fn(&Rc<Ui>, [u8; 32], &str, &[iface::Member])) {
+fn about(ui: &Rc<Ui>, p: Place, ask: fn(&Rc<Ui>, [u8; 32], &str, &iface::AppMembersReply)) {
     let Some(space) = p.whole else { return };
     let ui = ui.clone();
     glib::spawn_future_local(async move {
         match service::asked(app_members(&space)).await {
-            Ok(r) => ask(&ui, space, &p.name, &r.members),
+            Ok(r) => ask(&ui, space, &p.name, &r),
             Err(why) => say(&ui, &why, None),
         }
     });

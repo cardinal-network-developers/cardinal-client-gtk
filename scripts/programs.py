@@ -375,36 +375,33 @@ def taken(ana, ben, log, prog):
     check("and the list says so", says("Guests. Revoked: no program is given it.", None))
     tap("Leave Picnic", window=None)
     ask = "Leave Picnic?"
-    check("Leave… asks first, and says what happens for Ben", says(ask, ask, 10) and says("The others keep it.", ask))
+    check("Leave… asks first, and says what happens for Ben", says(ask, ask, 10) and says(
+        "The others keep it. To come back, Ben would have to add you again.", ask))
     tap("Leave", ask)
     check("and Leave takes Ana out of Picnic, as Ben's program sees",
           guardians.until_true(lambda: any(m[1] == "Ana" and m[3] for m in bprog.members(picnic)), 60))
-    check("the window says so", guardians.until_true(lambda: "You left Picnic." in said(log), 10))
-    # The list says so under the name it had, which the service no
-    # longer gives (a line "Picnic" of its own, which the note is not).
-    check("and the list does too, by the name it had, with no Leave",
-          guardians.until_true(lambda: {"Picnic", "You left Picnic."} <= set(guardians.lines(W))
+    check("the window says so", guardians.until_true(lambda: "You left Picnic. It is under Recently deleted." in said(log), 10))
+    check("and it is under Recently deleted, by its name, with who can add her again",
+          guardians.until_true(lambda: {"Picnic", "Guests. 30 days left on this device.",
+                                        "Ben can add you again."} <= set(guardians.lines(W))
                                and not guardians.found(W, "Leave Picnic"), 15))
     shot("gtk2-19-left.png")
     if any(o["name"] == "Picnic" for o in ana.ask({"cmd": "app-offers"})["offers"] or []):
         print("KNOWN node 2717543: Picnic, left with app-leave, is offered again (app-offers)", flush=True)
-    if any(t["space"] == listed[0]["space"] and not t["name"]
-           for t in ana.ask({"cmd": "app-taken"})["taken"] or []):
-        print("KNOWN node 2717543: app-taken gives a space left no name", flush=True)
     # One her own program started, which no one else is in: under what her
-    # programs keep, by its name, with Leave… too.
-    check("one her own program started has Leave…, under what her programs keep", shows("Leave Diary", None))
-    tap("Leave Diary", window=None)
+    # programs keep, by its name, with Delete…, as nobody else is in it.
+    check("one her own program started has Delete…, under what her programs keep", shows("Delete Diary", None))
+    tap("Delete Diary", window=None)
     ask = "Delete Diary?"
     check("and says what deleting does, nobody else being in it", says(ask, ask, 10)
-          and any(l.startswith("It disappears from all your devices") for l in lines(ask)))
+          and any(l == "You can bring it back for 30 days." for l in lines(ask)))
     shot("gtk2-19-leave-own.png")
     tap("Delete", ask)
     check("and is deleted: no program is given it",
           guardians.until_true(lambda: "Diary" not in [s.get(2) for s in prog.spaces()], 15))
-    check("and nothing is listed of it any more", guardians.until_true(
-        lambda: not guardians.found(W, "Leave Diary"), 15)
-        and "Something you are no longer in" not in guardians.lines(W))
+    check("and it can be brought back from Recently deleted, and is no more among the others",
+          guardians.until_true(lambda: not guardians.found(W, "Delete Diary"), 15)
+          and shows("Bring back Diary", None))
     key("Escape")
     bprog.close()
 

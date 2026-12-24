@@ -425,8 +425,7 @@ pub fn one_at_a_time(all: &[iface::ApprovalShown], mine: &[[u8; 32]]) -> Vec<ifa
 pub const ALLOWED_WHY: &str = "What each program may have of yours. Change it here at any time.";
 pub const OLDER_TITLE: &str = "Allowed one at a time";
 pub const YOURS_TITLE: &str = "What your programs keep";
-pub const YOURS_WHY: &str = "Things of yours that programs started or were given, and that you \
-     can leave.";
+pub const YOURS_WHY: &str = "Things of yours that programs started or were given.";
 
 // ---- Cards under a message ----
 
@@ -589,6 +588,11 @@ pub const TAKEN_WHY: &str = "What you joined when someone shared it with you. Yo
 pub const TAKEN_NONE: &str = "You have joined nothing shared with you for a program.";
 pub const TAKEN_REVOKE: &str = "Revoke";
 pub const TAKEN_LEAVE: &str = "Leave…";
+
+/// Under what ended for the person, who has it to read.
+pub const ENDED: &str = "It ended. You can still read it.";
+/// In its place where nobody else is in it.
+pub const DELETE: &str = "Delete…";
 pub const RENAME: &str = "Rename…";
 /// Who is in a space taken for programs, with Add as a contact (D324).
 pub const TAKEN_MEMBERS: &str = "Members";
@@ -630,7 +634,7 @@ pub fn take_on_says(t: &iface::AppTaken) -> Option<String> {
         .as_deref()
         .map(str::trim)
         .filter(|f| !f.is_empty())?;
-    let name = taken_name(t, None);
+    let name = taken_name(t);
     Some(if t.owner_leaves == Some(true) {
         format!(
             "{from} wants to hand {name} to you and step out of it. You would look after it. \
@@ -650,13 +654,9 @@ pub fn took_on_line(name: &str, yes: bool) -> String {
     }
 }
 
-/// A space taken for programs, by name: the service's name for it, or
-/// where it gives none (as `app-taken` gives none once it is left), the
-/// one it had when it was left from here.
-pub fn taken_name(t: &iface::AppTaken, left_as: Option<&str>) -> String {
-    let named = Some(t.name.trim())
-        .filter(|n| !n.is_empty())
-        .or(left_as.map(str::trim).filter(|n| !n.is_empty()));
+/// A space taken for programs, by the service's name for it.
+pub fn taken_name(t: &iface::AppTaken) -> String {
+    let named = Some(t.name.trim()).filter(|n| !n.is_empty());
     named.unwrap_or(TAKEN_UNNAMED).to_owned()
 }
 
@@ -682,10 +682,11 @@ pub const INVITE_SOMEONE: &str = "Invite someone";
 pub const NOT_NOW: &str = "Not now";
 
 /// Said once it is left, or deleted where nobody else was in it: whom
-/// leaving made admins, where any.
+/// leaving made admins, where any, or where it can be brought back.
 pub fn left_line(name: &str, alone: bool, admins: &[String]) -> String {
     let did = if alone { "deleted" } else { "left" };
-    model::admins_made_line(admins).unwrap_or_else(|| format!("You {did} {name}."))
+    model::admins_made_line(admins)
+        .unwrap_or_else(|| format!("You {did} {name}. It is under Recently deleted."))
 }
 
 #[cfg(test)]
@@ -1210,20 +1211,24 @@ mod tests {
         );
     }
 
-    /// Once left, `app-taken` gives no name: the one it had is kept.
     #[test]
-    fn a_space_left_keeps_its_name() {
+    fn a_space_with_no_name_says_so() {
         let mut t = taken(Some("Guests"), true, &[]);
-        assert_eq!(taken_name(&t, Some("Old")), "Kitchen");
+        assert_eq!(taken_name(&t), "Kitchen");
         t.name = String::new();
-        assert_eq!(taken_name(&t, Some("Picnic")), "Picnic");
-        assert_eq!(taken_name(&t, None), TAKEN_UNNAMED);
+        assert_eq!(taken_name(&t), TAKEN_UNNAMED);
     }
 
     #[test]
     fn once_left_it_says_who_looks_after_it() {
-        assert_eq!(left_line("Kitchen", false, &[]), "You left Kitchen.");
-        assert_eq!(left_line("Kitchen", true, &[]), "You deleted Kitchen.");
+        assert_eq!(
+            left_line("Kitchen", false, &[]),
+            "You left Kitchen. It is under Recently deleted."
+        );
+        assert_eq!(
+            left_line("Kitchen", true, &[]),
+            "You deleted Kitchen. It is under Recently deleted."
+        );
         assert_eq!(
             left_line("Kitchen", false, &["Ben".into()]),
             "You left. Ben looks after it now."

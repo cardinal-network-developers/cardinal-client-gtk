@@ -74,7 +74,9 @@ class Between:
             got = self.alter(name, req, api.decode(m))
             if got is not None:
                 m = api.encode(got)
-        if self.keep and name in ("app-questions", "messages", "app-leave", "app-answer", "copy-keep"):
+        # Never `space-erase`, whose request has the recovery words.
+        if self.keep and name in ("app-questions", "messages", "app-leave", "app-answer", "copy-keep",
+                                  "app-members", "deleted-spaces", "space-bring-back"):
             line = f"{name}\t{asked.hex()}\t{m.hex()}\n"
             if line not in self.kept:
                 self.kept.add(line)

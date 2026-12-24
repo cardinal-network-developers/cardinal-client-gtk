@@ -88,7 +88,7 @@ def main():
         log = Path(root) / "client.log"
         env = {**os.environ, "DISPLAY": DISPLAY, "GDK_BACKEND": "x11", "GSK_RENDERER": "cairo",
                "CARDINAL2_SOCKET": str(ana.sock), "NO_AT_BRIDGE": "1",
-               "XDG_DATA_HOME": str(Path(root) / "data"),
+               "XDG_DATA_HOME": str(Path(root) / "data"), "XDG_CACHE_HOME": str(Path(root) / "cache"),
                "CARDINAL_UI_ALWAYS_ACTIVE": "1", "CARDINAL_UI_OPEN": "person:Ben",
                "CARDINAL_UI_REPORT": "1", "CARDINAL_UI_PLACES": str(Path(root) / "places.json")}
         env.pop("WAYLAND_DISPLAY", None)

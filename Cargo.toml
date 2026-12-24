@@ -26,6 +26,7 @@ cardinal-encoding = { path = "../node/crates/encoding" }
 # no longer sent), node `simplify` 0d54260.
 # Deleting, leaving and copies (D367, D368): node `send-a-copy` 25ffa090.
 # The person's own name for a space (D370): node `rename-a-space` 9f1e64d9.
+# What was deleted, brought back or erased (D369): node `next-update` 78b54d1b.
 cardinal-interface = { path = "../node/crates/interface" }
 # Applications' spaces, opened by this window itself (D372): what draws a
 # look, and what speaks to the service for it. Node `opens-lists`.

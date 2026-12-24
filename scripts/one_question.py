@@ -261,13 +261,13 @@ def joined(ana, ben, log, prog, root):
     tap("Leave Recipes", window=None)
     tap("Leave", "Leave Recipes?")
     check("left from Preferences, the note says so", guardians.until_true(
-        lambda: "You left Recipes." in d.said(log), 15))
+        lambda: "You left Recipes. It is under Recently deleted." in d.said(log), 15))
     time.sleep(0.4)
     shot("gtk-one-14-left.png")
     check("the program has it no more", has(prog, "Baking", "Soups", "Weekly"))
     time.sleep(2)
-    check("and nothing is listed as something she is no longer in",
-          "Something you are no longer in" not in d.lines(None))
+    check("and it is under Recently deleted", shows("Erase now Recipes", None)
+          and says("Ben can add you again.", None))
     leave_page()
     bens.close()
     guests.close()
@@ -377,7 +377,7 @@ def before(root, log):
         check("Allow starts it", prog.recv().get(0) == 0)
         programs_page()
         check("Preferences lists its approval, with Revoke",
-              says("Programs you allowed", None) and says("Diary", None) and shows("Leave Diary", None))
+              says("Programs you allowed", None) and says("Diary", None) and shows("Revoke", None))
         check("and nothing of what only a newer one says", "What your programs keep" not in d.lines(None))
         shot("gtk-one-old-2-programs.png")
         prog.close()

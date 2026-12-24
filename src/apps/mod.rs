@@ -1160,6 +1160,7 @@ impl Apps {
             s.view.zone = glib::DateTime::now_local()
                 .map_or(0, |n| (n.utc_offset().as_seconds() / 60) as i32);
             s.change = place.change && place.ended.is_none();
+            s.view.says = place.says();
             s.name = place.name;
             s.draw(room, &mut |all| sizes(&words, all))
         });
@@ -1284,6 +1285,8 @@ impl Apps {
         self.enable("wear-all", !opened && space.for_everyone());
         // what is done with all of it is not among what is done with one thing
         let leaves = !opened && self.can.get().leave;
+        // one that ended for them is only theirs to delete, whoever goes on in it
+        let theirs = space.alone() || place.ended.is_some();
         self.enable("share", !opened && space.change);
         self.enable(
             "send",
@@ -1294,8 +1297,8 @@ impl Apps {
         );
         self.enable("rename", !opened);
         self.enable("people", !opened && !place.with.is_empty());
-        self.enable("delete-list", leaves && space.alone());
-        self.enable("leave-list", leaves && !space.alone());
+        self.enable("delete-list", leaves && theirs);
+        self.enable("leave-list", leaves && !theirs);
         self.enable("back", true);
         self.enable("delete-open", opened && space.change);
         self.enable("change-open", opened && space.change);

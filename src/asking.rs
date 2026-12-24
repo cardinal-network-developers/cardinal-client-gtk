@@ -7,6 +7,7 @@
 use cardinal_interface as iface;
 
 use crate::api::Refused;
+use crate::deleted;
 use crate::model;
 use crate::programs;
 
@@ -31,19 +32,42 @@ pub fn waits_line(q: &iface::AppQuestion) -> String {
     match &*q.asks {
         "share" => format!("{program} wants to share {name}."),
         "send-copy" => format!("{program} wants to send a copy of {}.", called(q)),
-        _ if q.alone == Some(true) => format!("{program} wants to delete {name}."),
+        _ if q.leaving.as_ref().is_some_and(|l| l.alone) => {
+            format!("{program} wants to delete {name}.")
+        }
         _ => format!("{program} wants you to leave {name}."),
     }
 }
 
 // ---- Deleting and leaving (D367) ----
 
-/// Under "Delete Bread?": what deleting does, and whether it can be undone.
-/// Said here alone.
-pub const DELETE_SAYS: &str =
-    "It disappears from all your devices, and you can't undo this. They keep a hidden copy.";
-/// Under "Leave Bread?".
-pub const LEAVE_SAYS: &str = "The others keep it.";
+/// Under "Delete Bread?", of one that ended for the person (D369).
+const IT_ENDED: &str = "It ended for you, and this deletes what you kept to read.";
+
+/// Under "Delete Bread?", and said here alone: for how many days it can be
+/// brought back, as the service counts them. One that does not say has the
+/// window say nothing of it.
+fn delete_says(ended: bool, days: Option<u64>) -> String {
+    let back = days.map(|n| format!("You can bring it back for {}.", deleted::days(n)));
+    let ended = ended.then(|| IT_ENDED.to_owned());
+    ended.into_iter().chain(back).collect::<Vec<_>>().join(" ")
+}
+
+/// Under "Leave Bread?": for how many days the person can come back by
+/// themselves, or who (`ask`) would have to add them.
+fn leave_says(days: Option<u64>, ask: Option<&[String]>) -> String {
+    let back = match (ask, days) {
+        (Some([]), _) => " To come back, one of them would have to add you again.".to_owned(),
+        (Some(who), _) => format!(
+            " To come back, {} would have to add you again.",
+            deleted::or_list(who)
+        ),
+        (None, Some(n)) => format!(" You can come back for {}.", deleted::days(n)),
+        (None, None) => String::new(),
+    };
+    format!("The others keep it.{back}")
+}
+
 pub const DELETE: &str = "Delete";
 pub const LEAVE: &str = "Leave";
 pub const DELETING: &str = "Deleting…";
@@ -60,6 +84,13 @@ pub struct Leaving {
     pub name: String,
     /// Nobody else is in it: it is deleted, not left.
     pub alone: bool,
+    /// It ended for the person, who has it to read.
+    pub ended: bool,
+    /// For how many days it can be brought back.
+    pub days: Option<u64>,
+    /// Who would have to add the person again, where they could not come
+    /// back by themselves.
+    pub ask: Option<Vec<String>>,
     /// Who may look after it, by their id: a name may be another's too.
     pub choose: Vec<([u8; 8], String)>,
     /// Whom the person's devices have been passing messages between.
@@ -71,7 +102,6 @@ impl Leaving {
     pub fn asked(q: &iface::AppQuestion) -> Leaving {
         Leaving {
             name: q.space_name.clone().unwrap_or_default(),
-            alone: q.alone == Some(true),
             choose: q
                 .choose_admins
                 .iter()
@@ -84,25 +114,36 @@ impl Leaving {
                 .flatten()
                 .map(|p| (p.a.clone(), p.b.clone()))
                 .collect(),
+            ..q.leaving.as_ref().map(Leaving::does).unwrap_or_default()
         }
     }
 
-    /// From Preferences, by who is in it. Whom the person's devices passed
-    /// messages between, only the service knows, and says when it is left.
-    pub fn of(name: &str, members: &[iface::Member]) -> Leaving {
+    /// From Preferences, by who is in it, and what the service says leaving
+    /// does (`does`). Whom the person's devices passed messages between it
+    /// says when it is left.
+    pub fn of(name: &str, members: &[iface::Member], does: &iface::Leaving) -> Leaving {
         let in_it = || members.iter().filter(|m| model::still_in(m));
-        let others = || in_it().filter(|m| !m.you);
+        let mut others = in_it().filter(|m| !m.you);
         let mine = in_it().any(|m| m.you && m.role == "owner");
-        let stays = others().any(|m| m.role == "admin");
+        let stays = others.clone().any(|m| m.role == "admin");
         Leaving {
             name: name.to_owned(),
-            alone: others().next().is_none(),
-            choose: if mine && !stays {
-                others().map(|m| (m.id, m.name.clone())).collect()
+            choose: if mine && !stays && !does.alone {
+                others.by_ref().map(|m| (m.id, m.name.clone())).collect()
             } else {
                 Vec::new()
             },
-            relayed: Vec::new(),
+            ..Leaving::does(does)
+        }
+    }
+
+    fn does(l: &iface::Leaving) -> Leaving {
+        Leaving {
+            alone: l.alone,
+            ended: l.ended,
+            days: l.days,
+            ask: l.ask.clone(),
+            ..Leaving::default()
         }
     }
 
@@ -115,6 +156,7 @@ impl Leaving {
         let mut now = self.clone();
         // someone else is in it, whatever it was when it was asked
         now.alone = false;
+        now.ended = false;
         if !r.choose_admins.is_empty() {
             now.choose = r.choose_admins.clone();
         }
@@ -128,11 +170,11 @@ impl Leaving {
         format!("{} {}?", self.yes(), named(&self.name))
     }
 
-    pub fn says(&self) -> &'static str {
+    pub fn says(&self) -> String {
         if self.alone {
-            DELETE_SAYS
+            delete_says(self.ended, self.days)
         } else {
-            LEAVE_SAYS
+            leave_says(self.days, self.ask.as_deref())
         }
     }
 
@@ -191,9 +233,9 @@ pub fn rename(space: &[u8; 32], name: &str) -> iface::AppRenameArgs {
 // ---- Sharing, and sending a copy (D368) ----
 
 pub const SHARE_IT: &str = "Share it";
-pub const SHARE_IT_SAYS: &str = "You both see every change from now on.";
+pub const SHARE_IT_SAYS: &str = "Everyone in it sees every change from now on.";
 pub const SEND_COPY: &str = "Send a copy";
-pub const SEND_COPY_SAYS: &str = "Theirs to keep. Changes either of you makes later stay your own.";
+pub const SEND_COPY_SAYS: &str = "Theirs to keep. What anyone changes later stays their own.";
 /// Over the conversations and groups a copy may go to.
 pub const SEND_TO: &str = "Send to:";
 pub const NOBODY_TO_SEND_TO: &str = "You have no contacts yet, so there is nobody to send it to. \
@@ -376,6 +418,13 @@ mod tests {
         q
     }
 
+    fn does(alone: bool, ended: bool, days: Option<u64>, ask: Option<&[&str]>) -> iface::Leaving {
+        let mut l = iface::new!(iface::Leaving { alone, ended });
+        l.days = days;
+        l.ask = ask.map(|a| a.iter().map(|n| (*n).to_owned()).collect());
+        l
+    }
+
     fn space(n: u8, name: &str) -> iface::AppSpace {
         iface::new!(iface::AppSpace {
             name: name.into(),
@@ -397,12 +446,12 @@ mod tests {
     #[test]
     fn deleting_and_leaving_say_which_they_are() {
         let mut q = question("leave");
-        q.alone = Some(true);
+        q.leaving = Some(does(true, false, Some(30), None));
         let l = Leaving::asked(&q);
         assert_eq!((l.title().as_str(), l.yes()), ("Delete Recipes?", "Delete"));
-        assert_eq!(l.says(), DELETE_SAYS);
+        assert_eq!(l.says(), "You can bring it back for 30 days.");
         assert_eq!(waits_line(&q), "Lists wants to delete Recipes.");
-        q.alone = Some(false);
+        q.leaving = Some(does(false, false, Some(30), None));
         q.choose_admins = Some(vec![iface::new!(iface::Someone {
             id: [2; 8],
             name: "Ben".into(),
@@ -415,13 +464,36 @@ mod tests {
         })]);
         let l = Leaving::asked(&q);
         assert_eq!((l.title().as_str(), l.yes()), ("Leave Recipes?", "Leave"));
-        assert_eq!(l.says(), "The others keep it.");
+        assert_eq!(
+            l.says(),
+            "The others keep it. You can come back for 30 days."
+        );
         assert_eq!(l.choose, [([2; 8], "Ben".to_owned())]);
         assert_eq!(
             l.may_lose_touch(),
             ["Ben and Cy may lose touch with each other here."]
         );
         assert_eq!(waits_line(&q), "Lists wants you to leave Recipes.");
+    }
+
+    #[test]
+    fn it_says_how_long_there_is_to_come_back() {
+        let says = |l: iface::Leaving| Leaving::of("Bread", &[], &l).says();
+        assert_eq!(
+            says(does(true, true, Some(30), None)),
+            "It ended for you, and this deletes what you kept to read. You can bring it back for \
+             30 days."
+        );
+        assert_eq!(
+            says(does(false, false, Some(1), None)),
+            "The others keep it. You can come back for 1 day."
+        );
+        assert_eq!(
+            says(does(false, false, Some(30), Some(&["Ben", "Cy"]))),
+            "The others keep it. To come back, Ben or Cy would have to add you again."
+        );
+        // Nothing is said of what the service does not say.
+        assert_eq!(says(does(true, false, None, None)), "");
     }
 
     #[test]
@@ -438,24 +510,44 @@ mod tests {
             })
         };
         let me = m(1, "Ana", "owner", true);
-        assert!(Leaving::of("Bread", std::slice::from_ref(&me)).alone);
-        let l = Leaving::of("Bread", &[me.clone(), m(2, "Ben", "member", false)]);
+        let left = does(false, false, Some(30), None);
+        let alone = does(true, false, Some(30), None);
+        assert!(Leaving::of("Bread", std::slice::from_ref(&me), &alone).alone);
+        let l = Leaving::of("Bread", &[me.clone(), m(2, "Ben", "member", false)], &left);
         assert!(!l.alone);
         assert_eq!(l.choose, [([2; 8], "Ben".to_owned())]);
+        // One taken out is no other.
+        let mut gone = m(2, "Ben", "taken out", false);
+        gone.taken_out = Some(true);
         let l = Leaving::of(
             "Bread",
-            &[me, m(2, "Ben", "admin", false), m(3, "Cy", "member", false)],
+            &[me.clone(), gone, m(3, "Cy", "member", false)],
+            &left,
+        );
+        assert_eq!(l.choose, [([3; 8], "Cy".to_owned())]);
+        let l = Leaving::of(
+            "Bread",
+            &[
+                me.clone(),
+                m(2, "Ben", "admin", false),
+                m(3, "Cy", "member", false),
+            ],
+            &left,
         );
         assert!(l.choose.is_empty() && !l.alone);
         let l = Leaving::of(
             "Bread",
             &[m(1, "Ana", "member", true), m(2, "Ben", "owner", false)],
+            &does(false, false, None, Some(&["Ben"])),
         );
         assert!(l.choose.is_empty() && !l.alone);
-        // One taken out is no other.
-        let mut gone = m(2, "Ben", "taken out", false);
-        gone.taken_out = Some(true);
-        assert!(Leaving::of("Bread", &[m(1, "Ana", "owner", true), gone]).alone);
+        // One that ended has its members as they were, and asks for nobody.
+        let l = Leaving::of(
+            "Bread",
+            &[me, m(2, "Ben", "member", false)],
+            &does(true, true, Some(30), None),
+        );
+        assert!(l.choose.is_empty() && l.alone);
     }
 
     #[test]

@@ -71,7 +71,7 @@ def first_run(root, out, env):
         type_text("Maria")
         tap("This is my first device")
         time.sleep(0.8)
-        shot(out / "first-run-2.png")
+        # no picture of the words
         check("nothing is saved before the words are proved", fresh.ask({"cmd": "status"})["identity"] is None)
         tap("I have written them down")
         time.sleep(0.6)
@@ -216,7 +216,7 @@ def main():
         time.sleep(0.6)
         places = Path(root) / "places.json"
         env = {**os.environ, "DISPLAY": DISPLAY, "GDK_BACKEND": "x11", "GSK_RENDERER": "cairo",
-               "CARDINAL2_SOCKET": str(ana.sock), "NO_AT_BRIDGE": "1", "XDG_DATA_HOME": str(Path(root) / "data"),
+               "CARDINAL2_SOCKET": str(ana.sock), "NO_AT_BRIDGE": "1", "XDG_DATA_HOME": str(Path(root) / "data"), "XDG_CACHE_HOME": str(Path(root) / "cache"),
                "CARDINAL_UI_ALWAYS_ACTIVE": "1", "CARDINAL_UI_PLACES": str(places)}
         global W
         W = Win(DISPLAY, places, xdo, out)
