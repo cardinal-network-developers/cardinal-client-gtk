@@ -734,6 +734,16 @@ impl Apps {
                     }
                 });
             }
+            News::NoPicture { file, why } => {
+                let words = self.open.borrow().as_ref().map(|p| p.not_had(&why));
+                if let Some(words) =
+                    words.filter(|_| !self.stage.pictures.borrow().contains_key(&file))
+                {
+                    self.awake.missing(&file, &words);
+                    self.stage.away.borrow_mut().insert(file.clone(), words);
+                    self.redraw(&file);
+                }
+            }
             News::Put { ticket, file } => {
                 let mut all = self.tickets.borrow_mut();
                 if let Some(at) = all.iter().position(|(t, _)| *t == ticket) {
@@ -789,6 +799,9 @@ impl Apps {
                 glib::timeout_add_seconds_local_once(3, move || {
                     let Some(me) = me.upgrade() else { return };
                     me.service.replace(Some(Service::start(me.way.clone())));
+                    // what was asked for is asked for anew
+                    me.asked.borrow_mut().clear();
+                    me.stage.away.borrow_mut().clear();
                     let place = me.open.borrow().clone();
                     if let Some((space, app)) = place.and_then(|p| Some((p.id, p.app?))) {
                         me.ask(Do::Open { space, app });
@@ -800,13 +813,36 @@ impl Apps {
 
     fn pictured(&self, file: Id, t: gtk::gdk::Texture) {
         self.stage.pictures.borrow_mut().insert(file.clone(), t);
+        let was = self.stage.away.borrow_mut().remove(&file);
+        self.redraw(&file);
+        // where one can be had now, the others may be too
+        if was.is_some() {
+            let others: Vec<Id> = self.stage.away.borrow().keys().cloned().collect();
+            others.iter().for_each(|f| self.again(f));
+        }
+    }
+
+    /// Looks once more for a picture that could not be had.
+    pub fn again(&self, file: &str) {
+        match self.stage.away.borrow_mut().get_mut(file) {
+            Some(words) if !words.is_empty() => words.clear(),
+            _ => return,
+        }
+        self.redraw(file);
+        if let (Some(p), Some(s)) = (self.open.borrow().as_ref(), self.service.borrow().as_ref()) {
+            s.picture(&p.id, file);
+        }
+    }
+
+    /// Draws a picture anew wherever it is.
+    fn redraw(&self, file: &str) {
         if let Some(r) = self.root.borrow().as_ref() {
             let has = |n: &look::Node| match &n.is {
                 look::Is::Picture { file: f, .. } => *f == file,
                 look::Is::Box(b) => b.behind.as_ref().is_some_and(|b| b.file == file),
                 _ => false,
             };
-            r.down(&has).iter().for_each(|b| b.queue_draw());
+            r.down(&has).iter().for_each(|b| b.pictured());
         }
     }
 
@@ -887,6 +923,7 @@ impl Apps {
         session.view.unfolded = self.way.unfolded(&p);
         self.session.replace(Some(session));
         self.asked.borrow_mut().clear();
+        self.stage.away.borrow_mut().clear();
         self.ask(Do::Open {
             space: p.id.clone(),
             app,
@@ -1623,7 +1660,14 @@ impl Apps {
                 does: look::Does::Here,
             } => return work::here(self, thing.clone(), *field),
             Tap::Change { .. } if page.is_some() => {
-                return work::large(self, &page.unwrap_or_default())
+                let file = page.unwrap_or_default();
+                // what is not there is looked for, and not looked at
+                let away = self.stage.away.borrow().contains_key(&file);
+                return if away {
+                    self.again(&file)
+                } else {
+                    work::large(self, &file)
+                };
             }
             Tap::Tick { on, .. } => {
                 b.ticked(*on);

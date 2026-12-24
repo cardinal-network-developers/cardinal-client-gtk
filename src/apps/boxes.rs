@@ -31,6 +31,9 @@ pub struct Stage {
     pub focus: Cell<look::Colour>,
     pub paper: Cell<look::Colour>,
     pub pictures: RefCell<HashMap<String, gdk::Texture>>,
+    /// Those that could not be had, with what is said in their place: nothing
+    /// while they are looked for once more.
+    pub away: RefCell<HashMap<String, String>>,
     /// Asks for a picture that is not here yet.
     pub fetch: RefCell<Option<Fetch>>,
     moving: Cell<Option<Instant>>,
@@ -397,10 +400,23 @@ impl Bx {
                 }
             }
         };
+        let away = match &n.is {
+            Is::Picture { file, .. } => self.stage().away.borrow().get(file).cloned(),
+            _ => None,
+        };
+        let missing = away.is_some();
+        let said = away.map(|a| {
+            let a = if a.is_empty() { paint::LOOKING } else { &a };
+            format!("{name} {a}").trim().to_owned()
+        });
+        let name = said.as_deref().unwrap_or(name);
         if !name.is_empty() {
             self.update_property(&[Property::Label(name)]);
         }
         match &n.tap {
+            Some(Tap::Change { .. }) if missing => {
+                self.update_property(&[Property::Description(paint::AGAIN)])
+            }
             Some(Tap::Change { .. }) => self.update_property(&[Property::Description("Change")]),
             Some(Tap::Narrow { to: None, .. }) => {
                 self.update_property(&[Property::Description("Show all")])
@@ -422,6 +438,12 @@ impl Bx {
             }
             _ => {}
         }
+    }
+
+    /// A picture came, or could not be had.
+    pub fn pictured(&self) {
+        self.say(&self.node());
+        self.queue_draw();
     }
 
     /// Shows a tick at once, before the list it is in has been drawn again.

@@ -5,6 +5,7 @@ brought in with an AI's answer: a PDF, how it will look, and keeping it, with
 the window closed on the way. Pictures go to $OUT/pat-*.png. The pages are
 those of node/crates/import/trial; LOOK_PHOTOS has those of data/patterns.json."""
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -147,9 +148,27 @@ def main():
         a.shot("pat-6-here")
         assert a.has("Row 15"), "and the window is at the top again, at that row"
 
-        step("a page by itself, and larger")
+        step("a page that is on a device which can't be reached now")
+        away = "on another device, which can't be reached now."
+        ben.proc.send_signal(signal.SIGSTOP)
         down(a, "The whole pattern")
         down(a, "The pages")
+        down(a, "Page 2", tap=False)
+        page = until(lambda: next((x for x in a.all() if x[1].endswith(away)), None), "it says so in its place")
+        x, y = a.seen(page[1], page[0])
+        time.sleep(0.5)
+        a.shot("pat-7-away")
+        ben.proc.send_signal(signal.SIGCONT)
+        for _ in range(20):
+            a.click(x, y)
+            time.sleep(2)
+            if not any(w in x[1] for x in a.all() for w in (away, "Looking for it")):
+                break
+        else:
+            raise SystemExit("it did not come when it was tried again")
+        assert not a.has("Larger", "button"), "it is looked for, and not looked at"
+
+        step("a page by itself, and larger")
         time.sleep(1)
         down(a, "Page 1", tap=False)
         page = until(lambda: next((x for x in a.all() if x[1].startswith("Picture of") and x[2] and x[2][2] > 100), None), "the picture of a page")
