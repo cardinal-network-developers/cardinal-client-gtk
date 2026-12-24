@@ -3670,9 +3670,12 @@ fn what_programs_ask_and_send_reads_the_same() {
                 c.at
             );
             let line = programs::taken_line(t);
-            assert!(
-                line.ends_with('.') && line.contains(if t.revoked { "Revoked" } else { "device" })
-            );
+            let says = match (t.revoked, t.programs.is_empty()) {
+                (true, _) => "Revoked",
+                (false, true) => "under Apps",
+                (false, false) => "on this device",
+            };
+            assert!(line.ends_with('.') && line.contains(says), "{line}");
             seen[2] += 1;
         }
     });
