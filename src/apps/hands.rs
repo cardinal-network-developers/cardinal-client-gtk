@@ -37,6 +37,18 @@ fn at(w: &Apps, x: f64, y: f64) -> Option<Bx> {
     Some(b)
 }
 
+/// What can be moved about at a box: the thing it is of, or else the group it
+/// heads.
+pub fn line_of(b: &Bx) -> Option<Bx> {
+    b.up(|n| n.thing.is_some() || n.group.is_some())
+}
+
+/// What the session knows that by.
+pub fn id_of(line: &Bx) -> look::Id {
+    let n = line.node();
+    n.group.clone().or(n.thing.clone()).unwrap_or_default()
+}
+
 /// The link at a place on the screen, in the box there.
 fn link(w: &Apps, b: &Bx, x: f64, y: f64) -> Option<String> {
     let p = graphene::Point::new(x as f32, y as f32);
@@ -50,7 +62,9 @@ pub fn tap(w: &Rc<Apps>, b: &Bx) {
         match (tap, &to[..]) {
             (Some(t), _) => w.do_tap(&b, t),
             (None, [one]) => w.open_link(&one.opens),
-            _ => more(w, &b, None),
+            _ => {
+                more(w, &b, None);
+            }
         }
     }
 }
@@ -101,6 +115,15 @@ pub fn on(w: &Rc<Apps>) {
         }
     });
     w.scroll.add_controller(other);
+    let rests = gtk::GestureLongPress::builder().touch_only(true).build();
+    let me = Rc::downgrade(w);
+    rests.connect_pressed(move |g, x, y| {
+        let Some(me) = me.upgrade() else { return };
+        if at(&me, x, y).is_some_and(|b| more(&me, &b, Some((x, y)))) {
+            g.set_state(gtk::EventSequenceState::Claimed);
+        }
+    });
+    w.scroll.add_controller(rests);
 
     drag(w);
 
@@ -136,12 +159,17 @@ pub fn on(w: &Rc<Apps>) {
                 let id = l.node().thing.clone();
                 me.delete(&id.unwrap_or_default());
             }
-            (gdk::Key::Menu, _) => more(&me, &b, None),
-            (gdk::Key::F10, _) if held.contains(gdk::ModifierType::SHIFT_MASK) => {
-                more(&me, &b, None)
+            (gdk::Key::Menu, _) => {
+                more(&me, &b, None);
             }
-            (gdk::Key::Up | gdk::Key::Down, Some(l)) if alt => {
-                let id = l.node().thing.clone().unwrap_or_default();
+            (gdk::Key::F10, _) if held.contains(gdk::ModifierType::SHIFT_MASK) => {
+                more(&me, &b, None);
+            }
+            (gdk::Key::Up | gdk::Key::Down, _) if alt => {
+                let Some(l) = line_of(&b) else {
+                    return glib::Propagation::Proceed;
+                };
+                let id = id_of(&l);
                 me.act(|s| s.step(&id, if key == gdk::Key::Up { -1 } else { 1 }));
             }
             _ => return glib::Propagation::Proceed,
@@ -173,8 +201,9 @@ pub fn name_items(w: &gtk::Widget) {
 }
 
 /// What else can be done with what is there: the links in it opened, and the
-/// thing it is of changed or deleted.
-fn more(w: &Rc<Apps>, line: &Bx, place: Option<(f64, f64)>) {
+/// thing it is of, or the group, moved, and a thing changed or deleted. Says
+/// whether there is anything.
+fn more(w: &Rc<Apps>, line: &Bx, place: Option<(f64, f64)>) -> bool {
     let menu = gio::Menu::new();
     let add = |words: &str, action: &str, of: &str| {
         let i = gio::MenuItem::new(Some(&words.replace('_', "__")), None);
@@ -187,14 +216,24 @@ fn more(w: &Rc<Apps>, line: &Bx, place: Option<(f64, f64)>) {
             add(&format!("Open {words}"), "apps.open-link", &l.opens);
         }
     }
-    let thing = line.up(|n| n.thing.is_some());
-    let thing = thing.and_then(|b| b.node().thing.clone());
+    let of = line_of(line);
+    if let Some(id) = of.as_ref().map(id_of) {
+        for (words, action, by) in [
+            ("Move up", "apps.move-up", -1),
+            ("Move down", "apps.move-down", 1),
+        ] {
+            if w.with(|s| s.steps(&id, by)).flatten().is_some() {
+                add(words, action, &id);
+            }
+        }
+    }
+    let thing = of.and_then(|b| b.node().thing.clone());
     if let Some(id) = thing.filter(|_| w.can_change()) {
         add("Change…", "apps.change-one", &id);
         add("Delete", "apps.delete-one", &id);
     }
     if menu.n_items() == 0 {
-        return;
+        return false;
     }
     let p = gtk::PopoverMenu::from_model(Some(&menu));
     p.set_parent(&w.holder);
@@ -215,6 +254,7 @@ fn more(w: &Rc<Apps>, line: &Bx, place: Option<(f64, f64)>) {
         glib::idle_add_local_once(move || p.unparent());
     });
     p.popup();
+    true
 }
 
 // ---- Moving and swiping ----
@@ -235,10 +275,9 @@ fn drag(w: &Rc<Apps>) {
     g.connect_drag_begin(move |_, x, y| {
         let Some(me) = me.upgrade() else { return };
         d.replace(None);
-        if !me.can_change() {
-            return;
-        }
-        let Some(line) = at(&me, x, y).and_then(|b| b.up(|n| n.thing.is_some())) else {
+        let line = at(&me, x, y).and_then(|b| line_of(&b));
+        // an order of one's own is moved about in also where one may only read
+        let Some(line) = line.filter(|l| me.can_change() || l.node().moves) else {
             return;
         };
         // a hand resting where a row is ticked is to do nothing else
@@ -285,7 +324,8 @@ fn drag(w: &Rc<Apps>) {
             let down = dy.abs() >= dx.abs();
             // beside others, a thing is moved whichever way it goes, and not put aside
             let up = down || grid;
-            if !up && me.with(|s| s.at_work()) == Some(true) {
+            let aside = me.can_change() && line.node().thing.is_some();
+            if !up && (!aside || me.with(|s| s.at_work()) == Some(true)) {
                 *slot = None;
                 return;
             }
@@ -300,7 +340,7 @@ fn drag(w: &Rc<Apps>) {
             drag.lifts = Some(up);
             g.set_state(gtk::EventSequenceState::Claimed);
             if up {
-                let id = line.node().thing.clone().unwrap_or_default();
+                let id = id_of(&line);
                 me.with(|s| s.lift(&id));
                 // the page turns under one held at its edge
                 let (list, g) = (list.clone(), g.clone());

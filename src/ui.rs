@@ -5258,6 +5258,12 @@ fn open(app: &gtk::Application) -> Rc<Ui> {
     notices::ensure_desktop_entry(crate::APP_ID);
 
     let apps = apps_ui::make(&window);
+    let last = Rc::downgrade(&apps);
+    app.connect_shutdown(move |_| {
+        if let Some(apps) = last.upgrade() {
+            apps.settle();
+        }
+    });
     stack.add_named(&apps.page, Some("apps"));
     header_title.add_named(&apps.head, Some("apps"));
     content_head.pack_start(&apps.back);

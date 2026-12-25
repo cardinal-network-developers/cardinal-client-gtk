@@ -23,7 +23,7 @@ mod wrap;
 use adw::prelude::*;
 use boxes::{sizes, Bx, Stage};
 use gtk::{gio, glib};
-use look::{AddAt, Did, Id, Room, Screen, Session, Tap};
+use look::{AddAt, By, Did, Id, Room, Screen, Session, Tap};
 use opens::{App, Can, Do, Entry, News, Place, Question, Service, Way};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -95,6 +95,8 @@ pub struct Apps {
     more: gtk::MenuButton,
     /// The part of the menu with the looks to pick from.
     looks: gio::Menu,
+    /// The ways its lists can stand for this person.
+    sorts: gio::Menu,
     add: gtk::Button,
     /// The line of the list the keyboard is to be on: the space just left.
     on: RefCell<Option<Id>>,
@@ -213,6 +215,12 @@ impl Apps {
         for part in parts {
             menu.append_section(None, &items(part));
         }
+        let sorts = gio::Menu::new();
+        menu.append_section(Some("Sort"), &sorts);
+        menu.append_section(
+            None,
+            &items(&[("Start again from the list order", "apps.as-listed")]),
+        );
         let looks = gio::Menu::new();
         menu.append_section(Some("Look"), &looks);
         menu.append_section(
@@ -296,6 +304,7 @@ impl Apps {
             change,
             more,
             looks,
+            sorts,
             add,
             on: Default::default(),
             sheet_css: Sheet::new(),
@@ -487,6 +496,7 @@ impl Apps {
         add("back", Box::new(|w| w.up()));
         add("find", Box::new(|w| w.finding(!w.seeks())));
         add("undo", Box::new(|w| w.act(Session::undo)));
+        add("as-listed", Box::new(|w| w.act(Session::as_listed)));
         add(
             "clear",
             Box::new(|w| {
@@ -619,6 +629,15 @@ impl Apps {
             }
         });
         self.actions.add_action(&a);
+        let a =
+            gio::SimpleAction::new_stateful("sort", Some(glib::VariantTy::INT32), &0.to_variant());
+        let me = Rc::downgrade(self);
+        a.connect_activate(move |_, by| {
+            if let (Some(me), Some(by)) = (me.upgrade(), by.and_then(|b| b.get::<i32>())) {
+                me.act(|s| s.stand(By::from_number(by as u64)));
+            }
+        });
+        self.actions.add_action(&a);
         let a = gio::SimpleAction::new("open-link", Some(glib::VariantTy::STRING));
         let me = Rc::downgrade(self);
         a.connect_activate(move |_, to| {
@@ -627,6 +646,16 @@ impl Apps {
             }
         });
         self.actions.add_action(&a);
+        for (name, by) in [("move-up", -1), ("move-down", 1)] {
+            let a = gio::SimpleAction::new(name, Some(glib::VariantTy::STRING));
+            let me = Rc::downgrade(self);
+            a.connect_activate(move |_, id| {
+                if let (Some(me), Some(id)) = (me.upgrade(), id.and_then(|i| i.get::<String>())) {
+                    me.act(|s| s.step(&id, by));
+                }
+            });
+            self.actions.add_action(&a);
+        }
         for (name, change) in [("change-one", true), ("delete-one", false)] {
             let a = gio::SimpleAction::new(name, Some(glib::VariantTy::STRING));
             let me = Rc::downgrade(self);
@@ -656,6 +685,13 @@ impl Apps {
             ));
         }
         self.page.add_controller(keys);
+    }
+
+    /// Before Cardinal's window ends: what was sorted a moment ago is kept.
+    pub fn settle(&self) {
+        if let Some(s) = self.service.borrow().as_ref() {
+            s.settle();
+        }
     }
 
     fn enable(&self, name: &str, on: bool) {
@@ -741,6 +777,10 @@ impl Apps {
                     s.mine = mine;
                 });
                 self.draw_soon();
+            }
+            News::Sort { by, own, number } => {
+                self.with(|s| s.sorts(by, own, number));
+                self.draw(true);
             }
             News::Things {
                 whole,
@@ -1147,6 +1187,8 @@ impl Apps {
             "leave-list",
             "wear",
             "wear-all",
+            "sort",
+            "as-listed",
             "delete-open",
             "change-open",
             "copy",
@@ -1391,8 +1433,8 @@ impl Apps {
         let near = (at - high, at + 2 * high);
         let keep: Vec<Id> = self
             .focused()
-            .and_then(|b| b.up(|n| n.thing.is_some()))
-            .and_then(|b| b.node().thing.clone())
+            .and_then(|b| hands::line_of(&b))
+            .map(|l| hands::id_of(&l))
             .into_iter()
             .collect();
         let tree = self.with(|s| {
@@ -1483,6 +1525,30 @@ impl Apps {
             a.set_state(&now.map_or(-1, |i| i as i32).to_variant());
         }
         self.enable("wear-all", !opened && space.for_everyone());
+        let ways = space.ways();
+        self.enable("sort", !ways.is_empty());
+        self.enable("as-listed", space.arranged());
+        // only where they are others: the menu may be open
+        let same = |i: usize, by: By| {
+            let has = (self.sorts).item_attribute_value(i as i32, "label", None);
+            has.and_then(|v| v.get::<String>()).as_deref() == Some(by.called())
+        };
+        if self.sorts.n_items() as usize != ways.len()
+            || !ways.iter().enumerate().all(|(i, w)| same(i, w.0))
+        {
+            self.sorts.remove_all();
+            for (by, _) in &ways {
+                let item = gio::MenuItem::new(Some(by.called()), None);
+                let by = by.number() as i32;
+                item.set_action_and_target_value(Some("apps.sort"), Some(&by.to_variant()));
+                self.sorts.append_item(&item);
+            }
+        }
+        let sort = self.actions.lookup_action("sort");
+        if let Some(a) = sort.and_downcast::<gio::SimpleAction>() {
+            let now = ways.iter().find(|w| w.1).map_or(0, |w| w.0.number());
+            a.set_state(&(now as i32).to_variant());
+        }
         // what is done with all of it is not among what is done with one thing
         let leaves = !opened && self.can.get().leave;
         // one that ended for them is only theirs to delete, whoever goes on in it
@@ -1599,6 +1665,9 @@ impl Apps {
                 t.dismiss();
             }
             self.ask(Do::Write(n, ops));
+        }
+        if let Some(sort) = did.sort {
+            self.ask(Do::Sort(sort));
         }
         self.draw(true);
         match did.said {
