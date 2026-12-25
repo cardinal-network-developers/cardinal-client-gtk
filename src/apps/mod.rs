@@ -687,6 +687,11 @@ impl Apps {
         self.page.add_controller(keys);
     }
 
+    /// What the keyboard is on goes a place up or down; or it is on nothing.
+    pub fn step(self: &Rc<Self>, by: i32) -> bool {
+        self.is_open() && hands::step(self, by)
+    }
+
     /// Before Cardinal's window ends: what was sorted a moment ago is kept.
     pub fn settle(&self) {
         if let Some(s) = self.service.borrow().as_ref() {

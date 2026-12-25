@@ -58,7 +58,7 @@ class Screen:
 
 
 class Window:
-    def __init__(self, screen, person, size="phone", at=(0, 0), text=1.0, still=False, args=(), dark=False):
+    def __init__(self, screen, person, size="phone", at=(0, 0), text=1.0, still=False, args=(), dark=False, beside=False):
         self.screen, self.person, self.at = screen, person, at
         self.size = SIZES.get(size, size)
         conf = person.home / "config/gtk-4.0"
@@ -72,6 +72,9 @@ class Window:
         # pass though it is never in front
         env.update(CARDINAL_UI_UNIQUE="1", CARDINAL_UI_SIZE=f"{self.size[0]}x{self.size[1]}", CARDINAL_UI_ALWAYS_ACTIVE="1",
                    CARDINAL_UI_DARK="1" if dark else "0")
+        if beside:
+            # or it would be the one that is open on this bus, which is somebody else's
+            env.pop("CARDINAL_UI_UNIQUE")
         env["CARDINAL_UI_OPENED"] = str(person.home / "opened")
         env.pop("CARDINAL2_BIN", None)
         self.env = env

@@ -163,6 +163,8 @@ fn role(n: &Node) -> gtk::AccessibleRole {
         (Is::Box(b), _) if b.list => R::List,
         _ if !links(n).is_empty() => R::Link,
         _ if n.thing.is_some() => R::ListItem,
+        // one that can be moved whole
+        _ if n.group.is_some() => R::Group,
         (Is::Words(_), _) => R::Label,
         (Is::Picture { .. } | Is::Faces { .. } | Is::Bar { .. } | Is::Ring { .. }, _) => R::Img,
         (Is::Arrow { .. }, _) => R::Presentation,
@@ -313,7 +315,9 @@ impl Bx {
         }
         if first || *i.node.borrow() != new {
             self.say(&new);
-            self.set_focusable(new.tap.is_some() || !links(&new).is_empty());
+            // a group that can be moved is stopped at too, so that the keyboard can move it
+            let stops = new.tap.is_some() || new.group.is_some() || !links(&new).is_empty();
+            self.set_focusable(stops);
             let was = i.node.replace(new);
             let now = i.node.borrow();
             if was.is != now.is || was.at.w != now.at.w {
@@ -400,7 +404,7 @@ impl Bx {
                     &n.says
                 }
             }
-            (Is::Box(_), None) if n.thing.is_none() => "",
+            (Is::Box(_), None) if n.thing.is_none() && n.group.is_none() => "",
             _ => {
                 if words.is_empty() {
                     &n.says

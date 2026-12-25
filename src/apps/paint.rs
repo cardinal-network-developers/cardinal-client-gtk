@@ -247,6 +247,7 @@ fn ring(b: &Bx, s: &gtk::Snapshot, n: &look::Node, w: f32, h: f32) {
     let (out, corner) = match &n.is {
         Is::Tick { corner, .. } => (4.0, corner + 4.0),
         Is::Words(_) => (4.0, 6.0),
+        _ if n.group.is_some() => (8.0, 10.0),
         _ => (0.0, n.corner.max(4.0)),
     };
     let r = rect(-out, -out, w + 2.0 * out, h + 2.0 * out);

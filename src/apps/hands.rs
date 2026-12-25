@@ -49,6 +49,16 @@ pub fn id_of(line: &Bx) -> look::Id {
     n.group.clone().or(n.thing.clone()).unwrap_or_default()
 }
 
+/// What the keyboard is on goes so many places on, by Alt and an arrow. Says
+/// whether it is on anything that could.
+pub fn step(w: &Rc<Apps>, by: i32) -> bool {
+    let line = w.focused().and_then(|b| line_of(&b));
+    if let Some(id) = line.as_ref().map(id_of) {
+        w.act(|s| s.step(&id, by));
+    }
+    line.is_some()
+}
+
 /// The link at a place on the screen, in the box there.
 fn link(w: &Apps, b: &Bx, x: f64, y: f64) -> Option<String> {
     let p = graphene::Point::new(x as f32, y as f32);
@@ -71,10 +81,22 @@ pub fn tap(w: &Rc<Apps>, b: &Bx) {
 
 pub fn on(w: &Rc<Apps>) {
     let click = gtk::GestureClick::new();
+    let on = Rc::new(RefCell::new(None));
+    let (me, put) = (Rc::downgrade(w), on.clone());
+    click.connect_pressed(move |_, _, x, y| {
+        put.replace(me.upgrade().and_then(|me| at(&me, x, y)));
+    });
     let me = Rc::downgrade(w);
     click.connect_released(move |g, _, x, y| {
         let Some(me) = me.upgrade() else { return };
-        if let Some(b) = at(&me, x, y) {
+        let line = |b: &Bx| {
+            let thing = b.up(|n| n.thing.is_some());
+            thing.or_else(|| b.up(|n| n.tap.is_some()))
+        };
+        let put = on.take();
+        // drawn from one to another is no tap on that, also where nothing can be moved
+        let same = |b: &Bx| put.is_some_and(|p: Bx| line(&p) == line(b));
+        if let Some(b) = at(&me, x, y).filter(same) {
             g.set_state(gtk::EventSequenceState::Claimed);
             if let Some(to) = link(&me, &b, x, y) {
                 return me.open_link(&to);
@@ -149,7 +171,6 @@ pub fn on(w: &Rc<Apps>) {
             return glib::Propagation::Proceed;
         };
         let line = b.up(|n| n.thing.is_some());
-        let alt = held.contains(gdk::ModifierType::ALT_MASK);
         let tick = matches!(b.node().is, Is::Tick { .. });
         match (key, line) {
             // the space bar ticks, and Enter shows more of it there too
@@ -164,13 +185,6 @@ pub fn on(w: &Rc<Apps>) {
             }
             (gdk::Key::F10, _) if held.contains(gdk::ModifierType::SHIFT_MASK) => {
                 more(&me, &b, None);
-            }
-            (gdk::Key::Up | gdk::Key::Down, _) if alt => {
-                let Some(l) = line_of(&b) else {
-                    return glib::Propagation::Proceed;
-                };
-                let id = id_of(&l);
-                me.act(|s| s.step(&id, if key == gdk::Key::Up { -1 } else { 1 }));
             }
             _ => return glib::Propagation::Proceed,
         }

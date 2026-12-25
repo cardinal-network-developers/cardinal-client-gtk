@@ -5627,7 +5627,13 @@ fn app_actions(ui: &Rc<Ui>) {
     ] {
         let a = gio::SimpleAction::new(name, None);
         let u = ui.clone();
-        a.connect_activate(move |_, _| step_chat(&u, step));
+        a.connect_activate(move |_, _| {
+            // in Apps these move what the keyboard is on
+            let apps = u.state.borrow().view == View::Apps;
+            if !(apps && u.apps.step(step)) {
+                step_chat(&u, step);
+            }
+        });
         app.add_action(&a);
         app.set_accels_for_action(&format!("app.{name}"), &[keys]);
     }
@@ -6052,6 +6058,14 @@ fn show_shortcuts(ui: &Rc<Ui>) {
             ("<Shift>F10 Menu", "A message's actions"),
             ("<Control>plus <Control>minus", "Text size"),
             ("<Control>0", "Text size as the system says"),
+        ],
+    ));
+    section.add_group(&group(
+        "Apps",
+        &[
+            ("<Alt>Up", "Move a thing up in its list"),
+            ("<Alt>Down", "Move a thing down in its list"),
+            ("<Shift>F10 Menu", "A thing's actions"),
         ],
     ));
     section.add_group(&group(
