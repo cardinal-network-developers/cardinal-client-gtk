@@ -235,6 +235,8 @@ def main():
         time.sleep(1)
         a.tap("Details", "toggle button")
         time.sleep(1)
+        a.tap("Apps shared with Ben", "button")
+        a.find("Apps with Ben")
         a.find("Saturday", "list item")
         a.shot("rest-11-person")
         a.tap("Saturday", "list item")
@@ -269,6 +271,7 @@ def main():
         until(lambda: not a.has("Family recipes", "list item") and a.has("Saturday", "list item"), "it is gone from the page")
 
         step("she looks after Saturday, and leaves it to Ben; its icon goes too")
+        a.tap("Apps")
         a.tap("Saturday", "list item")
         a.find("Candles")
         pick(a, LEAVE)

@@ -14,6 +14,13 @@ from people import share
 BOOKS = {"name": "Books we have read, and those we mean to read one day", "sentence": "What we have read, and who has it now.",
          "words": "A book has a name.\n",
          "kinds": [{"kind": 1, "name": "book", "within": [0], "fields": [{"key": 1, "name": "name", "type": "text"}]}]}
+# what its spaces bring, as whoever made it would have them seen: without one
+# it would be a thing of some other program's
+BOOKS_LOOK = bytes.fromhex(
+    "1d010d053b23613633643565022d0c200d28132b62726f61641a150c300d301c141d0d18143363656e7472651d141d0e0826236e616d65"
+    "303b646973706c61790d2408250d181a150d203c102923626f6f6b3b350a080c200d180f2363617264143363656e7472651d0c1d0d080e"
+    "081c0c1520236e616d65303b68656164696e67030c150123626f6f6b022d0c200d30133b72656164696e671a0d0c301c0c150d181c0c15"
+    "0d001c14252123426f6f6b302b736d616c6c3433636f6c6f757237081520236e616d65303b646973706c6179")
 CLUB = {"name": "The reading club", "nodes": [{"kind": "book", "name": "The long winter"}]}
 # of the name of one that comes with this, and another all the same
 THEIRS = {**BOOKS, "name": "Recipes", "sentence": "Dishes for a crowd."}
@@ -39,9 +46,18 @@ def seed(ana, ben):
     share(ana, [], "shopping", {"name": "Groceries", "nodes": [{"kind": "item", "what": "Bananas"}]})
     share(ana, [], "shopping", LONG)
     share(ben, [ana], "recipes", "recipes", look="recipes-1")
-    p, space = share(ben, [ana], BOOKS, CLUB)
-    share(ben, [ana], THEIRS, CROWD)
+    p, space = share(ben, [ana], BOOKS, CLUB, look=BOOKS_LOOK)
+    share(ben, [ana], THEIRS, CROWD, look=BOOKS_LOOK)
     return p, space
+
+
+def with_ben(a, name="Family recipes"):
+    """What is shared with Ben, by the button beside Files on his page."""
+    a.tap("“Ben”, your contact")
+    a.tap("Details", "toggle button")
+    a.tap("Apps shared with Ben", "button")
+    a.find("Apps with Ben")
+    a.find(name, "list item")
 
 
 def main():
@@ -95,12 +111,18 @@ def main():
         a.find("To read", "list item")
         order(a, f"New: {BOOKS['name']}", "The reading club", "To read")
 
-        step("opened from Ben's Details, Back leads to those, one step at a time")
+        step("opened from what is shared with Ben, Back leads to that and to him, one step at a time")
         a.tap("“Ben”, your contact")
         a.tap("Details", "toggle button")
-        a.find("Family recipes", "list item")
+        a.find("Shared apps", "list item")
         time.sleep(1)
+        assert not a.has("Family recipes"), "none of them stands in his Details"
         a.shot("kinds-4-details")
+        with_ben(a)
+        assert not a.has("Groceries"), "only what he is in"
+        assert not any(x[1].startswith("New:") for x in a.all()), "nothing new begins there"
+        time.sleep(0.5)
+        a.shot("kinds-4-with-ben")
         a.tap("Family recipes", "list item")
         a.tap("Buttermilk pancakes", "button")
         a.find("Change", "button")
@@ -108,18 +130,23 @@ def main():
         a.find("Sunday roast", "button")
         time.sleep(0.4)
         a.shot("kinds-5-from-ben")
-        a.tap("Back to “Ben”" if a.has("Back to “Ben”", "button") else "Back to Ben", "button")
-        a.find("Family recipes", "list item")
-        until(lambda: not a.has("New: Recipes", "button"), "the page of them all is not there")
+        a.tap("Apps with Ben", "button")
+        a.find("The reading club", "list item")
+        assert not a.has("New: Recipes", "button"), "the page of them all is not there"
+        a.tap("Back to Ben", "button")
+        a.find("Shared apps", "list item")
         time.sleep(0.6)
         a.shot("kinds-6-back")
 
         step("Escape does so too; and Apps at the side is all of them, from then on")
+        a.tap("Shared apps", "list item")
         a.tap("Family recipes", "list item")
         a.find("Sunday roast", "button")
         a.key("Escape")
-        a.find("Family recipes", "list item")
-        until(lambda: not a.has("New: Recipes", "button"), "Ben again")
+        a.find("The reading club", "list item")
+        a.key("Escape")
+        a.find("Shared apps", "list item")
+        with_ben(a)
         a.tap("Family recipes", "list item")
         a.find("Sunday roast", "button")
         a.tap("Apps")
@@ -128,20 +155,19 @@ def main():
         a.tap("All apps", "button")
         a.find("New: Recipes", "button")
 
-        step("taken away while it is open: the page of them all, and Back is still to Ben")
-        a.tap("“Ben”, your contact")
-        a.tap("Details", "toggle button")
-        a.find("The reading club", "list item")
-        time.sleep(1)
+        step("taken away while it is open: what else is shared with Ben, and Back is still to him")
+        with_ben(a, "The reading club")
         a.tap("The reading club", "list item")
         a.find("The long winter")
         line = next(l for l in ana.cli("apps", "taken").splitlines() if "The reading club" in l)
         ana.cli("apps", "leave", re.search(r"\b[0-9a-f]{8,}\b", line)[0])
-        a.find("New: Recipes", "button")
+        a.find("Apps with Ben")
+        a.find("Street party", "list item")
+        assert not a.has("The reading club", "list item")
         time.sleep(0.5)
         a.shot("kinds-7-gone")
-        a.tap("Back to “Ben”" if a.has("Back to “Ben”", "button") else "Back to Ben", "button")
-        until(lambda: not a.has("New: Recipes", "button"), "Ben again")
+        a.tap("Back to Ben", "button")
+        a.find("Shared apps", "list item")
         a.close()
 
         step("large words in a narrow window, and at night")

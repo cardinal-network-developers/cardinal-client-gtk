@@ -3,7 +3,7 @@
 //! The page itself is `apps`'.
 
 use super::*;
-use crate::apps::{Apps, From, Wants};
+use crate::apps::{Apps, From, Wants, Whom};
 use opens::Place;
 
 fn soon(name: &str) -> String {
@@ -150,29 +150,33 @@ pub(super) fn step_aside(ui: &Rc<Ui>) {
     }
 }
 
-/// On the page of someone: what is shared with them, to open.
+/// The person whose page is on show, by their identity.
+fn theirs(ui: &Ui) -> Option<String> {
+    let c = person(ui, &who(ui)?)?;
+    c.chat.person().map(|p| hex(&p))
+}
+
+/// On the page of someone: the way to what is shared with them, where
+/// anything is.
 pub(super) fn draw_shared(ui: &Rc<Ui>) {
-    let list = &ui.chat.apps_shared;
-    let person = who(ui)
-        .and_then(|id| person(ui, &id))
-        .and_then(|c| c.chat.person());
-    let all = person
-        .map(|p| ui.apps.with_them(&hex(&p)))
-        .unwrap_or_default();
-    let now = all
-        .iter()
-        .map(|p| (p.id.clone(), p.name.clone(), p.under()))
-        .collect();
-    if *ui.chat.apps_drawn.borrow() == now {
+    let any = theirs(ui).is_some_and(|p| !ui.apps.with_them(&p).is_empty());
+    ui.chat.hero_apps_box.set_visible(any);
+    ui.chat.apps_row.set_visible(any);
+    if let Some(c) = who(ui).and_then(|id| person(ui, &id)).filter(|_| any) {
+        let says = format!("Apps shared with {}", c.name);
+        ui.chat.hero_apps.set_tooltip_text(Some(&says));
+        (ui.chat.hero_apps).update_property(&[Property::Label(&says)]);
+        let says = format!("The lists and more you and {} share", c.name);
+        ui.chat.apps_row.set_subtitle(&says);
+    }
+}
+
+/// Goes there; Back leads from it to where the person was.
+pub(super) fn with_them(ui: &Rc<Ui>) {
+    let (Some(who), Some(from)) = (theirs(ui), here(ui)) else {
         return;
-    }
-    list.set_visible(!all.is_empty());
-    clear_list(list);
-    for p in all {
-        let r = crate::apps::row(p.app.as_deref(), &p.name, &p.under());
-        let (u, p) = (ui.clone(), p.clone());
-        r.connect_activated(move |_| go(&u, &p.id, &soon(&p.name), here(&u)));
-        list.append(&r);
-    }
-    ui.chat.apps_drawn.replace(now);
+    };
+    ui.state.borrow_mut().call_aside = true;
+    show(ui, View::Apps);
+    ui.apps.go_with(Whom { who, from });
 }

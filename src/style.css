@@ -234,3 +234,12 @@ viewswitcher.narrow button.toggle > stack > box.narrow > label { padding-left: 0
 /* Apps: each application once, its spaces below its name (D384). */
 .apps-kind label.title { font-weight: bold; }
 .apps-place > box.header { margin-left: 64px; }
+.apps-rest label.title { color: @accent_color; }
+/* An application's own page (D386): one box of any length, whose rows are
+   made as they are come to. */
+.apps-all { background: none; padding: 18px; }
+.apps-all > row { padding: 0; background: none; }
+.apps-line { padding: 10px 14px; min-height: 34px; background: @card_bg_color; border-top: 1px solid alpha(currentColor, 0.1); }
+.apps-all > row.activatable:hover .apps-line { background: mix(@card_bg_color, currentColor, 0.04); }
+.apps-line.apps-head { padding: 16px 14px; border-top: none; border-radius: 12px 12px 0 0; }
+.apps-foot { min-height: 12px; background: @card_bg_color; border-radius: 0 0 12px 12px; }

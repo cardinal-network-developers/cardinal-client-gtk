@@ -481,8 +481,10 @@ struct Chat {
     /// for a group (D88).
     shared_row: adw::ActionRow,
     /// What of applications' is shared with them, and what that was drawn from.
-    apps_shared: gtk::ListBox,
-    apps_drawn: RefCell<Vec<(String, String, String)>>,
+    /// Shown where something of an application is shared with them.
+    hero_apps: gtk::Button,
+    hero_apps_box: gtk::Box,
+    apps_row: adw::ActionRow,
     group_shared_row: adw::ActionRow,
     /// Keeping in touch: a line per direction, and Introduce.
     hosting_rows: gtk::ListBox,
@@ -2858,18 +2860,24 @@ fn build_chat() -> (adw::OverlaySplitView, Chat) {
     let (hero_call_box, hero_call) = hero_button("call-start-symbolic", "Call");
     let (hero_video_box, hero_video) = hero_button("camera-video-symbolic", "Video");
     let (hero_files_box, hero_files) = hero_button("folder-symbolic", "Files");
+    let (hero_apps_box, hero_apps) = hero_button("view-grid-symbolic", "Apps");
+    hero_apps_box.set_visible(false);
     hero.append(&hero_buttons);
     person.append(&hero);
     // Shared files, where it can be found by its words as well as the
     // hero's icon: the folder this conversation shares, in Files.
     let shared_row = shared_files_row();
-    person.append(&boxed(&shared_row));
-    let apps_shared = gtk::ListBox::new();
-    apps_shared.set_selection_mode(gtk::SelectionMode::None);
-    apps_shared.add_css_class("boxed-list");
-    apps_shared.update_property(&[Property::Label("Apps you share")]);
-    apps_shared.set_visible(false);
-    person.append(&apps_shared);
+    // And the same of the applications they are in together.
+    let apps_row = adw::ActionRow::builder()
+        .title("Shared apps")
+        .activatable(true)
+        .visible(false)
+        .build();
+    apps_row.add_prefix(&gtk::Image::from_icon_name("view-grid-symbolic"));
+    apps_row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+    let both = boxed(&shared_row);
+    both.append(&apps_row);
+    person.append(&both);
 
     // Name and picture.
     let naming = adw::PreferencesGroup::builder()
@@ -3187,8 +3195,9 @@ fn build_chat() -> (adw::OverlaySplitView, Chat) {
         hero_files,
         hero_files_box,
         shared_row,
-        apps_shared,
-        apps_drawn: RefCell::default(),
+        hero_apps,
+        hero_apps_box,
+        apps_row,
         group_shared_row,
         hosting_rows,
         details_nav,
@@ -5611,9 +5620,13 @@ fn app_actions(ui: &Rc<Ui>) {
     let find = gio::SimpleAction::new("find", None);
     let u = ui.clone();
     find.connect_activate(move |_, _| {
-        if u.state.borrow().view == View::Apps && u.apps.is_open() {
-            u.apps.finding(true);
-            return;
+        if u.state.borrow().view == View::Apps {
+            if u.apps.is_open() {
+                return u.apps.finding(true);
+            }
+            if u.apps.looks_for_one() {
+                return;
+            }
         }
         u.split.set_show_content(false);
         u.search.grab_focus();
@@ -6403,7 +6416,7 @@ fn show(ui: &Rc<Ui>, view: View) {
         return;
     }
     leave_look(ui);
-    ui.apps.from.replace(None);
+    ui.apps.afresh();
     if view != View::Add {
         stop_waiting(ui);
     }
@@ -20539,6 +20552,12 @@ fn connect(ui: &Rc<Ui>) {
     let u = ui.clone();
     chat.hero_files
         .connect_clicked(move |_| u.chat.shared.emit_clicked());
+    let u = ui.clone();
+    chat.hero_apps
+        .connect_clicked(move |_| apps_ui::with_them(&u));
+    let u = ui.clone();
+    chat.apps_row
+        .connect_activated(move |_| apps_ui::with_them(&u));
     for r in [&chat.shared_row, &chat.group_shared_row] {
         let u = ui.clone();
         r.connect_activated(move |_| u.chat.shared.emit_clicked());
