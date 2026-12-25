@@ -5963,10 +5963,11 @@ fn head_for_page(ui: &Rc<Ui>) {
         p @ ("chat" | "apps") => p,
         _ => "page",
     });
-    // A space that is open has a way back of its own, to all of them.
-    ui.content_head
-        .set_show_back_button(!(apps && ui.apps.is_open()));
-    ui.apps.back.set_visible(apps && ui.apps.is_open());
+    // A space that is open has a way back of its own, to all of them or to
+    // where it was opened from.
+    let back = apps && ui.apps.goes_back();
+    ui.content_head.set_show_back_button(!back);
+    ui.apps.back.set_visible(back);
     ui.apps.end.set_visible(apps);
     // Files and Your devices say their name at the top of the page, with
     // what goes with it: not in the header as well.
@@ -6382,6 +6383,7 @@ fn show(ui: &Rc<Ui>, view: View) {
         return;
     }
     leave_look(ui);
+    ui.apps.from.replace(None);
     if view != View::Add {
         stop_waiting(ui);
     }

@@ -24,7 +24,7 @@ use adw::prelude::*;
 use boxes::{sizes, Bx, Stage};
 use gtk::{gio, glib};
 use look::{AddAt, Did, Id, Room, Screen, Session, Tap};
-use opens::{App, Can, Do, News, Place, Question, Service, Way};
+use opens::{App, Can, Do, Entry, News, Place, Question, Service, Way};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -43,6 +43,8 @@ const REST: Duration = Duration::from_millis(450);
 pub enum Wants {
     /// What stands above the page is another now.
     Head,
+    /// To be where a space was opened from.
+    Back(From),
     /// To ask whether to leave a space, or to delete it.
     Leave(Place),
     /// To ask for the person's own name for it.
@@ -57,6 +59,14 @@ pub enum Wants {
 
 /// Told what a file of this computer's is in the space, once it is there, or
 /// that it is not.
+/// Where a space was opened from: a conversation, by the window's key for it,
+/// with its Details beside it or not, and what it is called.
+pub struct From {
+    pub chat: String,
+    pub details: bool,
+    pub name: String,
+}
+
 type Put = Box<dyn FnOnce(Option<Id>)>;
 type Does = Box<dyn Fn(&Rc<Apps>)>;
 
@@ -98,6 +108,9 @@ pub struct Apps {
     can: Cell<Can>,
     /// The space to open as soon as it is there, and what is said until then.
     want: RefCell<Option<(Id, String)>>,
+    /// Where Back leads to from the space that is open or waited for (D384):
+    /// none where that is the page of them all.
+    pub from: RefCell<Option<From>>,
     /// The one the person was last asked about leaving.
     leaving: RefCell<Option<Id>>,
     /// The space that is open, and what is in it.
@@ -292,6 +305,7 @@ impl Apps {
             known: Default::default(),
             can: Default::default(),
             want: Default::default(),
+            from: Default::default(),
             leaving: Default::default(),
             open: Default::default(),
             waits: Default::default(),
@@ -401,6 +415,11 @@ impl Apps {
         self.choose();
     }
 
+    /// The person goes on from the page of them all, wherever they came from.
+    fn stay(&self) {
+        self.from.replace(None);
+    }
+
     /// Back to the list, whatever is open.
     pub fn close(self: &Rc<Self>) {
         if self.open.borrow().is_some() {
@@ -412,6 +431,11 @@ impl Apps {
 
     pub fn is_open(&self) -> bool {
         self.open.borrow().is_some()
+    }
+
+    /// Whether there is something here that Back leads out of.
+    pub fn goes_back(&self) -> bool {
+        self.is_open() || self.from.borrow().is_some()
     }
 
     /// The spaces somebody is in, by the start of their identity.
@@ -461,7 +485,6 @@ impl Apps {
         );
         add("another", Box::new(work::another));
         add("back", Box::new(|w| w.up()));
-        add("new", Box::new(|w| w.starting()));
         add("find", Box::new(|w| w.finding(!w.seeks())));
         add("undo", Box::new(|w| w.act(Session::undo)));
         add(
@@ -1004,16 +1027,18 @@ impl Apps {
     }
 
     /// One step back: from looking for a word, from one thing to its list, and
-    /// from the list to the page of them all.
+    /// from the list to where it was opened, or the page of them all.
     pub fn up(self: &Rc<Self>) {
         if self.seeks() {
             self.finding(false);
         } else if self.opened().is_some() {
             self.go(self.with(|s| s.up()).flatten());
-        } else if self.open.borrow().is_some() {
-            self.leave();
-            self.want.replace(None);
-            self.choose();
+        } else if self.goes_back() {
+            self.close();
+            let from = self.from.take();
+            if let Some(from) = from {
+                (self.wants)(Wants::Back(from));
+            }
         }
     }
 
@@ -1045,9 +1070,9 @@ impl Apps {
         );
         let all = self.places.borrow().clone();
         let want = self.want.borrow().clone();
-        let mut rows: Vec<adw::ActionRow> = Vec::new();
+        page.append(&top);
+        let mut rows: Vec<gtk::Widget> = Vec::new();
         if let Some((_, until)) = want.filter(|w| !w.1.is_empty()) {
-            page.append(&top);
             let wait = adw::StatusPage::builder()
                 .title("On its way")
                 .description(glib::markup_escape_text(&until))
@@ -1067,7 +1092,8 @@ impl Apps {
             let me = Rc::downgrade(self);
             see.connect_clicked(move |_| {
                 if let Some(me) = me.upgrade() {
-                    me.close()
+                    me.stay();
+                    me.close();
                 }
             });
             let both = gtk::Box::new(gtk::Orientation::Vertical, 24);
@@ -1075,47 +1101,25 @@ impl Apps {
             both.append(&see);
             wait.set_child(Some(&both));
             page.append(&wait);
-        } else if all.is_empty() {
-            page.append(&top);
-            if self.known.get() {
-                page.append(&gtk::Label::builder().label("Lists and more, for you alone or with people you know. Start with one of these.").wrap(true).xalign(0.0).css_classes(["dim-label"]).build());
-                let (list, new) = self.kinds(|w, i| w.naming(i));
-                page.append(&list);
-                rows = new;
-            }
-        } else {
-            let new = gtk::Button::builder()
-                .label("New")
-                .action_name("apps.new")
-                .valign(gtk::Align::Center)
-                .css_classes(["suggested-action"])
-                .build();
-            top.append(&new);
-            page.append(&top);
-            let list = gtk::ListBox::builder()
-                .selection_mode(gtk::SelectionMode::None)
-                .css_classes(["boxed-list"])
-                .build();
-            for r in [bring::waits(self), folder::waits(self)]
+        } else if self.known.get() {
+            let waiting: Vec<adw::ActionRow> = [bring::waits(self), folder::waits(self)]
                 .into_iter()
                 .flatten()
-            {
-                list.append(&r);
-                rows.push(r);
+                .collect();
+            if !waiting.is_empty() {
+                let list = boxed();
+                for r in waiting {
+                    list.append(&r);
+                    rows.push(r.upcast());
+                }
+                page.append(&list);
             }
-            for p in &all {
-                let r = row(p.app.as_deref(), &p.name, &p.under());
-                r.set_widget_name(&p.id);
-                let (me, id, name) = (Rc::downgrade(self), p.id.clone(), p.name.clone());
-                r.connect_activated(move |_| {
-                    if let Some(me) = me.upgrade() {
-                        me.go_to(&id, &format!("“{name}” opens here as soon as it arrives."));
-                    }
-                });
-                list.append(&r);
-                rows.push(r);
+            if all.is_empty() {
+                page.append(&gtk::Label::builder().label("Lists and more, for you alone or with people you know. Start with one of these.").wrap(true).xalign(0.0).css_classes(["dim-label"]).build());
             }
-            page.append(&list);
+            for k in opens::kinds(&self.way.apps, &all) {
+                page.append(&self.kind(&k, &mut rows));
+            }
         }
         self.list.set_child(Some(
             &adw::Clamp::builder().maximum_size(620).child(&page).build(),
@@ -1128,6 +1132,7 @@ impl Apps {
         }
         self.pages.set_visible_child_name("list");
         self.add.set_visible(false);
+        let back = self.from.borrow().is_some();
         [
             "find",
             "undo",
@@ -1142,7 +1147,6 @@ impl Apps {
             "leave-list",
             "wear",
             "wear-all",
-            "back",
             "delete-open",
             "change-open",
             "copy",
@@ -1155,46 +1159,71 @@ impl Apps {
         ]
         .iter()
         .for_each(|a| self.enable(a, false));
+        self.enable("back", back);
         self.frame(false);
     }
 
-    /// The applications a new one can be of, each with its sentence.
-    fn kinds(self: &Rc<Self>, picked: fn(&Rc<Self>, usize)) -> (gtk::ListBox, Vec<adw::ActionRow>) {
-        let list = gtk::ListBox::builder()
-            .selection_mode(gtk::SelectionMode::None)
-            .css_classes(["boxed-list"])
+    /// An application, once, with the way to begin a new one; and below it
+    /// the spaces of it.
+    fn kind(self: &Rc<Self>, k: &Entry, rows: &mut Vec<gtk::Widget>) -> gtk::ListBox {
+        let list = boxed();
+        list.update_property(&[gtk::accessible::Property::Label(&k.name)]);
+        let head = adw::ActionRow::builder()
+            .title(glib::markup_escape_text(&k.name))
+            .subtitle(glib::markup_escape_text(&k.says))
+            .title_lines(3)
+            .subtitle_lines(4)
+            .activatable(false)
+            // its button is what the keyboard goes to
+            .focusable(false)
+            .css_classes(["apps-kind"])
             .build();
-        let mut rows = Vec::new();
-        for (i, app) in self.way.apps.iter().enumerate() {
-            let r = row(Some(app), &app.doc.name, &app.sentence);
-            r.set_subtitle_lines(3);
-            r.set_widget_name(&format!("new-{i}"));
-            let me = Rc::downgrade(self);
+        head.add_prefix(&icon(k.app.as_deref(), 40));
+        if let Some(app) = &k.app {
+            // a button's own label would be what it is called to a screen reader
+            let new = gtk::Button::builder()
+                .child(&gtk::Label::new(Some("New")))
+                .css_classes(["text-button"])
+                .tooltip_text(k.new_one())
+                .valign(gtk::Align::Center)
+                .build();
+            new.set_widget_name(&format!("new-{}", k.key()));
+            new.update_property(&[gtk::accessible::Property::Label(&k.new_one())]);
+            let (me, app) = (Rc::downgrade(self), app.clone());
+            new.connect_clicked(move |_| {
+                if let Some(me) = me.upgrade() {
+                    me.naming(app.clone())
+                }
+            });
+            head.add_suffix(&new);
+            rows.push(new.upcast());
+        }
+        list.append(&head);
+        for p in &k.places {
+            let r = adw::ActionRow::builder()
+                .title(glib::markup_escape_text(&p.name))
+                .subtitle(glib::markup_escape_text(&p.whose()))
+                .title_lines(3)
+                .activatable(true)
+                .css_classes(["apps-place"])
+                .build();
+            r.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+            r.set_widget_name(&p.id);
+            let (me, id, name) = (Rc::downgrade(self), p.id.clone(), p.name.clone());
             r.connect_activated(move |_| {
                 if let Some(me) = me.upgrade() {
-                    picked(&me, i)
+                    me.stay();
+                    me.go_to(&id, &format!("“{name}” opens here as soon as it arrives."));
                 }
             });
             list.append(&r);
-            rows.push(r);
+            rows.push(r.upcast());
         }
-        (list, rows)
+        list
     }
 
-    /// A new one: of what, and then its name.
-    fn starting(self: &Rc<Self>) {
-        let (list, _) = self.kinds(|w, i| {
-            if let Some(d) = w.dialog.borrow().upgrade() {
-                d.close();
-            }
-            w.naming(i);
-        });
-        let d = small("New", &list);
-        self.present(&d);
-    }
-
-    fn naming(self: &Rc<Self>, which: usize) {
-        let app = &self.way.apps[which];
+    /// A new one: its name.
+    fn naming(self: &Rc<Self>, app: Arc<App>) {
         let b = gtk::Box::new(gtk::Orientation::Vertical, 12);
         let list = gtk::ListBox::builder()
             .selection_mode(gtk::SelectionMode::None)
@@ -1226,7 +1255,9 @@ impl Apps {
             };
             let name = n.text().split_whitespace().collect::<Vec<_>>().join(" ");
             d.close();
-            me.ask(Do::Ask(Question::New { app: which, name }));
+            me.stay();
+            let app = app.clone();
+            me.ask(Do::Ask(Question::New { app, name }));
         });
         self.present(&d);
         name.grab_focus();
@@ -1408,9 +1439,11 @@ impl Apps {
     fn frame(&self, one: bool) {
         let open = self.open.borrow().clone();
         // where it goes
-        self.back.set_visible(open.is_some() && !self.seeks());
-        self.back.set_tooltip_text(Some(&match &open {
-            Some(p) if one => format!("Back to {}", p.name),
+        let from = self.from.borrow().as_ref().map(|f| f.name.clone());
+        self.back.set_visible(self.goes_back() && !self.seeks());
+        self.back.set_tooltip_text(Some(&match (&open, from) {
+            (Some(p), _) if one => format!("Back to {}", p.name),
+            (_, Some(name)) => format!("Back to {name}"),
             _ => "All apps".into(),
         }));
         self.title.set_title(open.as_ref().map_or("", |p| &p.name));
@@ -1821,6 +1854,13 @@ fn icon(app: Option<&App>, size: i32) -> gtk::Image {
         .gicon(&picture)
         .pixel_size(size)
         .accessible_role(gtk::AccessibleRole::Presentation)
+        .build()
+}
+
+fn boxed() -> gtk::ListBox {
+    gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .css_classes(["boxed-list"])
         .build()
 }
 

@@ -107,10 +107,10 @@ def main():
 
         step("where there is none: what there can be, and one of them begun")
         a.tap("Apps")
-        a.find("Shopping list", "list item")
+        a.find("New: Shopping list", "button")
         time.sleep(0.5)
         a.shot("rest-1-none")
-        a.tap("Shopping list", "list item")
+        a.tap("New: Shopping list", "button")
         a.find("Start it", "button")
         time.sleep(0.5)
         a.shot("rest-2-name")

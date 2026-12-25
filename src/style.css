@@ -231,3 +231,6 @@ row:drop(active), button:drop(active) {
    libadwaita's own spaces their words are cut short. */
 viewswitcher.narrow { border-spacing: 0; }
 viewswitcher.narrow button.toggle > stack > box.narrow > label { padding-left: 0; padding-right: 0; }
+/* Apps: each application once, its spaces below its name (D384). */
+.apps-kind label.title { font-weight: bold; }
+.apps-place > box.header { margin-left: 64px; }

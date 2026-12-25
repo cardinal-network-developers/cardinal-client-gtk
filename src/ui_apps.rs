@@ -3,7 +3,7 @@
 //! The page itself is `apps`'.
 
 use super::*;
-use crate::apps::{Apps, Wants};
+use crate::apps::{Apps, From, Wants};
 use opens::Place;
 
 fn soon(name: &str) -> String {
@@ -33,6 +33,7 @@ fn wants(ui: &Rc<Ui>, w: Wants) {
                 _ => {}
             }
         }
+        Wants::Back(to) => back(ui, to),
         Wants::Leave(p) => about(ui, p, asking_ui::leave_from_preferences),
         Wants::Rename(p) => about(ui, p, |ui, space, name, of| {
             asking_ui::rename_window(ui, space, name, crate::asking::others_in(&of.members))
@@ -89,27 +90,55 @@ fn people(ui: &Rc<Ui>, space: [u8; 32], name: &str, r: &iface::AppMembersReply) 
 }
 
 /// Opens a space, once it is here; `until` is said for as long as it is not.
-fn go(ui: &Rc<Ui>, space: &str, until: &str) {
+/// Back leads from it to `from`.
+fn go(ui: &Rc<Ui>, space: &str, until: &str, from: Option<From>) {
     ui.state.borrow_mut().call_aside = true;
     show(ui, View::Apps);
+    ui.apps.from.replace(from);
     ui.apps.go_to(space, until);
+}
+
+/// The conversation on show, and whether its Details are beside it, to come
+/// back to.
+fn here(ui: &Ui) -> Option<From> {
+    let chat = who(ui)?;
+    let name = person(ui, &chat)?.name;
+    let details = ui.chat.about.is_active();
+    Some(From {
+        chat,
+        details,
+        name,
+    })
+}
+
+/// Back to the conversation a space was opened from. Where that is gone, the
+/// page of them all is on show.
+fn back(ui: &Rc<Ui>, to: From) {
+    // a group may have moved on meanwhile
+    let now = model::moved_to(&ui.state.borrow().conversations, &to.chat);
+    let chat = now.unwrap_or(to.chat);
+    if person(ui, &chat).is_none() {
+        return;
+    }
+    show(ui, View::Chat(chat));
+    ui.chat.about.set_active(to.details);
 }
 
 /// The person joined it: it opens at once.
 pub(super) fn joined(ui: &Rc<Ui>, v: &iface::AppJoinReply, from: &str) {
-    go(ui, &hex(&v.space), &on_its_way(&v.name, from));
+    go(ui, &hex(&v.space), &on_its_way(&v.name, from), here(ui));
 }
 
 /// Where a copy that came in a conversation is kept.
 pub(super) fn kept(ui: &Rc<Ui>, at: &iface::AppSpace) {
-    go(ui, &hex(&at.space), &soon(&at.name));
+    go(ui, &hex(&at.space), &soon(&at.name), here(ui));
 }
 
 /// From an icon of its own: whether or not the window was there already.
 pub fn open_space(app: &gtk::Application, space: &str) {
     activate(app, false);
     if let Some(ui) = WINDOW.with(|w| w.borrow().clone()) {
-        go(&ui, space, "It opens here as soon as it is found.");
+        go(&ui, space, "It opens here as soon as it is found.", None);
     }
 }
 
@@ -142,7 +171,7 @@ pub(super) fn draw_shared(ui: &Rc<Ui>) {
     for p in all {
         let r = crate::apps::row(p.app.as_deref(), &p.name, &p.under());
         let (u, p) = (ui.clone(), p.clone());
-        r.connect_activated(move |_| go(&u, &p.id, &soon(&p.name)));
+        r.connect_activated(move |_| go(&u, &p.id, &soon(&p.name), here(&u)));
         list.append(&r);
     }
     ui.chat.apps_drawn.replace(now);

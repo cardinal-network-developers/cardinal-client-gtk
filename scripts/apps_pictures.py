@@ -29,10 +29,16 @@ def main(only):
             time.sleep(1)
             w.shot(f"apps-{tag}-list")
             names = [x[1] for x in w.all() if x[0] == "list item" and x[2] and x[2][2] > 0]
+            # not the applications themselves, each with a way to begin another
+            kinds = [x[1].removeprefix("New: ") for x in w.all() if x[1].startswith("New: ")]
+            for k in kinds:
+                if k in names:
+                    names.remove(k)
             print(tag, names, flush=True)
             for i, (known, first) in enumerate(KNOWN):
                 name = next(n for n in names if n.startswith(known))
-                w.tap(name, "list item")
+                # below its application, which may be called the same
+                w.tap(name, "list item", nth=kinds.count(name))
                 w.find("More", "toggle button")
                 time.sleep(1.2)
                 w.shot(f"apps-{tag}-{i}")
