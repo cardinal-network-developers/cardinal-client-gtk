@@ -1171,8 +1171,8 @@ impl Apps {
         let head = adw::ActionRow::builder()
             .title(glib::markup_escape_text(&k.name))
             .subtitle(glib::markup_escape_text(&k.says))
-            .title_lines(3)
-            .subtitle_lines(4)
+            .title_lines(8)
+            .subtitle_lines(8)
             .activatable(false)
             // its button is what the keyboard goes to
             .focusable(false)
@@ -1203,7 +1203,7 @@ impl Apps {
             let r = adw::ActionRow::builder()
                 .title(glib::markup_escape_text(&p.name))
                 .subtitle(glib::markup_escape_text(&p.whose()))
-                .title_lines(3)
+                .title_lines(8)
                 .activatable(true)
                 .css_classes(["apps-place"])
                 .build();
