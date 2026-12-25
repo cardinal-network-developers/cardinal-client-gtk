@@ -19,8 +19,8 @@ whose new code, typed on Ana's device with its address, adds the device.
 With CARDINAL_OLD_BIN, the release before (of the 2 line, before D317),
 whose service keeps a failure it is asked to stop: the window leaves the
 page all the same, says nothing of it, and opened again shows the start
-and shows a new code when asked. Without it, that is said as
-CROSS-VERSION SKIPPED (scripts/drives.py).
+and shows a new code when asked. Without it, or with one that has D317
+(0.2.3 on), that is said as CROSS-VERSION SKIPPED (scripts/drives.py).
 
 What was done is judged by the services, never by what the windows show.
 """
@@ -52,6 +52,8 @@ CLOSE = (1092, 29)
 # What the service logs as it clears a failure (node pair.rs, D317).
 CLEARED = "the pairing that failed was cleared"
 OLD_BIN = os.environ.get("CARDINAL_OLD_BIN")
+# The first release with D317: from it on, a service clears the failure.
+D317 = (0, 2, 3)
 # How many times a code may be typed wrong (contact crate, MAX_ATTEMPTS).
 TRIES = 3
 results = []
@@ -124,6 +126,10 @@ def older_service(root, ana, N, windows):
     if not OLD_BIN:
         print("CROSS-VERSION SKIPPED a failed pairing left on a service from before D317 "
               "(no CARDINAL_OLD_BIN)", flush=True)
+        return
+    if scene.version(OLD_BIN) >= D317:
+        print("CROSS-VERSION SKIPPED a failed pairing left on a service from before D317 "
+              "(CARDINAL_OLD_BIN has it)", flush=True)
         return
     was = scene.BIN
     scene.BIN = OLD_BIN

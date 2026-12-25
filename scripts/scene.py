@@ -124,6 +124,16 @@ def free_port():
     raise SystemExit(f"no free port in DRIVE_PORTS {block}")
 
 
+def version(bin_):
+    """What `bin_ --version` says, as numbers: (0, 2, 0) for "cardinal2 0.2.0",
+    (0, 1, 29) for "cardinal 0.1.29", and a trial as what it is a trial of."""
+    out = subprocess.run([bin_, "--version"], capture_output=True, text=True, timeout=20).stdout
+    m = re.fullmatch(r"cardinal2? (\d+)\.(\d+)\.(\d+)(?:-\S+)?", out.strip())
+    if not m:
+        raise SystemExit(f"{bin_} --version: {out!r}, not cardinal and a version")
+    return tuple(map(int, m.groups()))
+
+
 class Person:
     """A service of its own. Each listens on loopback, at its port, as
     given (`--listen`), so that a code shows that address alone and an

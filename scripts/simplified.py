@@ -51,23 +51,13 @@ out_arg = sys.argv[1] if len(sys.argv) > 1 else None
 sys.argv = sys.argv[:1]
 import guardians
 import scene
-from scene import CLIENT, Person, until
+from scene import CLIENT, Person, until, version
 from words import Win
 
 TOOLS = scene.HERE.parent / ".tools/root"
 OUT = Path(out_arg or scene.HERE / "shots")
 DISPLAY = scene.xdisplay(":87")
 OLD_BIN = os.environ.get("CARDINAL_OLD_BIN")
-
-
-def version(bin_):
-    """What `bin_ --version` says, as numbers: (0, 2, 0) for "cardinal2 0.2.0",
-    (0, 1, 29) for "cardinal 0.1.29", and a trial as what it is a trial of."""
-    out = subprocess.run([bin_, "--version"], capture_output=True, text=True, timeout=20).stdout
-    m = re.fullmatch(r"cardinal2? (\d+)\.(\d+)\.(\d+)(?:-\S+)?", out.strip())
-    if not m:
-        raise SystemExit(f"{bin_} --version: {out!r}, not cardinal and a version")
-    return tuple(map(int, m.groups()))
 
 
 # D113 (0.1.30) changed how devices compare what they hold: software from
