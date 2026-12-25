@@ -398,6 +398,26 @@ def main():
         check("an earlier version in a group's folder is opened from its conversation's folder",
               "/cardinal2-gtk/conversations/g_" in str(got))
         tap("Close", "Versions of list.txt")
+
+        # A folder with something of its own in it shows no files: the page
+        # says which and why, and shows them again once that is put right.
+        held = root / "held"
+        held.mkdir()
+        (held / "mine.txt").write_text("not in Cardinal\n")
+        why = (f'{held} holds something that is not in Cardinal: "mine.txt". Move it somewhere else, or '
+               "choose another folder for your files.")
+        refused = ana.ask({"cmd": "mount", "path": str(held)})
+        check(f"a folder with something in it is refused ({refused})", not refused["ok"] and refused["error"] == why)
+        tap("Files")  # which looks again: this is no change the window is told of
+        until(lambda: said(why), "the page says why", 20)
+        shot(OUT / "files-10-not-shown.png")
+        tap("Show my files again")
+        until(lambda: said("Nothing has changed there yet."), "it was tried", 10)
+        (held / "mine.txt").unlink()
+        tap("Show my files again")
+        until(lambda: ana.ask({"cmd": "status"}).get("mounted") == str(held), "they are shown there", 20)
+        until(lambda: not said(why), "and it is not said any more", 10)
+        check("where the folder is not shown the page says why, and shows it again", True)
     finally:
         if client:
             client.terminate()

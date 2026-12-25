@@ -631,6 +631,11 @@ struct Files {
     by_size: gtk::Button,
     list: gtk::ListBox,
     two: gtk::Label,
+    /// Why this computer does not show the files in its folder, and what
+    /// tries again.
+    closed: gtk::Box,
+    closed_says: gtk::Label,
+    show_again: gtk::Button,
     /// The whole page: files from this computer dropped anywhere on it go
     /// into the folder shown.
     page: gtk::ScrolledWindow,
@@ -3851,6 +3856,16 @@ fn build_files() -> (gtk::ScrolledWindow, Files) {
     let two = label("", &["banner"]);
     two.set_visible(false);
     inner.append(&two);
+    let closed = row(12);
+    let closed_says = label("", &["banner"]);
+    closed_says.set_hexpand(true);
+    closed_says.set_selectable(true);
+    let show_again = gtk::Button::with_label("Show my files again");
+    show_again.set_valign(gtk::Align::Center);
+    closed.append(&closed_says);
+    closed.append(&show_again);
+    closed.set_visible(false);
+    inner.append(&closed);
     // Inside a folder, where it is (scrolled sideways if it is long, so that
     // it never makes the page wider than the window), and in one shared
     // with someone, the conversation with them; at the top, the title says.
@@ -3931,6 +3946,9 @@ fn build_files() -> (gtk::ScrolledWindow, Files) {
             by_size,
             list,
             two,
+            closed,
+            closed_says,
+            show_again,
             page,
         },
     )
@@ -14301,6 +14319,9 @@ async fn load_files(ui: &Rc<Ui>, status: &iface::StatusReply) {
     }
     let mounted = status.mounted.is_some();
     ui.files.open.set_visible(mounted);
+    let closed = status.mount_unavailable.as_deref().filter(|_| !mounted);
+    ui.files.closed.set_visible(closed.is_some());
+    ui.files.closed_says.set_text(closed.unwrap_or_default());
     let Ok(v) = listing else {
         ui.files.list.remove_all();
         ui.files.drawn.borrow_mut().clear();
@@ -20743,6 +20764,29 @@ fn connect(ui: &Rc<Ui>) {
     ui.files
         .deleted
         .connect_clicked(move |_| deleted_dialog(&u));
+    let u = ui.clone();
+    ui.files.show_again.connect_clicked(move |b| {
+        let (u, b) = (u.clone(), b.clone());
+        b.set_sensitive(false);
+        glib::spawn_future_local(async move {
+            // where they were last
+            if let Err(e) = service::asked(iface::MountArgs::new()).await {
+                // what stands beside the button is not said twice
+                let same = u.files.closed_says.text() == e.as_str();
+                say(
+                    &u,
+                    if same {
+                        "Nothing has changed there yet."
+                    } else {
+                        &e
+                    },
+                    None,
+                );
+            }
+            b.set_sensitive(true);
+            refresh(&u);
+        });
+    });
     let u = ui.clone();
     ui.files.open.connect_clicked(move |_| {
         let u = u.clone();
