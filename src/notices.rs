@@ -35,6 +35,8 @@ pub struct Notices {
     /// The call whose notification is up.
     ringing: Option<String>,
     ring_sound: Option<Child>,
+    /// What this person hears while a call of theirs rings.
+    calling_sound: Option<Child>,
     /// The last copy from another device told of.
     clip: Option<(String, String)>,
 }
@@ -69,6 +71,7 @@ impl Notices {
             declined: None,
             ringing: None,
             ring_sound: None,
+            calling_sound: None,
             clip: None,
         }
     }
@@ -161,6 +164,14 @@ impl Notices {
         ended: Option<&cardinal_interface::CallEnded>,
         open: Option<&str>,
     ) {
+        // The one who calls hears it ring, until someone answers.
+        if call.is_some_and(|c| c.state == "calling") {
+            if self.calling_sound.is_none() {
+                self.calling_sound = sound("phone-outgoing-calling", true);
+            }
+        } else {
+            stop_sound(&mut self.calling_sound);
+        }
         let now = Ring::of(call);
         let declined = self.declined.as_deref();
         let (rang, missed) = notify::missed_or_not(self.rang.take(), now, declined, ended);
@@ -211,10 +222,14 @@ impl Notices {
     }
 
     fn stop_ringing_sound(&mut self) {
-        if let Some(mut c) = self.ring_sound.take() {
-            let _ = c.kill();
-            let _ = c.wait();
-        }
+        stop_sound(&mut self.ring_sound);
+    }
+}
+
+fn stop_sound(playing: &mut Option<Child>) {
+    if let Some(mut c) = playing.take() {
+        let _ = c.kill();
+        let _ = c.wait();
     }
 }
 

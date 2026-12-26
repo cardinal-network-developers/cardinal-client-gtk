@@ -389,6 +389,13 @@ def main():
         check("a call answered is not missed",
               not any("Missed" in n["summary"] for n in server.notes(mark)))
 
+        # The one who calls hears it ring too, until it is answered.
+        ana.ask({"cmd": "call-start", "who": ana.ask({"cmd": "conversations"})["conversations"][0]["id"]})
+        until(lambda: "phone-outgoing-calling" in sounds.read_text(), "the ringing tone", 10)
+        check("whoever calls hears it ring", True)
+        ana.ask({"cmd": "call-end"})
+        until(lambda: ana.ask({"cmd": "call"})["call"] is None, "the call given up", 10)
+
         # What was told of is not told again after a restart.
         click(CLOSE)
         until(lambda: not shown(), "hidden before quitting", 5)

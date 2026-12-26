@@ -766,7 +766,8 @@ that rang here and was neither answered nor declined here is told of as
 missed, with Call back. GNOME plays no sound of its own for an
 application's notification, so where `canberra-gtk-play` is installed the
 sound theme's `message-new-instant` plays for a message, and
-`phone-incoming-call` while a call rings; without it, there is no sound.
+`phone-incoming-call` while a call rings, and `phone-outgoing-calling` while
+one this person made rings; without it, there is no sound.
 
 Seeing someone's video is the person's choice, each call, and nobody is
 asked until a camera is on (`basics/video.md#cameras`). The window tells

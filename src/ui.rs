@@ -3302,7 +3302,9 @@ fn build_call() -> (gtk::Overlay, CallPage) {
     trouble.set_valign(gtk::Align::Start);
     // Round buttons with their words under them (design language §5):
     // Answer green; then Mute · Camera · End call, End call red and set
-    // apart; the state said by icon and words ("Unmute").
+    // apart. What is on or off shows what is so now ([`call_switch`]): the
+    // microphone crossed out while muted, the camera while it is off, each
+    // lit while on, under a word that never changes.
     let buttons = row(12);
     buttons.set_halign(gtk::Align::Center);
     buttons.add_css_class("call-controls");
@@ -3313,17 +3315,13 @@ fn build_call() -> (gtk::Overlay, CallPage) {
     call_button(hide.upcast_ref(), "view-conceal-symbolic", "Hide video");
     hide.set_visible(false);
     let mute = gtk::ToggleButton::new();
-    call_button(
-        mute.upcast_ref(),
-        "microphone-sensitivity-high-symbolic",
-        "Mute",
-    );
+    call_switch(&mute, MUTE);
     let end = gtk::Button::new();
     call_button(end.upcast_ref(), "call-stop-symbolic", "End call");
     end.add_css_class("destructive-action");
     end.set_margin_start(12);
     let camera = gtk::ToggleButton::new();
-    call_button(camera.upcast_ref(), "camera-video-symbolic", "Camera");
+    call_switch(&camera, CAMERA);
     camera.set_visible(false);
     // Over video the row says who and how long too, and has Shared files,
     // so that none of it is stacked below to take room from the picture
@@ -3781,6 +3779,27 @@ fn call_button(b: &gtk::Button, icon: &str, words: &str) {
     b.add_css_class("call-button");
     b.set_size_request(88, -1);
     set_call_words(b, icon, words);
+}
+
+/// What is on or off in a call: its word, its icon while on, and while off.
+type CallSwitch = (&'static str, &'static str, &'static str);
+const MUTE: CallSwitch = (
+    "Mute",
+    "microphone-disabled-symbolic",
+    "microphone-sensitivity-high-symbolic",
+);
+const CAMERA: CallSwitch = (
+    "Camera",
+    "camera-video-symbolic",
+    "camera-disabled-symbolic",
+);
+
+/// A call's button for what is on or off: its icon says what is so now, and
+/// follows the button however it is changed.
+fn call_switch(b: &gtk::ToggleButton, (word, on, off): CallSwitch) {
+    let icon = move |b: &gtk::ToggleButton| if b.is_active() { on } else { off };
+    call_button(b.upcast_ref(), icon(b), word);
+    b.connect_toggled(move |b| set_call_words(b.upcast_ref(), icon(b), word));
 }
 
 /// Changes what a call's button says, and its icon.
@@ -20292,15 +20311,6 @@ fn connect(ui: &Rc<Ui>) {
     });
     let u = ui.clone();
     ui.calling.mute.connect_toggled(move |b| {
-        if b.is_active() {
-            set_call_words(b.upcast_ref(), "microphone-disabled-symbolic", "Unmute");
-        } else {
-            set_call_words(
-                b.upcast_ref(),
-                "microphone-sensitivity-high-symbolic",
-                "Mute",
-            );
-        }
         announce(&u, if b.is_active() { "Muted" } else { "Unmuted" });
         if let Some(s) = u.calling.sound.borrow().as_ref() {
             s.set_muted(b.is_active());

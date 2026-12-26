@@ -148,9 +148,12 @@ row:drop(active), button:drop(active) {
 .call-controls.compact > button:not(.destructive-action):not(.call-answer):hover {
   background-color: alpha(white, 0.18);
 }
-.call-controls.compact > button:not(.destructive-action):not(.call-answer):active,
-.call-controls.compact > button:not(.destructive-action):not(.call-answer):checked {
+.call-controls.compact > button:not(.destructive-action):not(.call-answer):active {
   background-color: alpha(white, 0.28);
+}
+.call-controls.compact > button:not(.destructive-action):not(.call-answer):checked {
+  background-color: white;
+  color: #1c1b1f;
 }
 .call-controls.compact.slim { padding: 4px 6px; }
 .call-controls.compact.slim > button {
@@ -205,8 +208,9 @@ row:drop(active), button:drop(active) {
   background-color: alpha(currentColor, 0.1);
 }
 .call-button:hover .call-circle { background-color: alpha(currentColor, 0.15); }
-.call-button:active .call-circle,
-.call-button:checked .call-circle { background-color: alpha(currentColor, 0.28); }
+.call-button:active .call-circle { background-color: alpha(currentColor, 0.28); }
+/* Lit while what it names is on: Mute, Camera. */
+.call-button:checked .call-circle { background-color: @window_fg_color; color: @window_bg_color; }
 .call-controls:not(.compact) .call-button.destructive-action { color: @window_fg_color; }
 .call-button.destructive-action .call-circle {
   background-color: @destructive_bg_color;
@@ -218,7 +222,7 @@ row:drop(active), button:drop(active) {
 .call-answer:hover .call-circle { background-color: #208a52; }
 .call-controls.compact .call-answer { background-color: #1b7b48; color: white; }
 .call-controls.compact .call-button { min-height: 0; padding: 2px 8px; border-radius: 18px; }
-.call-controls.compact .call-circle { min-width: 0; min-height: 0; background: none; }
+.call-controls.compact .call-circle { min-width: 0; min-height: 0; background: none; color: inherit; }
 /* The conversation is a list, drawn as none: its rows are messages. */
 .messages-list { background: none; }
 .messages-list > row { padding: 0; background: none; }
