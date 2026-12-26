@@ -26,6 +26,9 @@ def main():
             {"kind": "bill", "name": "Rent", "due": 0, "how": "Cash", "note": NOTE}]})
         a = s.window(ana, "laptop")
         a.tap("Apps")
+        # it brings no look, and so stands with what other programs keep
+        a.tap("Unfold: From other programs", "button")
+        a.tap(f"{HOUSE['name']}, 1", "list item")
         a.tap("The house", "list item")
         a.find("Rent")
         opened = ana.home / "opened"
