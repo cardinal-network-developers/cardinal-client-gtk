@@ -170,14 +170,14 @@ dependencies = [
 
 [[package]]
 name = "cardinal-encoding"
-version = "0.2.5-trial.6"
+version = "0.2.5-trial.7"
 dependencies = [
  "blake3",
 ]
 
 [[package]]
 name = "cardinal-import"
-version = "0.2.5-trial.6"
+version = "0.2.5-trial.7"
 dependencies = [
  "cardinal-look",
  "miniz_oxide",
@@ -185,7 +185,7 @@ dependencies = [
 
 [[package]]
 name = "cardinal-interface"
-version = "0.2.5-trial.6"
+version = "0.2.5-trial.7"
 dependencies = [
  "bytes",
  "cardinal-encoding",
@@ -193,7 +193,7 @@ dependencies = [
 
 [[package]]
 name = "cardinal-look"
-version = "0.2.5-trial.6"
+version = "0.2.5-trial.7"
 dependencies = [
  "cardinal-encoding",
  "serde",
@@ -203,7 +203,7 @@ dependencies = [
 
 [[package]]
 name = "cardinal-opens"
-version = "0.2.5-trial.6"
+version = "0.2.5-trial.7"
 dependencies = [
  "cardinal-encoding",
  "cardinal-import",
@@ -216,11 +216,11 @@ dependencies = [
 
 [[package]]
 name = "cardinal-photo"
-version = "0.2.5-trial.6"
+version = "0.2.5-trial.7"
 
 [[package]]
 name = "cardinal2-gtk"
-version = "0.2.5-trial.6"
+version = "0.2.5-trial.7"
 dependencies = [
  "async-channel",
  "blake3",

@@ -1,6 +1,6 @@
 [package]
 name = "cardinal2-gtk"
-version = "0.2.5-trial.6"
+version = "0.2.5-trial.7"
 edition = "2021"
 description = "Cardinal for the Linux desktop, the 2 line: a thin window on the cardinal2 service"
 license = "MIT OR Apache-2.0"
