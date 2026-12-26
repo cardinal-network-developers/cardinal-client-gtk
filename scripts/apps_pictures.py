@@ -14,6 +14,8 @@ from unknown import EATEN, EATING, TRAVELLED, TRIPS
 
 KNOWN = [(json.loads((LIB / f"data/{a}.json").read_text())["name"], f) for a, f in [("shopping", None), ("chores", None), ("recipes", "Sunday roast")]]
 KNOWN += [(EATEN["name"], "The Brass Ladle"), (TRAVELLED["name"], "The lake house")]
+# these bring no look, and stand with what other programs keep (D386)
+FOOT = {EATEN["name"]: EATING["name"], TRAVELLED["name"]: TRIPS["name"]}
 
 
 def main(only):
@@ -27,6 +29,9 @@ def main(only):
             w = s.window(ana, still=True, **kw)
             w.tap("Apps")
             time.sleep(1)
+            if w.has("Unfold: From other programs", "button"):
+                w.tap("Unfold: From other programs", "button")
+                w.find("Trips, 1", "list item")
             w.shot(f"apps-{tag}-list")
             names = [x[1] for x in w.all() if x[0] == "list item" and x[2] and x[2][2] > 0]
             # not the applications themselves, each with a way to begin another
@@ -36,9 +41,13 @@ def main(only):
                     names.remove(k)
             print(tag, names, flush=True)
             for i, (known, first) in enumerate(KNOWN):
-                name = next(n for n in names if n.startswith(known))
-                # below its application, which may be called the same
-                w.tap(name, "list item", nth=kinds.count(name))
+                if known in FOOT:
+                    w.tap(f"{FOOT[known]}, 1", "list item")
+                    w.tap(known, "list item")
+                else:
+                    name = next(n for n in names if n.startswith(known))
+                    # below its application, which may be called the same
+                    w.tap(name, "list item", nth=kinds.count(name))
                 w.find("More", "toggle button")
                 time.sleep(1.2)
                 w.shot(f"apps-{tag}-{i}")
@@ -47,8 +56,10 @@ def main(only):
                     time.sleep(1.2)
                     w.shot(f"apps-{tag}-{i}-one")
                     w.key("Escape")
+                if known in FOOT:
+                    w.tap(f"Back to {FOOT[known]}", "button")
                 w.tap("All apps", "button")
-                w.find(name, "list item")
+                w.find("Shopping", "list item")
             w.close()
 
 
