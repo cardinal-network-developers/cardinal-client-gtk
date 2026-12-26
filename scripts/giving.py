@@ -182,7 +182,7 @@ def keeping(root, log, ana, ben, prog, suppers, bens):
     check("Keep it keeps it: In Suppers", shows("In Suppers", MAIN, 40))
     shot("gtk-give-8-kept.png")
     tap("In Suppers", MAIN)
-    check("with no program here, it opens in the window", shows("All apps", MAIN, 20))
+    check("with no program here, it opens in the window", shows("Back to Ana", MAIN, 20))
     shot("gtk-give-10-opens.png")
     tap("Ana")
     # What each changes later stays their own.

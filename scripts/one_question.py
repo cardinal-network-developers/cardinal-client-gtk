@@ -279,7 +279,7 @@ def joined(ana, ben, log, prog, root):
     check("a space called as its application is named once", says("Ben wants to share Recipes with you."))
     shot("gtk-one-11-offered.png")
     tap("Join")
-    check("joined, it opens in the window", shows("All apps") and says("With Ben"))
+    check("joined, it opens in the window", shows("Back to Ben") and says("With Ben"))
     shot("gtk-one-12-joined.png")
     check("and the program has it", has(prog, "Baking", "Soups", "Weekly", "Recipes"))
     guests = program.Program(ben)
